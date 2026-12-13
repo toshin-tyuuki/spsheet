@@ -1,6 +1,10 @@
-# spsheet-get
+# spsheet
 
-Googleスプレッドシートの数式と構造を，読み取り専用でJSONに取り出すツール．AIでシートを分析するとき，セルの値をAIに渡さずに済ませることを狙っている．通常のセル値は取得せず，必要な値は人が画面で選んで加える．uvとGoogleのサービスアカウントを使う．
+Googleスプレッドシートの構造を調べ，タブやセル，数式，書式などの変更を提案・適用するツール．
+
+- `spsheet-read` は構造と数式を読み取る．必要なセル値だけ人が画面で選べる．従来の `spsheet-get` も使える．
+- `spsheet-write` はAIが変更案を作り，人が専用環境で変更内容を確認して一括適用する．[変更の手順](docs/write.md)を参照．
+- `spsheet-core` は列記号の変換や画面の共通部品を提供する．
 
 ## AIに分析を頼む場合
 
@@ -14,16 +18,16 @@ AIはアクセスを許可されたシートの構造と数式を自動で取得
 
 ```text
 uv sync --locked
-uv run --locked --no-sync spsheet-get structure スプレッドシートID -o output/structure.json
+uv run --locked --no-sync spsheet-read structure スプレッドシートID -o output/structure.json
 ```
 
 全シートの数式，エラー種別，入力規則，条件付き書式，名前付き範囲，シート間の依存関係が，`output/structure.json` に入る．コマンドはWindows（PowerShell）とmacOS・Linuxで共通である．初めて使う場合は，[はじめての使い方](docs/getting-started.md)から読む．
 
-## 認証
+## 読み取りの認証
 
 対象のスプレッドシートをサービスアカウントに閲覧者として共有し，gspreadの既定の場所にサービスアカウントのJSON鍵を置く．読み取り専用のスコープを使うので，シートやGASは変更されない．鍵の内容は出力しない．設定の詳細は[gspreadの認証ガイド](https://docs.gspread.org/en/latest/oauth2.html#for-bots-using-service-account)を参照する．
 
-## コマンド
+## 読み取りコマンド
 
 | コマンド | 用途 |
 | --- | --- |

@@ -14,6 +14,8 @@ uv run --locked --no-sync spsheet-get structure --help
 
 `uv sync --locked` はロックファイルに沿って実行環境を準備し，`--help` はSheetsに接続しない．認証設定とシートの共有方法は[はじめての使い方](getting-started.md)を参照する．
 
+読み取り専用の環境には `uv sync --locked --package spsheet-read` だけでもよい．AIに変更案も作らせる場合は上記の通常のセットアップを使う．書き込み用の鍵はAIの環境に配置しない．[人が変更を確認・適用する手順](write.md)を参照．
+
 ## 2. スキルを使うAIに配置する
 
 ### リポジトリを作業フォルダとして使う

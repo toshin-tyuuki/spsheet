@@ -40,7 +40,7 @@ CATEGORIES = (
 KNOWN_TOP = {"format_version", "extracted_at_utc", "spreadsheets", "unfollowed_import_ids", "failed_imports", "reviewed_cells"}
 KNOWN_SPREADSHEET = {"spreadsheet_id", "title", "overview", "named_ranges", "sheets", "headers"}
 KNOWN_SHEET = {
-    "name", "type", "hidden", "rows", "cols", "frozen_rows", "frozen_cols", "extra_properties",
+    "name", "sheet_id", "type", "hidden", "rows", "cols", "frozen_rows", "frozen_cols", "extra_properties",
     "conditional_formats", "data_validations", "dependencies", "dynamic_references",
     "formulas", "formula_analysis_issues", "errors", "setting_dependencies", "grid_extraction",
 }
@@ -53,7 +53,7 @@ KNOWN_ITEM_KEYS = {
     "formula_analysis_issues": {"cell", "unparsed", "warnings"},
     "setting_dependencies": {"location", "dependencies"},
 }
-KNOWN_NAMED_RANGE_KEYS = {"name", "range"}
+KNOWN_NAMED_RANGE_KEYS = {"namedRangeId", "name", "range"}
 # Sections of a sheet that must be lists (the first group is checked item by item through KNOWN_ITEM_KEYS).
 LIST_SECTIONS = ("data_validations", "conditional_formats", "dynamic_references")
 KNOWN_OVERVIEW_KEYS = {"sheet", "rows", "cols", "formula_groups", "formula_cells", "error_cells",

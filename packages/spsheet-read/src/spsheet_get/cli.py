@@ -14,13 +14,21 @@ USAGE = """使い方　spsheet-get <コマンド> [オプション]
 """
 
 
-def main(argv=None) -> int:
+def read_main(argv=None) -> int:
+    return main(argv, name="spsheet-read")
+
+
+def main(argv=None, *, name="spsheet-get") -> int:
+    usage = USAGE.replace("spsheet-get", name)
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     argv = list(sys.argv[1:] if argv is None else argv)
     command, rest = (argv[0], argv[1:]) if argv else (None, [])
     if command in (None, "-h", "--help"):
-        print(USAGE, end="", file=sys.stdout if command else sys.stderr)
+        print(usage, end="", file=sys.stdout if command else sys.stderr)
         return 0 if command else 2
-    prog = f"spsheet-get {command}"
+    prog = f"{name} {command}"
     if command == "structure":
         from . import structure
         return structure.run(rest, prog)
@@ -37,7 +45,7 @@ def main(argv=None) -> int:
     if command == "check":
         from . import check
         return check.main(rest, prog)
-    print(f"spsheet-get: 不明なコマンド '{command}'\n\n{USAGE}", end="", file=sys.stderr)
+    print(f"{name}: 不明なコマンド '{command}'\n\n{usage}", end="", file=sys.stderr)
     return 2
 
 

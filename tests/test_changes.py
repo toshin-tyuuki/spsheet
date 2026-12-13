@@ -1,0 +1,241 @@
+import io
+import json
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from spsheet_write import cli
+from spsheet_write.changes import ChangePlan, ReviewError, compile_changes, describe, load_plan
+from test_write import SID, metadata
+
+
+def plan(*changes):
+    return ChangePlan(SID, "入力フォームの準備", {"明細": 0}, list(changes))
+
+
+def op(action, sheet="明細", **args):
+    return dict(op=action, sheet=sheet, **args)
+
+
+ADD = op("add", "入力", rows=100, cols=10)
+WRITE = op("write", range="B2:C3", values=[["=文字", {"formula": "=B2"}], [False, None]])
+
+
+def existing(number):
+    return {"sheets": [{"properties": {"sheetId": 0, "title": "明細"}, "data": [{
+        "startRow": 1, "startColumn": 1, "rowData": [{"values": [
+            {"userEnteredValue": {"numberValue": number}},
+            {"userEnteredValue": {"formulaValue": "=B1"}},
+        ]}]}]}]}
+
+
+class ChangesTest(unittest.TestCase):
+    def test_offline_pipeline(self):
+        proposal = plan(ADD, op("write", "入力", range="A1", values=[["項目"]]))
+        with tempfile.TemporaryDirectory() as folder, patch.object(cli, "writer") as writer:
+            draft = Path(folder) / "draft.json"
+            dest = Path(folder) / "out.json"
+            draft.write_bytes(json.dumps(vars(proposal)).encode())
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main(["plan", "--changes", str(draft), "-o", str(dest)]), 0)
+            self.assertEqual(load_plan(dest), proposal)
+            writer.assert_not_called()
+
+    def test_new_tab_single_batch(self):
+        proposal = plan(ADD, op("write", "入力", range="A1:B1", values=[["項目", "金額"]]),
+                        op("format", "入力", range="A1:B1", style={"bold": True, "background": "#abcdef"}),
+                        op("validation", "入力", range="A2:A50", choices=["未処理", "完了"]),
+                        op("conditional", "入力", range="B2:B50", formula="=B2>0", style={"bold": True}),
+                        op("chart", "入力", range="A1:B10", kind="COLUMN", title="比較", anchor="D1"),
+                        op("name", "入力", range="A2:A50", name="項目一覧"))
+        http = Mock()
+        http.fetch_sheet_metadata.return_value = metadata()
+        reviewed = cli.target(http, proposal)
+        gid = cli.apply_once(http, proposal, reviewed)
+        self.assertEqual(http.fetch_sheet_metadata.call_count, 2)
+        http.batch_update.assert_called_once()
+        req = http.batch_update.call_args.args[1]["requests"]
+        self.assertEqual([next(iter(r)) for r in req], ["addSheet", "updateCells", "repeatCell",
+                         "setDataValidation", "addConditionalFormatRule", "addChart", "addNamedRange"])
+        self.assertEqual(req[0]["addSheet"]["properties"]["sheetId"], gid)
+        self.assertEqual(req[-1]["addNamedRange"]["namedRange"]["range"]["sheetId"], gid)
+        self.assertTrue(reviewed[3].formulas)
+
+    def test_diff_and_race(self):
+        http = Mock()
+        http.fetch_sheet_metadata.side_effect = [metadata(), existing(12), metadata(), existing(13)]
+        proposal = plan(WRITE)
+        reviewed = cli.target(http, proposal)
+        self.assertEqual(http.fetch_sheet_metadata.call_args.kwargs["params"]["ranges"], ["'明細'!B2:C3"])
+        batch = reviewed[3]
+        text = describe(proposal, batch, reviewed[2])
+        self.assertIn('B2　12 → "=文字"', text)
+        self.assertIn('C2　数式 "=B1" → 数式 "=B2"', text)
+        self.assertFalse(batch.deletions)  # C3 is already blank
+        rows = batch.requests[0]["updateCells"]["rows"]
+        self.assertEqual(rows[0]["values"][0]["userEnteredValue"], {"stringValue": "=文字"})
+        self.assertEqual(batch.requests[1]["updateCells"]["rows"][0]["values"],
+                         [{"userEnteredValue": {"boolValue": False}}])
+        with self.assertRaises(ReviewError):
+            cli.apply_once(http, proposal, reviewed)
+        http.batch_update.assert_not_called()
+
+    def test_dimensions(self):
+        for op_name, api in (("insert", "insertDimension"), ("remove", "deleteDimension"), ("move", "moveDimension")):
+            args = {"before": 7} if op_name == "move" else {}
+            proposal = plan(op(op_name, axis="COLUMNS", start=2, count=2, **args))
+            batch = compile_changes(proposal, metadata())
+            body = batch.requests[0][api]
+            self.assertEqual(body.get("range", body.get("source")),
+                             dict(sheetId=0, dimension="COLUMNS", startIndex=1, endIndex=3))
+            self.assertEqual(bool(batch.deletions), op_name == "remove")
+        self.assertIn("appendDimension", compile_changes(plan(op("insert", axis="ROWS", start=101, count=1)),
+                                                        metadata()).requests[0])
+
+    def test_sheet_sort_and_named_range(self):
+        meta = metadata()
+        meta["namedRanges"] = [{"namedRangeId": "abc", "range": {"sheetId": 0}, "name": "単価"}]
+        for change, key in [(op("rename", title="新明細"), "updateSheetProperties"),
+                            (op("sort", range="A2:F4", column="C", order="ASCENDING"), "sortRange"),
+                            (op("redefine", range="A2:B4", name="単価", id="abc"), "updateNamedRange"),
+                            (op("unname", name="単価", id="abc"), "deleteNamedRange")]:
+            self.assertIn(key, compile_changes(plan(change), meta).requests[0])
+        self.assertTrue(compile_changes(plan(ADD, op("delete")), meta).deletions)
+        with self.assertRaises(ReviewError):
+            compile_changes(plan(op("delete")), meta)
+
+    def test_pivot_and_chart_together(self):
+        proposal = plan(ADD, op("pivot", "入力", source="明細", area="B1:F", groups=["C"],
+                               metrics=[["SUM", "F", "金額"]]),
+                        op("chart", "入力", range="A1:B20", kind="LINE", title="推移", anchor="D2"))
+        batch = compile_changes(proposal, metadata())
+        self.assertEqual(len(batch.requests), 3)
+        self.assertIn("pivotTable", batch.requests[1]["updateCells"]["rows"][0]["values"][0])
+
+    def test_reject_invalid(self):
+        for items in [(WRITE, WRITE), (op("delete"), WRITE), (op("remove", axis="ROWS", start=True, count=2),),
+                      (op("write", range="A1", values=[[{"formula": "=1", "hidden": 1}]]),),
+                      (op("write", range="A1:A2", values=[[1]]),), (op("delete", extra=True),),
+                      (op("deleteSheet"),), (op("rename", "不明", title="新名称"),),
+                      (op("format", range="A1", style={"unknown": 1}),)]:
+            with self.subTest(items=items), self.assertRaises(ReviewError):
+                plan(*items)
+        with self.assertRaises(ReviewError):
+            compile_changes(plan(op("write", range="H2", values=[[1]])), metadata())
+
+    def test_deletion_snapshot_and_conflict(self):
+        for change, expected in [
+                (op("remove", axis="ROWS", start=2, count=1), "A2:G2"),
+                (op("remove", axis="COLUMNS", start=2, count=2), "B1:C100"),
+                (op("delete"), "A1:G100")]:
+            with self.subTest(change=change):
+                proposal = plan(ADD, change)
+                http = Mock()
+                def deleted(number):
+                    result = existing(number)
+                    block = result["sheets"][0]["data"][0]
+                    if expected.startswith("A"):
+                        block["startColumn"] = 0
+                        block["rowData"][0]["values"].insert(0, {})
+                    if expected[1] == "1":
+                        block["startRow"] = 0
+                        block["rowData"].insert(0, {})
+                    return result
+                http.fetch_sheet_metadata.side_effect = [metadata(), deleted(42), metadata(), deleted(43)]
+                reviewed = cli.target(http, proposal)
+                self.assertEqual(http.fetch_sheet_metadata.call_args.kwargs["params"]["ranges"],
+                                 ["'明細'!" + expected])
+                text = describe(proposal, reviewed[3], reviewed[2])
+                self.assertIn("B2　42", text)
+                self.assertIn('C2　数式 "=B1"', text)
+                with self.assertRaises(ReviewError):
+                    cli.apply_once(http, proposal, reviewed)
+                http.batch_update.assert_not_called()
+
+    def test_unchanged_rich_text_splits_update(self):
+        proposal = plan(op("write", range="A1:E1", values=[[2, "保持", 4, 5, None]]))
+        http = Mock()
+        rich = {"userEnteredValue": {"stringValue": "保持"}, "textFormatRuns": [{"startIndex": 0}]}
+        data = {"sheets": [{"properties": {"title": "明細"}, "data": [{"rowData": [{"values": [
+            {}, rich, {}, rich, rich,
+        ]}]}]}]}
+        http.fetch_sheet_metadata.side_effect = [metadata(), data, metadata(), data]
+        reviewed = cli.target(http, proposal)
+        self.assertEqual(reviewed[3].rich, ['"明細"!D1', '"明細"!E1'])
+        self.assertEqual(len(reviewed[3].deletions), 1)
+        cli.apply_once(http, proposal, reviewed)
+        sent = [r["updateCells"] for r in http.batch_update.call_args.args[1]["requests"]]
+        self.assertEqual([(r["range"]["startColumnIndex"], r["range"]["endColumnIndex"]) for r in sent],
+                         [(0, 1), (2, 5)])
+        self.assertEqual(sent[-1]["rows"][0]["values"][-1], {})
+
+    def test_all_unchanged_no_call(self):
+        proposal = plan(op("write", range="B2:C2", values=[[42, {"formula": "=B1"}]]))
+        http = Mock()
+        http.fetch_sheet_metadata.side_effect = [metadata(), existing(42)]
+        reviewed = cli.target(http, proposal)
+        self.assertFalse(reviewed[3].formulas)
+        self.assertFalse(reviewed[3].requests)
+        cli.apply_once(http, proposal, reviewed)
+        http.batch_update.assert_not_called()
+
+    def test_selection_omits_delete_before_reading(self):
+        proposal = plan(ADD, op("delete"), op("write", "入力", range="A1", values=[["見出し"]]))
+        http = Mock()
+        http.fetch_sheet_metadata.return_value = metadata()
+        with patch.object(cli, "choose_changes", side_effect=lambda p, g, defaults: defaults) as choose, \
+                patch.object(cli, "review_details") as details:
+            cli.review(proposal, http)
+        choose.assert_called_once_with(proposal, [[0, 2], [1]], [True, False])
+        chosen = details.call_args.args[0]
+        self.assertEqual(chosen.tabs, {})
+        cli.apply_once(http, chosen, cli.target(http, chosen))
+        self.assertEqual(http.fetch_sheet_metadata.call_count, 2)
+        requests = http.batch_update.call_args.args[1]["requests"]
+        self.assertEqual([next(iter(r)) for r in requests], ["addSheet", "updateCells"])
+
+    def test_group_dependencies(self):
+        proposal = plan(ADD, op("write", range="B2", values=[[{"formula": "='入力'!B1"}]]))
+        self.assertEqual(cli.approval_groups(proposal), [[0, 1]])
+        proposal = plan(dict(ADD, group="組"), op("write", range="B2", values=[[None]], group="組"))
+        self.assertEqual(cli.approval_groups(proposal), [[0, 1]])
+        with patch.object(cli, "choose_changes", return_value=None) as choose:
+            http = Mock()
+            self.assertEqual(cli.review(proposal, http), 1)
+            choose.assert_called_once_with(proposal, [[0, 1]], [False])
+            http.fetch_sheet_metadata.assert_not_called()
+
+
+    def test_explicit_groups_can_split_existing_tab_but_not_creation(self):
+        proposal = plan(op("write", group="初期化", range="A1", values=[[None]]),
+                        op("write", group="見出し", range="B1", values=[["名前"]]),
+                        dict(ADD, group="作成"), op("write", "入力", group="入力", range="A2", values=[[3]]))
+        groups = cli.approval_groups(proposal)
+        self.assertEqual(groups, [[0], [1], [2, 3]])
+        selected = cli.selected_plan(proposal, groups, [False, True, False])
+        self.assertEqual(selected.changes, [proposal.changes[1]])
+
+    def test_missing_block_stops_deletion(self):
+        proposal = plan(op("remove", axis="ROWS", start=2, count=1))
+        http = Mock()
+        http.fetch_sheet_metadata.side_effect = [metadata(), metadata()]
+        with self.assertRaises(ReviewError):
+            cli.target(http, proposal)
+        http.batch_update.assert_not_called()
+
+    def test_note_only_change_stops_deletion(self):
+        proposal = plan(op("remove", axis="ROWS", start=1, count=1))
+        http = Mock()
+
+        def note(text):
+            return {"sheets": [{"properties": {"title": "明細"}, "data": [
+                {"rowData": [{"values": [{"note": text}]}]}
+            ]}]}
+        http.fetch_sheet_metadata.side_effect = [metadata(), note("確認中"), metadata(), note("変更")]
+        reviewed = cli.target(http, proposal)
+        self.assertIn("確認中", describe(proposal, reviewed[3], reviewed[2]))
+        with self.assertRaises(ReviewError):
+            cli.apply_once(http, proposal, reviewed)
+        http.batch_update.assert_not_called()

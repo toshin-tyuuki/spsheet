@@ -168,7 +168,7 @@ def _error(item):
 
 
 def _sheet_properties(props: dict) -> dict:
-    out = {"name": props.get("title")}
+    out = {"name": props.get("title"), "sheet_id": props.get("sheetId", 0)}
     grid = props.get("gridProperties") if isinstance(props.get("gridProperties"), dict) else {}
     if props.get("sheetType") not in (None, "GRID"):
         out["type"] = props["sheetType"]

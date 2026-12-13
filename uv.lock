@@ -2,6 +2,14 @@ version = 1
 revision = 5
 requires-python = ">=3.14"
 
+[manifest]
+members = [
+    "spsheet",
+    "spsheet-core",
+    "spsheet-read",
+    "spsheet-write",
+]
+
 [[package]]
 name = "certifi"
 version = "2026.11.20"
@@ -343,15 +351,54 @@ wheels = [
 ]
 
 [[package]]
-name = "spsheet-get"
+name = "spsheet"
 version = "0.1.0"
-source = { editable = "." }
+source = { virtual = "." }
 dependencies = [
-    { name = "gspread" },
+    { name = "spsheet-read" },
+    { name = "spsheet-write" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "gspread", specifier = ">=6.2.1" }]
+requires-dist = [
+    { name = "spsheet-read", editable = "packages/spsheet-read" },
+    { name = "spsheet-write", editable = "packages/spsheet-write" },
+]
+
+[[package]]
+name = "spsheet-core"
+version = "0.1.0"
+source = { editable = "packages/spsheet-core" }
+
+[[package]]
+name = "spsheet-read"
+version = "0.1.0"
+source = { editable = "packages/spsheet-read" }
+dependencies = [
+    { name = "gspread" },
+    { name = "spsheet-core" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "gspread", specifier = ">=6.2.1" },
+    { name = "spsheet-core", editable = "packages/spsheet-core" },
+]
+
+[[package]]
+name = "spsheet-write"
+version = "0.1.0"
+source = { editable = "packages/spsheet-write" }
+dependencies = [
+    { name = "gspread" },
+    { name = "spsheet-core" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "gspread", specifier = ">=6.2.1" },
+    { name = "spsheet-core", editable = "packages/spsheet-core" },
+]
 
 [[package]]
 name = "urllib3"

@@ -15,29 +15,18 @@ from pathlib import Path
 
 import gspread
 
+from spsheet_core import ID, cell, column, column_number
+
 from . import compact
 from .formula import dependencies, normalize_formula
 from .progress import Progress
 
 READONLY = "https://www.googleapis.com/auth/spreadsheets.readonly"
-META_FIELDS = "properties(title),namedRanges(name,range),sheets(properties(sheetId,title,index,hidden,sheetType,gridProperties(rowCount,columnCount,frozenRowCount,frozenColumnCount)),conditionalFormats)"
+META_FIELDS = "properties(title),namedRanges(namedRangeId,name,range),sheets(properties(sheetId,title,index,hidden,sheetType,gridProperties(rowCount,columnCount,frozenRowCount,frozenColumnCount)),conditionalFormats)"
 GRID_FIELDS = "sheets(data(startRow,startColumn,rowData(values(userEnteredValue(formulaValue),effectiveValue(errorValue(type)),dataValidation(condition(type,values(userEnteredValue,relativeDate)),strict,showCustomUi)))))"
 HEADER_FIELDS = "sheets(properties(title),data(startRow,startColumn,rowData(values(userEnteredValue(stringValue),effectiveValue(stringValue)))))"
-ID = re.compile(r"^[a-zA-Z0-9_-]{20,}$")
 URL_ID = re.compile(r"(?<=/spreadsheets/d/)[a-zA-Z0-9_-]{20,}")
 DEFAULT_CHUNK_ROWS = 500
-
-
-def column(index: int) -> str:
-    result = ""
-    while index:
-        index, digit = divmod(index - 1, 26)
-        result = chr(65 + digit) + result
-    return result
-
-
-def cell(row: int, col: int) -> str:
-    return f"{column(col)}{row}"
 
 
 def ranges(cells: list[tuple[int, int]]) -> list[str]:
@@ -333,13 +322,6 @@ def load_reviewed_cells(path, spreadsheet_id: str):
             raise ValueError("reviewed-cells value does not match its declared type")
         records.append(item)
     return records
-
-
-def column_number(label: str) -> int:
-    value = 0
-    for char in label:
-        value = value * 26 + ord(char) - ord("A") + 1
-    return value
 
 
 def reject_json_constant(_value):

@@ -163,6 +163,18 @@ class PureHelperTest(unittest.TestCase):
             with self.subTest(bad=bad), mock.patch("sys.stderr"), self.assertRaises(SystemExit):
                 rc.suggestion_from_args(parser, parser.parse_args(bad))
 
+    def test_structured_proposal_limits_and_conflicts(self):
+        parser = rc.build_parser()
+        args = ["--suggest", "S!A1:C3", "--purpose", "照合", "--range-note", "S!A1:C3", "氏名と点数",
+                "--mask-group", "生徒", "S!A1:A3"]
+        suggestion = rc.suggestion_from_args(parser, parser.parse_args(args))
+        for part in ("照合", "氏名と点数", "生徒", "A1:A3"):
+            self.assertIn(part, suggestion.description())
+        for extra in (["--mask-group", "別", "S!A2"], ["--mask-group", "別", "S!B4"],
+                      ["--range-note", "X!A1", "例"], ["--purpose", "長" * 101]):
+            with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+                rc.suggestion_from_args(parser, parser.parse_args(args + extra))
+
     def test_main_opens_the_screen_and_prints_the_outcome_only_for_a_suggestion(self):
         for argv, prints in (([], False), (["--reason", "確認"], True)):
             with self.subTest(argv=argv), mock.patch.object(rc.tk, "Tk"), \
@@ -258,6 +270,40 @@ class SelectionStoreTest(unittest.TestCase):
                          [("string", "氏名"), ("string", "〈仮名1〉"), ("string", "〈仮名2〉")])
         store.mask_selected(None)
         self.assertEqual([c.value for c in store.selected_candidates()], ["氏名", "山田", 80])
+
+    def test_masked_originals_are_reserved_across_groups(self):
+        store = SelectionStore()
+        store.reset(SID, ["A", "B"])
+        for tab in store.sheet_order:
+            store.update(CellRange(tab, 1, 1, 1, 1), [string(tab, "A1", "〈仮名1〉")])
+            store.set_selected([(tab, 1, 1)], True, masked=True)
+        self.assertEqual([c.value for c in store.selected_candidates()], ["〈仮名2〉"] * 2)
+
+    def test_groups_keep_types_and_domains_distinct_and_skip_literal_aliases(self):
+        store = SelectionStore()
+        store.reset(SID, ["A", "B"])
+        for tab in store.sheet_order:
+            store.update(CellRange(tab, 1, 1, 1, 4), [
+                number(tab, "A1", 123), string(tab, "B1", "123"),
+                number(tab, "C1", 123), string(tab, "D1", "〈仮名1〉")])
+            store.set_selected([(tab, 1, i) for i in range(1, 5)], True)
+        before = store.count
+        areas = [(parse_range(f"{tab}!A1:B1"), "生徒") for tab in store.sheet_order]
+        areas += [(parse_range("A!C1"), "担当")]
+        targets = store.mask_targets(areas)
+        self.assertIn("混在", store.warnings(targets)[0])
+        store.apply_groups(targets)
+        self.assertEqual(store.count, before)
+        saved = store.selected_candidates()
+        self.assertEqual([c.value for c in saved], ["〈仮名2〉", "〈仮名3〉", "〈仮名4〉", "〈仮名1〉",
+                                                     "〈仮名2〉", "〈仮名3〉", 123, "〈仮名1〉"])
+        self.assertTrue(all(c.value_type == "string" and c.display_value == c.value
+                            for c in saved if store.is_masked(store.key(c))))
+        keys = store.selected_keys()
+        store.apply_groups({("A", 1, 1): "別"})
+        self.assertNotEqual(keys, store.selected_keys())
+        store.restore(("A", 1, 1), True, "生徒")
+        self.assertEqual(keys, store.selected_keys())
 
     def test_only_cells_that_were_shown_and_can_be_taken_are_selectable(self):
         store = self.make()
@@ -392,6 +438,8 @@ class SheetSwitchTest(unittest.TestCase):
         self.app.id_text.get.return_value = "z" * 30
         self.app.worker = mock.Mock()
         self.app.retry_button = mock.Mock()
+        self.app.notice_label = mock.Mock()
+        self.app.show_source = mock.Mock()
         self.app.failed_box = None
         self.app.loading_box = None
         self.app.retry_id = None
@@ -580,7 +628,10 @@ class ScreenTest(unittest.TestCase):
         grid.focus_pos = (grid.window()[1], 1)
         grid._move(1, 0)                                                # arrow down at the last visible row
         self.settle()
-        self.assertEqual(grid.focus_pos[0], grid.window()[1])
+        # The next row may be partially visible. The focused row must fit in full.
+        _, visible_top, _, height = grid._view()
+        self.assertLessEqual(grid.focus_pos[0] * grid.cell_h, visible_top + height)
+        self.assertGreater((grid.focus_pos[0] - 1) * grid.cell_h, visible_top)
         self.assertGreater(grid.window()[0], 1)
         top = grid.window()[0]
         grid._page(1, 0)
@@ -660,12 +711,51 @@ class ScreenTest(unittest.TestCase):
         grid.body.yview_moveto(0.89)                     # scrolled far away, nothing read there yet
         grid._press(SimpleNamespace(x=5, y=5, state=1))  # Shift+click on row 90
         self.assertIn("まだ読み込んでいない", self.app.status.get())
+    def test_mask_scope_limits_changes_to_selected_cells(self):
+        self.load()
+        app = self.app
+        app.on_toggle([("名簿", 2, 1), ("名簿", 2, 2), ("名簿", 3, 1)], True)
+        app.group.set("受講者")
+        with mock.patch.object(rc.messagebox, "askokcancel", return_value=True):
+            app.scope.set("A")
+            app.change_mask()
+            self.assertEqual(app.store.masked_count, 2)
+            app.scope.set("2")
+            app.change_mask(clear=True)
+            self.assertEqual(app.store.masked_count, 1)
+            self.assertEqual(app.store.group_for(("名簿", 3, 1)), "受講者")
+            app.scope.set("B2:B50")
+            app.change_mask()
+            self.assertEqual(app.store.masked_count, 2)
+            app.scope.set("全シート")
+            app.change_mask(clear=True)
+        self.assertEqual((app.store.count, app.store.masked_count), (3, 0))
+
+    def test_proposed_group_never_selects_or_masks_other_cells(self):
+        areas = (parse_range("'名簿'!A2:B4"), parse_range("'評価'!A2:B4"))
+        groups = tuple((parse_range(f"'{a.sheet}'!A2:A4"), "生徒") for a in areas)
+        self.make_suggested(rc.Suggestion(SID, areas, groups=groups))
+        app = self.app
+        for area in areas:
+            app.show_suggested(area)
+            self.settle()
+            app.on_toggle([(area.sheet, 2, 1), (area.sheet, 2, 2)], True)
+        with mock.patch.object(rc.messagebox, "askokcancel", return_value=False):
+            app.change_mask(proposed=True)
+        self.assertEqual(app.store.masked_count, 0)
+        with mock.patch.object(rc.messagebox, "askokcancel", return_value=True):
+            app.change_mask(proposed=True)
+        self.assertEqual([c.value for c in app.store.selected_candidates()], ["〈仮名1〉", 20, "〈仮名1〉", 20])
+        self.assertIn("2/6", app.range_choices.get())
+        self.assertEqual(app.grid.proposals, areas)
+
     def test_mask_existing_strings_then_add_header(self):
         self.load()
         self.click(2, 1)
         self.click(2, 2)
         with mock.patch.object(rc.messagebox, "askokcancel", return_value=True):
-            self.app.change_mask("string")
+            self.app.scope.set("A")
+            self.app.change_mask()
         self.click(1, 1)
         self.assertEqual(self.app.store.masked_count, 1)
         self.assertIn("仮名化 1", self.app.count_text.get())
@@ -795,6 +885,48 @@ class ScreenTest(unittest.TestCase):
             with mock.patch.object(rc.filedialog, "asksaveasfilename", return_value="") as ask:
                 self.app.choose_destination()
             self.assertNotEqual(ask.call_args.kwargs["initialdir"], str(Path(directory) / "missing"))
+
+    def test_detail_does_not_keep_a_cell_scrolled_out_of_view(self):
+        self.load()
+        self.click(1, 1)
+        self.app.grid.goto(50, 1)
+        self.settle()
+        self.assertNotIn("名簿!A1", self.app.detail_text.get())
+        self.assertEqual(self.app.store.count, 1)
+
+    def test_loaded_source_requires_switch_and_escape_restores_it(self):
+        self.load()
+        self.assertTrue(self.app.id_entry.instate(["readonly"]))
+        self.app.source_button.invoke()
+        self.assertFalse(self.app.id_entry.instate(["readonly"]))
+        self.app.id_text.set("x" * 30)
+        before = len(self.log)
+        self.app.cancel_source()
+        self.assertEqual(self.app.id_text.get(), SID)
+        self.assertTrue(self.app.id_entry.instate(["readonly"]))
+        self.assertEqual(len(self.log), before)
+
+    def test_confirmation_result_and_optional_commands(self):
+        self.load()
+        self.click(2, 1)
+        dialog = rc.ConfirmDialog(self.root, self.app.store.selected_candidates())
+        self.settle()
+        self.assertEqual(len(dialog.table.get_children()), 1)
+        dialog._cancel()
+        self.assertFalse(dialog.result)
+        self.assertEqual(self.app.store.count, 1)
+        saved = Path("output/example.json")
+        result = rc.CommandDialog(self.root, saved, 1, follow_up_command(SID, saved))
+        self.settle()
+        self.assertFalse(result.commands.winfo_ismapped())
+        result.more.invoke()
+        self.settle()
+        self.assertTrue(result.commands.winfo_ismapped())
+        self.assertEqual(len(result.commands.winfo_children()), 3)
+        result.more.invoke()
+        self.settle()
+        self.assertFalse(result.commands.winfo_ismapped())
+        result.destroy()
 
     def test_footer_with_the_save_button_stays_visible_at_the_minimum_window_size(self):
         self.load()

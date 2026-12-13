@@ -1,0 +1,16 @@
+[project]
+name = "spsheet-read"
+version = "0.1.0"
+requires-python = ">=3.14"
+dependencies = ["spsheet-core", "gspread>=6.2.1"]
+
+[build-system]
+requires = ["uv_build>=0.13.10,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "spsheet_get"
+
+[project.scripts]
+spsheet-read = "spsheet_get.cli:read_main"
+spsheet-get = "spsheet_get.cli:main"
