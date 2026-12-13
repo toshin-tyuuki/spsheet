@@ -4,7 +4,9 @@ GoogleスプレッドシートのURLと依頼内容をAIに伝えて，数式の
 
 ## はじめに
 
-まず[読み取りの準備](docs/getting-started.md#setup)と[AIの設定](docs/agent-installation.md)を済ませる．編集も頼む場合は，次のどちらかを選ぶ．
+[読み取りの準備](docs/getting-started.md#setup)を済ませ，**spsheetフォルダをAIで開く**．[同梱のスキルと実行前フックを確認](docs/agent-installation.md)したら，URLと依頼内容を伝える．
+
+編集も頼む場合は，次のどちらかを選ぶ．
 
 | 使い方 | 初回の準備 | 変更するとき |
 | --- | --- | --- |
