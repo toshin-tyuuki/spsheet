@@ -218,7 +218,8 @@ class AutoTest(unittest.TestCase):
         draft = self.home / "draft.json"
         proposal = plan(ADD)
         draft.write_text(json.dumps(vars(proposal)))
-        with patch.object(Path, "home", return_value=self.home), patch.object(auto, "dashboard"), \
+        with patch.object(auto.protection, "warning", return_value=None), \
+                patch.object(Path, "home", return_value=self.home), patch.object(auto, "dashboard"), \
                 patch("spsheet_auto.gui.setup_dialog", return_value=[str(inbox), str(key)]), \
                 patch.object(cli, "writer") as auth, redirect_stdout(io.StringIO()):
             with self.assertRaises(OSError):

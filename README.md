@@ -17,6 +17,8 @@ GoogleスプレッドシートのURLと依頼内容をAIに伝えて，数式の
 
 AIの実行環境（ハーネス）は，[実行前フック](docs/user/agent-installation.md#hooks)が禁止と判定した操作を実行前に拒否する．対象には，AIによる手動適用コマンドの実行や登録済みの鍵への直接アクセスが含まれる．
 
+通常利用中は，フック本体と設定の編集も拒否する．動作確認時と受信画面の起動時には，Gitの現在のコミットと照合する．変更がある場合や照合できない場合は受信を開始しない．
+
 拒否後は，AIにその操作とそれに依存する作業を止め，理由を伝えて人の対応を待つよう指示している．セッション全体が自動で停止するわけではない．**自動実行を使う前に，利用する環境でフックの動作を確認する．**
 
 ## 分析を案件ごとに分ける
@@ -46,7 +48,7 @@ uv run --locked --no-sync spsheet-read structure スプレッドシートID -o o
 
 全シートの数式，エラー種別，入力規則，条件付き書式，名前付き範囲，シート間の依存関係が，`output/structure.json` に入る．コマンドはWindows（PowerShell）とmacOS・Linuxで共通である．初めて使う場合は，[はじめての使い方](docs/user/getting-started.md)から読む．
 
-読み取りコマンドの旧名 `spsheet-get` も使える．オプションと出力形式は[読み取りリファレンス](docs/user/reference.md)を参照．
+オプションと出力形式は[読み取りリファレンス](docs/user/reference.md)を参照．
 
 ## 出力に入るもの
 
@@ -54,4 +56,4 @@ uv run --locked --no-sync spsheet-read structure スプレッドシートID -o o
 - 通常セルの入力値と計算結果は取得しない．見出しなどの値が必要なときは，人が `--header` で範囲を指定するか，`review-cells` で選ぶ．
 - 数式内の文字列・URL，入力規則・条件付き書式の条件値，スプレッドシート名，シート名，名前付き範囲名，数式が参照するシート名，`IMPORTRANGE` の参照先IDは，そのまま出力する．人名などが含まれ得るので，共有する前に確認する．
 
-[目的別の文書一覧](docs/README.md) · [開発者ガイド](docs/developer/README.md)
+[変更履歴と移行手順](CHANGELOG.md) · [目的別の文書一覧](docs/README.md) · [開発者ガイド](docs/developer/README.md)

@@ -8,7 +8,7 @@ import re
 import sqlite3
 import sys
 
-from spsheet_core import default_inbox
+from spsheet_core import default_inbox, protection
 from spsheet_write.changes import LIMIT, ReviewError, parse_plan
 from spsheet_write.cli import writer
 from .engine import Store, process
@@ -191,6 +191,10 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="spsheet-auto", description="変更案を受信します．")
     parser.add_argument("command", choices=["setup", "start"], help="setup は初回設定，start は受信と許可の管理")
     command = parser.parse_args(argv).command
+    issue = protection.warning()
+    if issue:
+        print(f"{issue} 受信は開始していません．", file=sys.stderr)
+        return 1
     home = Path.home() / ".spsheet-auto"
     config = home / "settings.json"
     try:

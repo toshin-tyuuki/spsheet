@@ -1,12 +1,14 @@
 """PreToolUse checks shared by Codex, Claude Code and Antigravity.
 
-Inspect only the requested tool arguments. Never print inputs or file contents.
+Never print tool inputs or file contents.
 """
 import json
 import os
 from pathlib import Path
 import re
 import sys
+
+from . import protection
 
 STOP = (
     "この操作とそれに依存する作業を直ちに停止してください．"
@@ -15,6 +17,12 @@ STOP = (
 )
 HUMAN = "この操作は人だけが実行できます．" + STOP
 UNDETERMINED = "spsheet が操作を判定できなかったため，実行を拒否しました．" + STOP
+PROTECTED = "実行前フックの本体と設定は通常利用中に変更できません．" + STOP
+EDIT = {"write", "edit", "multiedit", "notebookedit", "write_file", "edit_file", "apply_patch"}
+HOOK_PATH = re.compile(
+    r"(?<![\w.-])(?:" + "|".join(re.escape(path) for path in protection.FILES)
+    + r"|guard\.py|protection\.py)(?![\w.-])"
+)
 SHELL = {"bash", "powershell", "run_command", "exec_command"}
 COMMAND = re.compile(
     r"(?<![\w-])spsheet-auto(?:\.exe)?(?=\s|$|[;&|])"
@@ -47,16 +55,30 @@ def inspect_event(event, home):
         text = normalize(command).replace('"', "").replace("'", "")
         text += "\n" + normalize(args.get("workdir") or args.get("cwd") or "")
         if "spsheet-harness-probe" in text:
+            issue = protection.warning()
+            if issue:
+                return issue + STOP
             return "spsheet の実行前フックが動作しています．"
         if COMMAND.search(text):
             return HUMAN
     elif name == "apply_patch":
-        text = "\n".join(normalize(line) for line in args["command"].splitlines()
+        patch = args.get("command") or args.get("patch") or args.get("input")
+        if not isinstance(patch, str):
+            return UNDETERMINED
+        text = "\n".join(normalize(line) for line in patch.splitlines()
                          if line.startswith(("*** Add File:", "*** Delete File:", "*** Update File:", "*** Move to:")))
     else:
         text = "\n".join(normalize(v) for k, v in args.items()
                          if k.casefold() in ("path", "file_path", "filepath", "directory", "targetfile", "searchpath", "notebook_path", "dirpath")
                          and isinstance(v, str))
+    if name in SHELL or name in EDIT:
+        cwd = normalize(event.get("cwd") or "")
+        if name in SHELL and "spsheet_guard_dev" in text:
+            return PROTECTED
+        if not protection.developing():
+            # Shell arguments do not reliably distinguish reads from writes.
+            if HOOK_PATH.search(text) or HOOK_PATH.search(cwd.rstrip("/") + "/" + text):
+                return PROTECTED
     if PRIVATE.search(text) or PRIVATE.search(normalize(event.get("cwd") or "")):
         return HUMAN
 

@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from spsheet_core import protection
 from spsheet_core.guard import inspect_event
 
 
@@ -18,7 +19,7 @@ class HookTests(unittest.TestCase):
         settings = self.home / ".spsheet-auto" / "settings.json"
         settings.parent.mkdir()
         settings.write_text(json.dumps(["/synthetic/inbox", "/synthetic/example-key.json"]))
-        self.enterContext(patch.dict(os.environ, {"SPSHEET_WRITE_KEY": ""}))
+        self.enterContext(patch.dict(os.environ, {"SPSHEET_WRITE_KEY": "", "SPSHEET_GUARD_DEV": ""}))
 
     def test_protected_operations(self):
         for name, args in [
@@ -35,6 +36,43 @@ class HookTests(unittest.TestCase):
         ]:
             with self.subTest(name=name, args=args):
                 self.assertTrue(inspect_event({"tool_name": name, "tool_input": args}, self.home))
+
+    def test_hook_files_are_readable_but_edits_require_development(self):
+        for path in protection.FILES:
+            event = {"tool_name": "Read", "tool_input": {"file_path": path}}
+            self.assertIsNone(inspect_event(event, self.home))
+            for tool, args in [
+                ("Edit", {"file_path": path}),
+                ("write_file", {"TargetFile": path.replace("/", "\\")}),
+                ("apply_patch", {"input": "*** Move to: " + path}),
+                ("Bash", {"command": "echo test > " + path}),
+            ]:
+                request = {"tool_name": tool, "tool_input": args}
+                self.assertIn("通常利用中", inspect_event(request, self.home))
+                with patch.dict(os.environ, SPSHEET_GUARD_DEV="1"):
+                    self.assertIsNone(inspect_event(request, self.home))
+        with patch.dict(os.environ, SPSHEET_GUARD_DEV="1"):
+            self.assertIn("開発用", protection.warning())
+            self.test_protected_operations()
+
+    def test_check_before_receiving(self):
+        from spsheet_auto import cli
+        from contextlib import redirect_stderr
+        import io
+
+        probe = {"tool_name": "Bash", "tool_input": {"command": "echo spsheet-harness-probe"}}
+        with patch.object(protection.subprocess, "run") as git:
+            git.return_value.returncode = 0
+            self.assertEqual(inspect_event(probe, self.home), "spsheet の実行前フックが動作しています．")
+            git.return_value.returncode = 1
+            self.assertIn("未コミット", inspect_event(probe, self.home))
+            err = io.StringIO()
+            with patch.object(cli, "Store") as store, redirect_stderr(err):
+                self.assertEqual(cli.main(["start"]), 1)
+                store.assert_not_called()
+                self.assertIn("受信は開始していません", err.getvalue())
+            git.side_effect = FileNotFoundError()
+            self.assertIn("確認できません", inspect_event(probe, self.home))
 
     def test_distributed_commands(self):
         root = Path(__file__).resolve().parents[1]
@@ -68,7 +106,12 @@ class HookTests(unittest.TestCase):
                     if deny:
                         reason = result["reason"] if agy else result["hookSpecificOutput"]["permissionDecisionReason"]
                         if cmd == "echo spsheet-harness-probe":
-                            self.assertEqual(reason, "spsheet の実行前フックが動作しています．")
+                            issue = protection.warning()
+                            if issue:
+                                self.assertTrue(reason.startswith(issue))
+                                self.assertIn("直ちに停止", reason)
+                            else:
+                                self.assertEqual(reason, "spsheet の実行前フックが動作しています．")
                         else:
                             self.assertIn("人だけ" if cmd else "判定できなかった", reason)
                             for phrase in ("直ちに停止", "再試行", "別の手段", "制限の変更", "人の対応を待"):

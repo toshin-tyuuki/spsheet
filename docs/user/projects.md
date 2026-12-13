@@ -39,7 +39,7 @@ uv run --locked --no-sync spsheet-read project note 売上集計
 uv run --locked --no-sync spsheet-read structure スプレッドシートID --project 売上集計 -o april.json
 ```
 
-案件の新規作成と変更案の送受信には，100文字以内の案件名を使う．既存の案件は名前が100文字を超えていても手元で開ける．
+案件の新規作成と変更案の送受信には，100文字以内の案件名を使う．
 
 案件名とファイル名には文字，数字，空白，`. - _ ・（）()「」【】、。` が使える．例えば，案件名を `売上・返品（12月）`，ファイル名を `選択 (1).json` にできる．先頭のピリオドとハイフン，末尾のピリオド，前後の空白，予約名は使えない．空白や括弧を含む名前は，コマンドでは引用符で囲む．
 
@@ -51,4 +51,4 @@ uv run --locked --no-sync spsheet-read structure スプレッドシートID --pr
 | `review-cells` | `--save-as` は `reviewed/` 内の保存名の候補．保存時に名前を変更できる．シートを切り替えても保存先は同じ案件の `reviewed/` になる |
 | `spsheet-write plan` | 提案ファイルの保存先は `changes/`．[手動適用の手順](write.md)を参照 |
 
-`show` や `check` には `projects/売上集計/data/april.json` のようにパスを渡す．従来の `output/` のファイルは自動で移動しない．
+`show` や `check` には `projects/売上集計/data/april.json` のようにパスを渡す．
