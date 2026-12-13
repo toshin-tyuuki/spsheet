@@ -15,11 +15,11 @@ uv run --locked --no-sync python -m unittest discover -s tests -v
 uv run --locked --no-sync python -m unittest discover -s tests -p test_projects.py -v
 ```
 
-## 実行前フックを開発する場合
+## 開発用の環境
 
-通常の開発では環境変数を設定する必要はない．フック本体や設定の変更を明示的に依頼する場合だけ，人が専用の端末で環境変数 `SPSHEET_GUARD_DEV` を `1` に設定し，その端末から開発用のAIを起動する．作業後はAIと専用端末を閉じる．共通設定には保存しない．
+通常利用中は，`packages/*/src/` 以下の編集と，そのパスを含むシェル操作を拒否する．閲覧には読み取りツールを使う．本体の変更やフック本体・設定の変更を明示的に依頼する場合だけ，人が専用の端末で環境変数 `SPSHEET_GUARD_DEV` を `1` に設定し，その端末から開発用のAIを起動する．作業後はAIと専用端末を閉じる．共通設定には保存しない．
 
-保護対象は [protection.py](../../packages/spsheet-core/src/spsheet_core/protection.py) の `FILES` に列挙する．通常は対象の編集と，対象ファイル名を含むシェル操作を拒否する．閲覧には読み取りツールを使う．開発時も人専用の操作は拒否し，受信画面は起動しない．変更を確認してコミットした後，通常の環境で[動作確認](../user/agent-installation.md#hooks)を行う．
+保護対象は [protection.py](../../packages/spsheet-core/src/spsheet_core/protection.py) の `FILES` に列挙する．通常は，対象のパスを指定した閲覧・編集と，対象ファイル名を含むシェル操作を拒否する．パスを指定しないリポジトリ全体の検索は止めない．開発時も人専用の操作は拒否し，受信画面は起動しない．変更を確認してコミットした後，通常の環境で[動作確認](../user/agent-installation.md#hooks)を行う．
 
 ## パッケージ構成
 

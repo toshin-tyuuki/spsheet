@@ -16,9 +16,14 @@ STOP = (
     "拒否された操作と理由をユーザーに伝え，人の対応を待ってください．"
 )
 HUMAN = "この操作は人だけが実行できます．" + STOP
+PROBE_OK = "spsheet の実行前フックが動作しています．"
 UNDETERMINED = "spsheet が操作を判定できなかったため，実行を拒否しました．" + STOP
-PROTECTED = "実行前フックの本体と設定は通常利用中に変更できません．" + STOP
+PROTECTED = "実行前フックの本体と設定は通常利用中に参照・変更できません．" + STOP
+SOURCE_LOCKED = "spsheet 本体のソースコードは通常利用中に変更できません．" + STOP
 EDIT = {"write", "edit", "multiedit", "notebookedit", "write_file", "edit_file", "apply_patch"}
+SOURCE = re.compile(r"(?<![\w.-])packages/[^/\s]+/src(?:/|\s|$)")
+# Project names may contain spaces.
+REVIEWED = re.compile(r"(?<![\w.-])(?:projects/[^/\n]+/reviewed(?:/|\s|$)|output/reviewed-cells[^/\n]*\.json)")
 HOOK_PATH = re.compile(
     r"(?<![\w.-])(?:" + "|".join(re.escape(path) for path in protection.FILES)
     + r"|guard\.py|protection\.py)(?![\w.-])"
@@ -56,9 +61,11 @@ def inspect_event(event, home):
         text += "\n" + normalize(args.get("workdir") or args.get("cwd") or "")
         if "spsheet-harness-probe" in text:
             issue = protection.warning()
+            if protection.developing():
+                return PROBE_OK + issue
             if issue:
                 return issue + STOP
-            return "spsheet の実行前フックが動作しています．"
+            return PROBE_OK
         if COMMAND.search(text):
             return HUMAN
     elif name == "apply_patch":
@@ -71,14 +78,21 @@ def inspect_event(event, home):
         text = "\n".join(normalize(v) for k, v in args.items()
                          if k.casefold() in ("path", "file_path", "filepath", "directory", "targetfile", "searchpath", "notebook_path", "dirpath")
                          and isinstance(v, str))
-    if name in SHELL or name in EDIT:
-        cwd = normalize(event.get("cwd") or "")
-        if name in SHELL and "spsheet_guard_dev" in text:
+    cwd = normalize(event.get("cwd") or "")
+    joined = cwd.rstrip("/") + "/" + text
+    if name in SHELL and "spsheet_guard_dev" in text:
+        return PROTECTED
+    # Cells saved by a human are approval data, even during development. The AI passes only file names to --project commands.
+    if (name in SHELL or name in EDIT) and (REVIEWED.search(text) or REVIEWED.search(joined)):
+        return HUMAN
+    # Reads are blocked too: the AI uses hook files only while a human enables development.
+    # shortcut: a search without a path (e.g. Grep over the repository) still reads them; block it only if that proves a problem.
+    if not protection.developing():
+        if HOOK_PATH.search(text) or HOOK_PATH.search(joined):
             return PROTECTED
-        if not protection.developing():
-            # Shell arguments do not reliably distinguish reads from writes.
-            if HOOK_PATH.search(text) or HOOK_PATH.search(cwd.rstrip("/") + "/" + text):
-                return PROTECTED
+        # Shell arguments do not reliably distinguish reads from writes; read sources with read tools.
+        if (name in SHELL or name in EDIT) and (SOURCE.search(text) or SOURCE.search(joined)):
+            return SOURCE_LOCKED
     if PRIVATE.search(text) or PRIVATE.search(normalize(event.get("cwd") or "")):
         return HUMAN
 

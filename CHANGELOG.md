@@ -2,7 +2,11 @@
 
 ## 未リリース
 
-通常利用中は，AIによる実行前フック本体と設定の編集を制限する．[フックの動作確認](docs/user/agent-installation.md#hooks)と受信画面の起動には，Gitで取得した作業フォルダが必要になる．フック本体や設定に未コミットの変更がある場合や，Gitで照合できない場合は受信を開始しない．
+通常利用中は，AIによる実行前フック本体と設定の参照・編集，`packages/*/src/` の編集を制限する．本体を開発するAIは，人が `SPSHEET_GUARD_DEV=1` を設定した端末から起動する．人が保存したセル値（`projects/*/reviewed/`，`output/reviewed-cells*.json`）は，開発時もAIによる変更を拒否する．
+
+[フックの動作確認](docs/user/agent-installation.md#hooks)と受信画面の起動には，Gitで取得した作業フォルダが必要になる．フック本体や設定に未コミットの変更がある場合や，Gitで照合できない場合は受信を開始しない．
+
+Claude Code と Codex では，フックが起動できない場合や異常終了した場合に操作を拒否する（`onFailure: "block"`）．Claude Code は v2.1.295 以降が必要になる．Codex では，フック設定の更新後に `/hooks` で改めて信頼する．
 
 ## 案件ごとの保存と変更案の送信
 

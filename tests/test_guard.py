@@ -37,11 +37,12 @@ class HookTests(unittest.TestCase):
             with self.subTest(name=name, args=args):
                 self.assertTrue(inspect_event({"tool_name": name, "tool_input": args}, self.home))
 
-    def test_hook_files_are_readable_but_edits_require_development(self):
+    def test_hook_files_require_development(self):
         for path in protection.FILES:
-            event = {"tool_name": "Read", "tool_input": {"file_path": path}}
-            self.assertIsNone(inspect_event(event, self.home))
             for tool, args in [
+                ("Read", {"file_path": path}),
+                ("Grep", {"pattern": "x", "path": path}),
+                ("read_file", {"Path": path.replace("/", "\\")}),
                 ("Edit", {"file_path": path}),
                 ("write_file", {"TargetFile": path.replace("/", "\\")}),
                 ("apply_patch", {"input": "*** Move to: " + path}),
@@ -55,6 +56,44 @@ class HookTests(unittest.TestCase):
             self.assertIn("開発用", protection.warning())
             self.test_protected_operations()
 
+    def test_source_edits_require_development(self):
+        source = "packages/spsheet-read/src/spsheet_get/cli.py"
+        self.assertIsNone(inspect_event({"tool_name": "Read", "tool_input": {"file_path": source}}, self.home))
+        for tool, args in [
+            ("Edit", {"file_path": source}),
+            ("write_file", {"TargetFile": "C:\\repo\\" + source.replace("/", "\\")}),
+            ("apply_patch", {"input": "*** Add File: packages/spsheet-auto/src/spsheet_auto/new.py"}),
+            ("Bash", {"command": "sed -i s/a/b/ " + source}),
+            ("PowerShell", {"command": "Set-Content x.py 1", "cwd": "C:\\repo\\packages\\spsheet-read\\src"}),
+        ]:
+            with self.subTest(tool=tool):
+                request = {"tool_name": tool, "tool_input": args}
+                self.assertIn("ソースコード", inspect_event(request, self.home))
+                with patch.dict(os.environ, SPSHEET_GUARD_DEV="1"):
+                    self.assertIsNone(inspect_event(request, self.home))
+        for path in ("tests/test_guard.py", "docs/src/notes.md", "packages/spsheet-read/srcs/x.py"):
+            self.assertIsNone(inspect_event({"tool_name": "Edit", "tool_input": {"file_path": path}}, self.home))
+
+    def test_reviewed_cells_are_human_only(self):
+        for tool, args in [
+            ("Write", {"file_path": "projects/売上 集計/reviewed/選択 (1).json"}),
+            ("edit_file", {"Path": r"C:\repo\output\reviewed-cells-2.json"}),
+            ("apply_patch", {"input": "*** Delete File: projects/a/reviewed/x.json"}),
+            ("Bash", {"command": "rm -r projects/a/reviewed"}),
+        ]:
+            with self.subTest(tool=tool):
+                request = {"tool_name": tool, "tool_input": args}
+                self.assertIn("人だけ", inspect_event(request, self.home))
+                with patch.dict(os.environ, SPSHEET_GUARD_DEV="1"):
+                    self.assertIn("人だけ", inspect_event(request, self.home))
+        for tool, args in [
+            ("Read", {"file_path": "projects/a/reviewed/x.json"}),
+            ("Write", {"file_path": "projects/a/data/reviewed.json"}),
+            ("Bash", {"command": 'spsheet-read structure --project "a" --reviewed-cells "選択 (1).json"'}),
+        ]:
+            with self.subTest(tool=tool):
+                self.assertIsNone(inspect_event({"tool_name": tool, "tool_input": args}, self.home))
+
     def test_check_before_receiving(self):
         from spsheet_auto import cli
         from contextlib import redirect_stderr
@@ -66,6 +105,10 @@ class HookTests(unittest.TestCase):
             self.assertEqual(inspect_event(probe, self.home), "spsheet の実行前フックが動作しています．")
             git.return_value.returncode = 1
             self.assertIn("未コミット", inspect_event(probe, self.home))
+            with patch.dict(os.environ, SPSHEET_GUARD_DEV="1"):
+                reason = inspect_event(probe, self.home)
+                self.assertTrue(reason.startswith("spsheet の実行前フックが動作しています．開発用の環境です．"))
+                self.assertNotIn("直ちに停止", reason)
             err = io.StringIO()
             with patch.object(cli, "Store") as store, redirect_stderr(err):
                 self.assertEqual(cli.main(["start"]), 1)
@@ -84,6 +127,10 @@ class HookTests(unittest.TestCase):
             config = json.loads((root / folder / filename).read_text(encoding="utf-8"))
             rule, = config["spsheet" if agy else "hooks"]["PreToolUse"]
             self.assertTrue(re.fullmatch(rule["matcher"], tool))
+            hook, = rule["hooks"]
+            # Antigravity has no failure policy setting.
+            self.assertEqual(hook.get("onFailure"), None if agy else "block")
+            argv = [hook["command"], *hook["args"]] if "args" in hook else hook["command"].split()
             for cmd, deny in [("echo spsheet-harness-probe", True), ("spsheet-write apply", True),
                               (None, True),
                               ("spsheet-write plan --send-for-review", False),
@@ -91,7 +138,7 @@ class HookTests(unittest.TestCase):
                 with self.subTest(folder=folder, cmd=cmd):
                     event = ({"toolCall": {"name": tool, "args": {"CommandLine": cmd}}} if agy else
                              {"tool_name": tool, "tool_input": {"command": cmd}})
-                    proc = subprocess.run(rule["hooks"][0]["command"].split(), cwd=root, env=env,
+                    proc = subprocess.run(argv, cwd=root, env=env,
                                           input=json.dumps(event), capture_output=True, text=True, timeout=15)
                     self.assertEqual(proc.returncode, 0, proc.stderr)
                     if cmd:

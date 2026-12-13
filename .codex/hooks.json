@@ -6,7 +6,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "uv run --locked --no-sync python -I -m spsheet_core.guard"
+            "command": "uv run --locked --no-sync python -I -m spsheet_core.guard",
+            "onFailure": "block"
           }
         ]
       }
