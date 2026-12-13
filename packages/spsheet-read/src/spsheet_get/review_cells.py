@@ -17,8 +17,7 @@ import sys
 import threading
 import tkinter as tk
 import tkinter.font as tkfont
-from dataclasses import dataclass, replace
-from datetime import datetime
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
@@ -299,6 +298,8 @@ class Suggestion:
     purpose: str = ""
     notes: tuple[tuple[CellRange, str], ...] = ()
     groups: tuple[tuple[CellRange, str], ...] = ()
+    # The project remains active even when the sheet-specific proposal no longer applies.
+    project: Path | None = field(default=None, compare=False)
 
     def description(self) -> str:
         lines = []
@@ -359,7 +360,7 @@ def suggestion_from_args(parser: argparse.ArgumentParser, args: argparse.Namespa
     reason = re.sub(r"\s+", " ", args.reason).strip()
     if len(reason) > MAX_REASON:
         parser.error(f"--reason は{MAX_REASON}文字までです")
-    if args.save_as and not SAFE_SAVE_AS.fullmatch(args.save_as):
+    if args.save_as and not args.project and not SAFE_SAVE_AS.fullmatch(args.save_as):
         parser.error("--save-as: 使える文字は，文字・数字・空白と . - _ / \\ : ~ です")
     purpose = " ".join(args.purpose.split())
     if len(purpose) > 100:
@@ -387,14 +388,13 @@ def suggestion_from_args(parser: argparse.ArgumentParser, args: argparse.Namespa
                 groups.append((area, name))
     except ValueError as exc:
         parser.error(str(exc))
-    if args.project:
+    if args.project and args.save_as:
         try:
-            args.save_as = projects.json_path(args.project, "reviewed",
-                                              args.save_as or f"reviewed-cells-{projects.timestamp()}.json")
+            args.save_as = projects.json_path(args.project, "reviewed", args.save_as)
         except (OSError, ValueError) as exc:
             parser.error(str(exc))
     return Suggestion(spreadsheet_id, tuple(ranges), reason, Path(args.save_as) if args.save_as else None,
-                      purpose, tuple(notes.items()), tuple(groups))
+                      purpose, tuple(notes.items()), tuple(groups), args.project)
 
 
 describe_error = structure.describe_error
@@ -632,7 +632,7 @@ def write_payload(destination: str | Path, payload: dict) -> None:
         output.write("\n")
 
 
-def quoted(path: Path) -> str:
+def quoted(path: str | Path) -> str:
     """Single quotes keep $ and backticks literal in both PowerShell and sh; a path with a quote gets double quotes."""
     text = str(path)
     return f'"{text}"' if any(char in text for char in "'‘’‚‛") else f"'{text}'"
@@ -645,8 +645,14 @@ def merged_path(saved: Path) -> Path:
     return folder / f"structure-{saved.name}"
 
 
-def follow_up_command(spreadsheet_id: str, saved: Path) -> str:
+def follow_up_command(spreadsheet_id: str, saved: Path, project: Path | None = None) -> str:
     result = merged_path(saved)
+    if project:
+        return (
+            f"uv run --locked --no-sync spsheet-read structure {spreadsheet_id} "
+            f"--project {quoted(project.name)} --reviewed-cells {quoted(saved.name)} "
+            f"-o {quoted(result.name)}"
+        )
     return (
         f'uv run --locked --no-sync spsheet-read structure {spreadsheet_id} '
         f'--reviewed-cells {quoted(saved)} -o {quoted(result)}'
@@ -1315,7 +1321,8 @@ class CellReview:
     # --- layout ----------------------------------------------------------
     def _build(self) -> None:
         root = self.root
-        root.title("スプレッドシートのセル確認")
+        self.project = self.suggestion.project
+        root.title("スプレッドシートのセル確認" + (f"  |  {self.project.name}" if self.project else ""))
         width = min(1240, max(640, root.winfo_screenwidth() - 80))
         height = min(780, max(480, root.winfo_screenheight() - 120))
         root.geometry(f"{width}x{height}")
@@ -1326,6 +1333,9 @@ class CellReview:
         ui.steps(outer, 1)
         self.source = ttk.Frame(outer)
         self.source.pack(fill="x", pady=(0, 9))
+        if self.project:
+            ttk.Label(self.source, text=f"案件　{self.project.name}", style="Strong.TLabel",
+                      wraplength=220).pack(side="left", padx=(0, 12))
         self.source_label = ttk.Label(self.source, text="URL または ID", style="Strong.TLabel")
         self.source_label.pack(side="left", padx=(0, 10))
         self.id_entry = ttk.Entry(self.source, textvariable=self.id_text)
@@ -1453,7 +1463,7 @@ class CellReview:
             child.destroy()
         s = self.active_suggestion()
         if s != self.suggestion and self.store.spreadsheet_id:
-            ttk.Label(self.proposal, text="このスプレッドシートには，AIが提案した範囲や保存先を適用しません．").pack(anchor="w")
+            ttk.Label(self.proposal, text="シートを切り替えたため，元のシート用の提案範囲と保存名は使いません．").pack(anchor="w")
         if s.ranges:
             row = ttk.Frame(self.proposal)
             row.pack(fill="x", pady=(0, 5))
@@ -1923,7 +1933,11 @@ class CellReview:
 
     def choose_destination(self) -> str:
         suggested = self.active_suggestion().save_as
-        if suggested is not None and suggested.parent.is_dir():
+        if self.project:
+            output = projects.project(self.project.name).absolute() / "reviewed"
+            if suggested and suggested.exists():
+                suggested = None
+        elif suggested is not None and suggested.parent.is_dir():
             output = suggested.parent.resolve()
         else:
             output = Path.cwd() / "output"
@@ -1931,9 +1945,15 @@ class CellReview:
                 output.mkdir(exist_ok=True)
             except OSError:
                 output = Path.cwd()
-        name = f"reviewed-cells-{datetime.now():%Y%m%d-%H%M%S}.json"
-        if suggested is not None:
-            name = suggested.name or name
+        if suggested and suggested.name:
+            name = suggested.name
+        else:
+            stem = f"reviewed-cells-{projects.timestamp()}"
+            name = f"{stem}.json"
+            counter = 1
+            while self.project and (output / name).exists():
+                counter += 1
+                name = f"{stem}-{counter}.json"
         return filedialog.asksaveasfilename(
             parent=self.root,
             title="承認済みセルJSONの保存先",
@@ -1959,13 +1979,21 @@ class CellReview:
             return
         payload = approved_payload(spreadsheet_id, candidates, [True] * len(candidates))
         while True:
-            destination = self.choose_destination()
-            if not destination:
-                self.status.set("保存を中止しました．選択は残っています")
-                return
             try:
+                destination = self.choose_destination()
+                if not destination:
+                    self.status.set("保存を中止しました．選択は残っています")
+                    return
+                if self.project:
+                    root = projects.project(self.project.name).absolute()
+                    chosen = Path(destination)
+                    destination = projects.json_path(root, "reviewed", chosen.name)
+                    if chosen.absolute() != destination:
+                        raise ValueError(f"案件「{root.name}」の reviewed フォルダに保存してください．")
                 write_payload(destination, payload)
                 break
+            except ValueError as exc:
+                message = f"{exc}\n保存先を選び直しますか？"
             except FileExistsError:
                 message = "同名のファイルがあります．別の名前で保存しますか？"
             except OSError:
@@ -1977,7 +2005,7 @@ class CellReview:
         self.saves.append((spreadsheet_id, frozenset(key for key, _masked in selected_keys)))
         saved = Path(destination)
         self.status.set(f"{len(candidates)} 件を保存しました　{saved.name}")
-        CommandDialog(self.root, saved, len(payload["cells"]), follow_up_command(spreadsheet_id, saved))
+        CommandDialog(self.root, saved, len(payload["cells"]), follow_up_command(spreadsheet_id, saved, self.project))
 
     def on_close(self) -> None:
         if self.store.count and self.store.selected_keys() != self.saved_keys and not messagebox.askokcancel(

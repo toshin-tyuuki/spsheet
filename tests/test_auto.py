@@ -33,6 +33,17 @@ class AutoTest(unittest.TestCase):
     def process(self, proposal):
         return engine.process(self.store, proposal, self.connect)
 
+    def test_delivery_label_is_only_used_for_display(self):
+        folder = self.home.resolve()
+        cli.deliver(PLAN, folder, project="売上（12月）", require_review=True)
+        proposal, required, filename, name = Inbox(folder, set()).receive()
+        self.assertEqual(proposal, PLAN)
+        with patch.object(cli, "review", return_value=1) as review:
+            engine.process(self.store, proposal, self.connect, require_review=required,
+                           filename=filename, project=name)
+            self.assertEqual(review.call_args.kwargs["project"], "売上（12月）")
+        self.http.batch_update.assert_not_called()
+
     def test_default_manual_and_no_grant_on_cancel(self):
         with patch.object(cli, "review", return_value=1) as review:
             self.assertEqual(self.process(PLAN), "見送り")
@@ -162,7 +173,8 @@ class AutoTest(unittest.TestCase):
             plan(op("append", values=[[stamp]])).save(path)
             os.utime(path, (stamp, stamp))
         queue = Inbox(folder, set())
-        first, _, name = queue.receive()
+        first, _, name, project = queue.receive()
+        self.assertIsNone(project)
         self.assertEqual(first.changes[0]["values"], [[100]])
         self.store.claim(first, name)
         # A fresh instance skips the processed file without parsing it again.
@@ -319,7 +331,7 @@ class AutoTest(unittest.TestCase):
 
         def manage(root):
             # A replay must leave a final status, not the in-progress message.
-            with patch.object(Inbox, "receive", return_value=(PLAN, False, "duplicate.spsheet")):
+            with patch.object(Inbox, "receive", return_value=(PLAN, False, "duplicate.spsheet", None)):
                 callbacks.pop()()
             self.assertTrue(any(isinstance(w, ttk.Label) and "再実行しません" in w.cget("text")
                                 for w in widgets(root)))

@@ -188,7 +188,7 @@ class Session:
         self.submitted = plan, reviewed
 
 
-def process(store, plan, connect, *, require_review=False, filename=None):
+def process(store, plan, connect, *, require_review=False, filename=None, project=None):
     digest = store.claim(plan, filename)
     if not digest:
         return "受付済み"
@@ -210,7 +210,8 @@ def process(store, plan, connect, *, require_review=False, filename=None):
                 gid = cli.apply_once(http, plan, reviewed, before_send=session.before_send)
                 store.sent(digest, plan, reviewed, gid, "自動適用")
                 return "自動適用"
-        if cli.review(plan, http, session=session) == 0 and session.submitted:
+        options = {"project": project} if project else {}
+        if cli.review(plan, http, session=session, **options) == 0 and session.submitted:
             return "確認して適用"
         result = "結果未確認" if session.submitted else "見送り"
     except ReviewError as exc:

@@ -60,7 +60,8 @@ class Inbox:
                 raw = stream.read(LIMIT+1)
             self.pending.popleft()
             self.seen.add(name)
-            return parse_plan(raw), name.endswith(".review.spsheet"), name
+            plan, project = parse_plan(raw, delivery=True)
+            return plan, name.endswith(".review.spsheet"), name, project
         return None
 
 
@@ -151,15 +152,17 @@ def dashboard(store, inbox, connect):
             if queue.pending:
                 delay = 1
             if incoming:
-                plan, require_review, filename = incoming
+                plan, require_review, filename, project = incoming
                 status.configure(text="変更案を確認しています．")
                 root.update_idletasks()
-                outcome = process(store, plan, connect, require_review=require_review, filename=filename)
+                outcome = process(store, plan, connect, require_review=require_review,
+                                  filename=filename, project=project)
                 if outcome == "受付済み":
                     status.configure(text="すでに受け付けた提案のため，再実行しません．履歴を確認してください．")
                 else:
                     refresh()
-                    status.configure(text=outcome + "　" + plan.spreadsheet_id)
+                    label = f"案件　{project}　" if project else ""
+                    status.configure(text=outcome + "　" + label + plan.spreadsheet_id)
                 if outcome == "結果未確認":
                     messagebox.showwarning("実行結果を確認してください",
                                            "適用結果が不明です．再送前に対象ファイルを確認してください．", parent=root)

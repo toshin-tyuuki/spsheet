@@ -203,6 +203,8 @@ class WriteTest(unittest.TestCase):
         def click(root):
             root.update_idletasks()
             widgets = list(visit(root))
+            labels = [w.cget("text") for w in widgets if isinstance(w, ttk.Label)]
+            self.assertIn(f"案件　売上・返品\n対象ID　{SID}", labels)
             boxes = [w for w in widgets if isinstance(w, ttk.Checkbutton)]
             self.assertEqual([b.instate(["selected"]) for b in boxes], [True, False])
             proceed = next(w for w in widgets if isinstance(w, ttk.Button)
@@ -218,4 +220,4 @@ class WriteTest(unittest.TestCase):
         except tk.TclError:
             self.skipTest("no display")
         with patch.object(tk.Tk, "mainloop", click):
-            self.assertEqual(cli.choose_changes(proposal, [[0], [1]], [True, False]), [False, True])
+            self.assertEqual(cli.choose_changes(proposal, [[0], [1]], [True, False], project="売上・返品"), [False, True])

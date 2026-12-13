@@ -4,7 +4,7 @@ import sys
 
 USAGE = """使い方　spsheet-read <コマンド> [オプション]
 
-  project        分析プロジェクトとメモを作成
+  project        案件の一覧表示，新規作成，メモの作成
   structure      通常のセル値を除き，数式と構造を取得
   review-cells   人が共有するセルを選んで保存
   review-output  人が共有前にファイルの内容を確認

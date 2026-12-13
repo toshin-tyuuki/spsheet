@@ -431,6 +431,7 @@ def fake_client(sheets, log):
 class SheetSwitchTest(unittest.TestCase):
     def setUp(self):
         self.app = object.__new__(rc.CellReview)
+        self.app.project = None
         self.app.request_id = 0
         self.app.store = SimpleNamespace(spreadsheet_id=SID, count=0, reset=mock.Mock())
         self.app.sheets = [object()]
@@ -873,6 +874,62 @@ class ScreenTest(unittest.TestCase):
         self.app.show_suggested(parse_range("'名簿'!A1:B2"))
         self.assertIn("先に", self.app.status.get())
         self.assertEqual(self.log, [])
+
+    def test_project_save_retries_and_keeps_project_when_switching(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            name = "売上・返品（12月）"
+            folder = rc.projects.project(name, create=True).absolute() / "reviewed"
+            parser = rc.build_parser()
+            args = parser.parse_args(["--project", name, "--id", SID, "--save-as", "選択 (1).json",
+                                      "--suggest", "'名簿'!A1:B2"])
+            self.make_suggested(rc.suggestion_from_args(parser, args))
+            self.assertIn(name, self.root.title())
+            initial = []
+
+            def pick(**kwargs):
+                self.assertEqual(Path(kwargs["initialdir"]), folder)
+                initial.append(kwargs["initialfile"])
+                if len(initial) == 1:
+                    return str(Path.cwd() / "outside.json")
+                if len(initial) == 2:
+                    return str(folder / "invalid!.json")
+                return str(folder / initial[-1])
+
+            with mock.patch.object(rc.filedialog, "asksaveasfilename", side_effect=pick), \
+                 mock.patch.object(rc.messagebox, "askokcancel", return_value=True) as retry, \
+                 mock.patch.object(self.app, "confirm_values", return_value=True), \
+                 mock.patch.object(rc.projects, "timestamp", return_value="same-time"), \
+                 mock.patch.object(rc, "CommandDialog") as dialog:
+                self.click(1, 1)
+                self.app.save()
+                self.assertIn(f"--project '{name}' --reviewed-cells '選択 (1).json'", dialog.call_args.args[-1])
+                self.assertEqual(retry.call_count, 2)
+                self.assertFalse(Path("outside.json").exists())
+                self.assertFalse((folder / "invalid!.json").exists())
+                self.assertTrue((folder / "選択 (1).json").is_file())
+                self.click(2, 1)
+                self.app.save()
+                self.app.id_text.set("Z" * 24)
+                self.app.on_id_submit()
+                self.settle()
+                self.assertFalse(self.app.active_suggestion().ranges)
+                self.click(1, 1)
+                self.app.save()
+            self.assertEqual(len(self.app.saves), 3)
+            self.assertEqual(len(set(initial[-3:])), 3)
+            self.assertEqual({p.name for p in folder.iterdir()}, set(initial[-3:]))
+            from test_cli import run_cli
+            from test_structure import FakeHTTP
+            from spsheet_get import structure
+
+            with mock.patch.object(structure.gspread, "service_account") as auth:
+                auth.return_value.http_client = FakeHTTP()
+                code, _, err = run_cli("structure", SID, "--project", name, "--reviewed-cells", "選択 (1).json",
+                                       "-o", "structure-選択 (1).json")
+                self.assertEqual(code, 0, err)
+            merged = folder.parent / "data/structure-選択 (1).json"
+            self.assertEqual(len(json.loads(merged.read_text(encoding="utf-8"))["reviewed_cells"]), 1)
+            self.assertFalse(Path("output").exists())
 
     def test_the_save_dialog_starts_where_the_suggestion_says_but_only_in_an_existing_folder(self):
         with tempfile.TemporaryDirectory() as directory:

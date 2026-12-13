@@ -10,7 +10,7 @@ import time
 from spsheet_core import default_inbox, projects
 from .plan import FUNCTIONS, Plan
 from .changes import (ChangePlan, ReviewError, approval_groups, compile_changes, describe,
-                      destructive, load_plan, selected_plan, snapshot)
+                      destructive, load_plan, selected_plan, snapshot, LIMIT, show)
 
 FIELDS = "properties(title),sheets(properties(sheetId,title,sheetType,gridProperties(rowCount,columnCount)))"
 
@@ -53,7 +53,15 @@ def apply_once(http, plan, reviewed, *, before_send=None):
     return new_id
 
 
-def choose_changes(plan, groups, defaults, *, session=None):
+def target_label(frame, plan, project):
+    from tkinter import ttk
+
+    label = f"案件　{project}\n" if project else ""
+    ttk.Label(frame, text=label + f"対象ID　{plan.spreadsheet_id}", style="Strong.TLabel",
+              wraplength=600).pack(anchor="w", pady=(6, 0))
+
+
+def choose_changes(plan, groups, defaults, *, session=None, project=None):
     import tkinter as tk
     from tkinter import ttk
     from spsheet_core import review_style as ui
@@ -64,6 +72,7 @@ def choose_changes(plan, groups, defaults, *, session=None):
     frame = ttk.Frame(root, padding=22)
     frame.pack(fill="both", expand=True)
     ttk.Label(frame, text="適用する変更を選択", style="Title.TLabel").pack(anchor="w")
+    target_label(frame, plan, project)
     ttk.Label(frame, text=plan.purpose, wraplength=600).pack(anchor="w", pady=6)
     ttk.Label(frame, text="関連する操作はまとめて選べます．削除・消去を含む項目は必要な場合だけ選んでください．",
               style="Hint.TLabel", wraplength=600).pack(anchor="w")
@@ -112,8 +121,10 @@ def choose_changes(plan, groups, defaults, *, session=None):
     return result
 
 
-def review(plan, http=None, *, session=None):
+def review(plan, http=None, *, session=None, project=None):
     options = {"session": session} if session else {}
+    if project:
+        options["project"] = project
     if not isinstance(plan, ChangePlan) or http is None:
         return review_details(plan, http, **options)
     groups = approval_groups(plan)
@@ -129,7 +140,7 @@ def review(plan, http=None, *, session=None):
             return result
 
 
-def review_details(plan, http=None, *, can_return=False, session=None):
+def review_details(plan, http=None, *, can_return=False, session=None, project=None):
     import tkinter as tk
     from tkinter import ttk
     from spsheet_core import review_style as ui
@@ -143,6 +154,7 @@ def review_details(plan, http=None, *, can_return=False, session=None):
     frame.pack(fill="both", expand=True)
     heading = "変更内容を確認" if reviewed else "提案のプレビュー（未接続）"
     ttk.Label(frame, text=heading, style="Title.TLabel").pack(anchor="w")
+    target_label(frame, plan, project)
     body = ttk.Frame(frame)
     body.pack(fill="both", expand=True, pady=14)
     details = tk.Text(body, width=84, height=20, font="TkTextFont", wrap="char",
@@ -280,13 +292,20 @@ def choose_plan():
         root.destroy()
 
 
-def deliver(proposal, inbox, *, require_review=False):
+def deliver(proposal, inbox, *, require_review=False, project=None):
     # Publish only a complete, validated proposal. Readers ignore staging files.
     if not inbox.is_dir() or (inbox == default_inbox() and inbox.resolve() != inbox.parent.resolve() / inbox.name):
         raise OSError("missing inbox")
     name = secrets.token_hex(16)
     staging = inbox / (name + ".part")
-    proposal.save(staging)
+    if project is None:
+        proposal.save(staging)
+    else:
+        data = show({"project": projects.component(project), "plan": vars(proposal)}).encode("utf-8")
+        if len(data) > LIMIT:
+            raise OSError("delivery too large")
+        with staging.open("xb") as stream:
+            stream.write(data)
     suffix = ".review.spsheet" if require_review else ".spsheet"
     staging.rename(inbox / f"{time.time_ns():020d}-{name}{suffix}")
 
@@ -357,7 +376,8 @@ def main(argv=None):
             print(f"提案の保存先　{path.resolve()}")
             if inbox:
                 try:
-                    deliver(proposal, inbox, require_review=require_review)
+                    deliver(proposal, inbox, require_review=require_review,
+                            project=project.name if project else None)
                 except OSError:
                     parser.error("提案は保存しましたが，送信を確認できません．受信フォルダと実行履歴を確認してください．")
                 print("変更案を送信しました．適用には受信画面での確認が必要です．" if require_review else
@@ -384,7 +404,11 @@ def main(argv=None):
     except ValueError as exc:
         parser.error(str(exc))
     try:
-        return review(proposal, writer() if command == "apply" else None)
+        folder = path.absolute().parent
+        options = {}
+        if folder.name == "changes" and folder.parent.parent == Path.cwd() / "projects":
+            options["project"] = folder.parent.name
+        return review(proposal, writer() if command == "apply" else None, **options)
     except ReviewError as exc:
         print(exc, file=sys.stderr)
     except Exception:

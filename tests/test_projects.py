@@ -40,6 +40,40 @@ class ProjectTest(unittest.TestCase):
         self.assertEqual(run_cli("project", "note", "other")[0], 2)
         self.assertFalse(Path("projects/other").exists())
 
+    def test_list_only_displays_names_and_valid_footer_dates(self):
+        name = "売上・返品（12月）"
+        self.assertEqual(run_cli("project", "init", name)[0], 0)
+        index = projects.project(name) / "PROJECT.md"
+        index.write_text("非公開のメモ\n最終調査日　2026-12-14\n", encoding="utf-8")
+        Path("projects/other").mkdir()
+        code, out, err = run_cli("project", "list")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(set(out.splitlines()), {"案件名\t最終調査日", f"{self.name}\t未調査",
+                                                f"{name}\t2026-12-14"})
+        index.write_text("最終調査日　2026-02-30", encoding="utf-8")
+        self.assertIn(f"{name}\t不明", run_cli("project", "list")[1])
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            self.assertIn("まだありません", run_cli("project", "list")[1])
+            self.assertFalse(Path("projects").exists())
+
+    def test_project_on_manual_preview_and_delivery(self):
+        from spsheet_auto.cli import Inbox
+
+        folder = self.root / "changes"
+        proposal = plan(ADD)
+        proposal.save(folder / "draft.json")
+        inbox = Path("inbox").absolute()
+        inbox.mkdir()
+        with patch.object(cli, "default_inbox", return_value=inbox), redirect_stdout(io.StringIO()):
+            cli.main(["plan", "--project", self.name, "--changes", "draft.json",
+                      "-o", "変更 (1).json", "--send-for-review"])
+        saved = folder / "変更 (1).json"
+        with patch.object(cli, "review") as review:
+            cli.main(["review", str(saved.absolute())])
+            review.assert_called_once_with(proposal, None, project=self.name)
+        received, required, _, name = Inbox(inbox, set()).receive()
+        self.assertEqual((received, required, name), (proposal, True, self.name))
+
     def test_structure_in_independent_projects(self):
         run_cli("project", "init", "other")
         with patch.object(structure.gspread, "service_account") as auth:

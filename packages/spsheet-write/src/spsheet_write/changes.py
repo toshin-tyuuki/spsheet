@@ -5,7 +5,7 @@ import math
 import re
 import secrets
 
-from spsheet_core import ID, cell, column_number
+from spsheet_core import ID, cell, column_number, projects
 from .plan import Plan, label
 
 
@@ -378,14 +378,19 @@ def load_plan(path):
     return parse_plan(raw)
 
 
-def parse_plan(raw):
+def parse_plan(raw, *, delivery=False):
+    """Only the inbox accepts a display label alongside the proposal."""
     check(len(raw) <= LIMIT, "提案ファイルが大きすぎます．")
     try:
         obj = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique)
         check(isinstance(obj, dict))
-        if "changes" in obj:
-            return ChangePlan(**obj)
-        return Plan.from_dict(obj)
+        project = None
+        if delivery and set(obj) == {"project", "plan"}:
+            project = projects.component(obj["project"])
+            obj = obj["plan"]
+            check(isinstance(obj, dict))
+        plan = ChangePlan(**obj) if "changes" in obj else Plan.from_dict(obj)
+        return (plan, project) if delivery else plan
     except (TypeError, UnicodeError, RecursionError, json.JSONDecodeError):
         raise ReviewError("提案ファイルの形式を確認してください．") from None
 

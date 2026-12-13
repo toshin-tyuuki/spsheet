@@ -1,6 +1,6 @@
 """Local analysis projects. The caller selects a project for each invocation."""
 import argparse
-from datetime import datetime
+from datetime import date, datetime
 import ntpath
 from pathlib import Path
 import re
@@ -9,9 +9,9 @@ FOLDERS = ("notes", "data", "reviewed", "changes")
 
 
 def component(name):
-    if (not re.fullmatch(r"[\w .-]+", name) or name != name.strip()
+    if (not re.fullmatch(r"[\w .・（）()「」【】、。-]+", name) or name != name.strip()
             or name.startswith((".", "-")) or name.endswith(".") or ntpath.isreserved(name)):
-        raise ValueError("名前には文字・数字・空白と . - _ が使えます．先頭の . と -，末尾の .，前後の空白，予約名は使えません．")
+        raise ValueError("名前には文字・数字・空白と . - _ ・（）()「」【】、。 が使えます．先頭の . と -，末尾の .，前後の空白，予約名は使えません．")
     return name
 
 
@@ -69,18 +69,62 @@ def json_path(root, folder, name):
     return direct(root / folder / component(name))
 
 
+def last_investigation(index):
+    # Only inspect the final line of PROJECT.md, never the notes or data.
+    with index.open("rb") as stream:
+        pos = stream.seek(0, 2)
+        tail = bytearray()
+        for _ in range(min(pos, 96)):
+            pos -= 1
+            stream.seek(pos)
+            char = stream.read(1)
+            if char in (b"\n", b"\r"):
+                if tail:
+                    break
+            else:
+                tail.extend(char)
+    line = tail[::-1].decode("utf-8", errors="replace").strip()
+    match = re.fullmatch(r"最終調査日[\s：:]+(未調査|\d{4}-\d\d-\d\d)", line)
+    if not match:
+        return "不明"
+    if match[1] == "未調査":
+        return match[1]
+    try:
+        return date.fromisoformat(match[1]).isoformat()
+    except ValueError:
+        return "不明"
+
+
+def list_projects():
+    parent = direct(Path("projects"))
+    if parent.exists():
+        for entry in sorted(parent.iterdir()):
+            try:
+                root = project(entry.name)
+            except ValueError:
+                continue
+            yield entry.name, last_investigation(root / "PROJECT.md")
+
+
 def timestamp():
     return datetime.now().strftime("%Y%m%d-%H%M%S-%f")
 
 
 def run(argv, prog):
-    parser = argparse.ArgumentParser(prog=prog, description="分析プロジェクトとメモを作成します．")
+    parser = argparse.ArgumentParser(prog=prog, description="案件を一覧表示したり，新しい案件やメモを作成したりします．")
     commands = parser.add_subparsers(dest="action", required=True)
+    commands.add_parser("list", help="案件名と最終調査日を表示")
     for command, help_text in [("init", "分析プロジェクトを新規作成"), ("note", "分析メモを新規作成")]:
         sub = commands.add_parser(command, help=help_text)
         sub.add_argument("name", metavar="NAME", help="分析プロジェクト名")
     args = parser.parse_args(argv)
     try:
+        if args.action == "list":
+            entries = list(list_projects())
+            print("案件名\t最終調査日" if entries else "分析プロジェクトはまだありません．")
+            for name, last in entries:
+                print(f"{name}\t{last}")
+            return 0
         root = project(args.name, create=args.action == "init")
         path = root / "PROJECT.md"
         if args.action == "note":
