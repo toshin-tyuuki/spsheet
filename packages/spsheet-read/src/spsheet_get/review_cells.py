@@ -1988,8 +1988,8 @@ class CellReview:
                     root = projects.project(self.project.name).absolute()
                     chosen = Path(destination)
                     destination = projects.json_path(root, "reviewed", chosen.name)
-                    if chosen.absolute() != destination:
-                        raise ValueError(f"案件「{root.name}」の reviewed フォルダに保存してください．")
+                    if not chosen.parent.samefile(destination.parent):
+                        raise ValueError(f"案件「{root.name}」のファイルは次のフォルダに保存してください．\n{destination.parent}")
                 write_payload(destination, payload)
                 break
             except ValueError as exc:
@@ -1997,7 +1997,7 @@ class CellReview:
             except FileExistsError:
                 message = "同名のファイルがあります．別の名前で保存しますか？"
             except OSError:
-                message = "保存できませんでした．空き容量や書き込み権限を確認し，別の保存先を選びますか？"
+                message = "保存できませんでした．フォルダの場所，空き容量，書き込み権限を確認して，もう一度試しますか？"
             self.status.set("保存できませんでした．選択は残っています")
             if not messagebox.askokcancel("保存できませんでした", message, parent=self.root):
                 return

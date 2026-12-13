@@ -210,8 +210,7 @@ def process(store, plan, connect, *, require_review=False, filename=None, projec
                 gid = cli.apply_once(http, plan, reviewed, before_send=session.before_send)
                 store.sent(digest, plan, reviewed, gid, "自動適用")
                 return "自動適用"
-        options = {"project": project} if project else {}
-        if cli.review(plan, http, session=session, **options) == 0 and session.submitted:
+        if cli.review(plan, http, session=session, project=project) == 0 and session.submitted:
             return "確認して適用"
         result = "結果未確認" if session.submitted else "見送り"
     except ReviewError as exc:

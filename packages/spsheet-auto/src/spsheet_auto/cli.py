@@ -169,6 +169,8 @@ def dashboard(store, inbox, connect):
         except sqlite3.Error:
             status.configure(text="履歴を保存できないため，受信を停止しました．対象ファイルの状態を確認してください．")
             return
+        except ReviewError as exc:
+            status.configure(text=f"この提案は実行しません．{exc}")
         except ValueError:
             status.configure(text="提案の形式が不正です．この提案は実行しません．")
         except OSError:

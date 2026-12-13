@@ -122,9 +122,7 @@ def choose_changes(plan, groups, defaults, *, session=None, project=None):
 
 
 def review(plan, http=None, *, session=None, project=None):
-    options = {"session": session} if session else {}
-    if project:
-        options["project"] = project
+    options = {"session": session, "project": project}
     if not isinstance(plan, ChangePlan) or http is None:
         return review_details(plan, http, **options)
     groups = approval_groups(plan)
@@ -301,9 +299,10 @@ def deliver(proposal, inbox, *, require_review=False, project=None):
     if project is None:
         proposal.save(staging)
     else:
-        data = show({"project": projects.component(project), "plan": vars(proposal)}).encode("utf-8")
+        data = show({"project": projects.project_name(project), "plan": vars(proposal)}).encode("utf-8")
         if len(data) > LIMIT:
-            raise OSError("delivery too large")
+            raise ReviewError(f"案件名を含むデータが送信上限の{LIMIT:,}バイトを超えています．"
+                              "送信していません．変更範囲を絞り，別名で作り直してください．")
         with staging.open("xb") as stream:
             stream.write(data)
     suffix = ".review.spsheet" if require_review else ".spsheet"
@@ -378,6 +377,8 @@ def main(argv=None):
                 try:
                     deliver(proposal, inbox, require_review=require_review,
                             project=project.name if project else None)
+                except ValueError as exc:
+                    parser.error(f"提案は {path} に保存しました．{exc}")
                 except OSError:
                     parser.error("提案は保存しましたが，送信を確認できません．受信フォルダと実行履歴を確認してください．")
                 print("変更案を送信しました．適用には受信画面での確認が必要です．" if require_review else
@@ -404,11 +405,8 @@ def main(argv=None):
     except ValueError as exc:
         parser.error(str(exc))
     try:
-        folder = path.absolute().parent
-        options = {}
-        if folder.name == "changes" and folder.parent.parent == Path.cwd() / "projects":
-            options["project"] = folder.parent.name
-        return review(proposal, writer() if command == "apply" else None, **options)
+        return review(proposal, writer() if command == "apply" else None,
+                      project=projects.proposal_project(path))
     except ReviewError as exc:
         print(exc, file=sys.stderr)
     except Exception:

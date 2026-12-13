@@ -191,10 +191,10 @@ class ChangesTest(unittest.TestCase):
         proposal = plan(ADD, op("delete"), op("write", "入力", range="A1", values=[["見出し"]]))
         http = Mock()
         http.fetch_sheet_metadata.return_value = metadata()
-        with patch.object(cli, "choose_changes", side_effect=lambda p, g, defaults: defaults) as choose, \
+        with patch.object(cli, "choose_changes", side_effect=lambda p, g, defaults, **kwargs: defaults) as choose, \
                 patch.object(cli, "review_details") as details:
             cli.review(proposal, http)
-        choose.assert_called_once_with(proposal, [[0, 2], [1]], [True, False])
+        choose.assert_called_once_with(proposal, [[0, 2], [1]], [True, False], session=None, project=None)
         chosen = details.call_args.args[0]
         self.assertEqual(chosen.tabs, {})
         cli.apply_once(http, chosen, cli.target(http, chosen))
@@ -210,7 +210,7 @@ class ChangesTest(unittest.TestCase):
         with patch.object(cli, "choose_changes", return_value=None) as choose:
             http = Mock()
             self.assertEqual(cli.review(proposal, http), 1)
-            choose.assert_called_once_with(proposal, [[0, 1]], [False])
+            choose.assert_called_once_with(proposal, [[0, 1]], [False], session=None, project=None)
             http.fetch_sheet_metadata.assert_not_called()
 
 

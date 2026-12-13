@@ -893,7 +893,7 @@ class ScreenTest(unittest.TestCase):
                     return str(Path.cwd() / "outside.json")
                 if len(initial) == 2:
                     return str(folder / "invalid!.json")
-                return str(folder / initial[-1])
+                return str(folder / ".." / "reviewed" / initial[-1])
 
             with mock.patch.object(rc.filedialog, "asksaveasfilename", side_effect=pick), \
                  mock.patch.object(rc.messagebox, "askokcancel", return_value=True) as retry, \

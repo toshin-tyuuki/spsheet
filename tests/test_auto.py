@@ -129,7 +129,7 @@ class AutoTest(unittest.TestCase):
         mixed = plan(append, ADD)
         chosen = selected_plan(mixed, approval_groups(mixed), [True, False])
 
-        def review(proposal, http, session):
+        def review(proposal, http, session, project=None):
             reviewed = cli.target(http, chosen)
             gid = cli.apply_once(http, chosen, reviewed, before_send=session.before_send)
             session.applied(gid)

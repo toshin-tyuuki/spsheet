@@ -15,6 +15,12 @@ def component(name):
     return name
 
 
+def project_name(name):
+    if not isinstance(name, str) or len(name) > 100:
+        raise ValueError("案件名は100文字以内で指定してください．")
+    return component(name)
+
+
 def direct(path):
     if path.is_symlink() or path.is_junction():
         raise ValueError("分析プロジェクトのフォルダやファイルにリンクは使えません．")
@@ -23,7 +29,7 @@ def direct(path):
 
 def project(name, *, create=False):
     parent = direct(Path("projects"))
-    root = direct(parent / component(name))
+    root = direct(parent / (project_name(name) if create else component(name)))
     if create:
         parent.mkdir(mode=0o700, exist_ok=True)
         root.mkdir(mode=0o700)
@@ -52,6 +58,22 @@ def project(name, *, create=False):
     return root
 
 
+def proposal_project(path):
+    """Identify a local proposal only when it belongs to a complete project."""
+    try:
+        direct(path.parent)
+        direct(path.parent.parent)
+        folder = direct(path).resolve(strict=True).parent
+        if folder.name != "changes" or folder.parent.parent != (Path.cwd() / "projects").resolve():
+            return None
+        root = project(folder.parent.name)
+        if folder.samefile(root / "changes"):
+            return root.name
+    except (ValueError, OSError):
+        pass  # A standalone proposal can still be reviewed without a project label.
+    return None
+
+
 def add_project_option(parser):
     def existing(name):
         try:
@@ -70,7 +92,7 @@ def json_path(root, folder, name):
 
 
 def last_investigation(index):
-    # Only inspect the final line of PROJECT.md, never the notes or data.
+    # Inspect the last nonblank line within a bounded footer.
     with index.open("rb") as stream:
         pos = stream.seek(0, 2)
         tail = bytearray()
@@ -79,11 +101,12 @@ def last_investigation(index):
             stream.seek(pos)
             char = stream.read(1)
             if char in (b"\n", b"\r"):
-                if tail:
+                if tail[::-1].decode("utf-8-sig", errors="replace").strip():
                     break
+                tail.clear()
             else:
                 tail.extend(char)
-    line = tail[::-1].decode("utf-8", errors="replace").strip()
+    line = tail[::-1].decode("utf-8-sig", errors="replace").strip()
     match = re.fullmatch(r"最終調査日[\s：:]+(未調査|\d{4}-\d\d-\d\d)", line)
     if not match:
         return "不明"
@@ -101,9 +124,13 @@ def list_projects():
         for entry in sorted(parent.iterdir()):
             try:
                 root = project(entry.name)
-            except ValueError:
+            except (ValueError, OSError):
                 continue
-            yield entry.name, last_investigation(root / "PROJECT.md")
+            try:
+                last = last_investigation(root / "PROJECT.md")
+            except OSError:
+                last = "不明"
+            yield entry.name, last
 
 
 def timestamp():

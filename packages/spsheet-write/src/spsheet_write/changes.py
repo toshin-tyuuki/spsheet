@@ -386,7 +386,10 @@ def parse_plan(raw, *, delivery=False):
         check(isinstance(obj, dict))
         project = None
         if delivery and set(obj) == {"project", "plan"}:
-            project = projects.component(obj["project"])
+            try:
+                project = projects.project_name(obj["project"])
+            except ValueError as exc:
+                raise ReviewError(str(exc)) from exc
             obj = obj["plan"]
             check(isinstance(obj, dict))
         plan = ChangePlan(**obj) if "changes" in obj else Plan.from_dict(obj)

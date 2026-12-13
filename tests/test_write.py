@@ -48,7 +48,7 @@ class WriteTest(unittest.TestCase):
                       "--metric", "COUNTA", "C", "件数", "-o", str(self.file)])
         with patch.object(cli, "review") as review:
             cli.main(["review", str(self.file)])
-            review.assert_called_once_with(PLAN, None)
+            review.assert_called_once_with(PLAN, None, project=None)
         writer.assert_not_called()
         with self.assertRaises(FileExistsError):
             PLAN.save(self.file)
@@ -173,7 +173,7 @@ class WriteTest(unittest.TestCase):
                     cli, "choose_changes", return_value=[True]) as choose:
                 self.assertEqual(cli.review(proposal, self.http), 1)
                 self.http.batch_update.assert_not_called()
-                choose.assert_called_once_with(proposal, [[0]], [False])
+                choose.assert_called_once_with(proposal, [[0]], [False], session=None, project=None)
                 self.assertIn("2～2 列目", confirm.call_args.args[1])
                 confirm.return_value = True
                 self.assertEqual(cli.review(proposal, self.http), 0)

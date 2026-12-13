@@ -74,6 +74,65 @@ class ProjectTest(unittest.TestCase):
         received, required, _, name = Inbox(inbox, set()).receive()
         self.assertEqual((received, required, name), (proposal, True, self.name))
 
+    def test_project_label_requires_valid_local_project(self):
+        folder = self.root / "changes"
+        proposal = plan(ADD)
+        proposal.save(folder / "p.json")
+        with patch.object(cli, "review") as review:
+            cli.main(["review", str(folder / "../changes/p.json")])
+            review.assert_called_once_with(proposal, None, project=self.name)
+        for name in ["invalid!", "incomplete"]:
+            other = Path("projects") / name / "changes"
+            other.mkdir(parents=True)
+            proposal.save(other / "p.json")
+            self.assertIsNone(projects.proposal_project(other / "p.json"))
+
+    def test_footer_and_unreadable_index(self):
+        index = self.root / "PROJECT.md"
+        index.write_text("最終調査日　2026-12-14\n \t\n　\n", encoding="utf-8-sig")
+        self.assertEqual(projects.last_investigation(index), "2026-12-14")
+        projects.project("other", create=True)
+        read = projects.last_investigation
+
+        def fail_one(path):
+            if path == index:
+                raise PermissionError()
+            return read(path)
+
+        with patch.object(projects, "last_investigation", side_effect=fail_one):
+            code, out, err = run_cli("project", "list")
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"{self.name}\t不明", out)
+        self.assertIn("other\t未調査", out)
+
+    def test_name_limit_only_for_projects_and_delivery(self):
+        from spsheet_write.changes import ReviewError, parse_plan, show
+
+        name = "A" * 100
+        self.assertEqual(projects.project_name(name), name)
+        self.assertEqual(run_cli("project", "init", name + "B")[0], 2)
+        self.assertEqual(projects.json_path(self.root, "changes", name + ".json").name, name + ".json")
+        for invalid in [name + "B", "../bad", None]:
+            with self.assertRaises(ReviewError):
+                parse_plan(show({"project": invalid, "plan": vars(plan(ADD))}).encode(), delivery=True)
+
+    def test_oversized_delivery_preserves_proposal_and_reports_no_send(self):
+        from spsheet_write.changes import show
+        folder = self.root / "changes"
+        proposal = plan(ADD)
+        proposal.save(folder / "draft.json")
+        inbox = Path("inbox")
+        inbox.mkdir()
+        err = io.StringIO()
+        with patch.object(cli, "LIMIT", len(show(vars(proposal)).encode())), \
+                redirect_stdout(io.StringIO()), redirect_stderr(err), self.assertRaises(SystemExit):
+            cli.main(["plan", "--project", self.name, "--changes", "draft.json",
+                      "-o", "saved.json", "--inbox", str(inbox)])
+        self.assertTrue((folder / "saved.json").is_file())
+        self.assertEqual(list(inbox.iterdir()), [])
+        self.assertIn("送信上限", err.getvalue())
+        self.assertIn("送信していません", err.getvalue())
+
     def test_structure_in_independent_projects(self):
         run_cli("project", "init", "other")
         with patch.object(structure.gspread, "service_account") as auth:
