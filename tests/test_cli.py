@@ -115,6 +115,8 @@ class OutputOptionTest(unittest.TestCase):
             self.assertFalse(path.exists())
         self.assertEqual(code, 1)
         self.assertIn("Extraction failed: RuntimeError", err)
+        self.assertIn("管理者", err)
+        self.assertNotIn("boom", err)
 
 
 if __name__ == "__main__":

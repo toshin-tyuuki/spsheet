@@ -40,6 +40,7 @@ FIELDS = (
 SHEET_FIELDS = "sheets(properties(title,hidden,sheetType,gridProperties(rowCount,columnCount)))"
 CELL = re.compile(r"^\$?([A-Z]{1,3})\$?([1-9][0-9]*)$")
 MASK_LABEL = "〈仮名{}〉"
+TYPE_LABELS = {"string": "文字列", "number": "数値", "boolean": "真偽値"}
 SOURCE_LABELS = {
     "formula": "数式の計算結果",
     "input": "直接入力",
@@ -293,16 +294,15 @@ class Suggestion:
 def build_parser(prog=None) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=prog,
-        description="Open the review screen for choosing cell values to share. "
-                    "The options only pre-fill suggestions; the person loads, selects and saves.",
+        description="共有するセルを画面で選んで保存します．IDを指定すると起動時にシートを読み込みます．",
     )
     parser.add_argument("--id", dest="spreadsheet_id", metavar="ID_OR_URL",
-                        help="spreadsheet ID or URL; the screen reads it as soon as it opens")
+                        help="スプレッドシートのIDまたはURL")
     parser.add_argument("--suggest", action="append", default=[], metavar="RANGE",
-                        help="range to offer as a button, e.g. \"'Sheet1'!A1:D1\" (repeatable)")
-    parser.add_argument("--reason", default="", help=f"why these ranges are needed, shown to the person ({MAX_REASON} characters)")
+                        help="確認を提案する範囲　例 \"'Sheet1'!A1:D1\" （複数可）")
+    parser.add_argument("--reason", default="", help=f"範囲を確認する理由（{MAX_REASON}文字まで）")
     parser.add_argument("--save-as", metavar="PATH",
-                        help="folder and file name offered in the save dialog (the person still chooses)")
+                        help="保存先の候補（保存時に変更可能）")
     return parser
 
 
@@ -328,22 +328,7 @@ def suggestion_from_args(parser: argparse.ArgumentParser, args: argparse.Namespa
     return Suggestion(spreadsheet_id, tuple(ranges), reason, Path(args.save_as) if args.save_as else None)
 
 
-def describe_error(exc: Exception) -> str:
-    """A short, actionable message that never echoes the response body or URL."""
-    if isinstance(exc, FileNotFoundError):
-        return "サービスアカウントの鍵ファイルが見つかりません．READMEの認証手順を確認してください"
-    status = structure.grid_error_status(exc)
-    if status == 403:
-        return "アクセスが拒否されました．サービスアカウントへの閲覧者共有と，Sheets APIの有効化を確認してください"
-    if status == 404:
-        return "スプレッドシートが見つかりません．IDまたはURLを確認してください"
-    if status == 429:
-        return "リクエストが多すぎます．少し待ってから，もう一度試してください"
-    if structure.is_grid_timeout(exc):
-        return "通信がタイムアウトしました．もう一度試してください"
-    if isinstance(status, int) and not isinstance(status, bool) and 500 <= status <= 599:
-        return f"Google側でエラーが発生しました（HTTP {status}）．時間をおいて，もう一度試してください"
-    return f"読み込めませんでした（{type(exc).__name__}）"
+describe_error = structure.describe_error
 
 
 def one_line(text: str, limit: int) -> str:
@@ -360,7 +345,7 @@ def stored_text(candidate: Candidate) -> str:
 def candidate_details(candidate: Candidate) -> str:
     lines = [
         f"セル: {candidate.sheet}!{candidate.cell}",
-        f"種類: {SOURCE_LABELS[candidate.source]} / {candidate.value_type}",
+        f"種類: {SOURCE_LABELS[candidate.source]} / {TYPE_LABELS.get(candidate.value_type, "対象外")}",
         f"表示値: {candidate.display_value}",
         f"保存値: {stored_text(candidate)}",
     ]
@@ -373,9 +358,9 @@ class SelectionStore:
     """What the person has seen (per cell) and what they have chosen to hand over.
 
     Chosen cells are kept as the snapshot the person saw, so the saved JSON is
-    exactly what was on screen when they clicked. String cells may be chosen
-    "masked": they are saved as a pseudonym such as 〈仮名1〉, the same string
-    always getting the same pseudonym, so joins and comparisons still work.
+    exactly what was on screen when they clicked. Selected strings and numbers can be
+    replaced with pseudonyms such as 〈仮名1〉. Equal values of the same type
+    get the same pseudonym within a save.
     Pseudonyms are one-way: no mapping is stored anywhere.
     """
 
@@ -480,7 +465,19 @@ class SelectionStore:
         """Put one cell back to an earlier (chosen, masked) state, e.g. when a drag shrinks."""
         self.set_selected([key], False)
         if selected:
-            self.set_selected([key], True, masked)
+            self.set_selected([key], True)
+            if masked and key in self._selected:
+                self._masked.add(key)
+
+    def maskable_count(self, kind: str) -> int:
+        return sum(item.value_type == kind and key not in self._masked for key, item in self._selected.items())
+
+    def mask_selected(self, kind: str | None) -> None:
+        """Apply to existing choices only. None restores all original values."""
+        if kind is None:
+            self._masked.clear()
+        elif kind in ("number", "string"):
+            self._masked.update(key for key, item in self._selected.items() if item.value_type == kind)
 
     def clear(self) -> None:
         self._selected.clear()
@@ -511,13 +508,13 @@ class SelectionStore:
             index = self.sheet_order.index(sheet) if sheet in self.sheet_order else len(self.sheet_order)
             return index, key[1], key[2]
 
-        pseudonyms: dict[str, str] = {}
+        pseudonyms: dict[tuple, str] = {}
         result = []
         for key in sorted(self._selected, key=order):
             candidate = self._selected[key]
             if key in self._masked:
-                label = pseudonyms.setdefault(str(candidate.value), MASK_LABEL.format(len(pseudonyms) + 1))
-                candidate = replace(candidate, value=label, display_value=label)
+                label = pseudonyms.setdefault((candidate.value_type, candidate.value), MASK_LABEL.format(len(pseudonyms) + 1))
+                candidate = replace(candidate, value_type="string", value=label, display_value=label)
             result.append(candidate)
         return result
 
@@ -539,8 +536,12 @@ def quoted(path: Path) -> str:
     return f'"{text}"' if any(char in text for char in "'‘’‚‛") else f"'{text}'"
 
 
+def merged_path(saved: Path) -> Path:
+    return saved.with_name(f"structure-{saved.name}")
+
+
 def follow_up_command(spreadsheet_id: str, saved: Path) -> str:
-    result = saved.with_name(f"structure-{saved.name}")
+    result = merged_path(saved)
     return (
         f'uv run --locked --no-sync spsheet-get structure {spreadsheet_id} '
         f'--reviewed-cells {quoted(saved)} -o {quoted(result)}'
@@ -624,7 +625,7 @@ class GridView(ttk.Frame):
         self.cell_w = max(96, self.font.measure("0") * 14)
         self.cell_h = self.font.metrics("linespace") + 10
         self.head_h = self.cell_h
-        self.head_w = self.font.measure("0") * 4 + 20
+        self.head_w = max(self.font.measure("表示分") + 12, self.font.measure("0") * 4 + 20)
         self.sheet: SheetInfo | None = None
         self.n_rows = self.n_cols = 0
         self.highlight: CellRange | None = None
@@ -733,7 +734,7 @@ class GridView(ttk.Frame):
         self.sheet = sheet
         self.n_rows, self.n_cols = max(1, sheet.rows or DEFAULT_ROWS), max(1, sheet.cols or DEFAULT_COLS)
         self.highlight = highlight
-        self.head_w = self.font.measure("0") * max(2, len(str(self.n_rows))) + 24
+        self.head_w = max(self.font.measure("表示分") + 12, self.font.measure("0") * len(str(self.n_rows)) + 24)
         self.corner.configure(width=self.head_w)
         self.rows.configure(width=self.head_w)
         total_w, total_h = self.n_cols * self.cell_w, self.n_rows * self.cell_h
@@ -742,7 +743,7 @@ class GridView(ttk.Frame):
         self.rows.configure(scrollregion=(0, 0, self.head_w, total_h))
         self.corner.delete("all")
         self.corner.create_rectangle(0, 0, self.head_w, self.head_h, fill=HEAD_BG, outline=BORDER)
-        self.corner.create_text(self.head_w / 2, self.head_h / 2, text="全", fill="#555555", font=self.font)
+        self.corner.create_text(self.head_w / 2, self.head_h / 2, text="表示分", fill="#555555", font=self.font)
         self.focus_pos = (min(start[0], self.n_rows), min(start[1], self.n_cols))
         self.goto(*start)
         self.refresh()
@@ -863,7 +864,13 @@ class GridView(ttk.Frame):
 
     def _toggle_all(self, keys) -> str:
         if keys:
-            self.on_toggle(keys, not all(self.is_selected(k) for k in keys))
+            selecting = not all(self.is_selected(k) for k in keys)
+            self.on_toggle(keys, selecting)
+        if self.on_notice and self.sheet:
+            area = self.visible_range()
+            if area:
+                count = sum(self.is_selected(key) for key in keys)
+                self.on_notice(f"表示範囲 {area.cells_a1}　対象の {len(keys)} 件中 {count} 件を選択中．画面外の選択は変わりません")
         return "break"
 
     def _column_click(self, event) -> str:
@@ -1006,28 +1013,32 @@ class ConfirmDialog(tk.Toplevel):
 
     def __init__(self, parent, candidates: list[Candidate], masked_count: int = 0):
         super().__init__(parent)
-        self.title("AIへ渡す値の最終確認")
+        self.title("保存する値の最終確認")
         self.transient(parent)
         self.result = False
         self.candidates = candidates
-        self.geometry("860x560")
+        self.geometry(f"{min(860, self.winfo_screenwidth()-40)}x{min(560, self.winfo_screenheight()-80)}")
         self.minsize(640, 420)
 
         frame = ttk.Frame(self, padding=14)
         frame.pack(fill="both", expand=True)
         buttons = ttk.Frame(frame)
         buttons.pack(side="bottom", fill="x", pady=(10, 0))
-        ttk.Button(buttons, text="保存先を選んで保存", command=self._accept).pack(side="right")
+        ttk.Button(buttons, text="保存先を選ぶ…", command=self._accept).pack(side="right")
         ttk.Button(buttons, text="戻って選び直す", command=self._cancel).pack(side="right", padx=8)
-        ttk.Label(
-            frame, wraplength=800, justify="left",
-            text=(f"次の {len(candidates)} 件の値が，AIに渡すJSONに含まれます．"
-                  + (f"うち {masked_count} 件は〈仮名n〉に置き換え済みで，元の値は保存されません．" if masked_count else "")
-                  + "内容を確認してから保存してください．"),
-        ).pack(side="top", anchor="w", pady=(0, 8))
-        details = ttk.LabelFrame(frame, text="選択行の全文", padding=6)
+        summary = ttk.Label(
+            frame, wraplength=580, justify="left",
+            text=(f"保存予定 {len(candidates)} 件（仮名 {masked_count} 件，元の値 {len(candidates) - masked_count} 件）．"
+                  "シート名・位置・スプレッドシートIDも保存します．行を選ぶと，画面に表示された値と保存する値を全文で確認できます．"),
+        )
+        summary.pack(side="top", anchor="w", pady=(0, 8))
+        frame.bind("<Configure>", lambda e: summary.configure(wraplength=max(240, e.width - 32)))
+        details = ttk.LabelFrame(frame, text="選んだセルの詳細", padding=6)
         details.pack(side="bottom", fill="x", pady=(8, 0))
         self.details = tk.Text(details, height=5, wrap="char", state="disabled")
+        detail_scroll = ttk.Scrollbar(details, orient="vertical", command=self.details.yview)
+        self.details.configure(yscrollcommand=detail_scroll.set)
+        detail_scroll.pack(side="right", fill="y")
         self.details.pack(fill="x")
         table_frame = ttk.Frame(frame)
         table_frame.pack(side="top", fill="both", expand=True)
@@ -1039,11 +1050,17 @@ class ConfirmDialog(tk.Toplevel):
         scrollbar = ttk.Scrollbar(table_frame, orient="vertical", command=self.table.yview)
         self.table.configure(yscrollcommand=scrollbar.set)
         scrollbar.pack(side="right", fill="y")
+        horizontal = ttk.Scrollbar(table_frame, orient="horizontal", command=self.table.xview)
+        self.table.configure(xscrollcommand=horizontal.set)
+        horizontal.pack(side="bottom", fill="x")
         self.table.pack(side="left", fill="both", expand=True)
         for index, candidate in enumerate(candidates):
             self.table.insert("", "end", iid=str(index), values=(
-                candidate.sheet, candidate.cell, candidate.value_type, one_line(stored_text(candidate), 200)))
+                candidate.sheet, candidate.cell, TYPE_LABELS.get(candidate.value_type, "対象外"), one_line(stored_text(candidate), 200)))
         self.table.bind("<<TreeviewSelect>>", self._show_details)
+        if candidates:
+            self.table.selection_set("0")
+            self.table.focus("0")
         self.protocol("WM_DELETE_WINDOW", self._cancel)
         self.bind("<Escape>", lambda _e: self._cancel())
         self.grab_set()
@@ -1076,25 +1093,46 @@ class CommandDialog(tk.Toplevel):
         super().__init__(parent)
         self.title("保存しました")
         self.transient(parent)
-        self.geometry("820x260")
-        self.minsize(560, 220)
+        self.geometry(f"{min(780, self.winfo_screenwidth()-40)}x{min(460, self.winfo_screenheight()-80)}")
+        self.minsize(560, 380)
         frame = ttk.Frame(self, padding=14)
         frame.pack(fill="both", expand=True)
-        ttk.Label(frame, wraplength=760, justify="left",
-                  text=f"{count} 件を保存しました．\n{saved}\n\n構造出力と合わせるには，プロジェクトのフォルダで次のコマンドを実行してください．").pack(anchor="w")
-        text = tk.Text(frame, height=4, wrap="char")
-        text.insert("1.0", command)
-        text.configure(state="disabled")
-        text.pack(fill="x", pady=8)
+        ttk.Label(frame, text=f"{count} 件をこのPCに保存しました．AIには自動送信されません．",
+                  font=("", 10, "bold")).pack(anchor="w")
+        ttk.Label(frame, text="AIに分析を頼んでいる場合は，保存先をコピーし，画面を閉じてチャットに貼り付けてください．",
+                  wraplength=490).pack(anchor="w", pady=(8, 4))
+        path = ttk.Entry(frame)
+        path.insert(0, str(saved))
+        path.configure(state="readonly")
+        path.pack(fill="x")
+        ttk.Button(frame, text="AIに伝える保存先をコピー", command=lambda: self._copy(str(saved))).pack(anchor="w", pady=6)
         buttons = ttk.Frame(frame)
-        buttons.pack(fill="x")
+        buttons.pack(side="bottom", fill="x")
+        self.feedback = ttk.Label(buttons)
+        self.feedback.pack(side="left")
         ttk.Button(buttons, text="閉じる", command=self.destroy).pack(side="right")
-        ttk.Button(buttons, text="コマンドをコピー", command=lambda: self._copy(command)).pack(side="right", padx=8)
+        ttk.Label(frame, text="自分で構造とセルの値をまとめる場合は，プロジェクトのフォルダで1を実行します．"
+                              "成功したら2を実行し，共有する内容を確認してください．", wraplength=490).pack(anchor="w")
+        result = merged_path(saved)
+        review = f"uv run --locked --no-sync spsheet-get review-output {quoted(result)} --all"
+        for label, line in (("1．統合コマンドをコピー", command), ("2．確認コマンドをコピー", review)):
+            row = ttk.Frame(frame)
+            row.pack(fill="x", pady=4)
+            ttk.Button(row, text=label, command=lambda value=line: self._copy(value)).pack(side="left")
+            entry = ttk.Entry(row)
+            entry.insert(0, line)
+            entry.configure(state="readonly")
+            entry.pack(side="left", fill="x", expand=True)
         self.bind("<Escape>", lambda _e: self.destroy())
 
     def _copy(self, command: str) -> None:
-        self.clipboard_clear()
-        self.clipboard_append(command)
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(command)
+        except tk.TclError:
+            self.feedback.configure(text="コピーできませんでした．文字を選択してコピーしてください")
+            return
+        self.feedback.configure(text="コピーしました")
 
 
 class CellReview:
@@ -1120,7 +1158,10 @@ class CellReview:
         self.range_text = tk.StringVar()
         self.status = tk.StringVar(value="スプレッドシートのIDまたはURLを貼り付けてください")
         self.count_text = tk.StringVar(value="選択中 0 件")
-        self.mask_mode = tk.BooleanVar(value=False)
+        self.detail_key = None
+        self.failed_box = None
+        self.loading_box = None
+        self.retry_id = None
         self.detail_text = tk.StringVar(value="")
         self._build()
 
@@ -1128,16 +1169,16 @@ class CellReview:
     def _build(self) -> None:
         root = self.root
         root.title("スプレッドシートのセル確認")
-        width = min(1240, max(900, root.winfo_screenwidth() - 80))
-        height = min(780, max(560, root.winfo_screenheight() - 120))
+        width = min(1240, max(640, root.winfo_screenwidth() - 80))
+        height = min(780, max(480, root.winfo_screenheight() - 120))
         root.geometry(f"{width}x{height}")
-        root.minsize(860, 540)
+        root.minsize(640, 480)
         style = ttk.Style(root)
         if "clam" in style.theme_names():
             style.theme_use("clam")
         style.configure("Hint.TLabel", foreground="#555555")
         style.configure("Status.TLabel", foreground="#333333")
-        style.configure("Treeview", rowheight=26)
+        style.configure("Treeview", rowheight=tkfont.nametofont("TkDefaultFont").metrics("linespace") + 10)
 
         outer = ttk.Frame(root, padding=(14, 10))
         outer.pack(fill="both", expand=True)
@@ -1149,21 +1190,26 @@ class CellReview:
         self.id_entry.pack(side="left", fill="x", expand=True)
         self.hint = ttk.Label(
             outer, style="Hint.TLabel", justify="left",
-            text="貼り付けるとすぐ読み込みます．ここに表示される値は，このPCの画面上で確認するためのものです．"
-                 "AIに渡るのは，選んで保存したセルだけです．",
+            text="共有するセルを選び，必要に応じて仮名にしてから保存してください．AIには自動送信されません．",
         )
         self.hint.pack(side="top", fill="x", pady=(6, 8))
         outer.bind("<Configure>", lambda e: self.hint.configure(wraplength=max(300, e.width - 40)))
-        self._build_suggestions(outer)
 
         # The footer is packed before the body so a short window can never squeeze it out.
         footer = ttk.Frame(outer)
         footer.pack(side="bottom", fill="x", pady=(8, 0))
-        ttk.Label(footer, textvariable=self.count_text, font=("", 10, "bold")).pack(side="left")
-        self.save_button = ttk.Button(footer, text="保存…", command=self.save, state="disabled")
+        self.save_button = ttk.Button(footer, text="確認して保存…", command=self.save, state="disabled")
         self.save_button.pack(side="right")
         ttk.Button(footer, text="すべての選択を解除", command=self.clear_all).pack(side="right", padx=8)
-        ttk.Label(footer, textvariable=self.status, style="Status.TLabel").pack(side="left", padx=(16, 8), fill="x", expand=True)
+        ttk.Label(footer, textvariable=self.count_text, font=("", 10, "bold")).pack(side="left")
+        notices = ttk.Frame(outer)
+        notices.pack(side="bottom", fill="x")
+        self.retry_button = ttk.Button(notices, text="再試行", command=self.retry, state="disabled")
+        self.retry_button.pack(side="right")
+        status = ttk.Label(notices, textvariable=self.status, style="Status.TLabel", wraplength=500)
+        status.pack(side="left", fill="x", expand=True)
+        notices.bind("<Configure>", lambda e: status.configure(wraplength=max(180, e.width - 110)))
+        self._build_suggestions(outer)
 
         body = ttk.PanedWindow(outer, orient="horizontal")
         body.pack(side="top", fill="both", expand=True)
@@ -1171,10 +1217,12 @@ class CellReview:
         ttk.Label(left, text="シート").pack(anchor="w", pady=(0, 4))
         list_frame = ttk.Frame(left)
         list_frame.pack(fill="both", expand=True)
-        self.sheet_list = tk.Listbox(list_frame, width=26, exportselection=False, activestyle="none",
+        self.sheet_list = tk.Listbox(list_frame, width=16, exportselection=False, activestyle="none",
                                      borderwidth=1, relief="solid", highlightthickness=0)
         list_scroll = ttk.Scrollbar(list_frame, orient="vertical", command=self.sheet_list.yview)
-        self.sheet_list.configure(yscrollcommand=list_scroll.set)
+        list_x = ttk.Scrollbar(list_frame, orient="horizontal", command=self.sheet_list.xview)
+        self.sheet_list.configure(yscrollcommand=list_scroll.set, xscrollcommand=list_x.set)
+        list_x.pack(side="bottom", fill="x")
         list_scroll.pack(side="right", fill="y")
         self.sheet_list.pack(side="left", fill="both", expand=True)
         self.sheet_list.bind("<<ListboxSelect>>", self.on_sheet_click)
@@ -1183,20 +1231,17 @@ class CellReview:
         right = ttk.Frame(body)
         bar = ttk.Frame(right)
         bar.pack(side="top", fill="x", pady=(0, 6))
-        ttk.Label(bar, text="表示位置").pack(side="left")
-        self.range_entry = ttk.Entry(bar, textvariable=self.range_text, width=14)
+        ttk.Label(bar, text="表示範囲").pack(side="left")
+        self.range_entry = ttk.Entry(bar, textvariable=self.range_text, width=18)
         self.range_entry.pack(side="left", padx=(6, 4))
         self.range_entry.bind("<Return>", lambda _e: self.on_range_submit())
-        ttk.Label(bar, text="セルを入力してEnterで移動", style="Hint.TLabel").pack(side="left")
+        ttk.Label(bar, text="セル位置（例 D25）を入力し，Enterで移動", style="Hint.TLabel").pack(side="left")
         mode = ttk.Frame(right)
         mode.pack(side="top", fill="x", pady=(0, 6))
-        ttk.Checkbutton(
-            mode, variable=self.mask_mode,
-            text="名前やIDを仮名にして保存する（チェックを入れてから選んだ文字列セルが対象）",
-        ).pack(side="left")
+        for label, kind in (("文字列を仮名化", "string"), ("数値を仮名化", "number"), ("仮名化を解除", None)):
+            ttk.Button(mode, text=label, command=lambda k=kind: self.change_mask(k)).pack(side="left", padx=(0, 4))
         usage = ttk.Label(right, style="Hint.TLabel", justify="left", text=(
-            "クリック・ドラッグで選択　Shift+クリックで範囲選択　行番号・列名で行・列ごと選択（見えている分）　"
-            "スクロールすると続きを自動で読み込み　◐=仮名で保存　空欄・エラーは選択不可"
+            "クリックやドラッグで選択．行・列・Ctrl+Aは表示範囲のみ．空欄とエラーは選べません．　✓ 元の値　◐ 仮名"
         ))
         usage.pack(side="bottom", fill="x", pady=(6, 0))
         detail = ttk.Label(right, textvariable=self.detail_text, style="Status.TLabel", justify="left")
@@ -1217,21 +1262,46 @@ class CellReview:
         else:
             self.id_entry.focus_set()
 
+    def active_suggestion(self) -> Suggestion:
+        if self.suggestion.spreadsheet_id in (None, self.store.spreadsheet_id):
+            return self.suggestion
+        return Suggestion()
+
     def _build_suggestions(self, parent) -> None:
-        """The AI's proposal on one line: the reason and one button per range (a button only shows that range)."""
-        s = self.suggestion
-        if not (s.reason or s.ranges):
-            return
-        row = ttk.Frame(parent)
-        row.pack(side="top", fill="x", pady=(0, 8))
-        ttk.Label(row, text="AIの提案", font=("", 9, "bold")).pack(side="left", padx=(0, 8))
-        for requested in s.ranges:
-            ttk.Button(row, text=f"{requested.sheet} {requested.cells_a1}",
-                       command=lambda r=requested: self.show_suggested(r)).pack(side="left", padx=(0, 4))
+        self.proposal = ttk.Frame(parent)
+        self.proposal.pack(fill="x")
+        self.refresh_suggestions()
+
+    def refresh_suggestions(self) -> None:
+        for child in self.proposal.winfo_children():
+            child.destroy()
+        s = self.active_suggestion()
+        if s != self.suggestion and self.store.spreadsheet_id:
+            ttk.Label(self.proposal, text="このスプレッドシートには，AIが提案した範囲や保存先を適用しません．").pack(anchor="w")
+        if s.ranges:
+            row = ttk.Frame(self.proposal)
+            row.pack(fill="x", pady=(0, 4))
+            ttk.Label(row, text="AIの提案").pack(side="left", padx=(0, 8))
+            choices = ttk.Combobox(row, state="readonly", values=[
+                f"{i}．{r.cells_a1}　{r.sheet}" for i, r in enumerate(s.ranges, 1)
+            ])
+            self.range_choices = choices
+            choices.current(0)
+            def go(_event=None):
+                if choices.current() >= 0:
+                    self.show_suggested(s.ranges[choices.current()])
+            ttk.Button(row, text="範囲へ移動", command=go).pack(side="right")
+            choices.pack(side="left", fill="x", expand=True)
+            choices.bind("<<ComboboxSelected>>", go)
         if s.reason:
-            ttk.Label(row, text=s.reason, style="Hint.TLabel").pack(side="left", padx=(8, 0))
+            reason = ttk.Label(self.proposal, text=s.reason, style="Hint.TLabel", wraplength=560)
+            reason.pack(anchor="w", fill="x")
+            reason.bind("<Configure>", lambda e: reason.configure(wraplength=max(240, e.width - 8)))
 
     def show_suggested(self, requested: CellRange) -> None:
+        if self.active_suggestion() != self.suggestion:
+            self.status.set("AIが指定したスプレッドシートを開いてください")
+            return
         if not self.sheets:
             self.status.set("先にスプレッドシートを読み込んでください")
             return
@@ -1253,6 +1323,7 @@ class CellReview:
             self.sheet_list.selection_clear(0, "end")
             self.sheet_list.selection_set(index)
             self.sheet_list.see(index)
+        self.detail_key = None
         self.detail_text.set("")
         self.grid.set_sheet(sheet, start, highlight)
 
@@ -1278,6 +1349,8 @@ class CellReview:
         # Every submission supersedes any pending sheet list, even a return
         # to the currently loaded spreadsheet or a cancelled switch.
         token = self._next_request()
+        self.retry_id = None
+        self.retry_button.configure(state="normal" if self.failed_box else "disabled", text="再試行")
         text = self.id_text.get()
         spreadsheet_id = extract_spreadsheet_id(text)
         if spreadsheet_id is None:
@@ -1309,12 +1382,18 @@ class CellReview:
         if exc is not None:
             if self.store.spreadsheet_id:
                 self.id_text.set(self.store.spreadsheet_id)
+            self.retry_id = spreadsheet_id
+            self.retry_button.configure(state="normal", text="一覧を再試行")
             self._idle(describe_error(exc))
             return
         self.store.reset(spreadsheet_id, [sheet.title for sheet in sheets])
+        self.failed_box = None
+        self.retry_button.configure(state="disabled", text="再試行")
+        self.refresh_suggestions()
         self.sheets = sheets
         self.current = None
         self.saved_keys = frozenset()
+        self.detail_key = None
         self.detail_text.set("")
         self.grid.show_message("シートを選ぶと，先頭の範囲が表示されます")
         self.refresh_sheet_list(force=True)
@@ -1325,9 +1404,10 @@ class CellReview:
             self._idle("セルを持つシートがありません")
             return
         self._idle(f"シート {len(sheets)} 枚を読み込みました")
-        suggested = next((r for r in self.suggestion.ranges
+        suggested = next((r for r in self.active_suggestion().ranges
                           if any(s.title == r.sheet and s.has_grid for s in sheets)), None)
         if suggested is not None:
+            self.range_choices.current(self.suggestion.ranges.index(suggested))
             self.show_suggested(suggested)
             return
         self.select_sheet(first)
@@ -1372,6 +1452,24 @@ class CellReview:
             self.root.after_cancel(self.view_timer)
         self.view_timer = self.root.after(self.fetch_delay, self._fetch_view)
 
+    def retry(self) -> None:
+        if self.retry_id:
+            if extract_spreadsheet_id(self.id_text.get()) not in (self.retry_id, self.store.spreadsheet_id):
+                self.on_id_submit()
+                return
+            if self.store.spreadsheet_id and not messagebox.askokcancel(
+                "一覧を再試行", f"次のスプレッドシートの読み込みを再試行しますか？\n{self.retry_id}", parent=self.root
+            ):
+                return
+            self.id_text.set(self.retry_id)
+            self.on_id_submit()
+        elif self.failed_box and not self.fetching:
+            box = self.failed_box
+            self.failed_box = None
+            self._read_box(self.store.spreadsheet_id, box)
+        else:
+            self.on_id_submit()
+
     def _fetch_view(self) -> None:
         self.view_timer = None
         if not self.grid.winfo_exists():
@@ -1383,9 +1481,15 @@ class CellReview:
         wanted = replace(window, first_row=max(1, window.first_row - PREFETCH_ROWS),
                          last_row=min(self.grid.n_rows, window.last_row + PREFETCH_ROWS))
         box = self.store.plan(wanted, self.grid.n_rows, self.grid.n_cols)
-        if box is None:
+        if box is None or box == self.failed_box:
             return
+        self._read_box(spreadsheet_id, box)
+
+    def _read_box(self, spreadsheet_id, box) -> None:
         self.fetching = True
+        self.loading_box = box
+        self.refresh_detail()
+        self.retry_button.configure(state="disabled")
         self._busy(f"{box.sheet} の {box.cells_a1} を読み込み中…")
         self.worker.submit(
             lambda: fetch_candidates(self._client(), spreadsheet_id, box),
@@ -1394,45 +1498,94 @@ class CellReview:
 
     def _box_loaded(self, spreadsheet_id: str, box: CellRange, candidates, exc) -> None:
         self.fetching = False
+        self.loading_box = None
         if spreadsheet_id != self.store.spreadsheet_id:
             self._fetch_view()  # another spreadsheet was opened meanwhile: read what is on screen now
             return
         if exc is not None:
-            self._idle(describe_error(exc))
+            self.failed_box = box
+            self.retry_button.configure(state="normal")
+            self.refresh_detail()
+            self._idle(f"{box.sheet} {box.cells_a1}：{describe_error(exc)}")
+            window = self.grid.visible_range()
+            if window and (window.sheet != box.sheet or window.first_row > box.last_row or window.last_row < box.first_row
+                           or window.first_col > box.last_col or window.last_col < box.first_col):
+                self._fetch_view()
             return
         dropped = self.store.update(box, candidates)
         self.store.mark_loaded(box)
+        if (self.failed_box and self.failed_box.sheet == box.sheet
+                and self.store.plan(self.failed_box, self.failed_box.last_row, self.failed_box.last_col) is None):
+            self.failed_box = None
+        self.retry_button.configure(state="normal" if self.failed_box or self.retry_id else "disabled")
         self.refresh_selection()
         message = f"{box.sheet} の {box.cells_a1} を読み込みました"
         if dropped:
             message += f"．シート側で値が変わったため，{dropped} 件の選択を解除しました"
+        if self.failed_box:
+            message += f"．未取得の範囲 {self.failed_box.a1} は「再試行」で読み込めます"
         self._idle(message)
         self._fetch_view()
 
     # --- selection -------------------------------------------------------
     def on_toggle(self, keys, state: bool) -> None:
-        self.store.set_selected(keys, state, masked=self.mask_mode.get())
+        self.store.set_selected(keys, state)
         self.refresh_selection()
 
     def on_restore(self, key, selected: bool, masked: bool) -> None:
         self.store.restore(key, selected, masked)
         self.refresh_selection()
 
+    def change_mask(self, kind: str | None) -> None:
+        if not self.store.count:
+            self.status.set("先に仮名にしたいセルを選んでください")
+            return
+        if kind is None:
+            if not self.store.masked_count or not messagebox.askokcancel(
+                "仮名化を解除", "すべてのシートで仮名化を解除し，元の値で保存する設定に戻しますか？", parent=self.root
+            ):
+                return
+        elif not self.store.maskable_count(kind):
+            self.status.set(f"選択中のセルに，まだ仮名にしていない{TYPE_LABELS[kind]}がありません")
+            return
+        elif not messagebox.askokcancel(
+            "仮名化の対象", f"すべてのシートで，選択中の{TYPE_LABELS[kind]} {self.store.maskable_count(kind)} 件を仮名にしますか？"
+            + ("点数や日付も数値なら対象です．" if kind == "number" else "見出しも文字列なら対象です．")
+            + "後から選ぶセルは元の値で保存します．", parent=self.root
+        ):
+            return
+        self.store.mask_selected(kind)
+        self.refresh_selection()
+        self.status.set(f"全シートの選択内容　仮名 {self.store.masked_count} 件，元の値 {self.store.count - self.store.masked_count} 件")
+
     def on_focus_cell(self, sheet: str, row: int, col: int, candidate: Candidate | None) -> None:
-        name = f"{sheet}!{cell(row, col)}"
-        if candidate is None or candidate.value_type == "blank":
+        self.detail_key = (sheet, row, col)
+        name = f"{one_line(sheet, 24)}!{cell(row, col)}"
+        if candidate is None and not self.store.is_loaded(sheet, row, col):
+            for box, label in ((self.loading_box, "読み込み中"), (self.failed_box, "読み込み失敗．再試行してください")):
+                if box and box.sheet == sheet and box.first_row <= row <= box.last_row and box.first_col <= col <= box.last_col:
+                    self.detail_text.set(f"{name} ｜ {label}")
+                    return
+            self.detail_text.set(f"{name} ｜ 未取得")
+        elif candidate is None or candidate.value_type == "blank":
             self.detail_text.set(f"{name} ｜ 空欄（選択できません）")
         elif candidate.value_type == "error":
             self.detail_text.set(f"{name} ｜ エラー: {candidate.error_type}（選択できません）")
         elif not candidate.selectable:
             self.detail_text.set(f"{name} ｜ 選択できない値")
         else:
-            self.detail_text.set(
-                f"{name} ｜ {SOURCE_LABELS[candidate.source]} ｜ {candidate.value_type} ｜ "
-                f"保存値: {one_line(stored_text(candidate), 160)}"
-            )
+            plan = "未選択"
+            if self.store.is_selected(self.detail_key):
+                plan = "仮名で保存" if self.store.is_masked(self.detail_key) else "元の値で保存"
+            self.detail_text.set(f"{name} ｜ {plan} ｜ {SOURCE_LABELS[candidate.source]}・{TYPE_LABELS[candidate.value_type]}"
+                                 f" ｜ 元の値 {one_line(stored_text(candidate), 60)}")
+
+    def refresh_detail(self) -> None:
+        if self.detail_key:
+            self.on_focus_cell(*self.detail_key, self.store.get(*self.detail_key))
 
     def refresh_selection(self) -> None:
+        self.refresh_detail()
         count = self.store.count
         detail = []
         if count:
@@ -1479,7 +1632,7 @@ class CellReview:
         except OSError:
             output = Path.cwd()
         name = f"reviewed-cells-{datetime.now():%Y%m%d-%H%M%S}.json"
-        suggested = self.suggestion.save_as
+        suggested = self.active_suggestion().save_as
         if suggested is not None:
             # a suggestion only fills in the dialog: the folder must already exist, and the person can change both
             if suggested.parent.is_dir():
@@ -1490,13 +1643,13 @@ class CellReview:
             title="承認済みセルJSONの保存先",
             initialdir=str(output),
             initialfile=name,
-            defaultextension=".json",
+            defaultextension=".json", confirmoverwrite=False,
             filetypes=[("JSON", "*.json")],
         )
 
     def save(self) -> None:
         if extract_spreadsheet_id(self.id_text.get()) != self.store.spreadsheet_id:
-            self.status.set("入力したIDと表示中のスプレッドシートが異なるため，保存できません")
+            self.status.set("入力したIDが表示中のシートと一致しません．保存するシートのURLかIDを入力してください")
             return
         if self.store.spreadsheet_id is None or not self.store.count:
             self.status.set("保存するセルを選択してください")
@@ -1508,27 +1661,31 @@ class CellReview:
         candidates = self.store.selected_candidates()
         if not self.confirm_values(candidates):
             return
-        destination = self.choose_destination()
-        if not destination:
-            return
         payload = approved_payload(spreadsheet_id, candidates, [True] * len(candidates))
-        try:
-            write_payload(destination, payload)
-        except FileExistsError:
-            self.status.set("同名のファイルが既にあるため，保存しませんでした．別の名前を指定してください")
-            return
-        except OSError as exc:
-            self.status.set(f"保存に失敗しました（{type(exc).__name__}）")
-            return
+        while True:
+            destination = self.choose_destination()
+            if not destination:
+                self.status.set("保存を中止しました．選択は残っています")
+                return
+            try:
+                write_payload(destination, payload)
+                break
+            except FileExistsError:
+                message = "同名のファイルがあります．別の名前で保存しますか？"
+            except OSError:
+                message = "保存できませんでした．空き容量や書き込み権限を確認し，別の保存先を選びますか？"
+            self.status.set("保存できませんでした．選択は残っています")
+            if not messagebox.askokcancel("保存できませんでした", message, parent=self.root):
+                return
         self.saved_keys = selected_keys
         self.saves.append((spreadsheet_id, frozenset(key for key, _masked in selected_keys)))
         saved = Path(destination)
-        self.status.set(f"承認した {len(payload['cells'])} 件を保存しました: {saved}")
+        self.status.set(f"{len(candidates)} 件を保存しました　{saved.name}")
         CommandDialog(self.root, saved, len(payload["cells"]), follow_up_command(spreadsheet_id, saved))
 
     def on_close(self) -> None:
         if self.store.count and self.store.selected_keys() != self.saved_keys and not messagebox.askokcancel(
-            "確認", f"選択中の {self.store.count} 件は，まだ保存されていません．閉じますか？", parent=self.root,
+            "確認", f"選択内容に未保存の変更があります（現在 {self.store.count} 件）．保存せずに閉じますか？", parent=self.root,
         ):
             return
         self.unsaved_at_close = len(self.store.selected_keys() - self.saved_keys)  # a cell chosen again with another masking counts

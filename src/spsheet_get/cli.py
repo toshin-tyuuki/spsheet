@@ -2,16 +2,15 @@
 
 import sys
 
-USAGE = """usage: spsheet-get <command> [options]
+USAGE = """使い方　spsheet-get <コマンド> [オプション]
 
-commands:
-  structure      Extract formulas and structure from a spreadsheet (JSON)
-  review-cells   Open the screen where a person chooses cell values to share
-  review-output  Summarise what a saved JSON would disclose, before handing it to an AI
-  show           Show a default structure output in parts: an overview, or one sheet
-  check          Say whether a saved JSON is a default structure output (shows no content)
+  structure      通常のセル値を除き，数式と構造を取得
+  review-cells   人が共有するセルを選んで保存
+  review-output  人が共有前にファイルの内容を確認
+  show           既定出力の概要やシートごとの内容を表示
+  check          値を表示せずに既定出力の形式か判定
 
-Run 'spsheet-get <command> --help' for the options of a command.
+各コマンドの説明は spsheet-get <コマンド> --help で確認できます．
 """
 
 
@@ -38,7 +37,7 @@ def main(argv=None) -> int:
     if command == "check":
         from . import check
         return check.main(rest, prog)
-    print(f"spsheet-get: unknown command '{command}'\n\n{USAGE}", end="", file=sys.stderr)
+    print(f"spsheet-get: 不明なコマンド '{command}'\n\n{USAGE}", end="", file=sys.stderr)
     return 2
 
 

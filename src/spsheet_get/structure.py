@@ -347,15 +347,15 @@ def reject_json_constant(_value):
 
 
 def build_parser(prog=None):
-    parser = argparse.ArgumentParser(prog=prog, description="Extract spreadsheet structure without fetching ordinary cell data.")
+    parser = argparse.ArgumentParser(prog=prog, description="通常のセル値を取得せず，数式と構造を抽出します．")
     parser.add_argument("spreadsheet_id")
-    parser.add_argument("-o", "--output", metavar="PATH", help="Write the JSON to this new file (parent folders are created; an existing file is never overwritten). Default: standard output")
-    parser.add_argument("--header", action="append", default=[], help="Explicit A1 header range, for the root spreadsheet only")
-    parser.add_argument("--follow-id", action="append", default=[], help="Explicitly authorize following this IMPORTRANGE ID (repeatable)")
-    parser.add_argument("--chunk-rows", type=int, help="Always read this many rows per API request; default is one request per sheet with fallback to 500-row chunks")
-    parser.add_argument("--include-setting-values", action="store_true", help="Kept for compatibility; rule values are always included")
-    parser.add_argument("--mask-ids", action="store_true", help="Mask spreadsheet IDs in output")
-    parser.add_argument("--reviewed-cells", help="Merge a human-reviewed cell JSON file; does not fetch these cells")
+    parser.add_argument("-o", "--output", metavar="PATH", help="新しいファイルに保存します（上書き不可）．省略時は標準出力")
+    parser.add_argument("--header", action="append", default=[], help="人が指定した見出し範囲（最初の文書のみ）")
+    parser.add_argument("--follow-id", action="append", default=[], help="人が追加取得を許可する参照先ID（複数可）")
+    parser.add_argument("--chunk-rows", type=int, help="一度に取得する行数．省略時はシート単位で取得し，必要に応じて分割")
+    parser.add_argument("--include-setting-values", action="store_true", help="互換用．条件値は常に含まれます")
+    parser.add_argument("--mask-ids", action="store_true", help="出力のスプレッドシートIDを置き換える")
+    parser.add_argument("--reviewed-cells", help="人が承認したファイルの全セルを追加（値の再取得なし）")
     return parser
 
 
@@ -365,15 +365,15 @@ def main(argv=None, prog=None):
     parser = build_parser(prog)
     args = parser.parse_args(argv)
     if (args.chunk_rows is not None and args.chunk_rows < 1) or any(not ID.fullmatch(i) for i in [args.spreadsheet_id, *args.follow_id]):
-        parser.error("spreadsheet IDs or chunk size are invalid")
+        parser.error("スプレッドシートのIDはURLの /d/ と /edit の間の文字列です．--chunk-rows には1以上の整数を指定してください")
     output_path = Path(args.output) if args.output else None
     if output_path is not None:
         if output_path.exists():
-            parser.error(f"output file already exists: {output_path}")
+            parser.error(f"同名のファイルがあります．別のファイル名を指定してください．\noutput file already exists: {output_path}")
         try:  # before any API call, so a bad path does not waste a whole extraction
             output_path.parent.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
-            parser.error(f"cannot create the output folder ({type(exc).__name__}): {output_path.parent}")
+            parser.error(f"保存先のフォルダを作成できません．パスと書き込み権限を確認してください．\ncannot create the output folder ({type(exc).__name__}): {output_path.parent}")
     try:
         reviewed_cells = load_reviewed_cells(Path(args.reviewed_cells), args.spreadsheet_id) if args.reviewed_cells else None
     except ValueError as exc:  # the messages are fixed text: no file content or cell value
@@ -419,8 +419,8 @@ def main(argv=None, prog=None):
         with output_path.open("x", encoding="utf-8", newline="\n") as handle:
             handle.write(text)
     except FileExistsError:
-        parser.error(f"output file already exists: {output_path}")
-    print(f"Saved: {output_path}", file=sys.stderr)
+        parser.error(f"同名のファイルがあります．別のファイル名を指定してください．\noutput file already exists: {output_path}")
+    print(f"保存しました　{output_path}", file=sys.stderr)
     warn_if_not_git_ignored(output_path)
 
 
@@ -435,6 +435,26 @@ def warn_if_not_git_ignored(path: Path) -> None:
         print(f"Warning: Git does not ignore {path}. It holds sheet names and formulas; do not commit it.", file=sys.stderr)
 
 
+def describe_error(exc: Exception) -> str:
+    """A short, actionable message that never echoes the response body or URL."""
+    if isinstance(exc, FileNotFoundError):
+        return "サービスアカウントの鍵ファイルが見つかりません．READMEの認証手順を確認してください"
+    status = grid_error_status(exc)
+    if status == 403:
+        return "アクセスが拒否されました．シートの共有設定でサービスアカウントに閲覧権限があるか，Sheets APIが有効かを確認してください"
+    if status == 404:
+        return "スプレッドシートが見つかりません．IDまたはURLを確認してください"
+    if status == 429:
+        return "リクエストが多すぎます．少し待ってから，もう一度試してください"
+    if is_grid_timeout(exc):
+        return "通信がタイムアウトしました．もう一度試してください"
+    if isinstance(status, int) and not isinstance(status, bool) and 500 <= status <= 599:
+        return f"Google側でエラーが発生しました（HTTP {status}）．時間をおいて，もう一度試してください"
+    if isinstance(exc, PermissionError):
+        return "ファイルへのアクセスが拒否されました．保存先と読み書きの権限を確認してください"
+    return f"処理できませんでした（{type(exc).__name__}）．接続と設定を確認し，解決しない場合は管理者に相談してください"
+
+
 def failure_summary(exc: Exception) -> str:
     status = grid_error_status(exc)
     http_status = f" (HTTP {status})" if isinstance(status, int) and not isinstance(status, bool) and 100 <= status <= 599 else ""
@@ -446,7 +466,7 @@ def run(argv=None, prog=None) -> int:
     try:
         main(argv, prog)
     except Exception as exc:
-        print(failure_summary(exc), file=sys.stderr)
+        print(f"構造の取得・保存に失敗しました．{describe_error(exc)}\n{failure_summary(exc)}", file=sys.stderr)
         return 1
     return 0
 

@@ -242,6 +242,23 @@ class SelectionStoreTest(unittest.TestCase):
                                                    Candidate("名簿", "A2", "blank", "blank", None, "")])
         return store
 
+    def test_bulk_mask_is_retroactive_typed_and_reversible(self):
+        store = self.make()
+        num, name = ("評価", 1, 1), ("名簿", 2, 2)
+        store.set_selected([num, name], True)
+        self.assertEqual(store.maskable_count("string"), 1)
+        store.mask_selected("string")
+        self.assertEqual(store.maskable_count("string"), 0)
+        self.assertFalse(store.is_masked(num))
+        self.assertTrue(store.is_masked(name))
+        store.mask_selected("number")
+        store.restore(num, True, True)
+        store.set_selected([("名簿", 1, 1)], True)
+        self.assertEqual([(c.value_type, c.value) for c in store.selected_candidates()],
+                         [("string", "氏名"), ("string", "〈仮名1〉"), ("string", "〈仮名2〉")])
+        store.mask_selected(None)
+        self.assertEqual([c.value for c in store.selected_candidates()], ["氏名", "山田", 80])
+
     def test_only_cells_that_were_shown_and_can_be_taken_are_selectable(self):
         store = self.make()
         changed = store.set_selected([("名簿", 1, 1), ("名簿", 2, 1), ("名簿", 9, 9), ("評価", 1, 1)], True)
@@ -374,8 +391,57 @@ class SheetSwitchTest(unittest.TestCase):
         self.app.id_text = mock.Mock()
         self.app.id_text.get.return_value = "z" * 30
         self.app.worker = mock.Mock()
+        self.app.retry_button = mock.Mock()
+        self.app.failed_box = None
+        self.app.loading_box = None
+        self.app.retry_id = None
+        self.app.detail_key = None
+        self.app.detail_text = mock.Mock()
         self.app._busy = mock.Mock()
         self.app._idle = mock.Mock()
+
+    def test_proposal_does_not_follow_a_different_document(self):
+        proposal = rc.Suggestion(SID, (parse_range("'名簿'!A1:B2"),), "確認", Path("output/test.json"))
+        self.app.suggestion = proposal
+        self.assertEqual(self.app.active_suggestion(), proposal)
+        self.app.store.spreadsheet_id = "z" * 30
+        self.assertEqual(self.app.active_suggestion(), rc.Suggestion())
+        self.app.suggestion = rc.Suggestion(None, proposal.ranges)
+        self.assertEqual(self.app.active_suggestion().ranges, proposal.ranges)
+
+    def test_failed_box_is_retried_only_on_request(self):
+        box = CellRange("名簿", 1, 1, 20, 10)
+        self.app.grid = mock.Mock()
+        self.app.grid.visible_range.return_value = box
+        self.app.store = SelectionStore()
+        self.app.store.reset(SID, ["名簿"])
+        self.app.on_focus_cell("名簿", 1, 1, None)
+        self.assertIn("未取得", self.app.detail_text.set.call_args.args[0])
+        self.app._box_loaded(SID, box, None, TimeoutError())
+        self.assertIn("読み込み失敗", self.app.detail_text.set.call_args.args[0])
+        self.app.worker.submit.assert_not_called()
+        self.app.retry()
+        self.assertEqual(self.app.loading_box, box)
+        self.assertIn("読み込み中", self.app.detail_text.set.call_args.args[0])
+        self.app.refresh_selection = self.app.refresh_detail
+        self.app._fetch_view = mock.Mock()
+        self.app.worker.submit.call_args.args[1]([], None)
+        self.assertIn("空欄", self.app.detail_text.set.call_args.args[0])
+        self.assertIsNone(self.app.failed_box)
+
+    def test_detail_follows_selection_and_mask(self):
+        self.app.store = SelectionStore()
+        self.app.store.reset(SID, ["名簿"])
+        item = string("名簿", "A1", "例")
+        self.app.store.update(CellRange("名簿", 1, 1, 1, 1), [item])
+        self.app.on_focus_cell("名簿", 1, 1, item)
+        self.app.store.set_selected([("名簿", 1, 1)], True)
+        self.app.refresh_detail()
+        self.assertIn("元の値で保存", self.app.detail_text.set.call_args.args[0])
+        self.app.store.mask_selected("string")
+        self.app.refresh_detail()
+        self.assertIn("仮名で保存", self.app.detail_text.set.call_args.args[0])
+        self.assertNotIn("保存値:", self.app.detail_text.set.call_args.args[0])
 
     def test_return_to_loaded_id_invalidates_pending_list(self):
         self.app.on_id_submit()
@@ -393,6 +459,26 @@ class SheetSwitchTest(unittest.TestCase):
         self.app.worker.submit.call_args.args[1](None, RuntimeError())
         self.app.id_text.set.assert_called_with(SID)
         self.app.store.reset.assert_not_called()
+
+    def test_duplicate_destination_reprompts_without_rebuilding_confirmation(self):
+        self.app.id_text.get.return_value = SID
+        self.app.store = mock.Mock(spreadsheet_id=SID, count=1)
+        self.app.store.selected_keys.return_value = frozenset({(("例", 1, 1), False)})
+        self.app.store.selected_candidates.return_value = [number("例", "A1", 1)]
+        self.app.confirm_values = mock.Mock(return_value=True)
+        self.app.choose_destination = mock.Mock(side_effect=["used.json", "new.json"])
+        self.app.status = mock.Mock()
+        self.app.root = mock.Mock()
+        self.app.saves = []
+        with mock.patch.object(rc, "approved_payload", return_value={"cells": [mock.sentinel.cell]}), \
+             mock.patch.object(rc, "write_payload", side_effect=[FileExistsError(), None]) as write, \
+             mock.patch.object(rc.messagebox, "askokcancel", return_value=True), \
+             mock.patch.object(rc, "CommandDialog") as dialog:
+            self.app.save()
+        self.app.confirm_values.assert_called_once()
+        self.assertEqual([call.args[0] for call in write.call_args_list], ["used.json", "new.json"])
+        self.assertIn("structure-new.json", dialog.call_args.args[-1])
+        self.assertEqual(len(self.app.saves), 1)
 
     def test_mismatched_id_prevents_save(self):
         self.app.store.count = 1
@@ -574,12 +660,13 @@ class ScreenTest(unittest.TestCase):
         grid.body.yview_moveto(0.89)                     # scrolled far away, nothing read there yet
         grid._press(SimpleNamespace(x=5, y=5, state=1))  # Shift+click on row 90
         self.assertIn("まだ読み込んでいない", self.app.status.get())
-    def test_mask_mode_marks_new_string_cells_and_the_saved_file_has_pseudonyms(self):
+    def test_mask_existing_strings_then_add_header(self):
         self.load()
-        self.click(1, 1)                                 # header kept as is
-        self.app.mask_mode.set(True)
-        self.click(2, 1)                                 # a name, masked
-        self.click(2, 2)                                 # a score: masking does not apply to numbers
+        self.click(2, 1)
+        self.click(2, 2)
+        with mock.patch.object(rc.messagebox, "askokcancel", return_value=True):
+            self.app.change_mask("string")
+        self.click(1, 1)
         self.assertEqual(self.app.store.masked_count, 1)
         self.assertIn("仮名化 1", self.app.count_text.get())
         with tempfile.TemporaryDirectory() as directory:
