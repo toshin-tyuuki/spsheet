@@ -35,7 +35,7 @@ def apply_once(http, plan, reviewed):
         if not reviewed[3].requests:
             return None
         if target(http, plan)[:3] != reviewed[:3]:
-            raise ReviewError("確認後に構造または入力・削除対象のセルが変わりました．もう一度確認してください．")
+            raise ReviewError("確認後にファイルの構造か対象セルが変わったため，適用を中止しました．提案を開き直してください．")
         batch = reviewed[3]
         http.batch_update(plan.spreadsheet_id, {"requests": batch.requests})
         return batch.gid
@@ -59,7 +59,7 @@ def choose_changes(plan, groups, defaults):
     frame.pack(fill="both", expand=True)
     ttk.Label(frame, text="適用する変更を選択", style="Title.TLabel").pack(anchor="w")
     ttk.Label(frame, text=plan.purpose, wraplength=600).pack(anchor="w", pady=6)
-    ttk.Label(frame, text="関連する操作はまとめて選択します．削除を含む項目は初期状態で外しています．",
+    ttk.Label(frame, text="関連する操作はまとめて選べます．削除・消去を含む項目は必要な場合だけ選んでください．",
               style="Hint.TLabel", wraplength=600).pack(anchor="w")
     body = ttk.Frame(frame)
     body.pack(fill="both", expand=True, pady=14)
@@ -187,7 +187,7 @@ def review_details(plan, http=None, *, can_return=False):
                 warning.append(f"変更する {len(batch.rich)} セルで部分書式・リンク・スマートチップが失われる可能性があります．")
             if batch.formulas:
                 warning.append("数式により外部への通信やデータの参照が発生する場合があります．")
-            if not messagebox.askyesno("変更の最終確認", "\n".join(warning + ["すべて適用しますか？"]),
+            if not messagebox.askyesno("変更の最終確認", "\n".join(warning + ["確認した変更を適用しますか？"]),
                                        parent=root, default="no", icon="warning"):
                 return
         create.destroy()
@@ -322,5 +322,5 @@ def main(argv=None):
     except ReviewError as exc:
         print(exc, file=sys.stderr)
     except Exception:
-        print("確認画面を開けません．画面環境と，適用時は認証設定・共有権限を確認してください．", file=sys.stderr)
+        print("確認画面を開けません．画面を表示できる環境で実行してください．適用時は認証設定と共有権限も確認してください．", file=sys.stderr)
     return 1
