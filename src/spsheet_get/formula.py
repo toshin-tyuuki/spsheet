@@ -34,6 +34,9 @@ _SUPPORTED_ERRORS = frozenset(
 
 
 _QUOTED_REF_RE = re.compile(rf"'(?P<name>{_QUOTED_NAME})'!")
+# Match the outer delimiter first. A quoted tab can contain double quotes,
+# and a string literal can itself contain a quoted tab reference.
+_TOKEN_RE = re.compile(rf'{_QUOTED_REF_RE.pattern}|(?P<string>{_STRING_RE.pattern})|(?P<unfinished>"[\s\S]*\Z)')
 _SHEET_PREFIX_SCAN_RE = re.compile(
     rf"(?<![A-Za-z0-9_.])(?:'(?P<quoted>{_QUOTED_NAME})'|(?P<plain>{_PLAIN_NAME}))!"
 )
@@ -57,33 +60,16 @@ def _scan_formula(formula: str) -> tuple[str, list[str]]:
     """
     if len(formula) > MAX_FORMULA_CHARS:
         return "", ["formula_too_long"]
-    chars = list(formula)
     warnings: set[str] = set()
-    i = 0
-    while i < len(formula):
-        i = formula.find('"', i)
-        if i < 0:
-            break
-        start = i
-        i += 1
-        closed = False
-        while i < len(formula):
-            if formula[i] == '"':
-                if i + 1 < len(formula) and formula[i + 1] == '"' and i + 2 < len(formula):
-                    i += 2
-                    continue
-                i += 1
-                closed = True
-                break
-            i += 1
-        if not closed:
-            warnings.add("unbalanced_double_quote")
-            i = len(formula)
-        for j in range(start, min(i, len(chars))):
-            if chars[j] != "\n":
-                chars[j] = " "
 
-    masked = "".join(chars)
+    def mask_string(match):
+        if match["name"] is not None:
+            return match[0]
+        if match["unfinished"] is not None:
+            warnings.add("unbalanced_double_quote")
+        return " " * len(match[0])
+
+    masked = _TOKEN_RE.sub(mask_string, formula)
     # Single quotes are only valid as escaped sheet-name delimiters followed by !.
     quoted_ref = _QUOTED_REF_RE
     quoted_spans = [match.span() for match in quoted_ref.finditer(masked)]
@@ -106,14 +92,13 @@ def _scan_formula(formula: str) -> tuple[str, list[str]]:
 
     # Known Sheets error literals are opaque tokens; unknown # forms are not
     # interpreted as sheet names or partially normalized references.
-    without_errors = _ERROR_RE.sub(" ", masked)
+    without_errors = _ERROR_RE.sub(" ", quoted_ref.sub("sheet!", masked))
     if "#" in without_errors:
         warnings.add("unsupported_error_token")
     if _R1C1_RE.search(without_errors):
         warnings.add("unsupported_reference_syntax")
 
-    syntax = re.sub(_STRING_RE, '"text"', formula)
-    syntax = quoted_ref.sub('sheet!', syntax)
+    syntax = _TOKEN_RE.sub(lambda m: "sheet!" if m["name"] is not None else '"text"', formula)
     if _INCOMPLETE_RE.search(syntax):
         warnings.add('incomplete_expression')
 
@@ -137,16 +122,12 @@ def _scan_formula(formula: str) -> tuple[str, list[str]]:
 
 def string_literals(formula: str) -> list[str]:
     """The text of every double-quoted literal, unescaped. Nothing else is interpreted."""
-    return [match.group(0)[1:-1].replace('""', '"') for match in _STRING_RE.finditer(formula)]
+    return [m[0][1:-1].replace('""', '"') for m in _TOKEN_RE.finditer(formula)
+            if m["string"] is not None]
 
 
 def has_unterminated_literal(formula: str) -> bool:
-    """True when a double quote is left over after removing every complete literal."""
-    return '"' in _STRING_RE.sub("", formula)
-
-
-def _replace_strings(formula: str, replacement) -> str:
-    return _STRING_RE.sub(lambda match: replacement(match.group(0)), formula)
+    return any(m["unfinished"] is not None for m in _TOKEN_RE.finditer(formula))
 
 
 _SHEET_PREFIX = rf"(?:(?:'(?P<quoted>{_QUOTED_NAME})'|(?P<plain>{_PLAIN_NAME}))!)?"
@@ -218,10 +199,10 @@ def _normalize_supported(formula: str, row: int, col: int) -> str:
 
     def hold(match: re.Match[str]) -> str:
         token = f"\x00#{len(literals)}#\x00"
-        literals.append(match)
+        literals.append(match[0])
         return token
 
-    protected = _replace_strings(formula, hold)
+    protected = _TOKEN_RE.sub(hold, formula)
 
     def hold_generated(value: str) -> str:
         token = f"\x00@{len(generated)}@\x00"
@@ -274,41 +255,12 @@ _ID_RE = re.compile(r"^[A-Za-z0-9_-]{20,}$")
 _URL_ID_RE = re.compile(r"/spreadsheets/d/([A-Za-z0-9_-]{20,})(?:[/?#]|$)", re.IGNORECASE)
 
 
-def _first_argument(text: str, open_paren: int) -> tuple[str | None, int]:
-    """Return the first function argument and index after the matching close."""
-    start = open_paren + 1
-    depth = 1
-    in_string = False
-    index = start
-    while index < len(text):
-        char = text[index]
-        if in_string:
-            if char == '"':
-                if index + 1 < len(text) and text[index + 1] == '"' and index + 2 < len(text):
-                    index += 2
-                    continue
-                in_string = False
-        elif char == '"':
-            in_string = True
-        elif char == "(":
-            depth += 1
-        elif char == ")":
-            depth -= 1
-            if depth == 0:
-                return None, index + 1
-        elif char == "," and depth == 1:
-            return text[start:index].strip(), index + 1
-        index += 1
-    return None, len(text)
+_FIRST_LITERAL_RE = re.compile(rf"\s*({_STRING_RE.pattern})\s*(?=[,;)])")
 
 
-def _import_candidate(argument: str | None) -> str | None:
-    if argument is None:
+def _import_candidate(value: str | None) -> str | None:
+    if value is None:
         return None
-    direct = re.fullmatch(r'"((?:""|[^"])*)"', argument.strip())
-    if not direct:
-        return None
-    value = direct.group(1).replace('""', '"')
     url_match = _URL_ID_RE.search(value)
     if url_match:
         return url_match.group(1)
@@ -343,46 +295,41 @@ def dependencies(formula: str) -> dict[str, object]:
     # Protect quoted sheet names before stripping error-like text; a legal tab
     # may itself contain strings such as #VALUE! in its title.
     quoted_ref = _QUOTED_REF_RE
-    protected_names: list[str] = []
-    def hold_quoted(match: re.Match[str]) -> str:
-        token = f"\x00Q{len(protected_names)}\x00"
-        protected_names.append(match.group(0))
-        return token
-    without_errors = quoted_ref.sub(hold_quoted, without_strings)
-    without_errors = _ERROR_RE.sub(" ", without_errors)
+    function_text = quoted_ref.sub(lambda m: " " * len(m[0]), without_strings)
+    sheets = {m["name"].replace("''", "'") for m in quoted_ref.finditer(without_strings)}
+    without_errors = _ERROR_RE.sub(" ", function_text)
     # Unknown hash tokens are not sheet names. Excluding them avoids false
     # dependencies even when the overall expression is marked unparsed.
     without_errors = re.sub(r"#[^\s()+*/=,<>&;{}]+", " ", without_errors)
-    for index, name in enumerate(protected_names):
-        without_errors = without_errors.replace(f"\x00Q{index}\x00", name)
-    sheets = sorted(
-        {
-            (match.group("quoted") or match.group("plain")).replace("''", "'")
-            for match in _SHEET_REF_RE.finditer(without_errors)
-        }
-    )
-    dynamic = False
+    sheets.update(m["plain"] for m in _SHEET_REF_RE.finditer(without_errors) if m["plain"])
     imports: list[dict[str, object]] = []
     dynamic_references: list[str] = []
 
-    for match in _FUNCTION_RE.finditer(without_strings):
+    for match in _FUNCTION_RE.finditer(function_text):
         name = match.group("name").upper()
-        if name in {"INDIRECT", "OFFSET"}:
-            dynamic = True
+        if name == "OFFSET":
             dynamic_references.append(name)
+            continue
+        literal = _FIRST_LITERAL_RE.match(formula, match.end())
+        value = literal[1][1:-1].replace('""', '"') if literal else None
+        if name == "INDIRECT":
+            if value is None:
+                dynamic_references.append(name)
+            else:
+                ref = _SHEET_REF_RE.match(value.strip())
+                if ref:
+                    sheets.add((ref["quoted"] or ref["plain"]).replace("''", "'"))
         elif name == "IMPORTRANGE":
-            arg, _ = _first_argument(formula, match.end() - 1)
-            candidate = _import_candidate(arg)
+            candidate = _import_candidate(value) if literal and formula[literal.end()] == "," else None
             resolved = candidate is not None
             if not resolved:
-                dynamic = True
                 dynamic_references.append("IMPORTRANGE")
             imports.append({"spreadsheet_id": candidate, "resolved": resolved})
 
     return {
-        "sheets": sheets,
+        "sheets": sorted(sheets),
         "imports": imports,
-        "dynamic": dynamic,
+        "dynamic": bool(dynamic_references),
         "dynamic_references": sorted(set(dynamic_references)),
         "unresolved_importrange_count": sum(not item["resolved"] for item in imports),
         "unparsed": bool(warnings),

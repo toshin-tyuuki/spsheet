@@ -1275,21 +1275,25 @@ class CellReview:
         self.root.configure(cursor="")
 
     def on_id_submit(self) -> None:
+        # Every submission supersedes any pending sheet list, even a return
+        # to the currently loaded spreadsheet or a cancelled switch.
+        token = self._next_request()
         text = self.id_text.get()
         spreadsheet_id = extract_spreadsheet_id(text)
         if spreadsheet_id is None:
-            if text.strip():
-                self.status.set("IDまたはURLの形式が正しくありません．URLは /spreadsheets/d/ を含むものを指定してください")
+            self._idle("IDまたはURLの形式が正しくありません．URLは /spreadsheets/d/ を含むものを指定してください")
             return
         if spreadsheet_id == self.store.spreadsheet_id and self.sheets:
             self.id_text.set(spreadsheet_id)
+            self._idle("読み込み済みのスプレッドシートを表示しています")
             return
         if self.store.count and not messagebox.askokcancel(
             "確認", f"別のスプレッドシートを読み込むと，選択中の {self.store.count} 件が破棄されます．続けますか？", parent=self.root,
         ):
+            self.id_text.set(self.store.spreadsheet_id)
+            self._idle("切り替えをキャンセルしました")
             return
         self.id_text.set(spreadsheet_id)
-        token = self._next_request()
         self._busy("シート一覧を読み込み中…")
         self.worker.submit(
             lambda: fetch_sheets(self._client(), spreadsheet_id),
@@ -1299,7 +1303,12 @@ class CellReview:
     def _sheets_loaded(self, token: int, spreadsheet_id: str, sheets, exc) -> None:
         if token != self.request_id:
             return
+        if extract_spreadsheet_id(self.id_text.get()) != spreadsheet_id:
+            self._idle("入力が変更されたため，読み込みを中止しました")
+            return
         if exc is not None:
+            if self.store.spreadsheet_id:
+                self.id_text.set(self.store.spreadsheet_id)
             self._idle(describe_error(exc))
             return
         self.store.reset(spreadsheet_id, [sheet.title for sheet in sheets])
@@ -1486,6 +1495,9 @@ class CellReview:
         )
 
     def save(self) -> None:
+        if extract_spreadsheet_id(self.id_text.get()) != self.store.spreadsheet_id:
+            self.status.set("入力したIDと表示中のスプレッドシートが異なるため，保存できません")
+            return
         if self.store.spreadsheet_id is None or not self.store.count:
             self.status.set("保存するセルを選択してください")
             return

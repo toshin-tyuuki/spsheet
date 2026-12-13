@@ -80,7 +80,7 @@ def render_sheet(sheet: dict) -> str:
         lines += ["", "## 参照先"]
         lines += [f"{_reference(dep.get('reference'))}  ← {_ranges(dep.get('ranges'))}" for dep in sheet["dependencies"] if isinstance(dep, dict)]
     if sheet.get("dynamic_references"):
-        lines += ["", "## 動的参照（INDIRECT・OFFSETなど．参照先は静的に決まらない）", _ranges(sheet["dynamic_references"])]
+        lines += ["", "## 動的参照の候補（INDIRECT・OFFSET・参照元ID未解決のIMPORTRANGE）", _ranges(sheet["dynamic_references"])]
     if sheet.get("formula_analysis_issues"):
         lines += ["", "## 解析できなかった式"]
         lines += [f"{item.get('cell')}  {', '.join(item.get('warnings', []))}" for item in sheet["formula_analysis_issues"] if isinstance(item, dict)]

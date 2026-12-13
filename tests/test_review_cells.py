@@ -365,6 +365,42 @@ def fake_client(sheets, log):
     return SimpleNamespace(http_client=SimpleNamespace(fetch_sheet_metadata=fetch))
 
 
+class SheetSwitchTest(unittest.TestCase):
+    def setUp(self):
+        self.app = object.__new__(rc.CellReview)
+        self.app.request_id = 0
+        self.app.store = SimpleNamespace(spreadsheet_id=SID, count=0, reset=mock.Mock())
+        self.app.sheets = [object()]
+        self.app.id_text = mock.Mock()
+        self.app.id_text.get.return_value = "z" * 30
+        self.app.worker = mock.Mock()
+        self.app._busy = mock.Mock()
+        self.app._idle = mock.Mock()
+
+    def test_return_to_loaded_id_invalidates_pending_list(self):
+        self.app.on_id_submit()
+        callback = self.app.worker.submit.call_args.args[1]
+        self.app.id_text.get.return_value = SID
+        self.app.on_id_submit()
+        self.app.id_text.get.reset_mock()
+        callback([], None)
+        self.app.id_text.get.assert_not_called()
+        self.app.store.reset.assert_not_called()
+        self.app.worker.submit.assert_called_once()
+
+    def test_failed_switch_restores_loaded_id(self):
+        self.app.on_id_submit()
+        self.app.worker.submit.call_args.args[1](None, RuntimeError())
+        self.app.id_text.set.assert_called_with(SID)
+        self.app.store.reset.assert_not_called()
+
+    def test_mismatched_id_prevents_save(self):
+        self.app.store.count = 1
+        self.app.status = mock.Mock()
+        self.app.save()
+        self.app.status.set.assert_called_once()
+
+
 class ScreenTest(unittest.TestCase):
     """Drives the real Tk screen with synthetic data; skipped where no display is available."""
 

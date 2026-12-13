@@ -6,6 +6,34 @@ from spsheet_get import formula
 
 
 class FormulaParserTest(unittest.TestCase):
+    def test_quoted_tab_is_not_a_string_or_function(self):
+        tab = '''売上"旧" INDIRECT(OFFSET(IMPORTRANGE('''
+        source = f"""='{tab}'!A1&"text" """
+        deps = formula.dependencies(source)
+        self.assertEqual(deps["sheets"], [tab])
+        self.assertFalse(deps["dynamic"])
+        self.assertFalse(deps["unparsed"])
+        self.assertEqual(deps["imports"], [])
+        self.assertEqual(formula.string_literals(source), ["text"])
+        self.assertIn(f"'{tab}'!R[0]C[0]", formula.normalize_formula(source, 1, 1))
+        self.assertFalse(formula.has_unterminated_literal("""='a"b'!A1"""))
+        self.assertEqual(formula.dependencies("""='a"b'!A1+OFFSET(A1,1,0)""")["dynamic_references"], ["OFFSET"])
+
+    def test_indirect_literal_and_computed_targets(self):
+        for source, sheets in (
+            ('=INDIRECT("A1")', []),
+            ('=indirect( "Data!A1:B2" , TRUE)', ["Data"]),
+            ("""=INDIRECT("'O''Brien'!R1C1",FALSE)""", ["O'Brien"]),
+            ("""=INDIRECT("'売上""旧""'!A1")""", ['売上"旧"']),
+        ):
+            with self.subTest(source=source):
+                deps = formula.dependencies(source)
+                self.assertFalse(deps["dynamic"])
+                self.assertEqual(deps["dynamic_references"], [])
+                self.assertEqual(deps["sheets"], sheets)
+        for source in ('=INDIRECT("A"&1)', '=INDIRECT("A1")+INDIRECT(B1)', '=INDIRECT(IF(A1,"B1","C1"))'):
+            self.assertEqual(formula.dependencies(source)["dynamic_references"], ["INDIRECT"])
+
     def test_incomplete_expression_is_not_grouped(self):
         self.assertTrue(formula.dependencies("=SUM(A1+)")["unparsed"])
         self.assertNotEqual(formula.normalize_formula("=SUM(A1+)", 1, 1), formula.normalize_formula("=SUM(A1+)", 2, 1))

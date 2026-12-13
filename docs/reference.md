@@ -47,7 +47,7 @@ uv run --locked --no-sync spsheet-get structure スプレッドシートID -o ou
 | `dependencies` | 静的に読めるシート間参照と `IMPORTRANGE` の参照先． |
 | `setting_dependencies` | 入力規則・条件付き書式の式が参照するシートと `IMPORTRANGE` の参照先． |
 | `named_ranges` | スプレッドシート単位の名前付き範囲．`name` と `range`（シート名付きのA1形式）． |
-| `dynamic_references` | `INDIRECT`・`OFFSET` などを使う動的参照． |
+| `dynamic_references` | 動的参照の候補があるセル．第1引数が単一の文字列リテラルでない `INDIRECT`，すべての `OFFSET`，参照元IDを抽出できない `IMPORTRANGE` が対象． |
 | `formula_analysis_issues` | 解析できなかった式の位置と理由．異なる位置の式を，無理に同じグループへまとめない． |
 | `unfollowed_import_ids`，`failed_imports` | 参照が見つかったが取得しなかったID，取得に失敗した参照先． |
 | `headers` | `--header` で追加した見出し． |
