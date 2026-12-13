@@ -24,7 +24,7 @@ from tkinter import filedialog, messagebox, ttk
 
 import gspread
 
-from spsheet_core import review_style as ui
+from spsheet_core import projects, review_style as ui
 from . import structure
 
 MAX_CELLS = 200  # the largest range the AI may suggest
@@ -326,6 +326,7 @@ def build_parser(prog=None) -> argparse.ArgumentParser:
         prog=prog,
         description="共有するセルを画面で選んで保存します．IDを指定すると起動時にシートを読み込みます．",
     )
+    projects.add_project_option(parser)
     parser.add_argument("--id", dest="spreadsheet_id", metavar="ID_OR_URL",
                         help="スプレッドシートのIDまたはURL")
     parser.add_argument("--suggest", action="append", default=[], metavar="RANGE",
@@ -386,6 +387,12 @@ def suggestion_from_args(parser: argparse.ArgumentParser, args: argparse.Namespa
                 groups.append((area, name))
     except ValueError as exc:
         parser.error(str(exc))
+    if args.project:
+        try:
+            args.save_as = projects.json_path(args.project, "reviewed",
+                                              args.save_as or f"reviewed-cells-{projects.timestamp()}.json")
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
     return Suggestion(spreadsheet_id, tuple(ranges), reason, Path(args.save_as) if args.save_as else None,
                       purpose, tuple(notes.items()), tuple(groups))
 
@@ -632,7 +639,10 @@ def quoted(path: Path) -> str:
 
 
 def merged_path(saved: Path) -> Path:
-    return saved.with_name(f"structure-{saved.name}")
+    folder = saved.parent
+    if folder.name == "reviewed" and folder.parent.parent == Path.cwd() / "projects":
+        folder = folder.parent / "data"
+    return folder / f"structure-{saved.name}"
 
 
 def follow_up_command(spreadsheet_id: str, saved: Path) -> str:
@@ -1912,17 +1922,17 @@ class CellReview:
                              originals=originals, groups=groups).show()
 
     def choose_destination(self) -> str:
-        output = Path.cwd() / "output"
-        try:
-            output.mkdir(exist_ok=True)
-        except OSError:
-            output = Path.cwd()
-        name = f"reviewed-cells-{datetime.now():%Y%m%d-%H%M%S}.json"
         suggested = self.active_suggestion().save_as
+        if suggested is not None and suggested.parent.is_dir():
+            output = suggested.parent.resolve()
+        else:
+            output = Path.cwd() / "output"
+            try:
+                output.mkdir(exist_ok=True)
+            except OSError:
+                output = Path.cwd()
+        name = f"reviewed-cells-{datetime.now():%Y%m%d-%H%M%S}.json"
         if suggested is not None:
-            # a suggestion only fills in the dialog: the folder must already exist, and the person can change both
-            if suggested.parent.is_dir():
-                output = suggested.parent
             name = suggested.name or name
         return filedialog.asksaveasfilename(
             parent=self.root,

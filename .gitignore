@@ -236,3 +236,6 @@ authorized_user.json
 token.json
 *.pem
 *.key
+
+# Local analysis notes, source data and proposals
+/projects/

@@ -15,7 +15,7 @@ from pathlib import Path
 
 import gspread
 
-from spsheet_core import ID, cell, column, column_number
+from spsheet_core import projects, ID, cell, column, column_number
 
 from . import compact
 from .formula import dependencies, normalize_formula
@@ -330,8 +330,9 @@ def reject_json_constant(_value):
 
 def build_parser(prog=None):
     parser = argparse.ArgumentParser(prog=prog, description="通常のセル値を取得せず，数式と構造を抽出します．")
+    projects.add_project_option(parser)
     parser.add_argument("spreadsheet_id")
-    parser.add_argument("-o", "--output", metavar="PATH", help="新しいファイルに保存します（上書き不可）．省略時は標準出力")
+    parser.add_argument("-o", "--output", metavar="PATH", help="新しいファイルに保存します（上書き不可）．省略時は標準出力（--project 指定時は data/ に自動保存）")
     parser.add_argument("--header", action="append", default=[], help="人が指定した見出し範囲（最初の文書のみ）")
     parser.add_argument("--follow-id", action="append", default=[], help="人が追加取得を許可する参照先ID（複数可）")
     parser.add_argument("--chunk-rows", type=int, help="一度に取得する行数．省略時はシート単位で取得し，必要に応じて分割")
@@ -348,6 +349,13 @@ def main(argv=None, prog=None):
     args = parser.parse_args(argv)
     if (args.chunk_rows is not None and args.chunk_rows < 1) or any(not ID.fullmatch(i) for i in [args.spreadsheet_id, *args.follow_id]):
         parser.error("スプレッドシートのIDはURLの /d/ と /edit の間の文字列です．--chunk-rows には1以上の整数を指定してください")
+    if args.project:
+        try:
+            args.output = projects.json_path(args.project, "data", args.output or f"structure-{projects.timestamp()}.json")
+            if args.reviewed_cells:
+                args.reviewed_cells = projects.json_path(args.project, "reviewed", args.reviewed_cells)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
     output_path = Path(args.output) if args.output else None
     if output_path is not None:
         if output_path.exists():

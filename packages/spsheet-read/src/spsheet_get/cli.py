@@ -4,6 +4,7 @@ import sys
 
 USAGE = """使い方　spsheet-read <コマンド> [オプション]
 
+  project        分析プロジェクトとメモを作成
   structure      通常のセル値を除き，数式と構造を取得
   review-cells   人が共有するセルを選んで保存
   review-output  人が共有前にファイルの内容を確認
@@ -29,6 +30,9 @@ def main(argv=None, *, name="spsheet-get") -> int:
         print(usage, end="", file=sys.stdout if command else sys.stderr)
         return 0 if command else 2
     prog = f"{name} {command}"
+    if command == "project":
+        from spsheet_core import projects
+        return projects.run(rest, prog)
     if command == "structure":
         from . import structure
         return structure.run(rest, prog)

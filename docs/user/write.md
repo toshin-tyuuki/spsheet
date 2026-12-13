@@ -44,56 +44,9 @@ uv run --locked --no-sync spsheet-write apply
 
 接続前に案だけを見る場合は `spsheet-write review ファイル名` を使う．確認画面を閉じた後に承認は残らない．
 
-## AIが変更案を作る手順
+## 一緒に適用する変更
 
-以下は合成データの例．既存タブは構造JSONの `name` と `sheet_id` を `tabs` に指定する．新規タブだけなら空の辞書でよい．`changes` の順に処理する．
-
-```json
-{
-  "spreadsheet_id": "abcdefghijklmnopqrstuv",
-  "purpose": "受付内容と進捗を一覧で管理する",
-  "tabs": {},
-  "changes": [
-    {"op": "add", "sheet": "受付", "rows": 500, "cols": 5},
-    {"op": "write", "sheet": "受付", "range": "A1:C1", "values": [["受付日", "担当者", "進捗"]]},
-    {"op": "format", "sheet": "受付", "range": "A1:C1", "style": {"bold": true, "background": "#E8F1FF"}},
-    {"op": "validation", "sheet": "受付", "range": "C2:C500", "choices": ["未着手", "対応中", "完了"]}
-  ]
-}
-```
-
-```text
-uv run --locked --no-sync spsheet-write plan --changes output/draft.json -o output/reception.plan.json
-```
-
-`plan` はオフラインで形式を検査し，既存ファイルを上書きせずに提案を保存する．表示される件数は適用前の操作数で，セル数とは異なる．
-
-AIは保存先，対象と変更内容，削除・消去の有無を人に伝える．この例で人に渡すのは `output/reception.plan.json` だけである．下書きの `draft.json` や，読み取り時に共有したセル値のファイルは渡さない．
-
-## 変更案の書式
-
-提案は最大500操作，2,000,000バイト．各操作に `op` と `sheet` が必要．範囲はタブ名を含まない `A1` または `B2:F10` の形式で指定する．
-
-| op | 追加項目と意味 |
-| --- | --- |
-| add | `rows` 行，`cols` 列の新規タブ |
-| rename / delete | 改名先は `title`．タブ全体を削除する場合は追加項目なし |
-| write | `range` と同じ形の二次元配列 `values`．文字列，数値，真偽値，消去用の `null`，数式用の `{"formula":"=A2+B2"}` を指定．文字列の先頭の = は文字のまま |
-| append | 最終データ行の下にA列から追記．`values` は同じ列数の行を並べた二次元配列．文字列・数値・真偽値に限る．例 `{"op":"append","sheet":"記録","values":[["2026-12-14",42]]}` |
-| insert / remove / move | `axis` は ROWS または COLUMNS．`start` は1から数えた位置，`count` は行数・列数．移動は操作前の位置 `before` の直前へ |
-| sort | `range` を `column`（例 C）で並べ替える．`order` は ASCENDING または DESCENDING．見出しを除いて指定する |
-| format | `range` と `style`．太字の `bold`，背景色の `background`，表示形式の `number`（NUMBER，PERCENT，DATE，TIME，CURRENCY，TEXT）を指定 |
-| conditional | `range`，条件式 `formula`，`style`（太字・背景色）．最優先の規則として追加 |
-| validation | `range` の入力規則を文字列配列 `choices` の選択肢に置換 |
-| chart | `range` の先頭行を見出し，先頭列を分類とする．`kind` は LINE，COLUMN，BAR，AREA．`title` と配置先セル `anchor` も指定 |
-| pivot | 新規タブのA1へ作成．既存タブ名 `source`，見出し込みの `area`（例 B1:F），`groups`（例 ["B"]），`metrics`（例 [["SUM","F","合計"]]）を指定 |
-| name / redefine / unname | 名前付き範囲の `name`．追加・変更は `range`，変更・削除は構造JSONの `namedRangeId` を `id` に指定 |
-
-## まとめて承認する操作
-
-既定ではタブ単位で選ぶ．既存タブで別々に承認したい操作には異なる `group`（任意の名前）を指定できる．同じ `group` の操作はタブをまたいで一緒に選択する．新規タブの作成とそのタブ内の操作，ピボットと集計元の変更，同じ名前付き範囲の変更・削除は分けない．
-
-数式から新規・改名後のタブ名や提案した名前付き範囲への直接参照も文字列で調べる．式中の文字列がタブ名などと重なると，関係のない操作も同じグループに入ることがある．動的な参照，既存タブ間の業務上の依存などは自動判定できないため，同時適用が必要な操作には同じ `group` を付ける．
+同じタブの操作は原則としてまとめて選ぶ．新しいタブとその初期設定などは分けられない．複数の操作を一緒に適用したい場合や，別々に選びたい場合は，提案を作る前にAIに伝える．
 
 ## 確認できる範囲
 

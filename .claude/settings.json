@@ -26,6 +26,8 @@
       "Read(**/token.json)",
       "Read(**/*.pem)",
       "Read(**/*.key)",
+      "Edit(/projects/*/reviewed/**)",
+      "Write(/projects/*/reviewed/**)",
       "Edit(/output/reviewed-cells*.json)",
       "Write(/output/reviewed-cells*.json)",
       "Edit(~/.spsheet-auto/**)",

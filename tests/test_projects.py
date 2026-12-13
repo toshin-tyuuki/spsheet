@@ -1,0 +1,91 @@
+import io
+import json
+import tempfile
+import unittest
+from contextlib import chdir, redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+from spsheet_core import projects
+from spsheet_get import review_cells, structure
+from spsheet_write import cli
+from test_changes import ADD, plan
+from test_cli import SID, run_cli
+from test_structure import FakeHTTP
+
+
+class ProjectTest(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(chdir(self.enterContext(tempfile.TemporaryDirectory())))
+        self.name = "月別 集計"
+        self.root = Path("projects") / self.name
+        self.assertEqual(run_cli("project", "init", self.name)[0], 0)
+
+    def test_init_and_notes_preserve_existing_work(self):
+        self.assertEqual({p.name for p in self.root.iterdir()},
+                         {"PROJECT.md", "notes", "data", "reviewed", "changes"})
+        index = self.root / "PROJECT.md"
+        self.assertIn("未調査", index.read_text(encoding="utf-8"))
+        index.write_text("keep")
+        self.assertEqual(run_cli("project", "init", self.name)[0], 2)
+        for _ in range(2):
+            self.assertEqual(run_cli("project", "note", self.name)[0], 0)
+        self.assertEqual(len(list((self.root / "notes").glob("*.md"))), 2)
+        self.assertEqual(index.read_text(), "keep")
+
+    def test_names_and_missing_projects(self):
+        for name in ["../outside", ".", "NUL", "a:b", "x/y", r"x\y", "a.", ""]:
+            with self.subTest(name=name):
+                self.assertEqual(run_cli("project", "init", name)[0], 2)
+        self.assertEqual(run_cli("project", "note", "other")[0], 2)
+        self.assertFalse(Path("projects/other").exists())
+
+    def test_structure_in_independent_projects(self):
+        run_cli("project", "init", "other")
+        with patch.object(structure.gspread, "service_account") as auth:
+            for name in [self.name, "other"]:
+                auth.return_value.http_client = FakeHTTP()
+                code, out, err = run_cli("structure", SID, "--project", name, "-o", "source.json")
+                self.assertEqual((code, out), (0, ""), err)
+                self.assertTrue((Path("projects") / name / "data/source.json").is_file())
+            auth.return_value.http_client = FakeHTTP()
+            self.assertEqual(run_cli("structure", SID, "--project", self.name)[0], 0)
+            self.assertEqual(len(list((self.root / "data").glob("*.json"))), 2)
+            self.assertFalse(Path("output").exists())
+            auth.reset_mock()
+            for args in [("-o", "source.json"), ("-o", "../file.json"),
+                         ("--reviewed-cells", "../../other/reviewed/file.json")]:
+                self.assertEqual(run_cli("structure", SID, "--project", self.name, *args)[0], 2)
+            self.assertEqual(run_cli("structure", SID, "--project", "missing")[0], 2)
+            auth.assert_not_called()
+
+    def test_review_destination_and_merged_output(self):
+        parser = review_cells.build_parser()
+        args = parser.parse_args(["--project", self.name, "--save-as", "selected.json"])
+        suggestion = review_cells.suggestion_from_args(parser, args)
+        self.assertEqual(suggestion.save_as, self.root / "reviewed/selected.json")
+        self.assertEqual(review_cells.merged_path(suggestion.save_as.absolute()),
+                         self.root.absolute() / "data/structure-selected.json")
+
+    def test_offline_plan_accepts_only_local_names(self):
+        draft = self.root / "changes/draft.json"
+        draft.write_text(json.dumps(vars(plan(ADD))))
+        with patch.object(cli, "writer") as auth, redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            args = ["plan", "--project", self.name, "--changes", "draft.json", "-o", "proposal.json"]
+            self.assertEqual(cli.main(args), 0)
+            self.assertTrue(draft.with_name("proposal.json").is_file())
+            for option in ["--changes", "-o"]:
+                invalid = args.copy()
+                invalid[invalid.index(option)+1] = "../escape.json"
+                with self.assertRaises(SystemExit):
+                    cli.main(invalid)
+            auth.assert_not_called()
+        self.assertFalse((self.root / "escape.json").exists())
+
+    def test_linked_folder_is_rejected(self):
+        try:
+            (Path("projects") / "linked").symlink_to(self.root.absolute(), target_is_directory=True)
+        except OSError:
+            self.skipTest("directory symlinks unavailable")
+        with self.assertRaises(ValueError):
+            projects.project("linked")

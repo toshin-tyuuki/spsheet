@@ -7,7 +7,7 @@ import secrets
 import sys
 import time
 
-from spsheet_core import default_inbox
+from spsheet_core import default_inbox, projects
 from .plan import FUNCTIONS, Plan
 from .changes import (ChangePlan, ReviewError, approval_groups, compile_changes, describe,
                       destructive, load_plan, selected_plan, snapshot)
@@ -298,11 +298,12 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="spsheet-write", description="スプレッドシートの変更を提案・確認・適用します．")
     commands = parser.add_subparsers(dest="command", required=True)
     plan = commands.add_parser("plan", help="オフラインで変更案を保存")
+    projects.add_project_option(plan)
     delivery = plan.add_mutually_exclusive_group()
     delivery.add_argument("--send", action="store_true", help="既定の受信フォルダに送信（即時適用の可能性あり）")
     delivery.add_argument("--send-for-review", action="store_true", help="既定の受信先に送り，許可済みでも今回の確認を求める")
     delivery.add_argument("--inbox", type=Path, help="設定済みの受信フォルダに提案を届ける")
-    plan.add_argument("--changes", type=Path, help="汎用変更案のJSONファイル")
+    plan.add_argument("--changes", help="汎用変更案のJSONファイル")
     pivot = plan.add_argument_group("ピボットテーブルの簡易作成（--changes を使わない場合）")
     pivot.add_argument("--id", dest="spreadsheet_id")
     pivot.add_argument("--source-id", type=int, help="元タブの数値ID")
@@ -313,7 +314,7 @@ def main(argv=None):
     pivot.add_argument("--group", dest="groups", action="append", help="分類する列（複数可）")
     pivot.add_argument("--metric", dest="metrics", action="append", nargs=3,
                       metavar=("集計方法", "列", "表示名"), help=" / ".join(FUNCTIONS))
-    plan.add_argument("-o", "--output", type=Path, required=True)
+    plan.add_argument("-o", "--output", required=True)
     commands.add_parser("review", help="提案だけをオフラインで確認").add_argument("file", type=Path)
     commands.add_parser("apply", help="人が接続先と提案を確認して適用").add_argument("file", type=Path, nargs="?")
     args = vars(parser.parse_args(argv))
@@ -326,6 +327,15 @@ def main(argv=None):
             if args.pop("send") or require_review:
                 inbox = default_inbox()
             source = args.pop("changes")
+            project = args.pop("project")
+            if project:
+                path = projects.json_path(project, "changes", path)
+                if source:
+                    source = projects.json_path(project, "changes", source)
+            else:
+                path = Path(path)
+                if source:
+                    source = Path(source)
             if source:
                 if any(v is not None for v in args.values()):
                     parser.error("--changes とピボットテーブルの引数は併用できません．")
