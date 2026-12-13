@@ -11,6 +11,13 @@
       "PowerShell(*googleapis.com*)",
       "Bash(*review-output*)",
       "PowerShell(*review-output*)",
+      "Bash(*spsheet-auto *)",
+      "PowerShell(*spsheet-auto *)",
+      "Read(~/.spsheet-auto/**)",
+      "Bash(*spsheet-write review*)",
+      "Bash(*spsheet-write apply*)",
+      "PowerShell(*spsheet-write review*)",
+      "PowerShell(*spsheet-write apply*)",
       "Read(~/.config/gspread/**)",
       "Read(~/AppData/Roaming/gspread/**)",
       "Read(**/service_account*.json)",
@@ -20,7 +27,23 @@
       "Read(**/*.pem)",
       "Read(**/*.key)",
       "Edit(/output/reviewed-cells*.json)",
-      "Write(/output/reviewed-cells*.json)"
+      "Write(/output/reviewed-cells*.json)",
+      "Edit(~/.spsheet-auto/**)",
+      "Read(~/.spsheet-inbox/**)",
+      "Edit(~/.spsheet-inbox/**)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell|Edit|Read|Write|MultiEdit|Glob|Grep|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --locked --no-sync python -I -m spsheet_core.guard"
+          }
+        ]
+      }
     ]
   }
 }

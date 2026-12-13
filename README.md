@@ -1,18 +1,27 @@
 # spsheet
 
-Googleスプレッドシートの構造を調べ，タブやセル，数式，書式などの変更を提案・適用するツール．
+GoogleスプレッドシートのURLと依頼内容をAIに伝えて，数式の調査やシートの編集を頼める．Codex，Claude Code，Antigravityに対応する．
 
-- `spsheet-read` は構造と数式を読み取る．必要なセル値だけ人が画面で選べる．従来の `spsheet-get` も使える．
-- `spsheet-write` はAIが変更案を作り，人が専用環境で変更内容を確認して一括適用する．[変更の手順](docs/write.md)を参照．
-- `spsheet-core` は列記号の変換や画面の共通部品を提供する．
+## はじめに
 
-## AIに分析を頼む場合
+まず[読み取りの準備](docs/getting-started.md#setup)と[AIの設定](docs/agent-installation.md)を済ませる．編集も頼む場合は，次のどちらかを選ぶ．
 
-[初期設定](docs/getting-started.md#setup)が済んだら，対象のURLと調べたいことをAIに伝える．
+| 使い方 | 初回の準備 | 変更するとき |
+| --- | --- | --- |
+| 画面で変更案を受け取る | [受信画面を設定する](docs/auto.md) | 受信画面を開いて依頼する．初期設定では毎回確認し，繰り返す操作は自動化できる |
+| 提案ファイルを自分で開く | [手動適用を設定する](docs/write.md#初回の準備) | 人が `spsheet-write apply` で提案を選び，確認して適用する |
 
-> このスプレッドシートの構造と数式を取得して，集計の仕組みを説明して．
+## AIに調査を頼む
 
-AIはアクセスを許可されたシートの構造と数式を自動で取得する．追加でセルの値が必要なときだけ，[確認画面](docs/getting-started.md#cells)で共有するセルを選んで保存し，保存先をチャットで伝える．
+> このスプレッドシートで，月別の売上をどのように集計しているか調べて．
+
+AIは許可されたファイルの構造と数式を自動で取得する．セルの値も必要なときは，[確認画面](docs/getting-started.md#cells)で共有するセルを選び，保存したファイルの場所をAIに伝える．
+
+## AIに変更を頼む
+
+> 「受付」タブを作って，受付日と担当者を入力できるようにして．進捗は未着手・対応中・完了から選べるようにしたい．書く前に見せて．
+
+受信画面を使う場合は，変更内容を確認して適用するか，今回は見送るかを選ぶ．「変更案だけ作って」と伝えれば，提案の保存までで止まる．[ピボットテーブルを作る例](docs/analysis-sheet.md)も参照．
 
 ## 自分で構造を取得する場合
 
@@ -23,19 +32,7 @@ uv run --locked --no-sync spsheet-read structure スプレッドシートID -o o
 
 全シートの数式，エラー種別，入力規則，条件付き書式，名前付き範囲，シート間の依存関係が，`output/structure.json` に入る．コマンドはWindows（PowerShell）とmacOS・Linuxで共通である．初めて使う場合は，[はじめての使い方](docs/getting-started.md)から読む．
 
-## 読み取りの認証
-
-対象のスプレッドシートをサービスアカウントに閲覧者として共有し，gspreadの既定の場所にサービスアカウントのJSON鍵を置く．読み取り専用のスコープを使うので，シートやGASは変更されない．鍵の内容は出力しない．設定の詳細は[gspreadの認証ガイド](https://docs.gspread.org/en/latest/oauth2.html#for-bots-using-service-account)を参照する．
-
-## 読み取りコマンド
-
-| コマンド | 用途 |
-| --- | --- |
-| `structure` | 数式・構造をJSONに抽出する． |
-| `review-cells` | 人がセルの値を画面で選び，保存する． |
-| `review-output` | JSONをAIへ渡す前に，含まれる文字列を確認する． |
-| `check` | 保存したJSONが既定出力かどうかを判定する．値は表示しない． |
-| `show` | 保存したJSONを，概要やシート単位で読む． |
+読み取りコマンドの旧名 `spsheet-get` も使える．オプションと出力形式は[読み取りリファレンス](docs/reference.md)を参照．
 
 ## 出力に入るもの
 
@@ -43,11 +40,7 @@ uv run --locked --no-sync spsheet-read structure スプレッドシートID -o o
 - 通常セルの入力値と計算結果は取得しない．見出しなどの値が必要なときは，人が `--header` で範囲を指定するか，`review-cells` で選ぶ．
 - 数式内の文字列・URL，入力規則・条件付き書式の条件値，スプレッドシート名，シート名，名前付き範囲名，数式が参照するシート名，`IMPORTRANGE` の参照先IDは，そのまま出力する．人名などが含まれ得るので，共有する前に確認する．
 
-オプションと出力JSONの詳細は[リファレンス](docs/reference.md)にある．
-
-## AIで使うとき
-
-AIの操作は [AGENTS.md](AGENTS.md) に従い，取得や開示の範囲を広げる操作は人が行う．これは同じOSアカウント上の運用ルールであり，技術的なアクセス制御ではない．準備と権限設定は[AIエージェント向けインストールガイド](docs/agent-installation.md)，AI向けの手順は [SKILL.md](.agents/skills/spsheet-get/SKILL.md) に書いてある．
+AIが取得できる範囲は[操作ルール](AGENTS.md)と[スキル](.agents/skills/spsheet/SKILL.md)で定めている．自動実行を使う前に，[実行前フックの動作と制限](docs/agent-installation.md#hooks)を確認する．
 
 ## テスト
 

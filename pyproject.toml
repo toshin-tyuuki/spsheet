@@ -2,7 +2,7 @@
 name = "spsheet"
 version = "0.1.0"
 requires-python = ">=3.14"
-dependencies = ["spsheet-read", "spsheet-write"]
+dependencies = ["spsheet-read", "spsheet-write", "spsheet-auto"]
 
 [tool.uv.workspace]
 members = ["packages/*"]
@@ -11,3 +11,4 @@ members = ["packages/*"]
 spsheet-core = { workspace = true }
 spsheet-read = { workspace = true }
 spsheet-write = { workspace = true }
+spsheet-auto = { workspace = true }

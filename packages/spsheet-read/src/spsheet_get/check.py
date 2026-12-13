@@ -1,6 +1,6 @@
 """Tell whether a saved JSON is a default structure output, without showing its content.
 
-A default output is what ``spsheet-get structure`` writes with none of the
+A default output is what ``spsheet-read structure`` writes with none of the
 options that widen what is disclosed: no headers, no reviewed cells, no
 followed spreadsheets, and no field this tool does not know. The check looks
 only at the shape of the file and prints one line. It never prints a value

@@ -1,8 +1,8 @@
-"""Single entry point: ``spsheet-get structure | review-cells | review-output | show | check``."""
+"""Single entry point: ``spsheet-read structure | review-cells | review-output | show | check``."""
 
 import sys
 
-USAGE = """使い方　spsheet-get <コマンド> [オプション]
+USAGE = """使い方　spsheet-read <コマンド> [オプション]
 
   structure      通常のセル値を除き，数式と構造を取得
   review-cells   人が共有するセルを選んで保存
@@ -10,7 +10,7 @@ USAGE = """使い方　spsheet-get <コマンド> [オプション]
   show           既定出力の概要やシートごとの内容を表示
   check          値を表示せずに既定出力の形式か判定
 
-各コマンドの説明は spsheet-get <コマンド> --help で確認できます．
+各コマンドの説明は spsheet-read <コマンド> --help で確認できます．
 """
 
 
@@ -19,7 +19,7 @@ def read_main(argv=None) -> int:
 
 
 def main(argv=None, *, name="spsheet-get") -> int:
-    usage = USAGE.replace("spsheet-get", name)
+    usage = USAGE.replace("spsheet-read", name)
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")

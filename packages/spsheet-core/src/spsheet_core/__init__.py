@@ -1,6 +1,11 @@
+from pathlib import Path
 import re
 
 ID = re.compile(r"^[a-zA-Z0-9_-]{20,}$")
+
+
+def default_inbox() -> Path:
+    return Path.home() / ".spsheet-inbox"
 
 
 def column(index: int) -> str:

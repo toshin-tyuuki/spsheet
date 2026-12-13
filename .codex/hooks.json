@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|exec_command|apply_patch|Read|Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --locked --no-sync python -I -m spsheet_core.guard"
+          }
+        ]
+      }
+    ]
+  }
+}

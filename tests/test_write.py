@@ -135,11 +135,14 @@ class WriteTest(unittest.TestCase):
             def visit(parent, name):
                 for child in parent.winfo_children():
                     if isinstance(child, ttk.Button) and child.cget("text") == name and not child.instate(["disabled"]):
+                        if name == "閉じる" and timeout is not None:
+                            root.after_cancel(timeout)
                         child.invoke()
                         return True
                     if visit(child, name):
                         return True
                 return False
+            timeout = None
             self.assertTrue(visit(root, button))
             if button != "閉じる":
                 def close_when_ready():
@@ -147,7 +150,7 @@ class WriteTest(unittest.TestCase):
                         root.after(20, close_when_ready)
 
                 root.after(20, close_when_ready)
-                root.after(5000, root.destroy)
+                timeout = root.after(5000, root.destroy)
                 original(root)
 
         with patch.object(tk.Tk, "mainloop", click):

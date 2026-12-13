@@ -5,7 +5,9 @@ import os
 from pathlib import Path
 import secrets
 import sys
+import time
 
+from spsheet_core import default_inbox
 from .plan import FUNCTIONS, Plan
 from .changes import (ChangePlan, ReviewError, approval_groups, compile_changes, describe,
                       destructive, load_plan, selected_plan, snapshot)
@@ -30,24 +32,28 @@ def target(http, plan):
     return meta["properties"]["title"], source
 
 
-def apply_once(http, plan, reviewed):
+def apply_once(http, plan, reviewed, *, before_send=None):
     if isinstance(plan, ChangePlan):
         if not reviewed[3].requests:
             return None
         if target(http, plan)[:3] != reviewed[:3]:
             raise ReviewError("確認後にファイルの構造か対象セルが変わったため，適用を中止しました．提案を開き直してください．")
         batch = reviewed[3]
+        if before_send:
+            before_send(plan, reviewed)
         http.batch_update(plan.spreadsheet_id, {"requests": batch.requests})
         return batch.gid
     if target(http, plan) != reviewed:
         raise ReviewError("確認中にファイル名または元タブの構造が変わりました．")
     # Sheets rejects a colliding ID in addSheet, invalidating the entire batch.
     new_id = secrets.randbelow(2**31 - 1) + 1
+    if before_send:
+        before_send(plan, reviewed)
     http.batch_update(plan.spreadsheet_id, plan.batch(new_id))
     return new_id
 
 
-def choose_changes(plan, groups, defaults):
+def choose_changes(plan, groups, defaults, *, session=None):
     import tkinter as tk
     from tkinter import ttk
     from spsheet_core import review_style as ui
@@ -95,31 +101,35 @@ def choose_changes(plan, groups, defaults):
         view.window_create("end", window=ttk.Checkbutton(view, text=caption, variable=var, command=refresh))
         view.insert("end", "\n" + "\n".join("    " + lines[i] for i in indices) + "\n\n")
     view.configure(state="disabled")
-    ttk.Button(frame, text="閉じる", command=root.destroy).pack(side="left")
+    ttk.Button(frame, text="今回は見送る" if session else "閉じる", command=root.destroy).pack(side="left")
     next_button = ttk.Button(frame, style="Primary.TButton", command=proceed)
     next_button.pack(side="right")
     refresh()
-    root.mainloop()
+    if session:
+        root.wait_window(root)
+    else:
+        root.mainloop()
     return result
 
 
-def review(plan, http=None):
+def review(plan, http=None, *, session=None):
+    options = {"session": session} if session else {}
     if not isinstance(plan, ChangePlan) or http is None:
-        return review_details(plan, http)
+        return review_details(plan, http, **options)
     groups = approval_groups(plan)
     choices = [not any(destructive(plan.changes[i]) for i in group) for group in groups]
     if choices == [True]:
-        return review_details(plan, http)
+        return review_details(plan, http, **options)
     while True:
-        choices = choose_changes(plan, groups, choices)
+        choices = choose_changes(plan, groups, choices, **options)
         if not choices:
             return 1
-        result = review_details(selected_plan(plan, groups, choices), http, can_return=True)
+        result = review_details(selected_plan(plan, groups, choices), http, can_return=True, **options)
         if result is not None:
             return result
 
 
-def review_details(plan, http=None, *, can_return=False):
+def review_details(plan, http=None, *, can_return=False, session=None):
     import tkinter as tk
     from tkinter import ttk
     from spsheet_core import review_style as ui
@@ -152,16 +162,18 @@ def review_details(plan, http=None, *, can_return=False):
     if isinstance(plan, ChangePlan):
         notice = "提案のみを表示しています．変更前のセルは適用画面で確認できます．"
         if batch:
-            notice = f"選択した変更をまとめて適用します．変更はファイルの共有相手にも反映されます．"
+            notice = "選択した変更をまとめて適用します．変更内容はファイルの共有相手にも表示されます．"
             if not batch.requests:
                 notice = "入力内容が現在の値と同じです．変更はありません．"
             if batch.deletions:
                 notice += " 削除を含みます．"
         status.configure(text=notice)
     status.pack(anchor="w", pady=(0, 16))
+    if session and (not batch or batch.requests):
+        session.options(frame, plan, reviewed)
     footer = ttk.Frame(frame)
     footer.pack(fill="x")
-    close = ttk.Button(footer, text="閉じる", command=root.destroy)
+    close = ttk.Button(footer, text="今回は見送る" if session else "閉じる", command=root.destroy)
     close.pack(side="left")
     result = 1 if reviewed else 0
 
@@ -193,10 +205,13 @@ def review_details(plan, http=None, *, can_return=False):
         create.destroy()
         if can_return:
             previous.destroy()
-        close.configure(state="disabled")
+        close.configure(state="disabled", text="閉じる")
         status.configure(text="適用中です．このままお待ちください．")
         root.protocol("WM_DELETE_WINDOW", lambda: None)
-        future = pool.submit(apply_once, http, plan, reviewed)
+        if session:
+            session.freeze()
+        future = pool.submit(apply_once, http, plan, reviewed,
+                             before_send=session.before_send if session else None)
         root.after(50, finish, future)
 
     def finish(future):
@@ -213,6 +228,11 @@ def review_details(plan, http=None, *, can_return=False):
         else:
             result = 0
             status.configure(text="変更を適用しました．シートを開いて結果を確認してください．")
+            if session:
+                try:
+                    session.applied(gid)
+                except Exception:
+                    status.configure(text="変更は適用済みです．履歴と許可の保存状態を確認してください．")
             import webbrowser
             url = f"https://docs.google.com/spreadsheets/d/{plan.spreadsheet_id}/edit"
             if gid is not None:
@@ -221,22 +241,25 @@ def review_details(plan, http=None, *, can_return=False):
                        style="Primary.TButton").pack(side="right")
         finally:
             root.protocol("WM_DELETE_WINDOW", root.destroy)
-            close.configure(state="normal")
+            close.configure(state="normal", text="閉じる")
 
     if reviewed and (not batch or batch.requests):
         create = ttk.Button(footer, text="確認して適用" if batch else "確認してタブを追加", style="Primary.TButton", command=submit)
         create.pack(side="right")
     with ThreadPoolExecutor(max_workers=1) as pool:
-        root.mainloop()
+        if session:
+            root.wait_window(root)
+        else:
+            root.mainloop()
     return result
 
 
-def writer():
+def writer(key=None):
     import gspread
 
-    key = os.environ.get("SPSHEET_WRITE_KEY")
+    key = key or os.environ.get("SPSHEET_WRITE_KEY")
     if not key or not Path(key).is_absolute():
-        raise ReviewError("書き込み専用環境で SPSHEET_WRITE_KEY に専用鍵の絶対パスを設定してください．")
+        raise ReviewError("このターミナルの環境変数 SPSHEET_WRITE_KEY に書き込み用の鍵の絶対パスを設定してください．")
     http = gspread.service_account(filename=key, scopes=[
         "https://www.googleapis.com/auth/spreadsheets"
     ]).http_client
@@ -257,6 +280,17 @@ def choose_plan():
         root.destroy()
 
 
+def deliver(proposal, inbox, *, require_review=False):
+    # Publish only a complete, validated proposal. Readers ignore staging files.
+    if not inbox.is_dir() or (inbox == default_inbox() and inbox.resolve() != inbox.parent.resolve() / inbox.name):
+        raise OSError("missing inbox")
+    name = secrets.token_hex(16)
+    staging = inbox / (name + ".part")
+    proposal.save(staging)
+    suffix = ".review.spsheet" if require_review else ".spsheet"
+    staging.rename(inbox / f"{time.time_ns():020d}-{name}{suffix}")
+
+
 def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -264,6 +298,10 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="spsheet-write", description="スプレッドシートの変更を提案・確認・適用します．")
     commands = parser.add_subparsers(dest="command", required=True)
     plan = commands.add_parser("plan", help="オフラインで変更案を保存")
+    delivery = plan.add_mutually_exclusive_group()
+    delivery.add_argument("--send", action="store_true", help="既定の受信フォルダに送信（即時適用の可能性あり）")
+    delivery.add_argument("--send-for-review", action="store_true", help="既定の受信先に送り，許可済みでも今回の確認を求める")
+    delivery.add_argument("--inbox", type=Path, help="設定済みの受信フォルダに提案を届ける")
     plan.add_argument("--changes", type=Path, help="汎用変更案のJSONファイル")
     pivot = plan.add_argument_group("ピボットテーブルの簡易作成（--changes を使わない場合）")
     pivot.add_argument("--id", dest="spreadsheet_id")
@@ -283,6 +321,10 @@ def main(argv=None):
     try:
         if command == "plan":
             path = args.pop("output")
+            inbox = args.pop("inbox")
+            require_review = args.pop("send_for_review")
+            if args.pop("send") or require_review:
+                inbox = default_inbox()
             source = args.pop("changes")
             if source:
                 if any(v is not None for v in args.values()):
@@ -299,7 +341,21 @@ def main(argv=None):
             proposal.save(path)
             if isinstance(proposal, Plan):
                 print(proposal.summary())
-            print("提案を保存しました．シートには接続していません．")
+            else:
+                count = sum(destructive(item) for item in proposal.changes)
+                print(f"変更案 {len(proposal.changes)} 件（削除・消去を含む操作 {count} 件）")
+            print(f"提案の保存先　{path.resolve()}")
+            if inbox:
+                try:
+                    deliver(proposal, inbox, require_review=require_review)
+                except OSError:
+                    parser.error("提案は保存しましたが，送信を確認できません．受信フォルダと実行履歴を確認してください．")
+                print("変更案を送信しました．適用には受信画面での確認が必要です．" if require_review else
+                      "受信フォルダに届けました．適用結果は受信画面の履歴で確認してください．")
+                return 0
+            print("シートには未接続・未適用です．")
+            print("人がターミナルで次のコマンドを実行し，提案ファイルを選んでください．")
+            print("uv run --locked --no-sync spsheet-write apply")
             return 0
         path = args["file"]
         if path is None:

@@ -59,7 +59,7 @@ def render_overview(spreadsheet: dict, extracted_at=None, unfollowed=()) -> str:
     if unfollowed:
         lines.append(f"たどっていない参照先ID: {len(unfollowed)} 件")
     lines.append("")
-    lines.append("1シートを詳しく見るには: spsheet-get show FILE --sheet シート名")
+    lines.append("1シートを詳しく見るには: spsheet-read show FILE --sheet シート名")
     return "\n".join(lines)
 
 

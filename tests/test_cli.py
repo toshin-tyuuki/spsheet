@@ -26,6 +26,12 @@ def run_cli(*argv):
 
 
 class DispatchTest(unittest.TestCase):
+    def test_read_help_uses_invoked_name(self):
+        for entry, name in ((cli.read_main, "spsheet-read"), (cli.main, "spsheet-get")):
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(entry(["--help"]), 0)
+            self.assertIn(f"{name} <コマンド>", out.getvalue())
+
     def test_no_command_and_unknown_command_show_usage_with_exit_code_2(self):
         for argv in ((), ("nothing",)):
             with self.subTest(argv=argv):

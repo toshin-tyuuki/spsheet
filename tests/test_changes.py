@@ -38,8 +38,14 @@ class ChangesTest(unittest.TestCase):
             draft = Path(folder) / "draft.json"
             dest = Path(folder) / "out.json"
             draft.write_bytes(json.dumps(vars(proposal)).encode())
-            with redirect_stdout(io.StringIO()):
+            with redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(cli.main(["plan", "--changes", str(draft), "-o", str(dest)]), 0)
+            handoff = output.getvalue()
+            self.assertIn(str(dest.resolve()), handoff)
+            self.assertIn("変更案 2 件", handoff)
+            self.assertIn("削除・消去を含む操作 0 件", handoff)
+            self.assertIn("uv run --locked --no-sync spsheet-write apply", handoff)
+            self.assertNotIn("項目", handoff)
             self.assertEqual(load_plan(dest), proposal)
             writer.assert_not_called()
 

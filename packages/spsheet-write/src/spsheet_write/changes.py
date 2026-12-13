@@ -113,6 +113,7 @@ OPERATIONS = {
     "add": ("タブを追加", "rows cols"),
     "rename": ("タブ名を変更", "title"),
     "delete": ("タブ全体を削除", ""),
+    "append": ("最終データ行の下に追記", "values"),
     "write": ("値・数式を入力", "range values"),
     "insert": ("挿入", "axis start count"),
     "remove": ("削除", "axis start count"),
@@ -200,7 +201,7 @@ def compile_changes(plan, meta=None):
             if "range" in item:
                 grid = area(gid, item["range"], sizes[name])
                 line += "  " + options.pop("range")
-            if op == "write":
+            if op in ("write", "append"):
                 options.pop("values")
             if options:
                 line += "　" + describe_options(options)
@@ -245,6 +246,18 @@ def compile_changes(plan, meta=None):
                     before = item["before"]
                     check(integer(before, 1, size+1) and not start <= before <= end + 1)
                     request = {"moveDimension": dict(source=dim, destinationIndex=before-1)}
+            elif op == "append":
+                values = item["values"]
+                check(isinstance(values, list) and values and isinstance(values[0], list) and values[0])
+                check(len(values[0]) <= sizes[name][1], "追記する列数がタブの幅を超えています．")
+                rows = []
+                for row in values:
+                    check(isinstance(row, list) and len(row) == len(values[0]))
+                    check(all(v is not None and not isinstance(v, dict) for v in row),
+                          "追記には文字列・数値・真偽値だけを指定してください．")
+                    rows.append({"values": [{"userEnteredValue": entered(v)} for v in row]})
+                batch.lines[-1] += f"　A列から {len(rows)} 行\n" + "\n".join("    " + show(row) for row in values)
+                request = {"appendCells": {"sheetId": gid, "rows": rows, "fields": "userEnteredValue"}}
             elif op == "write":
                 values = item["values"]
                 y, x = grid["startRowIndex"], grid["startColumnIndex"]
@@ -362,6 +375,10 @@ def unique(pairs):
 def load_plan(path):
     with path.open("rb") as f:
         raw = f.read(LIMIT+1)
+    return parse_plan(raw)
+
+
+def parse_plan(raw):
     check(len(raw) <= LIMIT, "提案ファイルが大きすぎます．")
     try:
         obj = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique)

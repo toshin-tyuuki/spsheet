@@ -4,8 +4,9 @@ Googleスプレッドシート全体の数式・構造をJSONに取り出し，�
 
 ## 目的に合わせて手順を選ぶ
 
+- **シートを変更する**　[受信画面で提案を確認する](auto.md)か，[提案ファイルを自分で開く](write.md)．
 - **AIに分析を頼む**　初期設定が済んでいれば，対象のURLと調べたいことをAIに伝える．AIが許可された範囲で構造と数式を自動取得する．セルの確認画面が開いたら，[手順7](#cells)に進む．
-- **自分でファイルを作る**　設定済みなら[手順4](#get)から始める．手順6〜8は必要なものだけを選び，共有前に[手順9](#check-file)でファイルの内容を確認する．
+- **自分で構造を取得する**　設定済みなら[手順4](#get)から始める．手順6〜8は必要なものだけを選び，共有前に[手順9](#check-file)でファイルの内容を確認する．
 - **初期設定をする**　手順1〜3を一度行う．設定済みか分からない場合は管理者に確認する．鍵の送付は依頼しない．
 
 <a id="setup"></a>
@@ -36,7 +37,7 @@ uv sync --locked
 
 以降のコマンドは，すべてこのフォルダで実行する．別のフォルダから実行する場合は，`uv run` の直後に `--directory リポジトリのパス` を加える．リポジトリへ移って実行されるので，`-o output/…` の保存先もリポジトリの `output/` になる．
 
-`uv run --locked --no-sync spsheet-get` は，依存関係を更新せずに本ツールを実行する決まった前置きである．後ろにコマンドを続ける．
+`uv run --locked --no-sync spsheet-read` は，依存関係を更新せずに本ツールを実行する決まった前置きである．後ろに読み取り用のコマンドを続ける．
 
 | コマンド | 用途 |
 | --- | --- |
@@ -51,7 +52,7 @@ uv sync --locked
 次のコマンドで一覧が表示されれば，ツールを起動できている．Googleへの接続と閲覧権限は，実際にシートを取得するときに確認できる．
 
 ```text
-uv run --locked --no-sync spsheet-get --help
+uv run --locked --no-sync spsheet-read --help
 ```
 
 <a id="get"></a>
@@ -66,7 +67,7 @@ https://docs.google.com/spreadsheets/d/ここがスプレッドシートID/edit
 ## 5. 全シートの数式・構造を抽出する
 
 ```text
-uv run --locked --no-sync spsheet-get structure ここにスプレッドシートID -o output/structure.json
+uv run --locked --no-sync spsheet-read structure ここにスプレッドシートID -o output/structure.json
 ```
 
 全シートを調べ，数式を相対参照でまとめたJSONを `output/structure.json` に保存する．取得中は，進捗バーと残り時間の目安が1行で更新される．大きなシートでは数分かかることがある．通常のセル値は取得しない．
@@ -80,7 +81,7 @@ uv run --locked --no-sync spsheet-get structure ここにスプレッドシー�
 見出しの範囲が分かっていれば，`--header` を必要な範囲の数だけ付けて，全シートの数式・構造と一緒に出力できる．
 
 ```text
-uv run --locked --no-sync spsheet-get structure ここにスプレッドシートID --header "'Sheet1'!A1:D1" --header "'別シート'!A1:D1" -o output/structure-headers.json
+uv run --locked --no-sync spsheet-read structure ここにスプレッドシートID --header "'Sheet1'!A1:D1" --header "'別シート'!A1:D1" -o output/structure-headers.json
 ```
 
 追加で取得するのは指定した範囲だけで，直接入力値または数式結果の文字列型が `headers` に入る．数値・真偽値も含めたい場合や，どのセルを含めるか画面で確認したい場合は，次の画面を使う．`--header` は人が実行する．
@@ -91,7 +92,7 @@ uv run --locked --no-sync spsheet-get structure ここにスプレッドシー�
 AIが確認画面を開いた場合は，そのまま下の操作に進む．自分で画面を開く場合は，次のコマンドを実行する．
 
 ```text
-uv run --locked --no-sync spsheet-get review-cells
+uv run --locked --no-sync spsheet-read review-cells
 ```
 
 表示範囲の周囲も先読みするが，保存するのは選んだセルだけである．AIは画面を操作せず，表示された値も読み取らない．
@@ -149,13 +150,13 @@ AI向けのルールは [AGENTS.md](../AGENTS.md) にある．同じOSアカウ�
 手順5の例のまま構造だけを共有する場合
 
 ```text
-uv run --locked --no-sync spsheet-get review-output output/structure.json --all
+uv run --locked --no-sync spsheet-read review-output output/structure.json --all
 ```
 
 手順6の例のまま見出しを追加した場合
 
 ```text
-uv run --locked --no-sync spsheet-get review-output output/structure-headers.json --all
+uv run --locked --no-sync spsheet-read review-output output/structure-headers.json --all
 ```
 
 文書名，シート名，数式内の文字列，入力規則・条件付き書式の値，見出し，承認済みのセル値，IDが種類別に並ぶ．
@@ -167,14 +168,14 @@ uv run --locked --no-sync spsheet-get review-output output/structure-headers.jso
 既定出力かどうか分からないJSONは，値を表示しない `check` で確かめられる．AIも実行してよい．
 
 ```text
-uv run --locked --no-sync spsheet-get check output/structure.json
+uv run --locked --no-sync spsheet-read check output/structure.json
 ```
 
 大きいJSONは，`show` でシート一覧（概要）を見てから，必要なシートだけ読むとよい．AIにもこの順で読ませる．
 
 ```text
-uv run --locked --no-sync spsheet-get show output/structure.json
-uv run --locked --no-sync spsheet-get show output/structure.json --sheet "シート名"
+uv run --locked --no-sync spsheet-read show output/structure.json
+uv run --locked --no-sync spsheet-read show output/structure.json --sheet "シート名"
 ```
 
 JSONの項目と出力の形式は，[リファレンス](reference.md#出力json)にある．通常の入力値や数値・文字列の計算結果は取得しない．ただし，人が指定した見出しや承認したセルに加えて，数式中の文字列・URL，入力規則・条件付き書式の条件値，文書名，シート名（参照先を含む），参照先のスプレッドシートIDは出力に残る．Gitの除外設定は，ファイルを他者から隠す機能ではない．

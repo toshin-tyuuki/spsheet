@@ -1,6 +1,6 @@
-# リファレンス
+# 読み取りリファレンス
 
-以下の `spsheet-get` は `spsheet-read` の互換名である．`spsheet-write` の使い方は[変更の手順](write.md)を参照．
+読み取りには `spsheet-read` を使う．旧コマンド `spsheet-get` も同じ動作をする．書き込みは[手動適用](write.md)と[受信画面での確認・自動適用](auto.md)を参照．
 
 コマンドのオプションと，出力JSONの形式をまとめる．手順は[はじめての使い方](getting-started.md)を参照する．オプションは各コマンドの `--help` でも確認できる（Sheetsには接続しない）．
 
@@ -9,7 +9,7 @@
 全シートの数式・構造を抽出する．
 
 ```text
-uv run --locked --no-sync spsheet-get structure スプレッドシートID -o output/structure.json
+uv run --locked --no-sync spsheet-read structure スプレッドシートID -o output/structure.json
 ```
 
 ### 実行時の挙動
@@ -18,7 +18,7 @@ uv run --locked --no-sync spsheet-get structure スプレッドシートID -o ou
 - **進捗**: 標準エラーに出る．ターミナルでは1行を書き換えながら，進捗バー，割合，シート数，経過時間，残り時間の目安，読んでいるシート名を示す．更新は1秒ごとなので，大きなシート1枚の取得中も動いていると分かる．ターミナル以外（AIのツールやリダイレクト）では，開始と完了の2行だけを出す．
 - **失敗**: 対象のスプレッドシートの取得に失敗すると，例外型と，取得できたHTTP statusを標準エラーに表示し，終了コード1で終わる．ファイルは作らない．レスポンス本文とURLは表示しない．
 - **参照先の部分失敗**: `--follow-id` で追加した参照先だけが失敗した場合は，取得できた分を保存し，終了コード0で終わる．失敗した参照先は出力の `failed_imports` に記録し，標準エラーに警告を出す．終了コードだけで全件を取得できたと判断しない．
-- **起動方法**: `spsheet-get` は作業ディレクトリを `sys.path` に加えずに起動する．作業ディレクトリ内の `gspread.py` などに，依存モジュールを差し替えられない．`python -m spsheet_get.structure` のようにモジュールとして実行する場合は，`python -P` を付ける．
+- **起動方法**: `spsheet-read` は作業ディレクトリを `sys.path` に加えずに起動する．作業ディレクトリ内の `gspread.py` などに，依存モジュールを差し替えられない．`python -m spsheet_get.structure` のようにモジュールとして実行する場合は，`python -P` を付ける．
 
 ### オプション
 
@@ -62,8 +62,8 @@ uv run --locked --no-sync spsheet-get structure スプレッドシートID -o ou
 保存したJSONを，全体を読まずに部分的に読む．
 
 ```text
-uv run --locked --no-sync spsheet-get show output/structure.json
-uv run --locked --no-sync spsheet-get show output/structure.json --sheet "シート名"
+uv run --locked --no-sync spsheet-read show output/structure.json
+uv run --locked --no-sync spsheet-read show output/structure.json --sheet "シート名"
 ```
 
 1つ目は `overview` を表にして示す．2つ目は，指定したシートの数式（`範囲 ×件数  数式` の1行ずつ），参照先，エラー，入力規則，条件付き書式をテキストで示す．`--sheet` は繰り返し指定でき，`--json` でJSONとしても出せる（1シートは1つのオブジェクト，複数シートは配列）．`show` は既定出力だけを表示する．見出しや承認済みセルを含むファイルは，人が示したものを直接読む．
@@ -73,7 +73,7 @@ uv run --locked --no-sync spsheet-get show output/structure.json --sheet "シー
 JSONが既定出力かどうかを，値を表示せずに1行で答える．既定出力なら終了コード0で，見出し・承認済みセル・参照先の追加取得・知らない項目のいずれかがあれば，理由を示して終了コード1で終わる．構造だけを見る判定で，ファイルの来歴や，数式内の文字列・条件値の安全性は確認しない．
 
 ```text
-uv run --locked --no-sync spsheet-get check output/structure.json
+uv run --locked --no-sync spsheet-read check output/structure.json
 ```
 
 ## review-cells
@@ -81,8 +81,8 @@ uv run --locked --no-sync spsheet-get check output/structure.json
 人が表でセルを確認し，AIへ渡してよい値を選んで保存する画面．操作は[はじめての使い方](getting-started.md)の「セルを画面で選んで追加する」で説明している．
 
 ```text
-uv run --locked --no-sync spsheet-get review-cells
-uv run --locked --no-sync spsheet-get review-cells --id スプレッドシートID --suggest "'明細'!A1:D1" --suggest "'名簿'!A1:B20" --reason "列の意味を確認するため" --save-as output/reviewed-cells.json
+uv run --locked --no-sync spsheet-read review-cells
+uv run --locked --no-sync spsheet-read review-cells --id スプレッドシートID --suggest "'明細'!A1:D1" --suggest "'名簿'!A1:B20" --reason "列の意味を確認するため" --save-as output/reviewed-cells.json
 ```
 
 AIは起動時に，対象のスプレッドシート，確認する範囲と理由，保存先を提案できる．
@@ -99,7 +99,7 @@ AIは起動時に，対象のスプレッドシート，確認する範囲と理
 例として，両シートでIDを同じ仮名にし，点数・出席回数をそのまま残す提案を示す．
 
 ```text
-uv run --locked --no-sync spsheet-get review-cells --purpose "受講者ごとの点数と出席回数を比較する" --reason "数式だけでは両シートの行を対応付けられないため，受講者IDで照合します．氏名は不要です．" --suggest "'成績'!B2:C4" --range-note "'成績'!B2:C4" "受講者IDと点数" --suggest "'出席'!A2:B4" --range-note "'出席'!A2:B4" "受講者IDと出席回数" --mask-group "受講者" "'成績'!B2:B4" --mask-group "受講者" "'出席'!A2:A4"
+uv run --locked --no-sync spsheet-read review-cells --purpose "受講者ごとの点数と出席回数を比較する" --reason "数式だけでは両シートの行を対応付けられないため，受講者IDで照合します．氏名は不要です．" --suggest "'成績'!B2:C4" --range-note "'成績'!B2:C4" "受講者IDと点数" --suggest "'出席'!A2:B4" --range-note "'出席'!A2:B4" "受講者IDと出席回数" --mask-group "受講者" "'成績'!B2:B4" --mask-group "受講者" "'出席'!A2:A4"
 ```
 
 仮名化は人が実行した時点で対象範囲にある選択済みの文字列・数値に限る．同じ保存ファイル内で，グループ名・型・値の組に対して仮名を1対1で割り当てる．既定のグループ名は「共通」．同じグループに文字列と数値が混在すると警告する．型変換や前後の空白の除去は行わない．仮名には，仮名化対象を含む選択済みの元の文字列と重ならないものを使う．仮名の保存形式は文字列で，グループ名は保存しない．
@@ -115,7 +115,7 @@ uv run --locked --no-sync spsheet-get review-cells --purpose "受講者ごとの
 JSONに含まれるシート由来の文字列を，出どころ別に一覧で示す．ファイルを読むだけで，Sheetsには接続しない．機密になり得る文字列がそのまま並ぶので，人が実行する．
 
 ```text
-uv run --locked --no-sync spsheet-get review-output output/structure.json
+uv run --locked --no-sync spsheet-read review-output output/structure.json
 ```
 
 - 文書名，シート名，名前付き範囲，数式内の文字列，入力規則・条件付き書式の値，見出し，承認済みセル値，IDを並べる．繰り返し現れる値は，回数と場所をまとめる．

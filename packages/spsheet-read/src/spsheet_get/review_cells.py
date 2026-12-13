@@ -638,7 +638,7 @@ def merged_path(saved: Path) -> Path:
 def follow_up_command(spreadsheet_id: str, saved: Path) -> str:
     result = merged_path(saved)
     return (
-        f'uv run --locked --no-sync spsheet-get structure {spreadsheet_id} '
+        f'uv run --locked --no-sync spsheet-read structure {spreadsheet_id} '
         f'--reviewed-cells {quoted(saved)} -o {quoted(result)}'
     )
 
@@ -1238,7 +1238,7 @@ class CommandDialog(tk.Toplevel):
         self.commands = ttk.Frame(frame)
         ttk.Label(self.commands, text="プロジェクトのフォルダで 1 を実行し，成功したら 2 で共有内容を確認します．",
                   wraplength=480, style="Hint.TLabel").pack(anchor="w", pady=(4, 6))
-        review = f"uv run --locked --no-sync spsheet-get review-output {quoted(merged_path(saved))} --all"
+        review = f"uv run --locked --no-sync spsheet-read review-output {quoted(merged_path(saved))} --all"
         for label, line in (("1．統合コマンドをコピー", command), ("2．確認コマンドをコピー", review)):
             row = ttk.Frame(self.commands)
             row.pack(fill="x", pady=3)
