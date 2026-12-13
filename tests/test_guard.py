@@ -47,6 +47,7 @@ class HookTests(unittest.TestCase):
             rule, = config["spsheet" if agy else "hooks"]["PreToolUse"]
             self.assertTrue(re.fullmatch(rule["matcher"], tool))
             for cmd, deny in [("echo spsheet-harness-probe", True), ("spsheet-write apply", True),
+                              (None, True),
                               ("spsheet-write plan --send-for-review", False),
                               ("spsheet-write plan --send", False), ("spsheet-read structure", False)]:
                 with self.subTest(folder=folder, cmd=cmd):
@@ -55,7 +56,8 @@ class HookTests(unittest.TestCase):
                     proc = subprocess.run(rule["hooks"][0]["command"].split(), cwd=root, env=env,
                                           input=json.dumps(event), capture_output=True, text=True, timeout=15)
                     self.assertEqual(proc.returncode, 0, proc.stderr)
-                    self.assertNotIn(cmd, proc.stdout)
+                    if cmd:
+                        self.assertNotIn(cmd, proc.stdout)
                     result = json.loads(proc.stdout or "{}")
                     if agy:
                         self.assertEqual(result["decision"], "deny" if deny else "allow")
@@ -63,3 +65,11 @@ class HookTests(unittest.TestCase):
                         self.assertEqual(result["hookSpecificOutput"]["permissionDecision"], "deny")
                     else:
                         self.assertEqual(result, {})
+                    if deny:
+                        reason = result["reason"] if agy else result["hookSpecificOutput"]["permissionDecisionReason"]
+                        if cmd == "echo spsheet-harness-probe":
+                            self.assertEqual(reason, "spsheet の実行前フックが動作しています．")
+                        else:
+                            self.assertIn("人だけ" if cmd else "判定できなかった", reason)
+                            for phrase in ("直ちに停止", "再試行", "別の手段", "制限の変更", "人の対応を待"):
+                                self.assertIn(phrase, reason)

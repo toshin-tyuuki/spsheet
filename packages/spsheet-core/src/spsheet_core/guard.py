@@ -8,7 +8,13 @@ from pathlib import Path
 import re
 import sys
 
-HUMAN = "spsheet の設定・履歴・鍵と適用画面は人が扱います．"
+STOP = (
+    "この操作とそれに依存する作業を直ちに停止してください．"
+    "再試行，別の手段での実行，制限の変更は禁止です．"
+    "拒否された操作と理由をユーザーに伝え，人の対応を待ってください．"
+)
+HUMAN = "この操作は人だけが実行できます．" + STOP
+UNDETERMINED = "spsheet が操作を判定できなかったため，実行を拒否しました．" + STOP
 SHELL = {"bash", "powershell", "run_command", "exec_command"}
 COMMAND = re.compile(
     r"(?<![\w-])spsheet-auto(?:\.exe)?(?=\s|$|[;&|])"
@@ -37,7 +43,7 @@ def inspect_event(event, home):
     if name in SHELL:
         command = args.get("CommandLine") or args.get("command") or args.get("cmd")
         if not isinstance(command, str):
-            return HUMAN
+            return UNDETERMINED
         text = normalize(command).replace('"', "").replace("'", "")
         text += "\n" + normalize(args.get("workdir") or args.get("cwd") or "")
         if "spsheet-harness-probe" in text:
@@ -72,7 +78,7 @@ def main():
         agy = agy or "toolCall" in event
         reason = inspect_event(event, Path.home())
     except (ValueError, TypeError, AttributeError, KeyError, OSError):
-        reason = "spsheet の操作を判定できませんでした．"
+        reason = UNDETERMINED
     if agy:
         print(json.dumps({"decision": "deny", "reason": reason} if reason else {"decision": "allow"}))
     elif reason:
