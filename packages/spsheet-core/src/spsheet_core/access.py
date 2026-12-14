@@ -15,6 +15,7 @@ ACTIONS = {
     "append": "既存タブの末尾への追記",
     "edit": "既存タブの入力・上書きと書式設定",
     "delete": "タブ・行・列・値・名前付き範囲の削除",
+    "gas_edit": "GASソースの変更",
 }
 READS = {
     "structure": "構造と数式の取得",
@@ -23,7 +24,7 @@ READS = {
     "gas": "GASソースの共有",
 }
 STATES = ("確認", "許可", "禁止")
-ALWAYS_REVIEWED = {"cells", "gas", "edit", "delete"}
+ALWAYS_REVIEWED = {"cells", "gas", "edit", "delete", "gas_edit"}
 
 
 def states(action):

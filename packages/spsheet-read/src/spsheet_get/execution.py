@@ -372,24 +372,17 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
     return result
 
 
-_DEFAULT_STRUCTURE_DIALOG = _choose_structure_disclosure
-
-
 def _sheet_ids(client, suggestion):
     titles = {sheet.title: sheet.id for sheet in review_cells.fetch_sheets(client, suggestion.spreadsheet_id)}
     return [(titles.get(area.sheet), area) for area in suggestion.ranges]
 
 
 def _review_cells(suggestion, *, on_title=None):
-    import inspect
     import tkinter as tk
 
     root = tk.Tk()
     try:
-        kwargs = {"suggestion": suggestion, "share": True}
-        if on_title is not None and "on_title" in inspect.signature(review_cells.CellReview).parameters:
-            kwargs["on_title"] = on_title
-        app = review_cells.CellReview(root, **kwargs)
+        app = review_cells.CellReview(root, suggestion=suggestion, share=True, on_title=on_title)
         root.wait_window(root)
         if app.release is not None:
             return {"ok": True, "release": app.release}
@@ -411,9 +404,16 @@ class _FullBooks:
         return isinstance(book, str) and self.store.disclosure(book) == "full"
 
 
-def _perform(store, kind, args, mode):
-    import inspect
+def publish_gas(store, project, bundle, pseudonyms):
+    """Share a confirmed bundle after rechecking every limit it relied on."""
+    sid = bundle.spreadsheet_id
+    if bundle.disclosure == "full" and (not sid or store.disclosure(sid) != "full") or any(
+            store.disclosure(book) != "full" for book in bundle.revealed):
+        raise Rejected("開示上限が変更されたため，詳細なGASソースの共有を中止しました．")
+    return gas.publish(project, bundle, pseudonyms)
 
+
+def _perform(store, kind, args, mode):
     sid = args.spreadsheet_id
     require_stored_full = True
 
@@ -432,21 +432,11 @@ def _perform(store, kind, args, mode):
         deferred_grant = None
         deferred_auto = None
         if mode == "確認":
-            if _choose_structure_disclosure is _DEFAULT_STRUCTURE_DIALOG:
-                decision = _choose_structure_disclosure(
-                    args.project.name, sid, maximum,
-                    auto_level=auto_level,
-                    title=store.book_title(sid),
-                    reviewed_cells=args.reviewed_cells,
-                    allow_manage=True,
-                )
-            else:
-                decision = _choose_structure_disclosure(args.project.name, sid, maximum)
+            decision = _choose_structure_disclosure(
+                args.project.name, sid, maximum, auto_level=auto_level, title=store.book_title(sid),
+                reviewed_cells=args.reviewed_cells, allow_manage=True)
             if decision is None:
                 return {"ok": False, "status": "見送り"}
-            if isinstance(decision, str):
-                decision = {"disclosure": decision, "update_limit": None, "grant": None,
-                            "auto_disclosure": None, "title": ""}
             args.disclosure = decision["disclosure"]
             if decision.get("title"):
                 store.set_book_title(sid, decision["title"])
@@ -502,21 +492,12 @@ def _perform(store, kind, args, mode):
             store.update(sid, {}, disclosure=new_level)
             return True
 
-        review_sig = inspect.signature(gas.review)
-        if "on_update_disclosure" in review_sig.parameters:
-            bundle = gas.review(
-                args.project, sid, store.disclosure(sid) if sid else "limited",
-                pseudonyms, full_books, on_update_disclosure=update_gas_disclosure,
-            )
-        else:
-            bundle = gas.review(args.project, sid, store.disclosure(sid) if sid else "limited", pseudonyms, full_books)
+        bundle = gas.review(args.project, sid, store.disclosure(sid) if sid else "limited", pseudonyms,
+                            full_books, on_update_disclosure=update_gas_disclosure)
         if bundle is None:
             return {"ok": False, "status": "見送り"}
         check()
-        if bundle.disclosure == "full" and (not sid or store.disclosure(sid) != "full") or any(
-                store.disclosure(book) != "full" for book in bundle.revealed):
-            raise Rejected("開示上限が変更されたため，詳細なGASソースの共有を中止しました．")
-        folder = gas.publish(args.project, bundle, pseudonyms)
+        folder = publish_gas(store, args.project, bundle, pseudonyms)
         withheld = len(bundle.results) - len(bundle.shared)
         return {"ok": True, "status": (
             f"GASソースを共有しました　sources/{folder.parent.name}/gas/　{len(bundle.shared)} ファイル"
@@ -551,10 +532,7 @@ def _perform(store, kind, args, mode):
             return {"ok": True, "status": f"見出し行 {len(payload['cells'])} セルを保存しました　shared/{path.name}"}
 
     check()
-    if "on_title" in inspect.signature(_review_cells).parameters:
-        result = _review_cells(args, on_title=lambda t: store.set_book_title(sid, t))
-    else:
-        result = _review_cells(args)
+    result = _review_cells(args, on_title=lambda t: store.set_book_title(sid, t))
     if result["ok"]:
         check()
         payload, name = result["release"]

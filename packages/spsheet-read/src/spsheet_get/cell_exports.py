@@ -73,15 +73,31 @@ def save_index(project, names):
 
 
 
-def gas_receipt(folder, digest=None):
-    """The last confirmed manifest, bound to its destination outside the shared tree."""
+def gas_receipt(folder, digest=None, originals=None):
+    """The last confirmed manifest, bound to its destination outside the shared tree.
+
+    originals: {file name: SHA-256 of the original bytes} the release was made from. Kept here,
+    never in the shared tree: a digest of a short file can be tested against guesses.
+    """
     path = os.path.normcase(str(folder.absolute()))
     with _registry() as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS gas_releases (path TEXT PRIMARY KEY, digest TEXT)")
+        db.execute("CREATE TABLE IF NOT EXISTS gas_originals (path TEXT PRIMARY KEY, files TEXT)")
         if digest is not None:
             db.execute("INSERT OR REPLACE INTO gas_releases VALUES (?,?)", (path, digest))
+            db.execute("DELETE FROM gas_originals WHERE path=?", (path,))
+            if originals is not None:
+                db.execute("INSERT INTO gas_originals VALUES (?,?)", (path, json.dumps(originals)))
         row = db.execute("SELECT digest FROM gas_releases WHERE path=?", (path,)).fetchone()
         return row[0] if row else None
+
+
+def gas_originals(folder):
+    path = os.path.normcase(str(folder.absolute()))
+    with _registry() as db:
+        db.execute("CREATE TABLE IF NOT EXISTS gas_originals (path TEXT PRIMARY KEY, files TEXT)")
+        row = db.execute("SELECT files FROM gas_originals WHERE path=?", (path,)).fetchone()
+    return json.loads(row[0]) if row else None
 
 
 def publish(project, payload, *, name=None, prefix="cells"):

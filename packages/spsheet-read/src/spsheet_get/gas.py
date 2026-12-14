@@ -56,6 +56,7 @@ class Bundle:
     results: list
     skipped: list
     revealed: frozenset = frozenset()  # spreadsheets whose names and IDs are shown in detail
+    originals: dict | None = None  # SHA-256 of each original read, kept by the executor only
 
     @property
     def shared(self):
@@ -114,6 +115,19 @@ def find(root, spreadsheet_id):
     return None
 
 
+def spreadsheet_of(project, label, pseudonyms):
+    """The spreadsheet ID behind a shared folder's label; None for the standalone folder."""
+    if label == STANDALONE:
+        return None
+    root = private_root(project)
+    for child in sorted(root.iterdir()) if root.is_dir() else ():
+        linked = child.is_symlink() or child.is_junction()
+        sid = _metadata(child).get("spreadsheet_id") if child.is_dir() and not linked else None
+        if isinstance(sid, str) and pseudonyms.spreadsheet(sid)[1:-1] == label:
+            return sid
+    raise ValueError("共有元のスプレッドシートを特定できません．")
+
+
 def folder_name(title, spreadsheet_id):
     clean = re.sub(r"[^\w ・（）()「」【】、。.-]", "_", title or "")[:40].strip(" ._-")
     for name in (f"{clean}（{spreadsheet_id[:6]}）", f"スプレッドシート（{spreadsheet_id[:6]}）"):
@@ -148,11 +162,11 @@ def ensure_folder(project, spreadsheet_id=None, title=None) -> Path:
 
 
 def read_sources(folder):
-    """{relative name: text} for the files spsheet processes, and (name, reason) for the rest."""
-    files, skipped = {}, []
+    """{relative name: text} for the files spsheet processes, (name, reason) for the rest, and {name: bytes}."""
+    files, skipped, raw = {}, [], {}
     gas = projects.direct(folder / "gas")
     if not gas.is_dir():
-        return files, skipped
+        return files, skipped, raw
     def candidates(directory, depth):
         for path in sorted(directory.iterdir()):
             if path.is_symlink() or path.is_junction():
@@ -193,16 +207,21 @@ def read_sources(folder):
             continue
         try:
             files[name] = data.decode("utf-8-sig").replace("\r\n", "\n")
+            raw[name] = data
         except UnicodeDecodeError:
             skipped.append((name, "UTF-8として読めません．"))
-    return files, skipped
+    return files, skipped, raw
+
+
+def digests(raw):
+    return {name: hashlib.sha256(data).hexdigest() for name, data in raw.items()}
 
 
 def prepare(project, spreadsheet_id, disclosure, pseudonyms, full_books=None) -> Bundle:
     """full_books: the spreadsheets whose stored limit is "full" (supports `in`). Others keep their labels."""
     folder = ensure_folder(project, spreadsheet_id)
     title = _metadata(folder).get("title", "") if spreadsheet_id else STANDALONE
-    files, skipped = read_sources(folder)
+    files, skipped, raw = read_sources(folder)
     context = gas_redact.Context(pseudonyms, disclosure, spreadsheet_id,
                                  full_books if full_books is not None else frozenset())
     results = gas_redact.process(files, context)
@@ -210,7 +229,7 @@ def prepare(project, spreadsheet_id, disclosure, pseudonyms, full_books=None) ->
     if spreadsheet_id and disclosure == "full":
         context.reveals(spreadsheet_id)  # the bound file's own ID in the manifest follows its limit too
     return Bundle(spreadsheet_id, title, folder, disclosure, label, results, skipped,
-                  frozenset(context.revealed))
+                  frozenset(context.revealed), digests(raw))
 
 
 def _verify_tree(folder, digest):
@@ -298,7 +317,7 @@ def publish(project, bundle, pseudonyms) -> Path:
         staging.rename(final)
         try:
             _verify_tree(final, digest)
-            cell_exports.gas_receipt(final, digest)
+            cell_exports.gas_receipt(final, digest, bundle.originals)
         except BaseException:
             final.rename(staging)
             raise

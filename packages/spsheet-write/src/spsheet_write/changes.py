@@ -395,6 +395,9 @@ def load_plan(path):
 def plan_from_obj(obj):
     check(isinstance(obj, dict))
     try:
+        if "edits" in obj:
+            from .gas import GasPlan
+            return GasPlan(**obj)
         return ChangePlan(**obj) if "changes" in obj else Plan.from_dict(obj)
     except (TypeError, RecursionError):
         raise ReviewError("提案ファイルの形式を確認してください．") from None

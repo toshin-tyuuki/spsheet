@@ -122,6 +122,10 @@ class Result:
     reason: str = ""
     counts: Counter = field(default_factory=Counter)
     references: list = field(default_factory=list)
+    # Executor only, never shared. Scripts: the (original, shared) text of each token and gap, in order.
+    pieces: list | None = None
+    # label -> the original values it stands for, so a proposed change can reuse a label.
+    aliases: dict = field(default_factory=dict)
 
 
 def entropy(value: str) -> float:
@@ -388,11 +392,20 @@ class Redactor:
         self.counts = Counter() if counts is None else counts
         self.references = [] if references is None else references
         self.line_offset = 0
+        self.aliases = {}
 
     # --- labels ------------------------------------------------------------------------------
+    def alias(self, label: str, value: str) -> str:
+        self.aliases.setdefault(label, set()).add(value)
+        return label
+
+    def merge(self, aliases):
+        for label, values in aliases.items():
+            self.aliases.setdefault(label, set()).update(values)
+
     def hidden(self, kind: str, value: str, label: str = "文字列") -> str:
         self.counts[kind] += 1
-        return f"〈{label}_{self.names.text(kind, value)}〉"
+        return self.alias(f"〈{label}_{self.names.text(kind, value)}〉", value)
 
     def secret(self) -> str:
         self.counts["secret"] += 1
@@ -411,7 +424,7 @@ class Redactor:
             return title
         if book is None:
             return self.hidden("unresolved", title, "未解決シート")
-        return self.names.sheet(book, title)
+        return self.alias(self.names.sheet(book, title), title)
 
     def refer(self, node, api, book, target=None, *, matched=True):
         self.references.append({
@@ -437,7 +450,8 @@ class Redactor:
         if sheet and not self.reveals(sheet.group(1)):
             self.counts["id"] += 1
             rest = sheet.group(2).strip("/") or parts.query or parts.fragment
-            return base + "/spreadsheets/d/" + self.names.spreadsheet(sheet.group(1)) + ("/〈パス〉" if rest else "")
+            label = self.alias(self.names.spreadsheet(sheet.group(1)), sheet.group(1))
+            return base + "/spreadsheets/d/" + label + ("/〈パス〉" if rest else "")
         if self.limited:
             self.counts["url"] += 1
             return base + ("/〈パス〉" if parts.path.strip("/") else "") + ("?〈クエリ〉" if parts.query else "")
@@ -600,7 +614,7 @@ class Redactor:
                 if self.reveals(value):
                     return value
                 self.counts["id"] += 1
-                return self.names.spreadsheet(value)
+                return self.alias(self.names.spreadsheet(value), value)
             if not self.limited:
                 return value
             return self.hidden("id", value, "ファイルID")
@@ -618,7 +632,7 @@ class Redactor:
             elif book is None:
                 label = self.hidden("unresolved", value, "未解決名前付き範囲")
             else:
-                label = self.names.named_range(book, value)
+                label = self.alias(self.names.named_range(book, value), value)
             self.refer(node, method, book, label, matched=bool(book and self.names.resolve(book, "named", value)))
             return label
         if kind == "range":
@@ -644,7 +658,7 @@ class Redactor:
 
     # --- the walk ----------------------------------------------------------------------------
     def run(self, tree, source: bytes) -> str:
-        self.source, self.out, self.pos = source, [], 0
+        self.source, self.out, self.pos, self.pieces = source, [], 0, []
         self.emit(tree.root_node)
         self.gap(len(source))
         return "".join(self.out)
@@ -653,13 +667,17 @@ class Redactor:
         between = self.source[self.pos:start].decode("utf-8")
         if between.strip():
             raise Withheld("解析できない文字があります．")
-        self.out.append(between)
-        self.pos = start
+        self.piece(start, between)
+
+    def piece(self, end, value):
+        """Emit value in place of the original bytes up to end."""
+        self.pieces.append((self.source[self.pos:end].decode("utf-8"), value))
+        self.out.append(value)
+        self.pos = end
 
     def put(self, node, value):
         self.gap(node.start_byte)
-        self.out.append(value)
-        self.pos = node.end_byte
+        self.piece(node.end_byte, value)
 
     def emit(self, node):
         if node.type == "string":
@@ -727,8 +745,7 @@ class Redactor:
                 piece = self.free_text(value)
             piece = piece.replace("\\", "\\\\").replace("`", "\\`").replace("${", "$\\{")
             self.gap(run[0].start_byte)
-            self.out.append(piece + "\n" * max(0, raw.count("\n") - piece.count("\n")))
-            self.pos = run[-1].end_byte
+            self.piece(run[-1].end_byte, piece + "\n" * max(0, raw.count("\n") - piece.count("\n")))
             run.clear()
 
         for child in node.children:
@@ -761,7 +778,8 @@ def script(name: str, source: str, scripts: Scripts, tree=None, data=None) -> Re
         body = redactor.run(tree, data)
     except Withheld as exc:
         return Result(name, None, str(exc))
-    return Result(name, body, counts=redactor.counts, references=redactor.references)
+    return Result(name, body, counts=redactor.counts, references=redactor.references,
+                  pieces=redactor.pieces, aliases=redactor.aliases)
 
 
 def walk(node):
@@ -869,6 +887,7 @@ class _Html(HTMLParser):
             return self.redactor.secret() if contains_secret(value) else self.redactor.hidden("text", value, "コード")
         self.redactor.counts.update(result.counts)
         self.redactor.references.extend(result.references)
+        self.redactor.merge(result.aliases)
         return result.text
 
     def handle_endtag(self, tag):
@@ -931,6 +950,7 @@ def html(name: str, source: str, scripts: Scripts) -> Result:
             raise Withheld(processed.reason)
         redactor.counts.update(processed.counts)
         redactor.references.extend(processed.references)
+        redactor.merge(processed.aliases)
         pieces[marker] = f"<?{match.group(1) or ''}{body}?>"
         return marker
 
@@ -948,7 +968,7 @@ def html(name: str, source: str, scripts: Scripts) -> Result:
         body = body.replace(marker, value)
     if "__spsheet_scriptlet_" in body:
         return Result(name, None, "HTMLとスクリプトの境界を解析できません．")
-    return Result(name, body, counts=redactor.counts, references=redactor.references)
+    return Result(name, body, counts=redactor.counts, references=redactor.references, aliases=redactor.aliases)
 
 
 def process(files: dict[str, str], context: Context) -> list[Result]:

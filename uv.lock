@@ -438,10 +438,14 @@ version = "0.1.0"
 source = { editable = "packages/spsheet-write" }
 dependencies = [
     { name = "spsheet-core" },
+    { name = "spsheet-read" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "spsheet-core", editable = "packages/spsheet-core" }]
+requires-dist = [
+    { name = "spsheet-core", editable = "packages/spsheet-core" },
+    { name = "spsheet-read", editable = "packages/spsheet-read" },
+]
 
 [[package]]
 name = "tree-sitter"

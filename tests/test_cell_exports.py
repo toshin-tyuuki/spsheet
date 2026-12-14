@@ -81,7 +81,7 @@ class PublicationTest(unittest.TestCase):
         self.client.assert_not_called()
 
     def test_revocation_before_publication_leaves_no_export(self):
-        def revoke(_args):
+        def revoke(_args, **_):
             with access.Store(self.home / "history.sqlite").db as db:
                 db.execute("INSERT INTO rules VALUES(?,?,?,?)", (SID, "cells", "禁止", 0))
             db.close()

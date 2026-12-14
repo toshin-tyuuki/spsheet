@@ -73,9 +73,9 @@ class OnDemandTest(unittest.TestCase):
         self.assertTrue(self.store.paused())
 
     def test_revoke_structure_while_confirming(self):
-        def deny(*_):
+        def deny(*_, **__):
             self.store.update(SID, {"structure": ("禁止", 0)})
-            return "limited"
+            return {"disclosure": "limited", "update_limit": None, "grant": None, "auto_disclosure": None, "title": ""}
 
         with patch.object(execution, "_choose_structure_disclosure", side_effect=deny):
             self.assertEqual(read.main(self.request), 1)
@@ -101,7 +101,7 @@ class OnDemandTest(unittest.TestCase):
             self.assertEqual(read.main(request), 1)
         self.assertEqual(self.store.history()[0][2], "保存のみ")
 
-        def revoke(_args):
+        def revoke(_args, **_):
             self.store.update(SID, {"cells": ("禁止", 0)})
             return {"ok": True, "release": ({"spreadsheet_id": SID, "cells": []}, "private.json")}
 

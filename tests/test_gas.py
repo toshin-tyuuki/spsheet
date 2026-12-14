@@ -343,7 +343,7 @@ class FolderTest(unittest.TestCase):
         return code, self.store()
 
     def confirm(self, disclosure="limited"):
-        def review(project, sid, maximum, pseudonyms, full_books=None):
+        def review(project, sid, maximum, pseudonyms, full_books=None, **_):
             self.assertLessEqual({"limited": 0, "full": 1}[disclosure], {"limited": 0, "full": 1}[maximum])
             return gas.prepare(project, sid, disclosure, pseudonyms, full_books)
         return review
@@ -380,7 +380,7 @@ class FolderTest(unittest.TestCase):
         folder = gas.ensure_folder(self.project, BOUND, "売上")
         self.place(folder, {"a/b/C.gs": "1234", "a/b/c/D.gs": "deep", "Large.gs": "12345"})
         with patch.object(gas_redact, "LIMIT", 4):
-            files, skipped = gas.read_sources(folder)
+            files, skipped, _ = gas.read_sources(folder)
         self.assertEqual(files, {"a/b/C.gs": "1234"})
         self.assertEqual({name for name, _ in skipped}, {"a/b/c", "Large.gs"})
 
@@ -511,7 +511,7 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
         store.update(BOUND, {}, disclosure="full")
         store.update(MASTER, {}, disclosure="full")
 
-        def lower(project, sid, maximum, pseudonyms, full_books=None):
+        def lower(project, sid, maximum, pseudonyms, full_books=None, **_):
             bundle = gas.prepare(project, sid, "full", pseudonyms, full_books)
             self.assertIn(MASTER, bundle.revealed)
             store.update(MASTER, {}, disclosure="limited")
@@ -527,7 +527,7 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
     def test_declining_or_prohibiting_shares_nothing(self):
         folder = gas.ensure_folder(self.project, BOUND, "売上")
         self.place(folder, {"Code.gs": CODE})
-        code, store = self.request("--id", BOUND, review=lambda *a: None)
+        code, store = self.request("--id", BOUND, review=lambda *a, **k: None)
         self.assertEqual(code, 1)
         self.assertFalse((self.project / "sources").exists())
         self.assertEqual(store.history()[0][1:3], (BOUND, "見送り"))
@@ -542,7 +542,7 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
         folder = gas.ensure_folder(self.project, BOUND, "売上")
         self.place(folder, {"Code.gs": CODE})
 
-        def full(project, sid, maximum, pseudonyms, full_books=None):
+        def full(project, sid, maximum, pseudonyms, full_books=None, **_):
             return gas.prepare(project, sid, "full", pseudonyms, {sid})
         self.assertEqual(self.request("--id", BOUND, review=full)[0], 1)
         self.assertFalse((self.project / "sources").exists())

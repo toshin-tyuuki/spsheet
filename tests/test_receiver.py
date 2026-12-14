@@ -124,7 +124,7 @@ from spsheet_write import engine
 access.protection.warning = lambda: None
 access.home = lambda: Path.cwd() / "receiver-home"
 google.reader = lambda: object()
-def private_review(args):
+def private_review(args, **_):
     from spsheet_get import cell_exports
     cell_exports.save_private({"spreadsheet_id": args.spreadsheet_id, "cells": ["private-canary"]})
     return {"ok": False, "status": "保存のみ"}

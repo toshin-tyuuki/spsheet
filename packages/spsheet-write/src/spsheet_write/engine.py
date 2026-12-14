@@ -94,7 +94,7 @@ class Store(access.Store):
             return True
         return False
 
-    def claim(self, plan):
+    def claim(self, plan, book=None):
         digest = fingerprint(plan)
         legacy = fingerprint(plan, legacy=True) if isinstance(plan, ChangePlan) else digest
         with self.db:
@@ -103,10 +103,10 @@ class Store(access.Store):
             if not self.reserve(digest):
                 return None
             self.db.execute("INSERT INTO jobs VALUES(?,?,?,?,?)",
-                            (digest, plan.spreadsheet_id, int(time.time()), "確認中", operations(plan)))
+                            (digest, book or plan.spreadsheet_id, int(time.time()), "確認中", operations(plan)))
         return digest
 
-    def claim_retry(self, plan):
+    def claim_retry(self, plan, book=None):
         """Create a human-confirmed attempt only after a known pre-send outcome."""
         digest = fingerprint(plan)
         legacy = fingerprint(plan, legacy=True) if isinstance(plan, ChangePlan) else digest
@@ -131,7 +131,7 @@ class Store(access.Store):
                 return None
             attempt = "retry-" + secrets.token_hex(24)
             self.db.execute("INSERT INTO jobs VALUES(?,?,?,?,?)",
-                            (attempt, plan.spreadsheet_id, int(time.time()),
+                            (attempt, book or plan.spreadsheet_id, int(time.time()),
                              "再確認中", operations(plan)))
             self.db.execute("INSERT INTO retry_attempts VALUES(?,?,?)",
                             (attempt, digest, int(time.time())))
@@ -185,7 +185,7 @@ class Store(access.Store):
 def operations(plan):
     if isinstance(plan, ChangePlan):
         return ", ".join(dict.fromkeys(OPERATIONS[item["op"]][0] for item in plan.changes))
-    return "ピボットテーブルを作成"
+    return "GASソースの変更" if hasattr(plan, "edits") else "ピボットテーブルを作成"
 
 
 class Session:

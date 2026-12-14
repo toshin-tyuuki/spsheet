@@ -7,6 +7,8 @@ import secrets
 import sys
 
 from spsheet_core import access, projects
+from . import gas
+from .gas import GasPlan
 from .plan import FUNCTIONS, Plan
 from .changes import (ChangePlan, ReviewError, Reviewed, SendRejected, approval_groups, compile_changes,
                       describe, destructive, load_plan, selected_plan, snapshot)
@@ -418,12 +420,15 @@ def execute_local(proposal, *, require_review, project, report=print, retry=Fals
     from . import engine
 
     def execute(store):
-        outcome = engine.process(store, proposal, writer, require_review=require_review,
-                                 project=project, retry=retry)
+        if isinstance(proposal, GasPlan):
+            outcome = gas.process(store, proposal, project, retry=retry)
+        else:
+            outcome = engine.process(store, proposal, writer, require_review=require_review,
+                                     project=project, retry=retry)
         report(f"実行結果　{outcome}")
         if outcome in {"結果未確認", "送信中・結果未確認"}:
             return 3
-        if outcome in {"自動適用", "確認して適用", "変更なし"}:
+        if outcome in {"自動適用", "変更なし"} or outcome.startswith("確認して適用"):
             return 0
         return 1
 
@@ -477,8 +482,12 @@ def main(argv=None):
                 if any(v is not None for v in args.values()):
                     parser.error("--changes とピボットテーブルの引数は併用できません．")
                 proposal = load_plan(source)
-                if not isinstance(proposal, ChangePlan):
-                    parser.error("changes を含む変更案を指定してください．")
+                if isinstance(proposal, GasPlan):
+                    if not project:
+                        parser.error("GASの変更案には --project が必要です．")
+                    proposal = gas.with_base(project, proposal)
+                elif not isinstance(proposal, ChangePlan):
+                    parser.error("changes または edits を含む変更案を指定してください．")
             else:
                 if any(v is None for v in args.values()):
                     parser.error("--changes またはピボットテーブルの全項目が必要です．")
@@ -488,6 +497,9 @@ def main(argv=None):
             proposal.save(path)
             if isinstance(proposal, Plan):
                 print(proposal.summary())
+            elif isinstance(proposal, GasPlan):
+                names = "・".join(dict.fromkeys(edit["file"] for edit in proposal.edits))
+                print(f"GASの変更案 {len(proposal.edits)} 件（{names}）")
             else:
                 count = sum(destructive(item) for item in proposal.changes)
                 print(f"変更案 {len(proposal.changes)} 件（削除・消去を含む操作 {count} 件）")
@@ -513,7 +525,7 @@ def main(argv=None):
         if sending:
             return send(proposal, require_review=require_review,
                         project=project.name if project else None)
-        print("シートには未接続・未適用です．")
+        print("原本には未適用です．" if isinstance(proposal, GasPlan) else "シートには未接続・未適用です．")
         print("人がターミナルで次のコマンドを実行し，提案ファイルを選んでください．")
         print("uv run --locked --no-sync spsheet-write apply")
         return 0
@@ -521,6 +533,9 @@ def main(argv=None):
         return send(proposal, require_review=True, project=projects.proposal_project(path))
     if command == "retry":
         return send(proposal, require_review=True, project=projects.proposal_project(path), retry=True)
+    if isinstance(proposal, GasPlan):
+        print(proposal.summary())
+        return 0
     try:
         return review(proposal, None, project=projects.proposal_project(path))
     except ReviewError as exc:
