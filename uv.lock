@@ -418,15 +418,13 @@ name = "spsheet-read"
 version = "0.1.0"
 source = { editable = "packages/spsheet-read" }
 dependencies = [
-    { name = "gspread" },
     { name = "lark" },
     { name = "spsheet-core" },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "gspread", specifier = ">=6.2.1" },
-    { name = "lark", specifier = ">=1.3.1,<2" },
+    { name = "lark", specifier = ">=1.3.1" },
     { name = "spsheet-core", editable = "packages/spsheet-core" },
 ]
 
@@ -435,15 +433,11 @@ name = "spsheet-write"
 version = "0.1.0"
 source = { editable = "packages/spsheet-write" }
 dependencies = [
-    { name = "gspread" },
     { name = "spsheet-core" },
 ]
 
 [package.metadata]
-requires-dist = [
-    { name = "gspread", specifier = ">=6.2.1" },
-    { name = "spsheet-core", editable = "packages/spsheet-core" },
-]
+requires-dist = [{ name = "spsheet-core", editable = "packages/spsheet-core" }]
 
 [[package]]
 name = "urllib3"

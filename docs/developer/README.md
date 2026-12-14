@@ -23,6 +23,19 @@ uv run --locked --no-sync python -m unittest discover -s tests -v
 uv run --locked --no-sync python -m unittest discover -s tests -p test_projects.py -v
 ```
 
+## 依存関係の保守
+
+利用者が別途入れるツールはuvだけとする．[uv.lock](../../uv.lock) はGitで管理し，環境の再現に使う．
+
+- **通常の環境構築**　`uv sync --locked` でロックどおりに入れ，`uv run --locked --no-sync` で実行する．ロックを書き換えない．
+- **直接依存**　import するパッケージだけに書く．Googleとの通信は `spsheet-core` の `google.py` に限るので，`gspread` は `spsheet-core` だけが持つ．数式解析の `lark` は `spsheet-read` が持つ．`google-auth` や `requests` などは `gspread` の間接依存で，直接は書かない．
+- **バージョン制約**　下限は動作を確認した版にする．上限は既知の非互換があるときだけ付ける．ビルドバックエンドの `uv_build` は，uvが生成する形に合わせて次のマイナー版未満に制限する．uv本体を新しいマイナー版にしたときは，この範囲も更新する．
+- **定期更新**　開発・保守のときに行う．`uv lock --upgrade` の後，`uv sync --locked`，全体テスト，`benchmarks/gsformula_compare.py` を実行する．差分は [変更履歴](../../CHANGELOG.md) に記録する．更新できない版はその理由も記録する．
+- **セキュリティ修正**　定期更新を待たず，`uv lock --upgrade-package <名前>` で該当パッケージだけを上げ，同じ検証を行う．既知の脆弱性は `uv audit --locked` で調べられる（uv 0.13時点では試験的な機能）．
+- **自動化**　CIや定期更新の自動化は置いていない．保守する人が少なく，依存も少ないためである．必要になったら改めて判断する．
+
+2026-12-14の見直しでは，`uv lock --upgrade --refresh` でPyPIに再照会しても，ロック済みの外部パッケージ16件はすべて解決可能な最新版だった．`uv audit --locked` で既知の脆弱性は見つからなかった．
+
 ## 開発用の環境
 
 通常利用中は，`packages/*/src/` 以下の編集と，そのパスを含むシェル操作を拒否する．閲覧には読み取りツールを使う．本体の変更やフック本体・設定の変更を明示的に依頼する場合だけ，人が専用の端末で環境変数 `SPSHEET_GUARD_DEV` を `1` に設定し，その端末から開発用のAIを起動する．作業後はAIと専用端末を閉じる．共通設定には保存しない．

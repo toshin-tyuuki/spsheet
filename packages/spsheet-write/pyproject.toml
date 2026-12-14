@@ -2,7 +2,7 @@
 name = "spsheet-write"
 version = "0.1.0"
 requires-python = ">=3.14"
-dependencies = ["spsheet-core", "gspread>=6.2.1"]
+dependencies = ["spsheet-core"]
 
 [build-system]
 requires = ["uv_build>=0.13.10,<0.14.0"]
