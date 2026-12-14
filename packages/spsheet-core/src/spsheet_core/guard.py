@@ -85,6 +85,23 @@ def absolute(path, base):
     return posixpath.normpath(path)
 
 
+def _strings(value, key=""):
+    """Every string an MCP tool may treat as a path: values under path-like keys, and any one-line value.
+
+    MCP servers name and nest their arguments freely (files: [{"path": ...}]), so keys alone
+    cannot tell where a path is. Multi-line values are document content, not locations.
+    """
+    if isinstance(value, str):
+        if any(hint in key for hint in PATH_HINTS) or ("\n" not in value and len(value) <= 4096):
+            yield value
+    elif isinstance(value, dict):
+        for name, item in value.items():
+            yield from _strings(item, str(name).casefold())
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item, key)
+
+
 def read_event(event):
     """One Operation for a Codex, Claude Code or Antigravity PreToolUse event. ValueError if unreadable."""
     call = event.get("toolCall") if isinstance(event, dict) else None
@@ -111,6 +128,11 @@ def read_event(event):
         if not paths:
             raise ValueError("no target")
         return Operation("write", paths, normalize(patch))
+    if name.startswith("mcp__"):
+        # MCP tools can read or publish local files. Without a known schema, check every location-like value.
+        kind = "write" if any(hint in name for hint in WRITE_HINTS) else "read"
+        paths = tuple(dict.fromkeys(absolute(value, cwd) for value in _strings(args)))
+        return Operation(kind, paths or (cwd,), normalize(json.dumps(args, ensure_ascii=False)))
     kind = ("search" if name in SEARCH else "read" if name in READ
             else "write" if any(hint in name for hint in WRITE_HINTS) else "read")
     paths, content = [], []

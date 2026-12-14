@@ -21,6 +21,8 @@ class AutoTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name)
+        # Diagnostics written by the engine must stay in the temporary home.
+        self.enterContext(patch.object(access, "home", return_value=self.home / "state"))
         self.store = engine.Store(self.home / "history.sqlite")
         self.addCleanup(self.store.db.close)
         self.http = Mock()
@@ -76,6 +78,90 @@ class AutoTest(unittest.TestCase):
                          "前回の状態を確認できないため，再確認できません")
         self.http.batch_update.assert_not_called()
 
+    def test_interrupted_review_can_be_retried_only_by_a_human(self):
+        # Ctrl+C or a killed process leaves the claim pending; nothing was sent.
+        with patch.object(cli, "review", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.process(PLAN)
+        self.assertEqual(self.store.history()[0][2], "確認中")
+        self.assertEqual(self.process(PLAN), "受付済み")
+        with patch.object(cli, "review", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            engine.process(self.store, PLAN, self.connect, retry=True)
+        self.assertEqual(self.store.history()[0][2], "再確認中")
+        with patch.object(cli, "review", return_value=1) as review:
+            self.assertEqual(engine.process(self.store, PLAN, self.connect, retry=True), "見送り")
+            review.assert_called_once()
+        self.http.batch_update.assert_not_called()
+
+    def test_interrupted_send_is_never_retried(self):
+        self.allow("create")
+        self.http.batch_update.side_effect = KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self.process(PLAN)
+        self.assertEqual(self.store.history()[0][2], "送信中・結果未確認")
+        self.assertEqual(engine.process(self.store, PLAN, self.connect, retry=True),
+                         "前回の状態を確認できないため，再確認できません")
+        self.http.batch_update.assert_called_once()
+
+    def rejection(self, status):
+        from gspread.exceptions import APIError
+        response = Mock(status_code=status)
+        response.json.return_value = {"error": {"code": status, "message": "secret-canary"}}
+        return APIError(response)
+
+    def test_explicit_rejection_is_not_applied_and_can_be_retried(self):
+        self.allow("create")
+        self.http.batch_update.side_effect = self.rejection(403)
+        outcome = self.process(PLAN)
+        self.assertTrue(outcome.startswith("送信拒否"), outcome)
+        self.assertIn("HTTP 403", outcome)
+        self.assertNotIn("secret-canary", outcome + str(self.store.history()))
+        self.assertEqual(self.store.history()[0][2], "送信拒否")
+        self.assertEqual(self.process(PLAN), "受付済み")
+        self.http.batch_update.side_effect = None
+        with patch.object(cli, "review", return_value=1) as review:
+            self.assertEqual(engine.process(self.store, PLAN, self.connect, retry=True), "見送り")
+            review.assert_called_once()
+        self.assertEqual(self.http.batch_update.call_count, 1)
+
+    def test_server_errors_and_cancellation_stay_unknown(self):
+        self.allow("create")
+        for status in (499, 500, 503):
+            with self.subTest(status=status):
+                self.http.batch_update.side_effect = self.rejection(status)
+                proposal = ChangePlan(SID, "test", {}, [dict(ADD, rows=status)])
+                self.assertEqual(self.process(proposal), "結果未確認")
+                self.assertEqual(engine.process(self.store, proposal, self.connect, retry=True),
+                                 "前回の状態を確認できないため，再確認できません")
+        cli_writes = [r for r in self.store.history() if r[2] == "送信拒否"]
+        self.assertEqual(cli_writes, [])
+
+    def test_rejected_partial_selection_can_be_sent_after_retry(self):
+        self.allow("append")
+        append = op("append", values=[[1]])
+        mixed = plan(append, ADD)
+        chosen = selected_plan(mixed, approval_groups(mixed), [True, False])
+
+        def review_in_window(proposal, http, session, project=None):
+            # The window keeps the refusal and closes; it does not raise.
+            try:
+                gid = cli.apply_once(http, chosen, cli.target(http, chosen), before_send=session.before_send)
+            except cli.SendRejected as exc:
+                session.rejected = exc
+                return 1
+            session.applied(gid)
+            return 0
+
+        self.http.batch_update.side_effect = self.rejection(400)
+        with patch.object(cli, "review", review_in_window):
+            self.assertTrue(self.process(mixed).startswith("送信拒否"))
+        self.assertEqual(self.store.history()[0][2], "送信拒否")
+        self.assertEqual(self.process(mixed), "受付済み")
+        self.http.batch_update.side_effect = None
+        with patch.object(cli, "review", review_in_window):
+            self.assertEqual(engine.process(self.store, mixed, self.connect, retry=True), "確認して適用")
+        self.assertEqual(self.http.batch_update.call_count, 2)
+        self.assertEqual(self.process(mixed), "受付済み")
+
     def test_legacy_retry_reserves_canonical_form_before_review(self):
         proposal = plan(ADD)
         legacy = engine.fingerprint(proposal, legacy=True)
@@ -85,7 +171,8 @@ class AutoTest(unittest.TestCase):
         attempt = self.store.claim_retry(proposal)
         self.assertIsNotNone(attempt)
         self.assertIsNone(self.store.claim(ChangePlan(SID, "再送", {}, [ADD])))
-        self.assertIsNone(self.store.claim_retry(proposal))
+        # Under the execution lock an unfinished attempt was interrupted before sending.
+        self.assertIsNotNone(self.store.claim_retry(proposal))
         self.store.record(attempt, "見送り")
         self.assertIsNotNone(self.store.claim_retry(proposal))
 

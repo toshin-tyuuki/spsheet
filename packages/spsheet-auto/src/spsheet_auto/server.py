@@ -25,19 +25,19 @@ def dispatch(request):
         kind = request["read"]
         _, args = execution.read_request(kind, request["args"])
         code = access.run(lambda store: execution.execute(store, kind, args, report=report), report=report)
-    elif isinstance(request, dict) and set(request) in (
-            {"write", "review", "project"}, {"write", "review", "project", "retry"}):
+    elif isinstance(request, dict) and set(request) == {"write", "review", "project", "retry"}:
+        # The sender's session key is readable by the AI, so a forwarded flag cannot prove that a
+        # human asked. Re-examining a declined proposal is a human action on this side, like manage.
+        return 1, cli.RETRY_ON_RECEIVER
+    elif isinstance(request, dict) and set(request) == {"write", "review", "project"}:
         project = request["project"]
         if project is not None:
             projects.project_name(project)
         if type(request["review"]) is not bool:
             raise ValueError
-        retry = request.get("retry", False)
-        if type(retry) is not bool:
-            raise ValueError
         proposal = changes.plan_from_obj(request["write"])
-        code = cli.execute_local(proposal, require_review=request["review"] or retry,
-                                 project=project, report=report, retry=retry)
+        code = cli.execute_local(proposal, require_review=request["review"],
+                                 project=project, report=report)
     else:
         raise ValueError
     return code, "\n".join(messages)

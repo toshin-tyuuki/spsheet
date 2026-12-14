@@ -223,6 +223,46 @@ class ChangesTest(unittest.TestCase):
         selected = cli.selected_plan(proposal, groups, [False, True, False])
         self.assertEqual(selected.changes, [proposal.changes[1]])
 
+    def test_large_deletion_is_read_in_bands_and_every_cell_is_rechecked(self):
+        import re
+        from spsheet_write import changes
+
+        grid = {(y, x): {"userEnteredValue": {"numberValue": y * 10 + x}} for y in range(100) for x in range(7)}
+        requests = []
+
+        def fetch(_sid, params):
+            if "ranges" not in params:
+                return metadata()
+            requests.append(params["ranges"])
+            data = []
+            for text in params["ranges"]:
+                a, top, b, bottom = re.fullmatch(r"'明細'!([A-Z])(\d+):([A-Z])(\d+)", text).groups()
+                left, right = ord(a) - 65, ord(b) - 65
+                rows = [{"values": [grid.get((y, x), {}) for x in range(left, right + 1)]}
+                        for y in range(int(top) - 1, int(bottom))]
+                data.append({"startRow": int(top) - 1, "startColumn": left, "rowData": rows})
+            return {"sheets": [{"properties": {"sheetId": 0, "title": "明細"}, "data": data}]}
+
+        proposal = plan(ADD, op("delete"))
+        http = Mock()
+        http.fetch_sheet_metadata.side_effect = fetch
+        with patch.object(changes, "RANGE_CELLS", 70), patch.object(changes, "REQUEST_CELLS", 140):
+            reviewed = cli.target(http, proposal)
+            # 100 rows of 7 columns in bands of 10 rows, two bands per request.
+            self.assertEqual(len(requests), 5)
+            self.assertEqual([r for batch in requests for r in batch][:2], ["'明細'!A1:G10", "'明細'!A11:G20"])
+            self.assertEqual(len(reviewed.previous), changes.SHOWN_REMOVED)
+            text = describe(proposal, reviewed.batch, reviewed.previous, reviewed.removed)
+            self.assertIn("ほか 500 セル", text)
+            # A change far outside the displayed cells still stops the deletion.
+            grid[99, 6] = {"userEnteredValue": {"numberValue": -1}}
+            with self.assertRaises(ReviewError):
+                cli.apply_once(http, proposal, reviewed)
+            http.batch_update.assert_not_called()
+            grid[99, 6] = {"userEnteredValue": {"numberValue": 996}}
+            cli.apply_once(http, proposal, reviewed)
+        http.batch_update.assert_called_once()
+
     def test_missing_block_stops_deletion(self):
         proposal = plan(op("remove", axis="ROWS", start=2, count=1))
         http = Mock()

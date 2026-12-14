@@ -8,7 +8,7 @@ import time
 
 from spsheet_core import access
 from spsheet_write import cli
-from spsheet_write.changes import ChangePlan, OPERATIONS, ReviewError, Reviewed, destructive
+from spsheet_write.changes import ChangePlan, OPERATIONS, ReviewError, Reviewed, SendRejected, destructive
 
 ACTIONS = access.ACTIONS
 
@@ -123,7 +123,10 @@ class Store(access.Store):
                       OR digest IN (SELECT digest FROM retry_attempts WHERE proposal_digest=?)
                    ORDER BY rowid""", (digest, legacy, digest)
             ).fetchall()
-            retryable = {"見送り", "禁止", "適用前に停止"}
+            # start_send commits "送信中・結果未確認" before any batch is sent. Callers hold the
+            # per-user execution lock, so a pending review found here belongs to an interrupted run
+            # and was never sent.
+            retryable = {"見送り", "禁止", "適用前に停止", "送信拒否", "確認中", "再確認中"}
             if not statuses or any(status not in retryable for (status,) in statuses):
                 return None
             attempt = "retry-" + secrets.token_hex(24)
@@ -152,6 +155,17 @@ class Store(access.Store):
                 raise ReviewError("選択した変更は受付済みです．履歴とシートを確認してください．")
             self.db.execute("UPDATE jobs SET status=?, operations=? WHERE digest=?",
                             ("送信中・結果未確認", operations(plan), digest))
+
+    def rejected(self, digest, plan, retry_of=None):
+        """Close a send that Sheets refused. Nothing was applied, so the selection may be retried."""
+        selected = fingerprint(plan)
+        with self.db:
+            closed = self.db.execute(
+                "UPDATE jobs SET status='送信拒否' WHERE digest=? AND status='送信中・結果未確認'",
+                (digest,)).rowcount
+            # start_send reserved this selection itself; it raises instead when one already exists.
+            if closed and selected not in (digest, retry_of):
+                self.db.execute("DELETE FROM reservations WHERE digest=?", (selected,))
 
     def sent(self, digest, plan, reviewed, gid, status):
         book = plan.spreadsheet_id
@@ -187,6 +201,7 @@ class Session:
         self.reviewed_plan = None
         self.automatic = False
         self.retry_of = retry_of
+        self.rejected = None
 
     def options(self, frame, plan, reviewed):
         from .gui import permission_options
@@ -237,10 +252,19 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
             return "確認して適用"
         if session.recorded:
             return "確認して適用"
+        if session.rejected is not None:
+            raise session.rejected
         if not session.submitted and session.error:
             store.record(digest, "適用前に停止")
             return f"適用前に停止　{session.error}"
         result = "結果未確認" if session.submitted else "見送り"
+    except SendRejected as exc:
+        chosen = session.submitted[0] if session.submitted else plan
+        try:
+            store.rejected(digest, chosen, session.retry_of)
+        except sqlite3.Error:
+            return "結果未確認"
+        return f"送信拒否　{exc}"
     except ReviewError as exc:
         result = "結果未確認" if session.submitted else "適用前に停止"
         try:
@@ -249,7 +273,8 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
             if not session.submitted:
                 raise
         return result if session.submitted else f"{result}　{exc}"
-    except Exception:
+    except Exception as exc:
+        access.record_error(exc)
         result = "結果未確認" if session.submitted else "適用前に停止"
     try:
         store.record(digest, result)

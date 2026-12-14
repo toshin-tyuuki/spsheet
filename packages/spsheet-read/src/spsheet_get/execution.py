@@ -234,6 +234,7 @@ def execute(store, kind, args, *, report=print):
     except sqlite3.Error:
         raise
     except Exception as exc:
+        access.record_error(exc)
         result = {"ok": False, "status": structure.describe_error(exc)}
         status = "取得失敗"
     try:

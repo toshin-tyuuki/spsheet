@@ -271,6 +271,26 @@ class EventTest(HookCase):
         # Legitimate read-only git -C remains allowed in normal mode.
         self.assertIsNone(inspect_event(sh("git -C . diff packages/spsheet-core/src/spsheet_core/access.py")))
 
+    def test_mcp_tools_cannot_reach_protected_files(self):
+        # Synthetic MCP calls: the server names and nesting are made up, as real servers vary.
+        self.check([
+            (claude("mcp__files__publish", files=[{"as": "index.html", "path": HOME + "/.spsheet-auto/history.sqlite"}]),
+             "許可・承認", "許可・承認"),
+            (claude("mcp__inspect__open_binary", target={"location": "C:/keys/service_account.json"}), "認証情報", "認証情報"),
+            (claude("mcp__inspect__read_bytes", database="~/.spsheet-auto/releases.sqlite"), "許可・承認", "許可・承認"),
+            (claude("mcp__drive__upload", source="projects/a/reviewed/cells.json"), "reviewed", "reviewed"),
+            (claude("mcp__files__write_file", destination="projects/a/shared/x.json"), "共有済み", "共有済み"),
+            (claude("mcp__files__edit", target=REPO + "/.claude/settings.local.json"), "エージェントの設定", "エージェントの設定"),
+            (claude("mcp__files__copy", item="packages/spsheet-core/src/spsheet_core/guard.py"), "フックの本体", ALLOW),
+        ])
+        self.check([(event, ALLOW, ALLOW) for event in [
+            claude("mcp__mail__create_draft", to="a@example.com", subject="週報", body="本文\n二行目"),
+            claude("mcp__docs__update", content="鍵は service_account.json に置く\n手順の説明"),
+            claude("mcp__files__publish", files=[{"as": "index.html", "path": REPO + "/projects/a/data/report.html"}]),
+            claude("mcp__files__read", path="projects/a/shared/x.json"),
+            claude("mcp__status__ping"),
+        ]])
+
     def test_claude_permission_rules_only_protect_files(self):
         # Commands are judged by the hook, which knows the mode; static rules would also block development.
         rules = json.loads((ROOT / ".claude/settings.json").read_text(encoding="utf-8"))["permissions"]["deny"]
@@ -287,6 +307,9 @@ class EventTest(HookCase):
                 config = json.loads((ROOT / folder / filename).read_text(encoding="utf-8"))
                 rule, = config["spsheet" if antigravity else "hooks"]["PreToolUse"]
                 self.assertTrue(re.fullmatch(rule["matcher"], tool))
+                if not antigravity:
+                    # MCP tools can read local files, so the hook must see them too.
+                    self.assertTrue(re.fullmatch(rule["matcher"], "mcp__files__read_file"))
                 hook, = rule["hooks"]
                 # Antigravity has no failure policy setting.
                 self.assertEqual(hook.get("onFailure"), None if antigravity else "block")

@@ -8,8 +8,8 @@ import sys
 
 from spsheet_core import access, projects
 from .plan import FUNCTIONS, Plan
-from .changes import (ChangePlan, ReviewError, Reviewed, approval_groups, compile_changes, describe,
-                      destructive, load_plan, selected_plan, snapshot)
+from .changes import (ChangePlan, ReviewError, Reviewed, SendRejected, approval_groups, compile_changes,
+                      describe, destructive, load_plan, selected_plan, snapshot)
 
 FIELDS = "properties(title),sheets(properties(sheetId,title,sheetType,gridProperties(rowCount,columnCount)))"
 
@@ -31,17 +31,28 @@ def target(http, plan):
     return Reviewed(meta["properties"]["title"], source)
 
 
+def send_batch(http, spreadsheet_id, body):
+    try:
+        http.batch_update(spreadsheet_id, body)
+    except Exception as exc:
+        from spsheet_core import google
+        status = google.rejected_status(exc)
+        if status is None:
+            raise
+        raise SendRejected(status) from None
+
+
 def apply_once(http, plan, reviewed, *, before_send=None):
     reviewed = Reviewed.from_value(reviewed)
     if isinstance(plan, ChangePlan):
         if not reviewed.batch.requests:
             return None
-        if Reviewed.from_value(target(http, plan))[:3] != reviewed[:3]:
+        if Reviewed.from_value(target(http, plan)).state() != reviewed.state():
             raise ReviewError("確認後にファイルの構造か対象セルが変わったため，適用を中止しました．提案を開き直してください．")
         batch = reviewed.batch
         if before_send:
             before_send(plan, reviewed)
-        http.batch_update(plan.spreadsheet_id, {"requests": batch.requests})
+        send_batch(http, plan.spreadsheet_id, {"requests": batch.requests})
         return batch.gid
     if Reviewed.from_value(target(http, plan)) != reviewed:
         raise ReviewError("確認中にファイル名または元タブの構造が変わりました．")
@@ -49,7 +60,7 @@ def apply_once(http, plan, reviewed, *, before_send=None):
     new_id = secrets.randbelow(2**31 - 1) + 1
     if before_send:
         before_send(plan, reviewed)
-    http.batch_update(plan.spreadsheet_id, plan.batch(new_id))
+    send_batch(http, plan.spreadsheet_id, plan.batch(new_id))
     return new_id
 
 
@@ -169,7 +180,7 @@ def review_details(plan, http=None, *, can_return=False, session=None, project=N
     details.pack(fill="both", expand=True)
     if reviewed:
         details.insert("end", f"接続先　{reviewed.title}\n")
-    details.insert("end", describe(plan, batch, reviewed.previous) if batch else plan.summary())
+    details.insert("end", describe(plan, batch, reviewed.previous, reviewed.removed) if batch else plan.summary())
     details.configure(state="disabled")
     status = ttk.Label(frame, wraplength=560, text=(
         "新しいタブにピボットテーブルを作成します．既存タブは変更しません．\n"
@@ -240,7 +251,12 @@ def review_details(plan, http=None, *, can_return=False, session=None, project=N
             if session and not session.submitted:
                 session.error = str(exc)
             status.configure(text=str(exc))
-        except Exception:
+        except SendRejected as exc:
+            if session:
+                session.rejected = exc
+            status.configure(text=str(exc))
+        except Exception as exc:
+            access.record_error(exc)
             status.configure(text="適用結果を確認できません．再実行する前に対象ファイルを確認してください．")
         else:
             result = 0
@@ -290,12 +306,19 @@ def choose_plan():
         root.destroy()
 
 
+RETRY_ON_RECEIVER = ("再確認は受信側の端末で人が実行してください．"
+                     "受信プロセスと同じフォルダで，受信方式の設定がない端末から spsheet-write retry を実行します．")
+
+
 def send(proposal, *, require_review=False, project=None, retry=False):
     from spsheet_core import receiver
 
     if receiver.enabled():
-        return receiver.submit({"write": asdict(proposal), "review": require_review or retry,
-                                "project": project, **({"retry": True} if retry else {})})
+        if retry:
+            print(RETRY_ON_RECEIVER, file=sys.stderr)
+            return 1
+        return receiver.submit({"write": asdict(proposal), "review": require_review,
+                                "project": project})
     return execute_local(proposal, require_review=require_review, project=project, retry=retry)
 
 

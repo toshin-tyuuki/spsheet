@@ -1,5 +1,6 @@
 """Compile a closed set of human-reviewable operations into one Sheets batch."""
 from dataclasses import dataclass, field
+import hashlib
 import json
 import math
 import re
@@ -12,6 +13,17 @@ from .plan import Plan, label
 
 class ReviewError(ValueError):
     """Only locally defined messages may be shown to the user."""
+
+
+class SendRejected(Exception):
+    """Sheets answered the batch with a client error, so none of it was applied."""
+
+    def __init__(self, status):
+        super().__init__(status)
+        self.status = status
+
+    def __str__(self):
+        return f"Googleが変更を受け付けませんでした（HTTP {self.status}）．変更は適用されていません．共有権限と対象を確認してください．"
 
 
 def check(ok, message="変更案の項目または値が不正です．"):
@@ -405,7 +417,7 @@ def display(v):
     return show(next(iter(v.values())))
 
 
-def describe(plan, batch, previous=None):
+def describe(plan, batch, previous=None, removed=()):
     lines = [f"目的　{plan.purpose}", f"対象ID　{plan.spreadsheet_id}", ""]
     details = {}
     overwritten = 0
@@ -427,18 +439,16 @@ def describe(plan, batch, previous=None):
     if batch.rich:
         lines.append("部分書式やリンク，スマートチップが失われる可能性があります．")
         lines.extend("    " + ref for ref in batch.rich)
+    counts = {number: count for number, count, _ in removed}
     for number, name, _, _ in batch.removals:
         gid = plan.tabs[name]
         notes = []
-        omitted = 0
         for (sheet_id, y, x), data in sorted(previous.items()):
-            if sheet_id == gid:
-                if len(notes) < 200:
-                    value = display(data.get("userEnteredValue"))
-                    note = "　メモ " + show(data["note"]) if "note" in data else ""
-                    notes.append(f"    {cell(y+1, x+1)}　{value}{note}")
-                else:
-                    omitted += 1
+            if sheet_id == gid and len(notes) < SHOWN_REMOVED:
+                value = display(data.get("userEnteredValue"))
+                note = "　メモ " + show(data["note"]) if "note" in data else ""
+                notes.append(f"    {cell(y+1, x+1)}　{value}{note}")
+        omitted = counts.get(number, len(notes)) - len(notes)
         if omitted:
             notes.append(f"    ほか {omitted} セル")
         details[number] = notes or ["    入力値・数式・メモなし"]
@@ -460,10 +470,21 @@ class Reviewed(NamedTuple):
     meta: Any
     previous: dict | None = None
     batch: Any = None
+    # (removal number, non-empty cells, SHA-256 of every non-empty cell) for each deleted range
+    removed: tuple = ()
 
     @classmethod
     def from_value(cls, value):
         return value if isinstance(value, cls) else cls(*value)
+
+    def state(self):
+        """What must not change between review and send."""
+        return self.title, self.meta, self.previous, self.removed
+
+
+RANGE_CELLS = 50_000
+REQUEST_CELLS = 200_000
+SHOWN_REMOVED = 200
 
 
 def snapshot(http, plan, fields):
@@ -471,9 +492,13 @@ def snapshot(http, plan, fields):
         "fields": fields + ",namedRanges(namedRangeId,name,range)"})
     batch = compile_changes(plan, meta)
     previous = {}
-    ranges = [(name, a1, (grid["startRowIndex"], grid["startColumnIndex"]))
-              for _, name, grid, _, a1 in batch.writes if name in plan.tabs]
-    for _, name, (height, width), item in batch.removals:
+    # (tab, A1, (first row, first column) as 0-based, cell count, removal number or None)
+    ranges = []
+    for _, name, grid, _, a1 in batch.writes:
+        if name in plan.tabs:
+            cells = (grid["endRowIndex"] - grid["startRowIndex"]) * (grid["endColumnIndex"] - grid["startColumnIndex"])
+            ranges.append((name, a1, (grid["startRowIndex"], grid["startColumnIndex"]), cells, None))
+    for number, name, (height, width), item in batch.removals:
         top, left, bottom, right = 1, 1, height, width
         if item["op"] == "remove":
             start = item["start"]
@@ -482,30 +507,62 @@ def snapshot(http, plan, fields):
                 top, bottom = start, end
             else:
                 left, right = start, end
-        ranges.append((name, cell(top, left) + ":" + cell(bottom, right), (top-1, left-1)))
-    for start in range(0, len(ranges), 30):
-        chunk = ranges[start:start+30]
+        # Row bands keep each response small; every cell of the range is still read and compared.
+        span = right - left + 1
+        step = max(1, RANGE_CELLS // span)
+        for first in range(top, bottom + 1, step):
+            last = min(bottom, first + step - 1)
+            ranges.append((name, cell(first, left) + ":" + cell(last, right), (first-1, left-1),
+                           (last - first + 1) * span, number))
+    removed = {number: [0, {}] for number, *_ in batch.removals}
+    shown = {number: 0 for number in removed}
+    start = 0
+    while start < len(ranges):
+        end, cells = start, 0
+        while end < len(ranges) and end - start < 30 and (end == start or cells + ranges[end][3] <= REQUEST_CELLS):
+            cells += ranges[end][3]
+            end += 1
+        chunk = ranges[start:end]
+        start = end
         result = http.fetch_sheet_metadata(plan.spreadsheet_id, params={
-            "ranges": ["'" + name.replace("'", "''") + "'!" + a1 for name, a1, _ in chunk],
+            "ranges": ["'" + name.replace("'", "''") + "'!" + a1 for name, a1, *_ in chunk],
             "fields": "sheets(properties(sheetId,title),data(startRow,startColumn,rowData(values(userEnteredValue,textFormatRuns,chipRuns,note))))",
         })
-        expected = {name for name, _, _ in chunk}
+        expected = {name for name, *_ in chunk}
         check({sheet["properties"]["title"] for sheet in result["sheets"]} == expected,
               "入力対象をすべて確認できませんでした．")
         for sheet in result["sheets"]:
             props = sheet["properties"]
             gid = plan.tabs[props["title"]]
             check(props.get("sheetId", 0) == gid, "確認中にタブが変わりました．")
+            owners = {pos: number for name, _, pos, _, number in chunk if name == props["title"]}
             starts = [(b.get("startRow", 0), b.get("startColumn", 0)) for b in sheet.get("data", [])]
-            check(sorted(starts) == sorted(pos for name, _, pos in chunk if name == props["title"]),
-                  "対象範囲の取得が不完全です．変更は適用しません．")
-            for block in sheet["data"]:
-                for y, row in enumerate(block.get("rowData", []), block.get("startRow", 0)):
-                    for x, value in enumerate(row.get("values", []), block.get("startColumn", 0)):
-                        if value:
+            check(sorted(starts) == sorted(owners), "対象範囲の取得が不完全です．変更は適用しません．")
+            for block in sorted(sheet["data"], key=lambda b: (b.get("startRow", 0), b.get("startColumn", 0))):
+                origin = (block.get("startRow", 0), block.get("startColumn", 0))
+                number = owners[origin]
+                digest = hashlib.sha256() if number is not None else None
+                for y, row in enumerate(block.get("rowData", []), origin[0]):
+                    for x, value in enumerate(row.get("values", []), origin[1]):
+                        if not value:
+                            continue
+                        if number is None:
                             previous[gid, y, x] = value
+                            continue
+                        digest.update(json.dumps([y, x, value], sort_keys=True, ensure_ascii=False,
+                                                 separators=(",", ":")).encode() + b"\n")
+                        removed[number][0] += 1
+                        if shown[number] < SHOWN_REMOVED:
+                            # Only these cells are kept for display; the digest covers the rest.
+                            shown[number] += 1
+                            previous[gid, y, x] = value
+                if digest is not None:
+                    removed[number][1][origin] = digest.hexdigest()
     omit_unchanged(plan, batch, previous)
-    return Reviewed(meta["properties"]["title"], meta, previous, batch)
+    summary = tuple((number, count, hashlib.sha256("\n".join(
+        f"{row},{col}:{value}" for (row, col), value in sorted(parts.items())).encode()).hexdigest())
+        for number, (count, parts) in sorted(removed.items()))
+    return Reviewed(meta["properties"]["title"], meta, previous, batch, summary)
 
 
 def changed_runs(update, previous, name, batch):

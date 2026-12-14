@@ -81,13 +81,20 @@ class ReceiverTest(unittest.TestCase):
                 server.dispatch(request)
         self.auth.assert_not_called()
 
-    def test_receiver_retry_requires_review(self):
-        payload = {"write": asdict(plan(ADD)), "review": False, "project": None, "retry": True}
-        with patch.object(server.cli, "execute_local", return_value=1) as execute:
-            self.assertEqual(server.dispatch(payload), (1, ""))
-        execute.assert_called_once()
-        self.assertTrue(execute.call_args.kwargs["require_review"])
-        self.assertTrue(execute.call_args.kwargs["retry"])
+    def test_retry_is_never_forwarded(self):
+        # The session key is readable by the sender, so a forwarded retry cannot prove a human asked.
+        proposal = plan(ADD)
+        for retry in (True, False):
+            payload = {"write": asdict(proposal), "review": True, "project": None, "retry": retry}
+            with patch.object(server.cli, "execute_local") as execute:
+                self.assertEqual(server.dispatch(payload), (1, write.RETRY_ON_RECEIVER))
+            execute.assert_not_called()
+        proposal.save(Path("declined.json"))
+        with patch.object(receiver, "submit") as submit, patch.object(write, "execute_local") as execute:
+            self.assertEqual(write.main(["retry", "declined.json"]), 1)
+        submit.assert_not_called()
+        execute.assert_not_called()
+        self.assertIn("受信側の端末", self.err.getvalue())
 
     def test_disconnect_after_submission_is_unknown(self):
         from concurrent.futures import ThreadPoolExecutor

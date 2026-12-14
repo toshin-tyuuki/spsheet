@@ -145,25 +145,28 @@ sequenceDiagram
 
 ### 変更案の状態
 
-次の図は変更案の履歴を表す．「適用前に停止」は送信前の照合や通信で処理を中止した状態である．同じ内容を再度送ったときの「受付済み」は既存の履歴を変更しない．〔コード: spsheet_write/engine.py，tests/test_auto.py〕
+次の図は変更案の履歴を表す．「適用前に停止」は送信前の照合や通信で処理を中止した状態である．「送信拒否」はGoogleが4xx（499を除く）で応答した状態で，一括更新が原子的なので未適用である．同じ内容を再度送ったときの「受付済み」は既存の履歴を変更しない．〔コード: spsheet_write/engine.py，spsheet_core/google.py，tests/test_auto.py〕
 
 ```mermaid
 stateDiagram-v2
-    state "確認中" as Pending
+    state "確認中・再確認中" as Pending
     state "禁止・見送り・変更なし・適用前に停止" as Closed
     state "送信中・結果未確認" as Sending
+    state "送信拒否" as Rejected
     state "自動適用・確認して適用" as Applied
     state "結果未確認" as Unknown
-    [*] --> Pending : 初回の予約
+    [*] --> Pending : 初回の予約・人の再確認
     Pending --> Closed : 送信せず終了
     Pending --> Sending : 送信直前の予約を確定
     Sending --> Applied : 成功を記録
-    Sending --> Unknown : 送信後の例外を記録
+    Sending --> Rejected : 4xx応答を記録
+    Sending --> Unknown : 5xx・通信断・送信後の例外を記録
     Applied --> [*]
     Closed --> [*]
+    Rejected --> [*]
 ```
 
-強制終了や記録失敗では直前の状態が残り得る．「確認中」も「送信中・結果未確認」も成功を保証しない．〔コード: spsheet_write/engine.py〕
+強制終了や記録失敗では直前の状態が残り得る．「送信中・結果未確認」は成功を保証しない．中断で残った「確認中・再確認中」は送信前の状態であり，実行ロックの取得後に人が再確認できる．再確認できるのは，履歴が禁止・見送り・適用前に停止・送信拒否・確認中・再確認中だけの案である．〔コード: spsheet_write/engine.py〕
 
 
 ## 5. ファイル・コンポーネント一覧
@@ -191,7 +194,7 @@ spsheetは，依頼がどちらの方式で届いても同じ取得処理と変�
 | `spsheet-read request` | 種類 `structure / header / cells` と引数列．転送時は `read, args` | `execution.read_request` で検査し，`access.run` から `execution.execute` |
 | `spsheet-write plan` | ピボットの項目または `--changes` の下書き．送信指定がなければ新規保存で終了 | `Plan` または `ChangePlan` |
 | `plan --send`，`plan --send-for-review`，`apply` | 転送時は `write` に提案本体，`review` に確認の強制有無，`project` に案件名または空値 | `parse_plan` で復元し，`execute_local` から `engine.process` |
-| `spsheet-write retry` | 人が保存済みの案を指定．転送時は `retry` と `review` を有効にする | `claim_retry` で履歴を確認し，許可と差分を再検査 |
+| `spsheet-write retry` | 人が保存済みの案を指定．受信方式では受信側の端末で実行し，転送しない．受信側も `retry` を含む依頼を拒否する | `claim_retry` で履歴を確認し，許可と差分を再検査 |
 | `spsheet-auto check`，`check-receiver` | 前者はローカル診断，後者は `health` のみを送信 | 環境検査または認証付きの応答確認．Google接続なし |
 | `spsheet-auto manage` | 実行ユーザーの許可と直近200件の履歴 | `access.run(manage=True)` が実行ロックを取らずに管理画面を開く |
 
@@ -206,7 +209,7 @@ spsheetは，依頼がどちらの方式で届いても同じ取得処理と変�
 | コード | 意味 | 次の判断 |
 | --- | --- | --- |
 | 0 | 取得成功，自動適用，確認して適用，または変更なし | メッセージで結果を区別する |
-| 1 | 禁止，見送り，受付済み，実行失敗，転送前の接続失敗など | 理由を確認する．受付済みはBR-010を参照 |
+| 1 | 禁止，見送り，受付済み，送信拒否，実行失敗，転送前の接続失敗など | 理由を確認する．受付済みはBR-010，送信拒否はBR-013を参照 |
 | 2 | コマンド引数や入力形式の不備 | 対象，案件名，範囲，提案形式を点検する |
 | 3 | 送信後の応答不明，書き込み結果不明，取得成功後の履歴記録失敗など | BR-013に従い保存先・履歴・反映先を照合する |
 | 4 | 別の依頼が実行ロックを保持しており今回は未実行 | 先の依頼の結果を確認する |
@@ -336,7 +339,7 @@ spsheetでは，利用者がAIに依頼した範囲と，実行時に保存済�
 | BR-010 | 同じ変更を再適用しない | 目的文・グループ名などを除いた提案のSHA-256を判定前に予約．禁止や見送りでも予約が残る．人による再確認は元の予約を維持し別の試行として記録する．部分適用では選択内容も予約．重複なら「受付済み」．前回の成否は履歴と対象で確認 | 実行 `fingerprint / claim / claim_retry / start_send`〔コード: spsheet_write/engine.py〕 |
 | BR-011 | 送信直前に対象と許可を再検査 | 照合対象の差分変化，禁止への変更，自動適用での許可失効時は停止．送信前に「送信中・結果未確認」を記録．送信後の許可取消は実行済みの変更を戻さない | 実行 `apply_once / start_send`〔コード: spsheet_write/cli.py，spsheet_write/engine.py〕 |
 | BR-012 | 同じ実行ユーザーではオンライン依頼を1件ずつ処理 | 実行ロックが競合した場合は未実行．管理画面は実行中にも設定変更可．別OSユーザー間では許可・排他・予約を共有しない | 実行 `exclusive / run`〔コード: spsheet_core/access.py〕 |
-| BR-013 | 成否不明の変更は再送しない | 接続・認証時の通信待ちは各5秒，送信後の応答待ちは3,600秒．送信後の切断で受信側の処理は取り消されない．人が履歴と反映先を照合する．見送り・禁止・適用前停止だけが記録された案は人が `retry` で再確認できる．禁止中は適用不可 | 実行・手順〔コード: spsheet_core/receiver.py，spsheet_write/engine.py〕〔資料: docs/user/auto.md，2026-12-14〕 |
+| BR-013 | 成否不明の変更は再送しない | 接続・認証時の通信待ちは各5秒，送信後の応答待ちは3,600秒．送信後の切断で受信側の処理は取り消されない．人が履歴と反映先を照合する．5xx応答も結果不明とする．4xx応答（499を除く）は未適用の「送信拒否」とする．見送り・禁止・適用前停止・送信拒否・中断だけが記録された案は人が `retry` で再確認できる．受信方式では受信側で実行する．禁止中は適用不可 | 実行・手順〔コード: spsheet_core/receiver.py，spsheet_write/engine.py〕〔資料: docs/user/auto.md，2026-12-14〕 |
 | BR-014 | 案件の保存先を限定する | 新規案件名は1〜100文字で禁止文字・予約名を検査．案件内のJSON名にディレクトリを指定できない．既存の同名結果は上書きしない | 実行 `project_name / json_path / save`〔コード: spsheet_core/projects.py，spsheet_get/structure.py，spsheet_write/changes.py〕 |
 
 ### 権限マトリクス

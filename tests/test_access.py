@@ -44,6 +44,28 @@ class AccessTest(unittest.TestCase):
         store.update("a", {"structure": ("許可", 0)})
         self.assertEqual(self.store().mode("a", "structure"), "許可")
 
+    def test_unexpected_errors_are_logged_without_their_content(self):
+        def fail(_store):
+            try:
+                raise KeyError("cell-canary")
+            except KeyError as exc:
+                raise RuntimeError("path-canary C:/secret/projects") from exc
+
+        output = io.StringIO()
+        self.assertEqual(access.run(fail, report=lambda message, **_: output.write(message)), 1)
+        log = (self.folder / "errors.log").read_text(encoding="utf-8")
+        self.assertIn("builtins.RuntimeError", log)
+        self.assertIn("builtins.KeyError", log)
+        self.assertIn("test_access.py", log)
+        for text in ("canary", "secret", "projects"):
+            self.assertNotIn(text, log + output.getvalue())
+        self.assertNotIn("errors.log", output.getvalue())
+        # Bounded: an oversized log is rotated instead of growing forever.
+        (self.folder / "errors.log").write_bytes(b"x" * (access.ERROR_LOG_LIMIT + 1))
+        access.record_error(ValueError("again"))
+        self.assertTrue((self.folder / "errors.log.1").exists())
+        self.assertLess((self.folder / "errors.log").stat().st_size, 1000)
+
     def test_failed_migration_rolls_back_schema_and_data(self):
         with closing(sqlite3.connect(self.path)) as db:
             db.executescript("""

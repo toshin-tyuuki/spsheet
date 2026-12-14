@@ -1,5 +1,6 @@
 """Shared on-demand execution, permission storage and history. No Google calls here."""
 from contextlib import closing, contextmanager, nullcontext
+import os
 from pathlib import Path
 import secrets
 import sqlite3
@@ -144,6 +145,44 @@ class Store:
         return self.db.execute("SELECT created,book,status,operations FROM jobs ORDER BY rowid DESC LIMIT 200").fetchall()
 
 
+ERROR_LOG_LIMIT = 256 * 1024
+
+
+def record_error(exc):
+    """Keep where an unexpected exception came from, for the person who runs the executor.
+
+    Only exception class names, HTTP status codes and code locations are written. Messages,
+    arguments and local values can contain cell values, file names or API responses and are
+    never recorded. The log lives in home(), which AI tools cannot read. Never raises.
+    """
+    import traceback
+    from datetime import datetime, timezone
+
+    try:
+        lines = [datetime.now(timezone.utc).isoformat(timespec="seconds")]
+        seen = set()
+        while exc is not None and id(exc) not in seen and len(seen) < 8:
+            seen.add(id(exc))
+            name = f"{type(exc).__module__}.{type(exc).__qualname__}"
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            lines.append(f"  {name}" + (f" HTTP {status}" if type(status) is int else ""))
+            for frame in traceback.extract_tb(exc.__traceback__)[-12:]:
+                lines.append(f"    {Path(frame.filename).name}:{frame.lineno} {frame.name}")
+            exc = exc.__cause__ or exc.__context__
+        folder = home()
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path = folder / "errors.log"
+        if path.is_symlink() or folder.is_symlink():
+            return
+        if path.exists() and path.stat().st_size > ERROR_LOG_LIMIT:
+            path.replace(folder / "errors.log.1")
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        with os.fdopen(descriptor, "a", encoding="utf-8") as log:
+            log.write("\n".join(lines) + "\n")
+    except Exception:
+        pass
+
+
 class Busy(Exception):
     pass
 
@@ -176,14 +215,17 @@ def run(callback, *, store_class=Store, manage=False, report=print):
             with closing(store.db):
                 try:
                     return callback(store)
-                except (ConnectionError, TimeoutError):
+                except (ConnectionError, TimeoutError) as exc:
+                    record_error(exc)
                     report("処理を完了できません．認証設定，共有権限，画面を表示できる環境かを確認してください．", file=sys.stderr)
                     return 1
     except Busy:
         report("別の依頼を処理中です．今回の依頼は実行していません．", file=sys.stderr)
         return 4
-    except (sqlite3.Error, OSError):
+    except (sqlite3.Error, OSError) as exc:
+        record_error(exc)
         report("設定・履歴または保存先を利用できません．再実行前に保存先と履歴を確認してください．", file=sys.stderr)
-    except Exception:
+    except Exception as exc:
+        record_error(exc)
         report("処理を完了できません．認証設定，共有権限，画面を表示できる環境かを確認してください．", file=sys.stderr)
     return 1

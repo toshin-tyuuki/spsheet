@@ -32,6 +32,18 @@ class RetryingReader(HTTPClient):
             self.sleep(min(2 ** (attempt + 1) + random.random(), MAX_WAIT))
 
 
+def rejected_status(exc):
+    """The HTTP status of a write that Sheets answered with a client error, else None.
+
+    batchUpdate is atomic: a 4xx answer means no request in the batch was applied.
+    5xx answers, 499 (cancelled), timeouts and broken connections leave the outcome unknown.
+    """
+    # Use the HTTP status line, not the code inside the body, which may be missing or unparsable.
+    response = getattr(exc, "response", None) if isinstance(exc, APIError) else None
+    code = getattr(response, "status_code", None)
+    return code if type(code) is int and 400 <= code < 499 else None
+
+
 def require_local():
     if "SPSHEET_RECEIVER" in os.environ:
         raise RuntimeError("受信側でのみ接続できます．")
