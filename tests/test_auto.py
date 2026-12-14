@@ -470,7 +470,7 @@ class AutoTest(unittest.TestCase):
 
     @unittest.skipIf(os.environ.get("SPSHEET_SKIP_GUI_TESTS"), "GUI disabled")
     def test_review_window_outcomes_match_screen_result_and_history(self):
-        # Review finding: a failure in the pre-send check was recorded and returned as 見送り.
+        # Only the person closing the window is 見送り; a pre-send failure is 適用前に停止 with nothing sent.
         import tkinter as tk
         from tkinter import ttk
 

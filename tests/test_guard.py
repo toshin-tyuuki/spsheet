@@ -60,7 +60,7 @@ class HookCase(unittest.TestCase):
 
 class AllowedWorkTest(HookCase):
     def test_help_local_files_and_searches_are_allowed_in_both_modes(self):
-        # Each of these was refused before: they need no key, no sheet and no human.
+        # None of these needs a key, a sheet or a human.
         self.check([(event, ALLOW, ALLOW) for event in [
             sh("uv run --locked --no-sync spsheet-auto --help"),
             ps("uv run --locked spsheet-auto manage --help"),
@@ -145,7 +145,7 @@ class ProtectionTest(HookCase):
         ]])
 
     def test_module_runs_follow_one_rule(self):
-        # Review finding: uv run -m reached the direct structure read and human-only windows.
+        # uv run -m and python -m run the same modules, so they get the same answers.
         self.check([(event, "モジュール", ALLOW) for event in [
             sh("uv run -m spsheet_get.structure abcdefghijklmnopqrstuv -o out.json"),
             sh("uv run --locked --no-sync -m spsheet_get.review_cells"),
