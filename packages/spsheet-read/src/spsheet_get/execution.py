@@ -7,7 +7,12 @@ import sys
 from spsheet_core import access, google, projects
 from spsheet_get import cell_exports, gas, review_cells, structure
 
-KINDS = ("structure", "header", "cells", "gas")
+KINDS = {
+    "structure": "構造と数式を取得し，案件の data/ に保存．引数は ID [--reviewed-cells ファイル名]",
+    "header": "許可範囲の見出し値を取得し，案件の shared/ に保存．引数は --id ID --suggest 範囲 [...]",
+    "cells": "人が共有を確定したセル値を shared/ に保存．引数は --id ID --suggest 範囲 [--reason 理由 ...]",
+    "gas": "人が配置したGASソースを隠蔽し，共有を確定した内容を sources/ に保存．引数は --id ID または --standalone．共有済みの照合は --verify を追加",
+}
 
 
 class Rejected(ValueError):
@@ -27,7 +32,7 @@ def parse(parser, argv):
 
 
 def read_request(kind, argv):
-    """Return (spreadsheet ID, parsed request) for a structure, header or cells request."""
+    """Return (spreadsheet ID, parsed request) for a read request."""
     if kind not in KINDS:
         raise Rejected("不明な依頼です．")
     if kind == "structure":
@@ -42,9 +47,7 @@ def read_request(kind, argv):
             args.spreadsheet_id = review_cells.extract_spreadsheet_id(args.spreadsheet_id)
             if args.spreadsheet_id is None:
                 raise Rejected("スプレッドシートのIDを確認してください．")
-        if not args.project:
-            raise Rejected("--project で案件を指定してください．")
-        return args.spreadsheet_id, args
+        sid = args.spreadsheet_id
     else:
         parser = review_cells.build_parser(f"spsheet-read request {kind}")
         args = parse(parser, argv)
@@ -60,7 +63,7 @@ def read_request(kind, argv):
             raise Rejected("見出し行の依頼では，各範囲を1行にしてください．複数行は cells で依頼します．")
     if not args.project:
         raise Rejected("--project で案件を指定してください．")
-    if not structure.ID.fullmatch(sid):
+    if sid is not None and not structure.ID.fullmatch(sid):
         raise Rejected("スプレッドシートのIDを確認してください．")
     return sid, args
 

@@ -2,6 +2,10 @@
 
 ## 未リリース
 
+- [クイックスタート](docs/user/quickstart.md)を追加した．
+- AntigravityのMCP呼び出しとCodexの画像読み取りをフックに追加し，Claude Codeのファイル拒否規則を整理した．更新後は[フックを再確認](docs/user/agent-installation.md#hooks)する．
+- GASの設定ファイルで認証情報を示す項目を伏せ，限定開示では未知の項目を除外する．原本の読み込み量とフォルダ探索を制限した．
+
 ### GASソースの取り込み
 
 - `spsheet-read request gas` を追加した．人が実行側の配置フォルダに置いたGASソースを隠蔽し，確認画面で共有を確定した内容を案件の `sources/` に保存する（[手順](docs/user/gas.md)）．構文解析に `tree-sitter` と `tree-sitter-javascript` を追加したので，更新後に `uv sync --locked` を実行する．

@@ -11,7 +11,7 @@
 | アプリケーション | 依頼ごとの許可判定，人の確認画面，開示範囲の制御，排他と重複防止 | 同じOSユーザーで動く別のプログラムからの直接アクセス |
 | OSユーザー・ファイル権限・受信プロセス | 鍵と許可・承認データを読めるユーザーを分ける | 人が設定しない限り何もしない |
 
-鍵を確実に隔離できるのは最後の手段だけである．フックが許可したことは，その操作が許されている根拠にならない．[受信方式](on-demand.md#任意の受信方式)と鍵の分離は，この変更でも変えていない．
+鍵を確実に隔離できるのは最後の手段だけである．フックが許可したことは，その操作が許されている根拠にならない．[受信方式](on-demand.md#任意の受信方式)と組み合わせ，別OSユーザーで鍵を管理する．
 
 ## モードごとの判定
 
@@ -50,14 +50,24 @@
 
 拒否理由の末尾には共通の手順を付ける．AIは拒否された操作とそれに依存する作業を止め，人の対応を待つ．依存しない作業は続けてよい．
 
+## ハーネス別の設定
+
+対象はリポジトリを開いたローカルセッションである．[導入と動作確認](../user/agent-installation.md)を参照．ハーネス共通の判定は `guard.py` に集め，登録方法と応答形式だけを分ける．
+
+| ハーネス | 指示・スキル | PreToolUse |
+| --- | --- | --- |
+| [Codex](https://developers.openai.com/codex/hooks/) | `AGENTS.md` と [`.agents/skills/`](https://developers.openai.com/codex/skills/) | 信頼済みの `.codex/hooks.json`．シェルは `Bash`，パッチは `apply_patch` で，両方とも `tool_input.command` を使う．旧形式のシェル名も受け付ける．`write_stdin` は再検査されない |
+| [Claude Code](https://code.claude.com/docs/en/hooks) | [`CLAUDE.md` のインポート](https://code.claude.com/docs/en/memory)と [`.claude/skills/`](https://code.claude.com/docs/en/skills) から共通手順を参照 | `.claude/settings.json`．`command` と `args` でuvを直接起動する．[権限規則](https://code.claude.com/docs/en/permissions)は組込みの読み取りに `Read`，書き込み全般に `Edit` を使う．`Write(path)` はパス規則として機能しない |
+| [Antigravity](https://antigravity.google/docs/hooks/) | [`AGENTS.md`](https://antigravity.google/docs/rules/) と [`.agents/skills/`](https://antigravity.google/docs/skills/) | `.agents/hooks.json`．`toolCall.name` と `toolCall.args` を読む．許可時も通常の[権限確認](https://antigravity.google/docs/permissions/)に委ねる．ワークスペースフックの起動失敗は実行を止めない |
+
+Codex CLI 0.177.4 の [設定スキーマ](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/core/config.schema.json)と[実装](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/hooks/src/events/pre_tool_use.rs)では，失敗時のポリシーを適用する．CodexとClaude Codeには `onFailure: block` を指定する．未読込・未信頼・無効化されたフックには効かない．
+
 ## MCPツール
 
-MCPサーバーのツールはローカルファイルを読んだり外部に公開したりできるので，Claude CodeとCodexの設定では `mcp__.*` もフックの対象にする．`permissions.deny` の `Read(...)` などのファイル規則がMCPツールに適用されることは前提にせず，フックで判定する．
+CodexとClaude Codeは `mcp__.*`，Antigravityは `call_mcp_tool`（`ToolName` と `Arguments`），`mcp_.*` と `read_resource` を検査する．組込み用のファイル権限だけでは外部ツールを制限できない．
 
-- 引数の名前と入れ子はサーバーごとに異なるので，`path` などの名前の値に加え，入れ子を含む1行の文字列値をすべて場所の候補として判定する．複数行の値は文書の本文とみなして判定しない．
-- 鍵，許可・承認データ，旧 `reviewed/`，`shared/` への書き込み，エージェント設定の変更は，組込みツールと同じく拒否する．ツール名に `write`・`edit`・`create` などを含むものを書き込みとみなす．
-- 1行の文字列に保護対象の名前（`service_account*.json` など）が含まれるだけでも拒否する．誤って拒否された場合は，その名前を含めずに依頼し直す．
-- パスの値からフォルダ全体を列挙するツールの検索範囲は判定しない．Antigravityはツール名の形式を確認できていないため，配布設定にMCPを加えていない．
+- 引数を再帰的にたどり，パスらしいキーの文字列と，その他の4096文字以内の1行の値を場所の候補とする．本文に保護対象の名前があるだけで拒否する場合もある．[拒否時の手順](../../AGENTS.md#実行前フックが操作を拒否したとき)に従う．
+- 書き込みはツール名から推定する．`shared/` と `sources/` への書き込みを拒否するが，独自の操作名，サーバー内部で選ぶ保存先，ディレクトリ列挙の範囲までは判定できない．
 
 ## 文字列での判定の限界
 
@@ -71,5 +81,5 @@ MCPサーバーのツールはローカルファイルを読んだり外部に�
 
 - 保護対象は `protection.py`，判定は `guard.py` の `decide` に置く．新しいコマンドは `HUMAN_ONLY` か，ヘルプと同じく許可する一覧に分類する．
 - [tests/test_guard.py](../../tests/test_guard.py) に，許可すべき操作と拒否すべき操作を両方のモードで追加する．過剰な拒否と見落としのどちらも回帰テストにする．
-- 実行中のフックは，呼び出しのたびにリポジトリの `guard.py` を読み込む．構文エラーがあると，Claude CodeとCodexではすべての操作が拒否される．変更は一時フォルダの複製でテストしてから置き換える．
+- 実行中のフックは，呼び出しのたびにリポジトリの `guard.py` を読み込む．構文エラーがあると，有効な `onFailure: block` の対象操作は拒否される．変更は一時フォルダの複製でテストしてから置き換える．
 - フック設定（`.claude/settings.json` など）のコマンドや対象ツールを変えた場合は，各エージェントで信頼の確認と[動作確認](../user/agent-installation.md#hooks)をやり直す．

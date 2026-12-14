@@ -140,6 +140,35 @@ class RedactionTest(unittest.TestCase):
             self.assertIsNone(result.text, result.name)
             self.assertTrue(result.reason)
 
+    def test_manifest_hides_sensitive_fields_even_in_full_disclosure(self):
+        source = json.dumps({
+            "timeZone": "Asia/Tokyo",
+            "dependencies": {"libraries": [{"userSymbol": "Calendar", "libraryId": "synthetic-id"}]},
+            "api_token": "short-synthetic-token",
+            "customerPrivateCode": 53917,
+        })
+        output = gas_redact.manifest("appsscript.json", source, gas_redact.Context(
+            Pseudonyms(b"k" * 32), "full", BOUND)).text
+        self.assertIsNotNone(output)
+        self.assertIn('"timeZone": "Asia/Tokyo"', output)
+        self.assertIn('"userSymbol": "Calendar"', output)
+        self.assertNotIn("api_token", output)
+        self.assertNotIn("short-synthetic-token", output)
+
+    def test_limited_manifest_drops_unknown_business_fields(self):
+        source = json.dumps({
+            "timeZone": "Asia/Tokyo",
+            "customerAcme": {"privateCaseId": 53917},
+            "oauthScopes": ["https://www.googleapis.com/auth/script.external_request"],
+        })
+        output = gas_redact.manifest("appsscript.json", source, gas_redact.Context(
+            Pseudonyms(b"k" * 32), "limited", BOUND)).text
+        self.assertNotIn("customerAcme", output)
+        self.assertNotIn("privateCaseId", output)
+        self.assertNotIn("53917", output)
+        self.assertIn("timeZone", output)
+        self.assertIn("oauthScopes", output)
+
     def test_labels_are_per_project_and_per_spreadsheet(self):
         one, two = Pseudonyms(b"a" * 32), Pseudonyms(b"b" * 32)
         self.assertEqual(one.sheet(BOUND, "売上明細"), Pseudonyms(b"a" * 32).sheet(BOUND, "売上明細"))
@@ -347,6 +376,14 @@ class FolderTest(unittest.TestCase):
                       (shared / "Code.gs").read_text(encoding="utf-8"))
         self.assertEqual([p.name for p in shared.parent.iterdir()], ["gas"])
 
+    def test_source_limits_before_loading_contents(self):
+        folder = gas.ensure_folder(self.project, BOUND, "売上")
+        self.place(folder, {"a/b/C.gs": "1234", "a/b/c/D.gs": "deep", "Large.gs": "12345"})
+        with patch.object(gas_redact, "LIMIT", 4):
+            files, skipped = gas.read_sources(folder)
+        self.assertEqual(files, {"a/b/C.gs": "1234"})
+        self.assertEqual({name for name, _ in skipped}, {"a/b/c", "Large.gs"})
+
     def test_identity_survives_rename_but_not_recreation(self):
         names = cell_exports.project_pseudonyms(self.project)
 
@@ -453,7 +490,9 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
             self.assertEqual(self.request("--id", BOUND, review=self.confirm())[0], 1)
         self.assertEqual({p: p.read_bytes() for p in shared.rglob("*") if p.is_file()}, before)
         # A run killed between the renames leaves the old copy aside; the next run puts it back first.
-        aside = shared.parent / ".gas-old-synthetic"
+        unrelated = shared.parent / ".gas-notes"
+        unrelated.mkdir()
+        aside = shared.parent / ".gas-old-0123456789ab"
         shared.rename(aside)
         pseudonyms = cell_exports.project_pseudonyms(self.project)
         with patch.object(Path, "rename", fail_second):
@@ -462,6 +501,7 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
         self.assertEqual({p: p.read_bytes() for p in shared.rglob("*") if p.is_file()}, before)
         gas.publish(self.project, gas.prepare(self.project, BOUND, "limited", pseudonyms), pseudonyms)
         self.assertFalse(aside.exists())
+        self.assertTrue(unrelated.is_dir())
         self.assertIn("changed", (shared / "Code.gs").read_text(encoding="utf-8"))
 
     def test_a_limit_lowered_during_review_stops_detailed_sharing(self):

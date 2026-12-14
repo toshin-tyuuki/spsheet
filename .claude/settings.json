@@ -4,32 +4,27 @@
       "Read(~/.spsheet-auto/**)",
       "Read(/.spsheet-receiver/**)",
       "Edit(/.spsheet-receiver/**)",
-      "Write(/.spsheet-receiver/**)",
       "Read(~/.config/gspread/**)",
+      "Edit(~/.config/gspread/**)",
       "Read(~/AppData/Roaming/gspread/**)",
+      "Edit(~/AppData/Roaming/gspread/**)",
       "Read(**/service_account*.json)",
       "Read(**/credentials*.json)",
       "Read(**/authorized_user*.json)",
-      "Read(**/token.json)",
+      "Read(**/token*.json)",
       "Read(**/*.pem)",
       "Read(**/*.key)",
       "Read(**/*.p12)",
+      "Read(**/*.pfx)",
       "Read(/projects/*/reviewed/**)",
       "Read(/output/reviewed-cells*.json)",
       "Edit(/projects/*/shared/**)",
-      "Write(/projects/*/shared/**)",
       "Edit(/projects/*/sources/**)",
-      "Write(/projects/*/sources/**)",
       "Edit(/projects/*/reviewed/**)",
-      "Write(/projects/*/reviewed/**)",
       "Edit(/output/reviewed-cells*.json)",
-      "Write(/output/reviewed-cells*.json)",
       "Edit(~/.spsheet-auto/**)",
-      "Write(~/.spsheet-auto/**)",
       "Edit(/.claude/settings.local.json)",
-      "Write(/.claude/settings.local.json)",
-      "Edit(~/.claude/settings.json)",
-      "Write(~/.claude/settings.json)"
+      "Edit(~/.claude/settings.json)"
     ]
   },
   "hooks": {
@@ -40,7 +35,15 @@
           {
             "type": "command",
             "command": "uv",
-            "args": ["run", "--locked", "--no-sync", "python", "-I", "-m", "spsheet_core.guard"],
+            "args": [
+              "run",
+              "--locked",
+              "--no-sync",
+              "python",
+              "-I",
+              "-m",
+              "spsheet_core.guard"
+            ],
             "onFailure": "block"
           }
         ]

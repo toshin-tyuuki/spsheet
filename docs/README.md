@@ -1,59 +1,41 @@
-# 目的別の文書一覧
+# 文書案内
 
-[構造抽出・数式集約の測定とライブラリ比較](developer/formula.md) · [環境診断と受信方式の検証](developer/receiver-check.md)
+## 利用を始める
 
-初めて使うときは[利用者向け概要](spec/OVERVIEW.md)で，AIに任せられることと人が確認することを把握できる．実装を調べるときは[システム仕様書](spec/SPEC.md)の構成図，画面遷移図，権限表を参照する．
+[クイックスタート](user/quickstart.md)で環境を準備し，AIに調査・共有・変更を依頼するまでを確認する．必要に応じて詳しい資料を参照する．
 
-| 読者 | 最初に読むもの | 内容 |
-| --- | --- | --- |
-| 利用者 | [はじめての使い方](user/getting-started.md) | 初期設定，AIへの依頼，セルの共有，変更の承認 |
-| スプレッドシートを扱うAI | [spsheet](../.agents/skills/spsheet/SKILL.md) | 案件の選択，実行できる操作と権限，操作別の手順 |
-| 開発者 | [開発者ガイド](developer/README.md) | パッケージ構成，テスト，変更時の確認事項 |
-| spsheetを開発するAI | [spsheet-dev](../.agents/skills/spsheet-dev/SKILL.md) | 作業範囲，テストデータの扱い，検証と報告 |
+| 用途 | 資料 |
+| --- | --- |
+| AI環境でspsheetを開く | [AIハーネスの導入と確認](user/agent-installation.md) |
+| 案件を分けて分析を続ける | [案件の管理](user/projects.md) |
+| セル値を共有する | [はじめての使い方](user/getting-started.md#cells) |
+| GASを共有する | [GASソースの共有](user/gas.md) |
+| 変更案を確認・適用する | [変更案の確認と適用](user/write.md) |
+| 読み取りコマンドと出力を調べる | [読み取りリファレンス](user/reference.md) |
+| 許可や履歴を管理する | [許可と実行履歴](user/auto.md) |
 
-## 依頼から結果を受け取るまで
+## AIが参照する手順
 
-AIに頼むときは，対象と目的に加えて，変更案の作成までか，適用までかを伝える．
+[実行AI用スキル](../.agents/skills/spsheet/SKILL.md)を共通の入口とし，個別操作は以下の手順に従う．
 
-```mermaid
-flowchart TD
-    A["対象と目的をAIに伝える"] --> B{"依頼内容"}
-    B -->|調査| C["構造と数式を依頼"]
-    B -->|変更| D["変更案を保存"]
-    D -->|提案だけ| E["人が提案を受け取る"]
-    D -->|適用も依頼| F["変更案を送信"]
-    C --> G{"実行側で許可を判定"}
-    F --> G
-    G -->|禁止| H["実行せず終了"]
-    G -->|確認が必要| I{"人が対象と内容を確認"}
-    I -->|見送り| H
-    I -->|承認| J["取得・変更を実行"]
-    G -->|自動実行の条件を満たす| J
-    J --> K["保存先や適用結果を確認"]
-    classDef human fill:#fff3d6,stroke:#b86d13,color:#593708
-    classDef done fill:#dcf5ef,stroke:#128574,color:#10493f
-    class A,I human
-    class E,K done
-```
+- [構造の調査](operator/read.md)
+- [セル値の共有](operator/cells.md)
+- [GASソースの共有](operator/gas.md)
+- [変更案の作成と送信](operator/write.md)
 
-通常セルの値が必要な場合は，別途[共有するセルを人が選ぶ](user/getting-started.md#cells)．変更前の照合や差分の表示では，適用を確定する前にGoogleから対象の情報を読み取る．
+## 開発・設計
 
-## 利用者向け
+| 資料 | 内容 |
+| --- | --- |
+| [開発者ガイド](developer/README.md) | 開発環境，テスト，パッケージ構成，変更時の確認事項 |
+| [実行方式と許可判定](developer/on-demand.md) | 実行経路，許可・履歴，受信方式 |
+| [実行前フック](developer/hooks.md) | ハーネス別の設定と保護の範囲 |
+| [GAS取り込み設計](developer/gas.md) | 原本保護，隠蔽，仮名化，共有 |
+| [システム概要](spec/OVERVIEW.md) · [仕様書](spec/SPEC.md) | 現行の構成，役割，データの流れ |
+| [変更履歴](../CHANGELOG.md) | 利用者に影響する変更と移行方法 |
 
-- [AIで開く](user/agent-installation.md) · [案件を分ける](user/projects.md)
-- [共有するセルを選ぶ](user/getting-started.md#cells) · [GASソースを見せる](user/gas.md) · [読み取りコマンドを調べる](user/reference.md)
-- [許可と履歴を管理する](user/auto.md) · [提案ファイルを手動で適用する](user/write.md) · [ピボットテーブルの例](user/analysis-sheet.md)
+## 調査・検証の記録
 
-## 実行AI向け
+過去の監査記録（`docs/audits/`，配布物には含まれない場合がある）は記載された版を対象とする．技術選定の経緯と測定条件は次の資料を参照する．
 
-[spsheet](../.agents/skills/spsheet/SKILL.md) の共通手順を読んでから，対象の操作を参照する．
-
-- [構造と数式を調べる](operator/read.md)
-- [セル値の共有を依頼する](operator/cells.md)
-- [GASソースの共有を依頼する](operator/gas.md)
-- [変更案を作成・送信する](operator/write.md)
-
-
-## 保守・更新
-
-[実行方式と許可判定](developer/on-demand.md) · [実行前フックの方針](developer/hooks.md) · [GASソースの取り込み](developer/gas.md) · [変更履歴と移行手順](../CHANGELOG.md)
+[数式処理の測定とライブラリ比較](developer/formula.md) · [性能測定](developer/formula-performance.md) · [構文調査](developer/sheets-syntax.md) · [Lark](developer/lark.md) · [gsformula](developer/gsformula.md) · [環境診断と受信方式の検証](developer/receiver-check.md)

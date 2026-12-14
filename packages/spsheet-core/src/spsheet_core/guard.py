@@ -49,7 +49,7 @@ HUMAN = "{} は人だけが実行できます（Googleへの直接接続か人�
 SHELL = {"bash", "powershell", "run_command", "exec_command", "shell", "local_shell"}
 SEARCH = {"glob", "grep", "list_dir", "grep_search", "find_by_name", "ls"}
 READ = {"read", "read_file", "view_file", "notebookread"}
-WRITE_HINTS = ("write", "edit", "patch", "create", "delete", "move", "replace", "rename")
+WRITE_HINTS = ("write", "edit", "patch", "create", "delete", "move", "replace", "rename", "update", "copy", "append", "save", "remove")
 PATH_HINTS = ("path", "file", "dir", "target", "cwd", "glob", "include")
 PATCH_TARGETS = ("*** Add File:", "*** Delete File:", "*** Update File:", "*** Move to:")
 HOME = Path.home().as_posix().casefold()
@@ -128,7 +128,16 @@ def read_event(event):
         if not paths:
             raise ValueError("no target")
         return Operation("write", paths, normalize(patch))
-    if name.startswith("mcp__"):
+    if name == "call_mcp_tool":
+        # Antigravity wraps lazy MCP tools. Classify the inner operation, not the dispatcher.
+        tool = args.get("ToolName")
+        params = args.get("Arguments", {})
+        if isinstance(params, str):
+            params = json.loads(params)
+        if not isinstance(tool, str) or not tool.strip() or not isinstance(params, dict):
+            raise ValueError("unknown MCP call")
+        name, args = "mcp_" + tool.casefold(), params
+    if name.startswith("mcp_") or name == "read_resource":
         # MCP tools can read or publish local files. Without a known schema, check every location-like value.
         kind = "write" if any(hint in name for hint in WRITE_HINTS) else "read"
         paths = tuple(dict.fromkeys(absolute(value, cwd) for value in _strings(args)))
@@ -310,6 +319,8 @@ def decide(op, developing):
     # Both modes: credentials, approval data, the human-only switches and released data.
     if any(p.CREDENTIALS.search(t) or (key_name and key_name in t) for t in targets) or \
             any(p.KEY_FILE.search(path) for path in op.paths):
+        return deny("credentials")
+    if shell and any(p.KEY_FILE.search(token.strip("'\"")) for token in TOKEN.findall(op.text)):
         return deny("credentials")
     if any(p.APP_STATE.search(t) for t in targets):
         return deny("app_state")

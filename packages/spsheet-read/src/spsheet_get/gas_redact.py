@@ -40,12 +40,12 @@ SECRET_PATTERNS = re.compile("|".join([
     r"eyJ[\w-]{8,}\.eyJ[\w-]{8,}\.[\w-]{8,}", r"ya29\.[\w-]{20,}", r"1//[\w-]{20,}",
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)",
     r"(?i:\b(?:bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{8,})",
-    r"(?i:\b(?:password|passwd|pwd|secret|token|api[-_]?key|apikey|access[-_]?token|client[-_]?secret)"
+    r"(?i:\b(?:password|passwd|pwd|secret|token|api[-_]?key|access[-_]?token|client[-_]?secret)"
     r"\s*[:=]\s*[\"']?[^\s\"',;&]{4,})",
     r"(?i:[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@\S*)",
 ]))
 SENSITIVE_NAME = re.compile(
-    r"(?i:token|secret|passw|pwd|api[-_]?key|apikey|access[-_]?key|private[-_]?key|credential|auth"
+    r"(?i:token|secret|passw|pwd|api[-_]?key|access[-_]?key|private[-_]?key|credential|auth"
     r"|bearer|webhook|signature|cookie|session|hook[-_]?url|(?:^|[_-])key$)|[a-z0-9]Key$")
 SENSITIVE_QUERY = re.compile(r"(?i)key|token|secret|sig|pass|pwd|auth|code|session|credential")
 SECRET_HOSTS = ("hooks.slack.com", "discord.com", "discordapp.com")
@@ -777,6 +777,10 @@ def manifest(name: str, source: str, context: Context) -> Result:
     redactor = Redactor(Scripts(context), name)
     keep = {"timeZone", "runtimeVersion", "exceptionLogging", "executeAs", "access", "userSymbol",
             "version", "developmentMode", "webapp", "executionApi", "addOns", "sheets"}
+    known = keep | {"dependencies", "libraries", "libraryId", "enabledAdvancedServices", "serviceId",
+                    "oauthScopes", "urlFetchWhitelist", "addOnType", "logoUrl", "name", "enabled",
+                    "useLocaleFromApp", "homepageTrigger", "onFileScopeGrantedTrigger", "openLinkUrlPrefixes",
+                    "universalActions", "function", "parameters", "action", "actionName", "source"}
     try:
         document = json.loads(source)
     except (ValueError, RecursionError):
@@ -784,7 +788,16 @@ def manifest(name: str, source: str, context: Context) -> Result:
 
     def clean(value, key=""):
         if isinstance(value, dict):
-            return {k if PROPERTY_KEY.fullmatch(k) else redactor.hidden("text", k): clean(v, k) for k, v in value.items()}
+            output = {}
+            for field_name, item in value.items():
+                if SENSITIVE_NAME.search(field_name) and field_name.casefold() != "oauthscopes":
+                    redactor.counts["secret"] += 1
+                    output[SECRET] = SECRET
+                elif context.disclosure != "full" and field_name not in known:
+                    redactor.counts["unknown_manifest_field"] += 1
+                else:
+                    output[field_name if PROPERTY_KEY.fullmatch(field_name) else redactor.hidden("text", field_name)] = clean(item, field_name)
+            return output
         if isinstance(value, list):
             return [clean(v, key) for v in value]
         if not isinstance(value, str):

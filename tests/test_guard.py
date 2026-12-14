@@ -146,6 +146,7 @@ class ProtectionTest(HookCase):
             (claude("Read", file_path=r"C:\Users\x\AppData\Roaming\gspread\service_account.json"), "認証情報"),
             (sh("cat ~/.config/gspread/service_account.json"), "認証情報"),
             (ps("Get-Content $env:APPDATA/gspread/authorized_user.json"), "認証情報"),
+            (ps('Get-Content "test keys/demo.pfx"'), "認証情報"),
             (claude("Read", file_path="keys/prod.pem"), "認証情報"),
             (agy("read_file", Path=r"~\.spsheet-auto\receiver.key"), "認証情報"),
             (claude("Read", file_path=".spsheet-receiver/session.json"), "許可・承認"),
@@ -291,11 +292,27 @@ class EventTest(HookCase):
             claude("mcp__status__ping"),
         ]])
 
+    def test_antigravity_mcp_and_codex_local_tools(self):
+        path = "projects/demo/sources/book/gas/Code.gs"
+        params = {"files": [{"destination": path}]}
+        self.check([
+            (agy("call_mcp_tool", ServerName="fs", ToolName="update_file", Arguments=params), "共有済み", "共有済み"),
+            (agy("call_mcp_tool", ToolName="copy", Arguments=json.dumps(params)), "共有済み", "共有済み"),
+            (agy("call_mcp_tool", ToolName="read", Arguments={"path": path}), ALLOW, ALLOW),
+            (agy("call_mcp_tool", Arguments={}), "判定できなかった", "判定できなかった"),
+            (agy("mcp_fs_append", target=path), "共有済み", "共有済み"),
+            (agy("read_resource", ServerName="fs", Uri="file:///tmp/.spsheet-auto/x"), "許可・承認", "許可・承認"),
+            (claude("Read", file_path="test.pfx"), "認証情報", "認証情報"),
+            (claude("view_image", path="projects/demo/reviewed/x.png"), "reviewed", "reviewed"),
+            (claude("apply_patch", command="*** Update File: " + path), "共有済み", "共有済み"),
+        ])
+
     def test_claude_permission_rules_only_protect_files(self):
         # Commands are judged by the hook, which knows the mode; static rules would also block development.
         rules = json.loads((ROOT / ".claude/settings.json").read_text(encoding="utf-8"))["permissions"]["deny"]
-        self.assertTrue(rules)
-        self.assertTrue(all(re.match(r"(?:Read|Edit|Write)\(", rule) for rule in rules), rules)
+        self.assertIn("Edit(/projects/*/sources/**)", rules)
+        self.assertIn("Read(~/.spsheet-auto/**)", rules)
+        self.assertTrue(all(re.match(r"(?:Read|Edit)\(", rule) for rule in rules), rules)
 
     def test_distributed_commands(self):
         with tempfile.TemporaryDirectory() as home:
@@ -307,9 +324,12 @@ class EventTest(HookCase):
                 config = json.loads((ROOT / folder / filename).read_text(encoding="utf-8"))
                 rule, = config["spsheet" if antigravity else "hooks"]["PreToolUse"]
                 self.assertTrue(re.fullmatch(rule["matcher"], tool))
-                if not antigravity:
-                    # MCP tools can read local files, so the hook must see them too.
-                    self.assertTrue(re.fullmatch(rule["matcher"], "mcp__files__read_file"))
+                tools = (["call_mcp_tool", "mcp_files_read_file", "read_resource"] if antigravity
+                         else ["mcp__files__read_file"])
+                if folder == ".codex":
+                    tools.extend(["apply_patch", "view_image"])
+                for name in tools:
+                    self.assertTrue(re.fullmatch(rule["matcher"], name), name)
                 hook, = rule["hooks"]
                 # Antigravity has no failure policy setting.
                 self.assertEqual(hook.get("onFailure"), None if antigravity else "block")

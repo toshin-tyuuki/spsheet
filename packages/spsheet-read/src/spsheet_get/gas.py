@@ -1,13 +1,13 @@
 """Apps Script sources: a private drop folder per project and spreadsheet, review, and the shared copy.
 
-Originals live only under the executor's home (access.home()/sources), which AI tools cannot read.
+The drop folder lives under the executor home (access.home()/sources), protected by the hook.
 The person places the files there; spsheet links the folder to its spreadsheet when it creates it.
 Processing happens in memory, and only what the person confirmed is written to the project's
 sources/ folder, under the spreadsheet's project label. Nothing here contacts Google.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -39,7 +39,7 @@ MARKERS = {
     "<spreadsheet-…>・シート_…・名前付き範囲_…": "限定開示の構造と共通の仮名．同じ仮名は同じ対象を指す",
 }
 LIMITS = [
-    "隠蔽後のソースは実行できない．行番号は原本と同じ．",
+    "隠蔽後のソースは実行用ではない．JavaScriptの行番号は原本に対応する．",
     "参照先の解決は，SpreadsheetApp.getActiveSpreadsheet()，openById()，openByUrl() と，一度だけ代入される定数に限る．",
     "文字列の生成や外部データから組み立てた値は検出できない場合がある．構文を解析できないファイルは共有しない．",
     "関数名・変数名・プロパティ名は原本のまま残る．",
@@ -48,14 +48,13 @@ LIMITS = [
 
 @dataclass
 class Bundle:
-    project: str
     spreadsheet_id: str | None
     title: str
     folder: Path
     disclosure: str
     label: str
-    results: list = field(default_factory=list)
-    skipped: list = field(default_factory=list)
+    results: list
+    skipped: list
     revealed: frozenset = frozenset()  # spreadsheets whose names and IDs are shown in detail
 
     @property
@@ -108,7 +107,9 @@ def _metadata(folder):
 def find(root, spreadsheet_id):
     if root.is_dir():
         for child in sorted(root.iterdir()):
-            if child.is_dir() and not child.is_symlink() and _metadata(child).get("spreadsheet_id") == spreadsheet_id:
+            if child.is_symlink() or child.is_junction() or not child.is_dir():
+                continue
+            if _metadata(child).get("spreadsheet_id") == spreadsheet_id:
                 return child
     return None
 
@@ -152,30 +153,38 @@ def read_sources(folder):
     gas = projects.direct(folder / "gas")
     if not gas.is_dir():
         return files, skipped
-    for path in sorted(gas.rglob("*")):
+    def candidates(directory, depth):
+        for path in sorted(directory.iterdir()):
+            if path.is_symlink() or path.is_junction():
+                skipped.append((path.relative_to(gas).as_posix(), "リンクは読みません．"))
+            elif path.is_dir():
+                if depth < MAX_DEPTH:
+                    yield from candidates(path, depth + 1)
+                else:
+                    skipped.append((path.relative_to(gas).as_posix(), "フォルダが深すぎます．"))
+            elif path.is_file():
+                yield path
+
+    for path in candidates(gas, 1):
         name = path.relative_to(gas).as_posix()
-        if path.is_symlink() or path.is_junction():
-            skipped.append((name, "リンクは読みません．"))
-            continue
-        if path.is_dir():
-            continue
-        if len(path.relative_to(gas).parts) > MAX_DEPTH:
-            skipped.append((name, "フォルダが深すぎます．"))
-            continue
         if path.name == ".clasp.json":
             skipped.append((name, "claspの設定ファイルは共有しません．"))
             continue
         if not (path.suffix.lower() in SOURCE_SUFFIXES or path.name == MANIFEST):
             skipped.append((name, "対象外のファイルです．"))
             continue
-        if not all(_safe_part(part) for part in path.relative_to(gas).parts):
+        try:
+            for part in path.relative_to(gas).parts:
+                projects.component(part)
+        except ValueError:
             skipped.append((name, "使えない文字を含むファイル名です．"))
             continue
         if len(files) >= MAX_FILES:
             skipped.append((name, "ファイル数が上限を超えています．"))
             continue
         try:
-            data = path.read_bytes()
+            with path.open("rb") as source:
+                data = source.read(gas_redact.LIMIT + 1)
         except OSError:
             skipped.append((name, "読み込めません．"))
             continue
@@ -189,14 +198,6 @@ def read_sources(folder):
     return files, skipped
 
 
-def _safe_part(part):
-    try:
-        projects.component(part)
-        return True
-    except ValueError:
-        return False
-
-
 def prepare(project, spreadsheet_id, disclosure, pseudonyms, full_books=None) -> Bundle:
     """full_books: the spreadsheets whose stored limit is "full" (supports `in`). Others keep their labels."""
     folder = ensure_folder(project, spreadsheet_id)
@@ -208,13 +209,15 @@ def prepare(project, spreadsheet_id, disclosure, pseudonyms, full_books=None) ->
     label = pseudonyms.spreadsheet(spreadsheet_id)[1:-1] if spreadsheet_id else STANDALONE
     if spreadsheet_id and disclosure == "full":
         context.reveals(spreadsheet_id)  # the bound file's own ID in the manifest follows its limit too
-    return Bundle(project.name, spreadsheet_id, title, folder, disclosure, label, results, skipped,
+    return Bundle(spreadsheet_id, title, folder, disclosure, label, results, skipped,
                   frozenset(context.revealed))
 
 
 def _verify_tree(folder, digest):
     """Trust only the executor's digest. Never follow links or paths from an unchecked manifest."""
     manifest = projects.direct(folder / "manifest.json")
+    if not manifest.is_file():
+        raise ValueError("共有一覧がありません．")
     raw = manifest.read_bytes()
     if hashlib.sha256(raw).hexdigest() != digest:
         raise ValueError("共有記録と一致しません．")
@@ -262,12 +265,18 @@ def publish(project, bundle, pseudonyms) -> Path:
     parent.mkdir(mode=0o700, exist_ok=True)
     final = projects.direct(parent / "gas")
     # A run stopped between the two renames leaves the previous copy aside: put it back first.
-    previous = sorted(p for p in parent.glob(".gas-old-*") if p.is_dir() and not p.is_symlink() and not p.is_junction())
-    if previous and not final.exists():
-        previous[-1].rename(final)
-    for leftover in parent.glob(".gas-*"):
-        if leftover.is_dir() and not leftover.is_symlink() and not leftover.is_junction():
-            shutil.rmtree(leftover, ignore_errors=True)
+    leftovers = [p for p in parent.glob(".gas-*")
+                 if re.fullmatch(r"\.gas-(?:old-)?[0-9a-f]{12}", p.name)
+                 and not p.is_symlink() and not p.is_junction() and p.is_dir()]
+    if not final.exists():
+        previous = [p for p in leftovers if p.name.startswith(".gas-old-")]
+        if len(previous) > 1:
+            raise ValueError("共有の復旧候補が複数あります．保存先を確認してください．")
+        if previous:
+            previous[0].rename(final)
+            leftovers.remove(previous[0])
+    for leftover in leftovers:
+        shutil.rmtree(leftover)
     token = secrets.token_hex(6)
     staging = parent / f".gas-{token}"
     staging.mkdir(mode=0o700)
@@ -392,8 +401,8 @@ class GasReview:
         secrets_found = sum(r.counts.get("secret", 0) for r in bundle.results)
         withheld = len(bundle.results) - len(bundle.shared) + len(bundle.skipped)
         self.summary.configure(text=(
-            f"共有 {len(bundle.shared)} ファイル，共有しない {withheld} ファイル．伏せた箇所 {hidden}（うち認証情報 {secrets_found}）．"
-            "伏せ字の漏れがないか確認してください．関数名・変数名は原本のまま残ります．"
+            f"共有 {len(bundle.shared)} ファイル，共有しない項目 {withheld} 件．伏せた箇所 {hidden}（うち認証情報 {secrets_found}）．"
+            "伏せ字の漏れがないか確認してください．ファイル名・関数名・変数名は原本のまま残ります．"
             if bundle.results or bundle.skipped else "配置フォルダにGASのファイルがありません．"))
         self.share_button.configure(state="normal" if bundle.shared else "disabled")
         if self.entries:
@@ -422,7 +431,7 @@ class GasReview:
             return
         level = "詳細" if bundle.disclosure == "full" else "限定"
         if messagebox.askyesno("AIに共有", f"案件　{self.project.name}\n{len(bundle.shared)} ファイルを{level}開示でAIに共有します．"
-                               "以前に共有したこのスプレッドシートのGASソースは置き換えます．", parent=self.root):
+                               "同じ配置フォルダから以前に共有したGASソースは置き換えます．", parent=self.root):
             self.result = bundle
             self.root.destroy()
 

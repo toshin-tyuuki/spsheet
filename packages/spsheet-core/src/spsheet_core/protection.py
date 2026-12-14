@@ -28,7 +28,7 @@ CREDENTIALS = re.compile(
     + r"|(?:appdata/roaming|\.config)/gspread" + _END
 )
 # Key files by extension: in shell text these read like attribute access, so paths only.
-KEY_FILE = re.compile(r"\.(?:pem|key|p12)$")
+KEY_FILE = re.compile(r"\.(?:pem|key|p12|pfx)$")
 # Permissions, approvals, history and personal saves (~/.spsheet-auto), and the receiver's session key.
 APP_STATE = re.compile(_EDGE + r"\.spsheet-(?:auto|receiver)(?![\w-])")
 # Legacy cell exports carry no record of a human releasing them. Project names may contain spaces.

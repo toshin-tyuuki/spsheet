@@ -177,7 +177,7 @@ spsheetの解析対象は4パッケージ40件，テスト22件，ルートの�
 | 実装 | 主なファイルと役割 |
 | --- | --- |
 | [共通処理](../../packages/spsheet-core/src/spsheet_core/) | `access.py` 許可・排他・履歴，`google.py` 認証・通信，`receiver.py` 転送，`guard.py` ツール操作の検査，`protection.py` Gitとの照合，`projects.py` 案件，`permissions.py` 許可設定，`access_scopes.py` タブと範囲，`review_style.py` 画面部品 |
-| [取得](../../packages/spsheet-read/src/spsheet_get/) | `cli.py` コマンド選択，`request.py` 依頼，`execution.py` 取得の制御，`structure.py` 抽出，`formula.py` 数式解析，`compact.py` 出力の集約，`progress.py` 進捗，`review_cells.py` 確認画面，`cell_selection.py` 選択と仮名化，`cell_grid.py` 表描画，`cell_exports.py` 保存と共有記録，`redact.py` 構造の限定開示，`review_output.py` 共有前の確認，`show.py` 表示，`check.py` 検査 |
+| [取得](../../packages/spsheet-read/src/spsheet_get/) | `cli.py` コマンド選択，`request.py` 依頼，`execution.py` 取得の制御，`structure.py` 抽出，`formula.py` 数式解析，`compact.py` 出力の集約，`progress.py` 進捗，`review_cells.py` 確認画面，`cell_selection.py` 選択と仮名化，`cell_grid.py` 表描画，`cell_exports.py` 保存と共有記録，`redact.py` 構造の限定開示・仮名化，`gas.py` GASの共有・照合，`gas_redact.py` ソースの隠蔽，`review_output.py` 共有前の確認，`show.py` 表示，`check.py` 検査 |
 | [変更](../../packages/spsheet-write/src/spsheet_write/) | `cli.py` 提案・差分確認・適用，`plan.py` ピボットテーブル，`changes.py` 変更案の検査と一括更新への変換，`engine.py` 予約・判定・記録，`gui.py` 今後の許可 |
 | [管理・受信](../../packages/spsheet-auto/src/spsheet_auto/) | `cli.py` 管理画面と起動処理，`server.py` 通信と依頼の振り分け，`diagnostics.py` 環境診断 |
 | [回帰テスト](../../tests/) | コマンド，権限，画面，別プロセス通信，構造抽出，提案と適用を合成データで検査 |

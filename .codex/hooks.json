@@ -2,7 +2,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash|exec_command|shell|local_shell|apply_patch|Read|Write|Edit|mcp__.*",
+        "matcher": "Bash|exec_command|shell|local_shell|apply_patch|view_image|Read|Write|Edit|mcp__.*",
         "hooks": [
           {
             "type": "command",
