@@ -177,7 +177,7 @@ stateDiagram-v2
 | 実装 | 主なファイルと役割 |
 | --- | --- |
 | [共通処理](../../packages/spsheet-core/src/spsheet_core/) | `access.py` 許可・排他・履歴，`google.py` 認証・通信，`receiver.py` 転送，`guard.py` ツール操作の検査，`protection.py` Gitとの照合，`projects.py` 案件，`permissions.py` 許可設定，`access_scopes.py` タブと範囲，`review_style.py` 画面部品 |
-| [取得](../../packages/spsheet-read/src/spsheet_get/) | `cli.py` コマンド選択，`request.py` 依頼，`execution.py` 取得の制御，`structure.py` 抽出，`formula.py` 数式解析，`compact.py` 出力の集約，`progress.py` 進捗，`review_cells.py` 確認画面，`cell_selection.py` 選択と仮名化，`cell_grid.py` 表描画，`cell_exports.py` 保存と共有記録，`redact.py` 構造の限定開示・仮名化，`gas.py` GASの共有・照合，`gas_redact.py` ソースの隠蔽，`review_output.py` 共有前の確認，`show.py` 表示，`check.py` 検査 |
+| [取得](../../packages/spsheet-read/src/spsheet_get/) | `cli.py` コマンド選択，`request.py` 依頼，`execution.py` 取得の制御，`structure.py` 抽出，`formula.py` 数式解析，`compact.py` 出力の集約，`progress.py` 進捗，`review_cells.py` 確認画面，`cell_selection.py` 選択と仮名化，`cell_grid.py` 表描画，`cell_exports.py` 保存と共有記録，`redact.py` 構造の限定開示・仮名化，`gas.py` GASの共有・照合，`gas_redact.py` ソースの隠蔽と字句対応，`review_output.py` 共有前の確認，`show.py` 表示，`check.py` 検査 |
 | [変更](../../packages/spsheet-write/src/spsheet_write/) | `cli.py` 提案・差分確認・適用，`plan.py` ピボットテーブル，`changes.py` 変更案の検査と一括更新への変換，`engine.py` 予約・判定・記録，`gui.py` 今後の許可 |
 | [管理・受信](../../packages/spsheet-auto/src/spsheet_auto/) | `cli.py` 管理画面と起動処理，`server.py` 通信と依頼の振り分け，`diagnostics.py` 環境診断 |
 | [回帰テスト](../../tests/) | コマンド，権限，画面，別プロセス通信，構造抽出，提案と適用を合成データで検査 |
@@ -192,7 +192,7 @@ spsheetは，依頼がどちらの方式で届いても同じ取得処理と変�
 | 入口 | 受け渡す内容 | 実行先 |
 | --- | --- | --- |
 | `spsheet-read request` | 種類 `structure / header / cells / gas` と引数列．転送時は `read, args` | `execution.read_request` で検査し，`access.run` から `execution.execute`．`gas` は確認画面で人が確定した処理済みソースだけを `sources/` に保存 |
-| `spsheet-write plan` | ピボットの項目または `--changes` の下書き．送信指定がなければ新規保存で終了 | `Plan` または `ChangePlan` |
+| `spsheet-write plan` | ピボットの項目または `--changes` の下書き．送信指定がなければ新規保存で終了 | `Plan`，`ChangePlan`，GASの変更は `GasPlan`（共有一覧のSHA-256を記録） |
 | `plan --send`，`plan --send-for-review`，`apply` | 転送時は `write` に提案本体，`review` に確認の強制有無，`project` に案件名または空値 | `parse_plan` で復元し，`execute_local` から `engine.process` |
 | `spsheet-write retry` | 人が保存済みの案を指定．受信方式では受信側の端末で実行し，転送しない．受信側も `retry` を含む依頼を拒否する | `claim_retry` で履歴を確認し，許可と差分を再検査 |
 | `spsheet-auto check`，`check-receiver` | 前者はローカル診断，後者は `health` のみを送信 | 環境検査または認証付きの応答確認．Google接続なし |
@@ -255,7 +255,7 @@ spsheetは，案件を共有するためのファイルと実行ユーザーに�
 | `sources/<仮名>/gas/` | 人がGASの共有を確定 | AIは `request gas --verify` で照合してからGASの処理を調べる．仮名は限定開示の構造と共通．原本は実行側の `~/.spsheet-auto/sources/` に人が置く |
 | `reviewed/` | 人の直接保存，旧版の結果 | 人専用．自動移行しない |
 | `~/.spsheet-auto/private/` | 依頼画面の「保存のみ」 | 実行ユーザーの個人用ファイル |
-| `~/.spsheet-auto/releases.sqlite` | 共有時に実行側が記録 | セル共有とGAS一覧の照合，案件鍵，構造取得時の仮名索引 |
+| `~/.spsheet-auto/releases.sqlite` | 共有時に実行側が記録 | セル共有とGAS一覧の照合，GAS原本のハッシュ，案件鍵，構造取得時の仮名索引 |
 | `changes/` | 下書き作成，`plan` | 送信，オフライン確認，人による手動適用 |
 | `~/.spsheet-auto/history.sqlite` | 管理画面と実行側 | `rules / headers / appends / disclosures` は許可と範囲，`settings` は一時停止，`managed` は作成タブ，`jobs / reservations / retry_attempts` は履歴と重複防止 |
 | `~/.spsheet-auto/execution.lock` | 実行側 | オンライン依頼を直列化するSQLiteの排他ロック |
@@ -283,7 +283,7 @@ spsheetの処理を変更するときは，各入口と次の判定箇所を合�
 
 - **共通処理**　`guard.inspect_event` はツール入力を判定する．`protection.warning` は開発設定と保護対象の差分を検査する．`access.run` は実行ユーザーの保存領域を開く．検査に通ったことだけではフックの実発火を確認できない．〔コード: spsheet_core/guard.py，spsheet_core/protection.py，spsheet_core/access.py〕
 - **取得**　`structure.extract` は数式の相対参照をそろえ，エラー種別や設定をまとめる．集約・依存抽出・限定開示はLarkによる共通の数式解析結果を使う．`redact.limited` は名称・文字列・条件値を伏せ，未解析の数式は全文を伏せる．詳細開示や直接取得では入力規則の説明文を既定で伏せるが，数式内の文字列，条件値，シート名，参照先IDは残り得る．共有済みセルの結合は保存済みの値を使う．`check` は形式の検査であり，機密情報の有無を保証しない．〔コード: spsheet_get/structure.py，spsheet_get/formula.py，spsheet_get/check.py〕
-- **変更**　`Plan` はピボット用の新規タブ，`ChangePlan` は複数の変更を表す．`compile_changes` がリクエストを作り，`approval_groups` が一緒に選ぶ変更をまとめる．対象の再照合と送信は `apply_once` に集約する．[変更案の書式](../operator/write.md)を参照．〔コード: spsheet_write/plan.py，spsheet_write/changes.py，spsheet_write/cli.py〕
+- **変更**　`Plan` はピボット用の新規タブ，`ChangePlan` は複数の変更を表す．`compile_changes` がリクエストを作り，`approval_groups` が一緒に選ぶ変更をまとめる．対象の再照合と送信は `apply_once` に集約する．[変更案の書式](../operator/write.md)を参照．`GasPlan` はGASの共有済みソースへの置換を表し，Googleに接続せず配置フォルダの原本に反映する（[設計](../developer/gas.md#変更の適用)）．〔コード: spsheet_write/plan.py，spsheet_write/changes.py，spsheet_write/cli.py，spsheet_write/gas.py〕
 - **管理・受信**　`dashboard` は履歴と許可を扱う．`server.dispatch` は取得か変更かを識別して検査し直し，許可設定を送信元から受け取らない．〔コード: spsheet_auto/cli.py，spsheet_auto/server.py〕
 
 ## 10. 画面仕様
@@ -343,6 +343,7 @@ spsheetでは，利用者がAIに依頼した範囲と，実行時に保存済�
 | BR-013 | 成否不明の変更は再送しない | 接続・認証時の通信待ちは各5秒，送信後の応答待ちは3,600秒．送信後の切断で受信側の処理は取り消されない．人が履歴と反映先を照合する．5xx応答も結果不明とする．4xx応答（499を除く）は未適用の「送信拒否」とする．見送り・禁止・適用前停止・送信拒否・中断だけが記録された案は人が `retry` で再確認できる．受信方式では受信側で実行する．禁止中は適用不可 | 実行・手順〔コード: spsheet_core/receiver.py，spsheet_write/engine.py〕〔資料: docs/user/auto.md，2026-12-14〕 |
 | BR-014 | 案件の保存先を限定する | 新規案件名は1〜100文字で禁止文字・予約名を検査．案件内のJSON名にディレクトリを指定できない．既存の同名結果は上書きしない | 実行 `project_name / json_path / save`〔コード: spsheet_core/projects.py，spsheet_get/structure.py，spsheet_write/changes.py〕 |
 | BR-015 | GASソースの共有は毎回人が決める | 原本は実行側の配置フォルダだけに置く．認証情報は開示レベルにかかわらず伏せ，限定開示では文字列・コメントも伏せる．構文を解析できないファイルは共有しない．確認画面で確定した内容だけを `sources/` に置き換える．禁止は管理画面で設定できる | 画面・実行 `gas.review / gas_redact.process`〔コード: spsheet_get/gas.py，spsheet_get/gas_redact.py〕 |
+| BR-016 | GASの変更は毎回人が決める | AIは共有済みソースへの置換だけを提案する．実行側は共有記録・原本・隠蔽し直した結果の一致を確かめ，字句の対応で原本に写像する．伏せた字句の一部だけを変える変更と，再共有で伏せた値の全部または一部が見える選択は拒否する．人が選んだ変更だけを，バックアップを取って原本に反映する．禁止は管理画面で設定できる | 実行 `spsheet_write.gas.process`〔コード: spsheet_write/gas.py〕 |
 
 ### 権限マトリクス
 

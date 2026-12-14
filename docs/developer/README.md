@@ -29,7 +29,7 @@ Python 3.14以降を使う．直接使うライブラリは該当パッケージ
 | --- | --- |
 | [spsheet-core](../../packages/spsheet-core/src/spsheet_core/) | 共通保存先，Google接続，許可・履歴，画面，実行前フック |
 | [spsheet-read](../../packages/spsheet-read/src/spsheet_get/) | 構造・数式の取得，セル確認，GASの隠蔽と共有 |
-| [spsheet-write](../../packages/spsheet-write/src/spsheet_write/) | 変更案の検査，確認，適用 |
+| [spsheet-write](../../packages/spsheet-write/src/spsheet_write/) | Sheets・GASの変更案の検査，確認，適用 |
 | [spsheet-auto](../../packages/spsheet-auto/src/spsheet_auto/) | 人が起動する受信方式と管理画面 |
 
 ## 変更時に確認する
@@ -44,4 +44,4 @@ Python 3.14以降を使う．直接使うライブラリは該当パッケージ
 
 [文書案内](../README.md)から読者に合う資料を選ぶ．利用者向けの操作は `docs/user/`，実行AI向けの手順は `docs/operator/`，実装と保守の判断は `docs/developer/`，現行の全体仕様は `docs/spec/` に置く．過去の調査や監査の記録は現行手順から分離し，変更履歴は利用者に影響する移行情報を記す．
 
-[実行方式と許可判定](on-demand.md) · [ハーネスのフック設計](hooks.md) · [GAS取り込み設計](gas.md)
+[実行方式と許可判定](on-demand.md) · [ハーネスのフック設計](hooks.md) · [GAS設計](gas.md)

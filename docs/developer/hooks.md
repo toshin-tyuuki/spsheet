@@ -62,6 +62,14 @@
 
 Codex CLI 0.177.4 の [設定スキーマ](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/core/config.schema.json)と[実装](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/hooks/src/events/pre_tool_use.rs)では，失敗時のポリシーを適用する．CodexとClaude Codeには `onFailure: block` を指定する．未読込・未信頼・無効化されたフックには効かない．
 
+2026-12-15に各公式資料と照合した結果は次のとおり．
+
+- Claude Code：`args` 付きの `command` はシェルを介さず実行ファイルを起動し，Windowsでは実体のある `.exe`（`uv.exe`）が必要．`onFailure` は `continue`・`block`（既定は未設定で，失敗しても操作は続く）．マッチャーは `.` や `*` を含むと非固定のJavaScript正規表現になり，`Edit` は `NotebookEdit` と旧 `MultiEdit` にも一致する．`LS` と `MultiEdit` は現行の組込みツール一覧にない．`Edit(...)` の拒否規則は書き込み系の組込みツール全体に適用され，フックの許可は権限規則の拒否を覆さない．
+- Codex：プロジェクトの `.codex/hooks.json` はプロジェクトが信頼済みで，フック定義自体も信頼済み（内容のハッシュで記録）の場合だけ読み込まれる．定義を変えると再承認が必要．シェルと `exec_command` は `Bash`，`apply_patch` は `Edit`・`Write` の別名でも一致し，入力の `tool_name` は正規名のまま渡る．`write_stdin` とホスト側のツール（Web検索）は対象外．`onFailure` の既定は `continue`．
+- Antigravity：`.agents/hooks.json` はフック名から設定への対応（`{"spsheet": {"PreToolUse": [...]}}`）．入力は `toolCall.name`・`toolCall.args`，拒否は終了コード0で `{"decision": "deny", "reason": …}`．ワークスペースのフックは起動失敗・非0終了・不正な出力のいずれでも無視され，操作は続く（組織が必須にしたフックだけが失敗時に拒否）．現行の組込みツールは `read_file`（`Path`），`write_file`（`Path`，`Content`），`edit_file`（`Path`，`Target`，`Replacement`），`run_command`（`CommandLine`），`call_mcp_tool`（`ServerName`，`ToolName`，`Arguments`），`read_resource`，`mcp_<server>_<tool>` で，`view_file`・`write_to_file`・`replace_file_content` は廃止名である（`guard.py` には旧版向けのスキーマが残る）．`list_dir`・`grep_search`・`find_by_name` は資料に記載がないが，旧版との互換のためマッチャーとスキーマに残す．
+
+実ハーネスでの確認は，同日のClaude Code（開発モード，Windows，PowerShellツール）で `spsheet-harness-probe` が確認用メッセージで拒否されることだけを行った．CodexとAntigravityの実機確認と，通常モードでの確認は未実施で，[動作確認](../user/agent-installation.md#hooks)を各環境で人が行う．`tests/test_guard.py` の検査は合成イベントによる．
+
 ## MCPツール
 
 CodexとClaude Codeは `mcp__.*`，Antigravityは `call_mcp_tool`（`ToolName` と `Arguments`），`mcp_.*` と `read_resource` を検査する．組込み用のファイル権限だけでは外部ツールを制限できない．

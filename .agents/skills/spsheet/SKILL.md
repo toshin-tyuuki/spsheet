@@ -27,7 +27,7 @@ description: Analyze Google Sheets, maintain analysis notes, and prepare or subm
 ## 依頼の振り分け
 
 - 調査・説明は `spsheet-read` を使う．調査だけの依頼では変更案を作らない．
-- 編集や新規タブ作成を依頼されたら，[変更案の作成](../../../docs/operator/write.md)まで進める．
+- 編集や新規タブ作成を依頼されたら，[変更案の作成](../../../docs/operator/write.md)まで進める．GASの修正は[GASの変更案](../../../docs/operator/gas.md#gasの変更案を作る)で作る．
 - 値の開示とシートの変更は別の判断である．人が確認して保存したセル値は書き込みの承認にならない．
 
 ## 読み取りの方針
@@ -63,7 +63,7 @@ description: Analyze Google Sheets, maintain analysis notes, and prepare or subm
 
 - [構造・数式の調査](../../../docs/operator/read.md)　取得の依頼，待ち方，既定出力の判定，部分的な読み方，解析結果の解釈．旧コマンド `spsheet-get` にも同じ規則を適用する．
 - [セル値の共有依頼](../../../docs/operator/cells.md)　見出し行と任意のセルの依頼，範囲と仮名化の提案，保存されたセルの取り込み．
-- [GASソースの共有依頼](../../../docs/operator/gas.md)　GASの共有依頼，処理済みソースの伏せ字と仮名の読み方，構造との対応付け．
+- [GASソースの共有と変更案](../../../docs/operator/gas.md)　GASの共有依頼，処理済みソースの伏せ字と仮名の読み方，構造との対応付け，変更案の書式．
 - [変更案の作成・送信](../../../docs/operator/write.md)　下書きの書式，承認グループ，確認付き送信と自動適用の区別．
 
 書き込み側で実行してよいのは `spsheet-write plan` だけ．提案だけの依頼では送信しない．自動適用まで委任された場合だけ `--send` を使う．人の確認が必要なら `--send-for-review` を使う．コマンドの結果が適用済みを示すまで，適用成功と扱わない．
