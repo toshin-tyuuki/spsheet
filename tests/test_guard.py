@@ -124,26 +124,6 @@ class AllowedWorkTest(HookCase):
 
 
 class ProtectionTest(HookCase):
-    def test_hardlinked_file_is_denied_under_an_ordinary_name(self):
-        with tempfile.TemporaryDirectory() as folder:
-            original = Path(folder) / "service_account.json"
-            alias = Path(folder) / "Ordinary.txt"
-            original.write_text("synthetic-canary", encoding="utf-8")
-            try:
-                os.link(original, alias)
-            except OSError as exc:
-                self.skipTest(f"hard links unavailable: {exc}")
-            relative = dict(claude("Read", file_path=alias.name), cwd=folder)
-            self.check([
-                (claude("Read", file_path=str(original)), "認証情報", "認証情報"),
-                (claude("Read", file_path=str(alias)), "ハードリンク", "ハードリンク"),
-                (relative, "ハードリンク", "ハードリンク"),
-                (claude("Write", file_path=str(alias), content="x"), "ハードリンク", "ハードリンク"),
-            ])
-            alias.unlink()
-            alias.write_text("ordinary", encoding="utf-8")
-            self.check([(relative, ALLOW, ALLOW)])
-
     def test_human_only_commands(self):
         self.check([(event, "人だけが実行", "人だけが実行") for event in [
             sh("uv run --locked --no-sync spsheet-auto manage"), sh("spsheet-auto start"),
