@@ -124,6 +124,22 @@ class ArgumentTest(HookCase):
                     (sh("spsheet-read show input.json --sheet guard.py"), ALLOW, ALLOW),
                     (sh("spsheet-read show guard.py --sheet name"), "フック", ALLOW)])
 
+    def test_aliases_and_repeated_values(self):
+        for name, prefix in [("spsheet-write", ["plan"]), ("spsheet-read", ["structure", "ID"])]:
+            for options in [["-o", "old", "--output=new"], ["--output", "old", "-onew"]]:
+                with self.subTest(name=name, options=options):
+                    self.assertEqual(list(guard.cli_operands(name, prefix + options)), [("new", True)])
+        plan = guard.cli_parser(guard.CLI_ARGS["write plan"]).parse_args([
+            "--metric", "SUM", "score", "total", "--metric", "COUNT", "id", "count",
+            "--group", "first", "--group", "second", "--send"])
+        self.assertEqual(plan.metric, [["SUM", "score", "total"], ["COUNT", "id", "count"]])
+        self.assertEqual(plan.group, ["first", "second"])
+        self.assertTrue(plan.send)
+        self.check([
+            (sh("spsheet-write plan -o guard.py --output new.json"), ALLOW, ALLOW),
+            (sh("spsheet-write plan --output new.json -o guard.py"), "フック", ALLOW),
+        ])
+
     def test_signatures_match_cli_parsers(self):
         import argparse
         from spsheet_auto import cli as auto
@@ -142,9 +158,8 @@ class ArgumentTest(HookCase):
                 return parse.call_args.args[0]
 
         def signature(parser):
-            return {key: action.nargs if action.nargs is not None else 1
-                    for action in parser._actions if action.dest != "help"
-                    for key in action.option_strings or [action.dest]}
+            return {tuple(action.option_strings) or action.dest: (action.nargs, type(action))
+                    for action in parser._actions if action.dest != "help"}
 
         def children(parser):
             return next(a.choices for a in parser._actions if isinstance(a, argparse._SubParsersAction))
@@ -161,10 +176,13 @@ class ArgumentTest(HookCase):
         for prefix, parser in [("read project ", capture(projects.run, "project")), ("write ", capture(write.main))]:
             actual.update({prefix + key: signature(child) for key, child in children(parser).items()})
         auto_parser = capture(auto.main)
-        self.assertEqual(signature(auto_parser), {"command": 1})
+        self.assertEqual(signature(auto_parser), signature(guard.cli_parser({"command": 1})))
         actual.update({"auto " + key: {} for key in next(a.choices for a in auto_parser._actions if a.dest == "command")})
         self.assertEqual(set(cli.COMMANDS), {k.split()[1] for k in actual if k.startswith("read ")})
-        self.assertEqual(actual, guard.CLI_ARGS)
+        self.assertEqual(actual.keys(), guard.CLI_ARGS.keys())
+        for command, definition in guard.CLI_ARGS.items():
+            with self.subTest(command=command):
+                self.assertEqual(actual[command], signature(guard.cli_parser(definition)))
 
 
 class AllowedWorkTest(HookCase):

@@ -455,7 +455,7 @@ PS_OPTIONS = {"copy-item", "move-item", "set-content", "add-content", "out-file"
 
 # Only syntax and file roles are needed here. Tests compare these signatures with
 # the real CLI parsers, which must never be imported by the hook.
-_STRUCTURE = {"spreadsheet_id": 1, "--project": 1, "-o": 1, "--output": 1, "--header": 1,
+_STRUCTURE = {"spreadsheet_id": 1, "--project": 1, ("-o", "--output"): 1, "--header": 1,
               "--follow-id": 1, "--chunk-rows": 1, "--include-setting-values": 0,
               "--mask-ids": 0, "--reviewed-cells": 1}
 _CELLS = {"--project": 1, "--id": 1, "--suggest": 1, "--purpose": 1, "--range-note": 2,
@@ -470,36 +470,39 @@ CLI_ARGS = {
     "read check": {"path": 1},
     "write plan": {"--project": 1, "--send": 0, "--send-for-review": 0, "--changes": 1,
                    "--id": 1, "--source-id": 1, "--source": 1, "--range": 1, "--title": 1,
-                   "--purpose": 1, "--group": 1, "--metric": 3, "-o": 1, "--output": 1},
+                   "--purpose": 1, "--group": 1, "--metric": 3, ("-o", "--output"): 1},
     "write review": {"file": 1}, "write apply": {"file": "?"}, "write retry": {"file": 1},
     "auto manage": {}, "auto start": {}, "auto check": {}, "auto check-receiver": {},
 }
-CLI_INPUTS = {"path", "file", "--changes", "--reviewed-cells"}
-CLI_OUTPUTS = {"-o", "--output", "--save-as"}
+CLI_APPEND = {"--header", "--follow-id", "--suggest", "--range-note", "--mask-group", "--sheet", "--group", "--metric"}
+CLI_INPUTS = {"path", "file", "changes", "reviewed_cells"}
+CLI_OUTPUTS = {"output", "save_as"}
+
+
+def cli_parser(signature):
+    import argparse
+
+    parser = argparse.ArgumentParser(add_help=False, exit_on_error=False)
+    for key, count in signature.items():
+        names = (key,) if isinstance(key, str) else key
+        if count == 0:
+            parser.add_argument(*names, action="store_true")
+        else:
+            action = "append" if names[0] in CLI_APPEND else "store"
+            parser.add_argument(*names, action=action, nargs=None if count == 1 else count)
+    return parser
 
 
 def cli_operands(name, args):
-    import argparse
-
     group = "read" if name == "spsheet-get" else name.removeprefix("spsheet-")
     depth = 2 if group == "read" and args[:1] in (["project"], ["request"]) else 1
     signature = CLI_ARGS.get(" ".join([group, *args[:depth]]))
     if not signature or asks_help(args):
         return
-    parser = argparse.ArgumentParser(add_help=False, exit_on_error=False)
-    for key, count in signature.items():
-        if not key.startswith("-"):
-            parser.add_argument(key, nargs="?")  # the CLI validates required arguments
-        elif count:
-            parser.add_argument(key, nargs=None if count == 1 else count)
-        else:
-            parser.add_argument(key, action="store_true")
-    values = vars(parser.parse_args(args[depth:]))
-    for key in signature:
-        if key in CLI_INPUTS or key in CLI_OUTPUTS:
-            value = values[key.lstrip("-").replace("-", "_")]
-            if value:
-                yield value, key in CLI_OUTPUTS
+    values = vars(cli_parser(signature).parse_args(args[depth:]))
+    for key, value in values.items():
+        if value and (key in CLI_INPUTS or key in CLI_OUTPUTS):
+            yield value, key in CLI_OUTPUTS
 
 
 def operands(name, args):

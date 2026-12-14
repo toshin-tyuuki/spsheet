@@ -100,7 +100,9 @@ CodexとClaude Codeは `mcp__.*`，Antigravityは `call_mcp_tool`（`ToolName` �
 
 Gitはグローバルオプションを先に消費し，サブコマンドごとに値の有無と用途を決める．`grep` は検索語または `-e`・`-f` の後の `--` からパス指定を取り出す．区切りのないリビジョンとパスの曖昧さはGitに問い合わせて解決しない．
 
-spsheetは `CLI_ARGS` にコマンド別の引数名と個数を持ち，標準の `argparse` で分ける．`--sheet` は1個，`--range-note`・`--mask-group` は2個，`--metric` は3個のデータを取る．`CLI_INPUTS`・`CLI_OUTPUTS` でファイルの役割を指定する．必須条件，値の検証，案件内の保存先決定は実CLIに委ねる．実CLIのモジュールをフックから読み込まない．CLI変更時は [ArgumentTest](../../tests/test_guard.py) で実パーサーとの定義の一致を確認し，新しいパス引数には抽出結果と許可・拒否の試験を加える．
+spsheetの引数は，コマンドごとに `CLI_ARGS` に定義し，標準の `argparse` で解析する．`-o` と `--output` は同じオプションの別名で，併用した場合は最後の指定だけを出力先として検査する（`store`）．`CLI_APPEND` にあるオプションは指定順に値を蓄積する（`append`）．1回の指定で `--sheet` は1個，`--range-note`・`--mask-group` は2個，`--metric` は3個の値を取る．`--send` などのフラグは値を取らない（`store_true`）．
+
+`CLI_INPUTS` と `CLI_OUTPUTS` には解析後の引数名を登録する．フックは実CLIのモジュールを読み込まない．値の検証や案件内の保存先の決定は実CLIが行う．CLI変更時は [ArgumentTest](../../tests/test_guard.py) で，別名の組み合わせ，引数の個数，値の処理方式が実CLIと一致することを確認する．パスを取る引数を追加したら，抽出結果と許可・拒否の両方を試験する．
 
 [Codex](https://developers.openai.com/codex/hooks/)の `turn_id` はイベントの識別に使う．シェル名を示すフィールドではない．[Claude Code](https://code.claude.com/docs/en/hooks)の Bash / PowerShell はツール名に従う．[Antigravity](https://antigravity.google/docs/hooks/) の `CommandLine` などネイティブシェルの文字列入力は，明示された `shell` があれば優先し，なければWindowsはPowerShell，その他はBashと仮定する．配列形式は引数をそのまま使う．
 
