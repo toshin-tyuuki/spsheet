@@ -351,7 +351,8 @@ class Change:
         for name, hunks in by_file.items():
             texts[name], layout[name] = self._apply(texts.get(name, ""), hunks)
         context = gas_redact.Context(self.pseudonyms, self.disclosure, self.sid, execution._FullBooks(self.store))
-        for result in gas_redact.process(texts, context):
+        results = gas_redact.process(texts, context)
+        for result in results:
             if result.name not in by_file:
                 # Redaction depends on how names are used in every file: unchanged files must read the same.
                 check(result.text == self.shared.get(result.name), REVEALS)
@@ -362,6 +363,10 @@ class Change:
                 check(not any(s[4] for s in layout[result.name]), REVEALS)
             else:
                 check(self._keeps_hidden(result.name, result.pieces, layout[result.name]), REVEALS)
+        if self.sid and self.disclosure == "full":
+            context.reveals(self.sid)  # as share.prepare does, for the manifest
+        # What reshare publishes: exactly this checked redaction, if the originals still read as texts.
+        self.verified = texts, results, frozenset(context.revealed)
         return {name: texts[name] for name in by_file}
 
     def preview(self, edit):
@@ -441,11 +446,19 @@ class Change:
         return backup
 
     def reshare(self):
-        """Share the changed sources with the same checks as request gas, except its window."""
+        """Publish the redaction compose checked, not a new one, with the same checks as request gas.
+
+        The originals are read again and must be exactly the texts compose redacted; their bytes
+        become the release record. Permission and limits are checked now, just before publishing.
+        """
+        texts, results, revealed = self.verified
+        files, skipped, raw = share.read_sources(self.folder)
+        if files != texts:
+            raise ValueError("適用後の原本が確認した内容と一致しません．")
         if self.sid and self.store.mode(self.sid, "gas") == "禁止":
             raise ValueError("GASソースの共有が禁止されています．")
-        bundle = share.prepare(self.project, self.sid, self.disclosure, self.pseudonyms,
-                               execution._FullBooks(self.store))
+        bundle = share.Bundle(self.sid, self.title, self.folder, self.disclosure, self.plan.gas, results, skipped,
+                              revealed, share.digests(raw))
         return execution.publish_gas(self.store, self.project, bundle, self.pseudonyms)
 
 

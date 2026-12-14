@@ -392,6 +392,46 @@ class GasChangeTest(unittest.TestCase):
         self.assertEqual(self.apply(path)[0], 0, self.out.getvalue())
         self.assertIn(b"return 1; a(); b();\n}", self.original("lib/Util.gs"))
 
+    def test_resharing_publishes_what_was_checked(self):
+        before = self.shared_text("lib/Util.gs")
+        # The checked redaction is published as it is: nothing is redacted again.
+        path = self.plan([{"file": "lib/Util.gs", "old": "return 1;", "new": "return 2;"}])
+        with patch.object(share, "prepare", side_effect=AssertionError):
+            self.assertEqual(self.apply(path)[0], 0, self.out.getvalue())
+        self.assertIn("return 2;", self.shared_text("lib/Util.gs"))
+        # An original changed between the check and the share: applied, but not shared.
+        real_apply = gas.Change.apply
+
+        def apply_then_edit(change, changed):
+            backup = real_apply(change, changed)
+            self.place({"Code.gs": CODE.replace("'tokyoSales'", "'secondTeam'") + "// tokyoSales\n"})
+            return backup
+        path = self.plan([{"file": "lib/Util.gs", "old": "return 2;", "new": "return 3;"}])
+        with patch.object(gas.Change, "apply", apply_then_edit):
+            self.assertEqual(self.apply(path)[0], 0, self.out.getvalue())
+        self.assertIn(b"return 3;", self.original("lib/Util.gs"))
+        self.assertIn("return 2;", self.shared_text("lib/Util.gs"))
+        self.assertIn("確認して適用　lib/Util.gs　再共有できませんでした", self.out.getvalue())
+        self.assertNotEqual(before, self.shared_text("lib/Util.gs"))
+        self.assert_no_leak()
+
+    def test_a_limit_lowered_after_the_check_stops_resharing(self):
+        store = self.history()
+        store.update(BOUND, {}, disclosure="full")
+        self.share("full")
+        before = self.shared_text()
+        path = self.plan([{"file": "lib/Util.gs", "old": "return 1;", "new": "return 2;"}])
+
+        def review(change, on_apply):
+            changed = change.compose({1})
+            store.update(BOUND, {}, disclosure="limited")
+            on_apply(changed, True)
+        with patch.object(gas, "review", side_effect=review):
+            self.assertEqual(write.main(["apply", str(path)]), 0, self.out.getvalue())
+        self.assertIn(b"return 2;", self.original("lib/Util.gs"))
+        self.assertEqual(self.shared_text(), before)
+        self.assertIn("再共有できませんでした", self.out.getvalue())
+
     def test_resharing_needs_the_share_permission(self):
         self.history().update(BOUND, {"gas": ("禁止", 0)})
         before = self.shared_text("lib/Util.gs")
