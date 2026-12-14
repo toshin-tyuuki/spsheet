@@ -18,6 +18,8 @@
       "Read(/output/reviewed-cells*.json)",
       "Edit(/projects/*/shared/**)",
       "Write(/projects/*/shared/**)",
+      "Edit(/projects/*/sources/**)",
+      "Write(/projects/*/sources/**)",
       "Edit(/projects/*/reviewed/**)",
       "Write(/projects/*/reviewed/**)",
       "Edit(/output/reviewed-cells*.json)",

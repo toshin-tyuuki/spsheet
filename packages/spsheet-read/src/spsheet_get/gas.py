@@ -1,0 +1,442 @@
+"""Apps Script sources: a private drop folder per project and spreadsheet, review, and the shared copy.
+
+Originals live only under the executor's home (access.home()/sources), which AI tools cannot read.
+The person places the files there; spsheet links the folder to its spreadsheet when it creates it.
+Processing happens in memory, and only what the person confirmed is written to the project's
+sources/ folder, under the spreadsheet's project label. Nothing here contacts Google.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+
+from spsheet_core import access, projects
+from . import cell_exports, gas_redact
+
+STANDALONE = "独立型スクリプト"
+SOURCE_SUFFIXES = (".gs", ".js", ".html", ".htm")
+MANIFEST = "appsscript.json"
+MAX_FILES = 200
+MAX_DEPTH = 3
+MARKERS = {
+    "〈秘密〉": "認証情報と判断して伏せた値．どの開示レベルでも伏せる",
+    "〈文字列_…〉": "伏せた文字列．同じ値は同じ表記",
+    "〈テキスト_…〉": "伏せたHTMLの本文",
+    "〈未解決シート_…〉": "どのスプレッドシートのタブか確定できなかったタブ名",
+    "〈未解決名前付き範囲_…〉": "どのスプレッドシートのものか確定できなかった名前付き範囲",
+    "〈ファイルID_…〉・〈スクリプトID_…〉": "スプレッドシート以外のファイルやライブラリのID",
+    "〈正規表現_…〉・〈コメント〉・〈パス〉・〈クエリ〉": "伏せた正規表現，コメント，URLのパスとクエリ",
+    "〈不明〉": "解析できなかった字句",
+    "<spreadsheet-…>・シート_…・名前付き範囲_…": "限定開示の構造と共通の仮名．同じ仮名は同じ対象を指す",
+}
+LIMITS = [
+    "隠蔽後のソースは実行できない．行番号は原本と同じ．",
+    "参照先の解決は，SpreadsheetApp.getActiveSpreadsheet()，openById()，openByUrl() と，一度だけ代入される定数に限る．",
+    "文字列の生成や外部データから組み立てた値は検出できない場合がある．構文を解析できないファイルは共有しない．",
+    "関数名・変数名・プロパティ名は原本のまま残る．",
+]
+
+
+@dataclass
+class Bundle:
+    project: str
+    spreadsheet_id: str | None
+    title: str
+    folder: Path
+    disclosure: str
+    label: str
+    results: list = field(default_factory=list)
+    skipped: list = field(default_factory=list)
+    revealed: frozenset = frozenset()  # spreadsheets whose names and IDs are shown in detail
+
+    @property
+    def shared(self):
+        return [r for r in self.results if r.text is not None]
+
+    def manifest(self, pseudonyms):
+        counts = {}
+        for result in self.results:
+            for key, value in result.counts.items():
+                if value:
+                    counts[key] = counts.get(key, 0) + value
+        spreadsheet = None
+        if self.spreadsheet_id:
+            spreadsheet = self.spreadsheet_id if self.spreadsheet_id in self.revealed else pseudonyms.spreadsheet(self.spreadsheet_id)
+        return {
+            "format": "spsheet-gas-v1",
+            "shared_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "disclosure": self.disclosure,
+            "binding": "container" if self.spreadsheet_id else "standalone",
+            "spreadsheet": spreadsheet,
+            # Every shared file with its digest: a missing or altered file is evident to the reader.
+            "files": [{"name": r.name, "status": "shared" if r.text is not None else "withheld",
+                       **({"sha256": hashlib.sha256(r.text.encode("utf-8")).hexdigest()} if r.text is not None
+                          else {"reason": r.reason}),
+                       "hidden": {k: v for k, v in r.counts.items() if v}}
+                      for r in self.results],
+            # Names of files spsheet does not process stay with the person: they need not be code.
+            "skipped_files": len(self.skipped),
+            "hidden": counts,
+            "references": [ref for r in self.results if r.text is not None for ref in r.references],
+            "markers": MARKERS,
+            "limits": LIMITS,
+        }
+
+
+def private_root(project) -> Path:
+    home = projects.direct(access.home())
+    return projects.direct(projects.direct(home / "sources") / projects.component(project.name))
+
+
+def _metadata(folder):
+    try:
+        data = json.loads(projects.direct(folder / "spreadsheet.json").read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def find(root, spreadsheet_id):
+    if root.is_dir():
+        for child in sorted(root.iterdir()):
+            if child.is_dir() and not child.is_symlink() and _metadata(child).get("spreadsheet_id") == spreadsheet_id:
+                return child
+    return None
+
+
+def folder_name(title, spreadsheet_id):
+    clean = re.sub(r"[^\w ・（）()「」【】、。.-]", "_", title or "")[:40].strip(" ._-")
+    for name in (f"{clean}（{spreadsheet_id[:6]}）", f"スプレッドシート（{spreadsheet_id[:6]}）"):
+        try:
+            return projects.component(name)
+        except ValueError:
+            continue
+    return f"spreadsheet-{spreadsheet_id[:6]}"
+
+
+def ensure_folder(project, spreadsheet_id=None, title=None) -> Path:
+    """The person's drop folder. Created once per spreadsheet and found again by its ID, not its name."""
+    root = private_root(project)
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    projects.direct(root / STANDALONE).mkdir(mode=0o700, exist_ok=True)
+    projects.direct(root / STANDALONE / "gas").mkdir(mode=0o700, exist_ok=True)
+    if spreadsheet_id is None:
+        return root / STANDALONE
+    existing = find(root, spreadsheet_id)
+    if existing is not None:
+        return existing
+    base = folder_name(title, spreadsheet_id)
+    folder, number = root / base, 1
+    while folder.exists():
+        number += 1
+        folder = root / f"{base}-{number}"
+    folder.mkdir(mode=0o700)
+    (folder / "gas").mkdir(mode=0o700)
+    with (folder / "spreadsheet.json").open("x", encoding="utf-8") as out:
+        json.dump({"spreadsheet_id": spreadsheet_id, "title": title or ""}, out, ensure_ascii=False, indent=2)
+    return folder
+
+
+def read_sources(folder):
+    """{relative name: text} for the files spsheet processes, and (name, reason) for the rest."""
+    files, skipped = {}, []
+    gas = projects.direct(folder / "gas")
+    if not gas.is_dir():
+        return files, skipped
+    for path in sorted(gas.rglob("*")):
+        name = path.relative_to(gas).as_posix()
+        if path.is_symlink() or path.is_junction():
+            skipped.append((name, "リンクは読みません．"))
+            continue
+        if path.is_dir():
+            continue
+        if len(path.relative_to(gas).parts) > MAX_DEPTH:
+            skipped.append((name, "フォルダが深すぎます．"))
+            continue
+        if path.name == ".clasp.json":
+            skipped.append((name, "claspの設定ファイルは共有しません．"))
+            continue
+        if not (path.suffix.lower() in SOURCE_SUFFIXES or path.name == MANIFEST):
+            skipped.append((name, "対象外のファイルです．"))
+            continue
+        if not all(_safe_part(part) for part in path.relative_to(gas).parts):
+            skipped.append((name, "使えない文字を含むファイル名です．"))
+            continue
+        if len(files) >= MAX_FILES:
+            skipped.append((name, "ファイル数が上限を超えています．"))
+            continue
+        try:
+            data = path.read_bytes()
+        except OSError:
+            skipped.append((name, "読み込めません．"))
+            continue
+        if len(data) > gas_redact.LIMIT:
+            skipped.append((name, "大きすぎます．"))
+            continue
+        try:
+            files[name] = data.decode("utf-8-sig").replace("\r\n", "\n")
+        except UnicodeDecodeError:
+            skipped.append((name, "UTF-8として読めません．"))
+    return files, skipped
+
+
+def _safe_part(part):
+    try:
+        projects.component(part)
+        return True
+    except ValueError:
+        return False
+
+
+def prepare(project, spreadsheet_id, disclosure, pseudonyms, full_books=None) -> Bundle:
+    """full_books: the spreadsheets whose stored limit is "full" (supports `in`). Others keep their labels."""
+    folder = ensure_folder(project, spreadsheet_id)
+    title = _metadata(folder).get("title", "") if spreadsheet_id else STANDALONE
+    files, skipped = read_sources(folder)
+    context = gas_redact.Context(pseudonyms, disclosure, spreadsheet_id,
+                                 full_books if full_books is not None else frozenset())
+    results = gas_redact.process(files, context)
+    label = pseudonyms.spreadsheet(spreadsheet_id)[1:-1] if spreadsheet_id else STANDALONE
+    if spreadsheet_id and disclosure == "full":
+        context.reveals(spreadsheet_id)  # the bound file's own ID in the manifest follows its limit too
+    return Bundle(project.name, spreadsheet_id, title, folder, disclosure, label, results, skipped,
+                  frozenset(context.revealed))
+
+
+def _verify_tree(folder, digest):
+    """Trust only the executor's digest. Never follow links or paths from an unchecked manifest."""
+    manifest = projects.direct(folder / "manifest.json")
+    raw = manifest.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != digest:
+        raise ValueError("共有記録と一致しません．")
+    files = {item["name"]: item["sha256"] for item in json.loads(raw)["files"] if item["status"] == "shared"}
+    dirs = {parent.as_posix() for name in files for parent in Path(name).parents if parent != Path(".")}
+
+    def visit(root):
+        for entry in root.iterdir():
+            path = projects.direct(entry)
+            name = path.relative_to(folder).as_posix()
+            if name == "manifest.json":
+                continue
+            if name in dirs and path.is_dir():
+                dirs.remove(name)
+                visit(path)
+            elif name in files and path.is_file():
+                with path.open("rb") as stream:
+                    if hashlib.file_digest(stream, "sha256").hexdigest() != files.pop(name):
+                        raise ValueError("共有ファイルの内容が一致しません．")
+            else:
+                raise ValueError("共有対象外の項目があります．")
+
+    visit(folder)
+    if files or dirs:
+        raise ValueError("共有ファイルが不足しています．")
+
+
+def verify(project, sid, pseudonyms):
+    label = pseudonyms.spreadsheet(sid)[1:-1] if sid else STANDALONE
+    base = projects.direct(projects.project(project.name) / "sources")
+    folder = projects.direct(projects.direct(base / projects.component(label)) / "gas")
+    digest = cell_exports.gas_receipt(folder)
+    if not digest:
+        raise ValueError("共有記録がありません．")
+    _verify_tree(folder, digest)
+    return folder
+
+
+def publish(project, bundle, pseudonyms) -> Path:
+    """Replace the shared copy with exactly the confirmed bundle. Only processed text is written."""
+    root = projects.project(project.name)
+    base = projects.direct(root / "sources")
+    base.mkdir(mode=0o700, exist_ok=True)
+    parent = projects.direct(base / projects.component(bundle.label))
+    parent.mkdir(mode=0o700, exist_ok=True)
+    final = projects.direct(parent / "gas")
+    # A run stopped between the two renames leaves the previous copy aside: put it back first.
+    previous = sorted(p for p in parent.glob(".gas-old-*") if p.is_dir() and not p.is_symlink() and not p.is_junction())
+    if previous and not final.exists():
+        previous[-1].rename(final)
+    for leftover in parent.glob(".gas-*"):
+        if leftover.is_dir() and not leftover.is_symlink() and not leftover.is_junction():
+            shutil.rmtree(leftover, ignore_errors=True)
+    token = secrets.token_hex(6)
+    staging = parent / f".gas-{token}"
+    staging.mkdir(mode=0o700)
+    old = None
+    try:
+        for result in bundle.shared:
+            path = staging.joinpath(*result.name.split("/"))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("x", encoding="utf-8", newline="\n") as out:
+                out.write(result.text)
+        raw = (json.dumps(bundle.manifest(pseudonyms), ensure_ascii=False, indent=2) + "\n").encode()
+        with (staging / "manifest.json").open("xb") as out:
+            out.write(raw)
+        digest = hashlib.sha256(raw).hexdigest()
+        _verify_tree(staging, digest)
+        if final.exists():
+            old = parent / f".gas-old-{token}"
+            final.rename(old)
+        staging.rename(final)
+        try:
+            _verify_tree(final, digest)
+            cell_exports.gas_receipt(final, digest)
+        except BaseException:
+            final.rename(staging)
+            raise
+    except BaseException:
+        if old is not None and not final.exists():
+            old.rename(final)
+            old = None
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    if old is not None:
+        shutil.rmtree(old, ignore_errors=True)
+    return final
+
+
+def open_folder(folder):
+    if sys.platform == "win32":
+        os.startfile(folder)  # noqa: S606 - a local folder the person asked to open
+    else:
+        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(folder)])
+
+
+class GasReview:
+    """The person checks what will be shared and confirms it. Closing the window shares nothing."""
+
+    def __init__(self, root, project, spreadsheet_id, maximum, pseudonyms, full_books=None):
+        import tkinter as tk
+        from tkinter import ttk
+        from spsheet_core import review_style as ui
+
+        self.root, self.project, self.spreadsheet_id = root, project, spreadsheet_id
+        self.pseudonyms = pseudonyms
+        self.full_books = full_books
+        self.result = None
+        self.bundle = None
+        root.title("GASソースの共有  |  spsheet")
+        ui.configure(root)
+        root.geometry("980x640")
+        frame = ttk.Frame(root, padding=20)
+        frame.pack(fill="both", expand=True)
+        ttk.Label(frame, text="AIに渡すGASソースを確認", style="Title.TLabel").pack(anchor="w")
+        self.target = ttk.Label(frame, style="Strong.TLabel", wraplength=900)
+        self.target.pack(anchor="w", pady=(8, 4))
+        folder_row = ttk.Frame(frame)
+        folder_row.pack(fill="x", pady=(0, 8))
+        self.folder = ttk.Label(folder_row, style="Hint.TLabel", wraplength=640)
+        self.folder.pack(side="left", fill="x", expand=True)
+        ttk.Button(folder_row, text="再読み込み", command=self.reload).pack(side="right", padx=(6, 0))
+        ttk.Button(folder_row, text="フォルダを開く", command=self.open).pack(side="right")
+        self.choice = tk.StringVar(root, value="limited")
+        levels = ttk.Frame(frame)
+        levels.pack(fill="x")
+        ttk.Radiobutton(levels, text="限定　文字列・コメント・タブ名などを伏せる（認証情報は常に伏せる）",
+                        variable=self.choice, value="limited", command=self.reload).pack(anchor="w")
+        if maximum == "full" and spreadsheet_id:
+            ttk.Radiobutton(levels, text="詳細　認証情報以外の文字列とコメントを含める（他のファイルのタブ名やIDは，そのファイルの上限に従う）",
+                            variable=self.choice, value="full", command=self.reload).pack(anchor="w")
+        body = ttk.PanedWindow(frame, orient="horizontal")
+        body.pack(fill="both", expand=True, pady=10)
+        self.files = tk.Listbox(body, width=34, activestyle="none", exportselection=False,
+                                background=ui.PAPER, foreground=ui.INK, borderwidth=0)
+        self.files.bind("<<ListboxSelect>>", lambda _e: self.show())
+        body.add(self.files, weight=0)
+        self.preview = tk.Text(body, wrap="none", font="TkFixedFont", background=ui.SUBTLE, foreground=ui.INK,
+                               relief="flat", padx=10, pady=8)
+        body.add(self.preview, weight=1)
+        self.summary = ttk.Label(frame, wraplength=900)
+        self.summary.pack(anchor="w", pady=(0, 10))
+        buttons = ttk.Frame(frame)
+        buttons.pack(fill="x")
+        ttk.Button(buttons, text="今回は見送る", command=root.destroy).pack(side="left")
+        self.share_button = ttk.Button(buttons, text="この内容をAIに共有", style="Primary.TButton", command=self.share)
+        self.share_button.pack(side="right")
+        root.protocol("WM_DELETE_WINDOW", root.destroy)
+        # Tk prints callback tracebacks to stderr, which the AI may read: keep only the type, in the executor's log.
+        root.report_callback_exception = self.failed
+        self.reload()
+
+    def failed(self, _type, exc, _traceback):
+        access.record_error(exc)
+        self.bundle = None
+        self.share_button.configure(state="disabled")
+        self.summary.configure(text="ソースを処理できませんでした．ファイルを確認して「再読み込み」を押してください．")
+
+    def reload(self):
+        self.bundle = prepare(self.project, self.spreadsheet_id, self.choice.get(), self.pseudonyms, self.full_books)
+        bundle = self.bundle
+        what = f"対象　{bundle.title or 'スプレッドシート'}（{self.spreadsheet_id}）" if self.spreadsheet_id else f"対象　{STANDALONE}"
+        self.target.configure(text=f"案件　{self.project.name}\n{what}")
+        self.folder.configure(text=f"配置フォルダ　{bundle.folder / 'gas'}\nGASのファイル（.gs，.js，.html，appsscript.json）をここに置き，「再読み込み」を押します．")
+        self.files.delete(0, "end")
+        self.entries = []
+        for result in bundle.results:
+            mark = "共有" if result.text is not None else "非開示"
+            self.files.insert("end", f"{mark}　{result.name}")
+            self.entries.append(result)
+        for name, reason in bundle.skipped:
+            self.files.insert("end", f"対象外　{name}")
+            self.entries.append(gas_redact.Result(name, None, reason))
+        hidden = sum(sum(r.counts.values()) for r in bundle.results)
+        secrets_found = sum(r.counts.get("secret", 0) for r in bundle.results)
+        withheld = len(bundle.results) - len(bundle.shared) + len(bundle.skipped)
+        self.summary.configure(text=(
+            f"共有 {len(bundle.shared)} ファイル，共有しない {withheld} ファイル．伏せた箇所 {hidden}（うち認証情報 {secrets_found}）．"
+            "伏せ字の漏れがないか確認してください．関数名・変数名は原本のまま残ります．"
+            if bundle.results or bundle.skipped else "配置フォルダにGASのファイルがありません．"))
+        self.share_button.configure(state="normal" if bundle.shared else "disabled")
+        if self.entries:
+            self.files.selection_set(0)
+        self.show()
+
+    def show(self):
+        self.preview.configure(state="normal")
+        self.preview.delete("1.0", "end")
+        selected = self.files.curselection()
+        if selected:
+            result = self.entries[selected[0]]
+            self.preview.insert("1.0", result.text if result.text is not None else f"（共有しません）{result.reason}")
+        self.preview.configure(state="disabled")
+
+    def open(self):
+        try:
+            open_folder(self.bundle.folder / "gas")
+        except OSError:
+            pass
+
+    def share(self):
+        from tkinter import messagebox
+        bundle = self.bundle
+        if not bundle or not bundle.shared:
+            return
+        level = "詳細" if bundle.disclosure == "full" else "限定"
+        if messagebox.askyesno("AIに共有", f"案件　{self.project.name}\n{len(bundle.shared)} ファイルを{level}開示でAIに共有します．"
+                               "以前に共有したこのスプレッドシートのGASソースは置き換えます．", parent=self.root):
+            self.result = bundle
+            self.root.destroy()
+
+
+def review(project, spreadsheet_id, maximum, pseudonyms, full_books=None):
+    import tkinter as tk
+
+    root = tk.Tk()
+    try:
+        app = GasReview(root, project, spreadsheet_id, maximum, pseudonyms, full_books)
+        root.wait_window(root)
+        return app.result
+    finally:
+        try:
+            root.destroy()
+        except tk.TclError:
+            pass

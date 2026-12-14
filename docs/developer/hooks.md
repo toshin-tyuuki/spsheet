@@ -31,7 +31,7 @@
 | 鍵（gspreadの保存場所，`service_account*.json` など，`SPSHEET_WRITE_KEY` のファイル，`.pem`・`.key`） | 拒否 | 拒否 |
 | 許可・承認・履歴・個人保存（`~/.spsheet-auto`）と受信方式の通信設定（`.spsheet-receiver`） | 拒否 | 拒否 |
 | 旧 `reviewed/`・`output/reviewed-cells*.json` | 拒否 | 拒否 |
-| `shared/` への書き込み（読み取りは許可） | 拒否 | 拒否 |
+| `shared/`・`sources/` への書き込み（読み取りは許可） | 拒否 | 拒否 |
 | `SPSHEET_RECEIVER`・`SPSHEET_WRITE_KEY` を含むシェル操作 | 拒否 | 拒否 |
 | `SPSHEET_GUARD_DEV` の設定（参照 `$env:SPSHEET_GUARD_DEV` は許可） | 拒否 | 拒否 |
 | エージェント設定（リポジトリのフック設定以外の `.claude/settings*.json`，`.codex/config.toml` など）の変更．フック設定への `disableAllHooks` と開発用の変数の書き込み | 拒否 | 拒否 |

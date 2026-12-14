@@ -238,7 +238,8 @@ def _spreadsheet(spreadsheet: dict) -> dict:
     for sheet in spreadsheet.get("sheets", []) if isinstance(spreadsheet.get("sheets"), list) else []:
         props = sheet.get("properties") if isinstance(sheet, dict) else None
         if isinstance(props, dict) and isinstance(props.get("title"), str):
-            titles[props.get("sheetId", 0)] = props["title"]
+            sid = props.get("sheetId", 0)
+            titles[sid] = props["title"] if sid not in titles else None
     sheets = [_sheet(sheet, titles) if isinstance(sheet, dict) else sheet for sheet in spreadsheet.get("sheets", [])] \
         if isinstance(spreadsheet.get("sheets"), list) else None
     out = {}

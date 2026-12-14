@@ -191,7 +191,7 @@ spsheetは，依頼がどちらの方式で届いても同じ取得処理と変�
 
 | 入口 | 受け渡す内容 | 実行先 |
 | --- | --- | --- |
-| `spsheet-read request` | 種類 `structure / header / cells` と引数列．転送時は `read, args` | `execution.read_request` で検査し，`access.run` から `execution.execute` |
+| `spsheet-read request` | 種類 `structure / header / cells / gas` と引数列．転送時は `read, args` | `execution.read_request` で検査し，`access.run` から `execution.execute`．`gas` は確認画面で人が確定した処理済みソースだけを `sources/` に保存 |
 | `spsheet-write plan` | ピボットの項目または `--changes` の下書き．送信指定がなければ新規保存で終了 | `Plan` または `ChangePlan` |
 | `plan --send`，`plan --send-for-review`，`apply` | 転送時は `write` に提案本体，`review` に確認の強制有無，`project` に案件名または空値 | `parse_plan` で復元し，`execute_local` から `engine.process` |
 | `spsheet-write retry` | 人が保存済みの案を指定．受信方式では受信側の端末で実行し，転送しない．受信側も `retry` を含む依頼を拒否する | `claim_retry` で履歴を確認し，許可と差分を再検査 |
@@ -252,9 +252,10 @@ spsheetは，案件を共有するためのファイルと実行ユーザーに�
 | `projects/<案件>/PROJECT.md`，`notes/` | 案件コマンド，利用者，AI | 案件の目的とメモ．指示や承認として扱わない |
 | `data/` | 構造取得 | AIや利用者が数式，タブID，依存関係を調べる |
 | `shared/` | 人が共有を確定したセル，許可済み見出し | `request structure --reviewed-cells` で同じ案件・対象の共有記録と照合して結合 |
+| `sources/<仮名>/gas/` | 人がGASの共有を確定 | AIは `request gas --verify` で照合してからGASの処理を調べる．仮名は限定開示の構造と共通．原本は実行側の `~/.spsheet-auto/sources/` に人が置く |
 | `reviewed/` | 人の直接保存，旧版の結果 | 人専用．自動移行しない |
 | `~/.spsheet-auto/private/` | 依頼画面の「保存のみ」 | 実行ユーザーの個人用ファイル |
-| `~/.spsheet-auto/releases.sqlite` | 共有時に実行側が記録 | 絶対パス，対象ID，SHA-256の照合 |
+| `~/.spsheet-auto/releases.sqlite` | 共有時に実行側が記録 | セル共有とGAS一覧の照合，案件鍵，構造取得時の仮名索引 |
 | `changes/` | 下書き作成，`plan` | 送信，オフライン確認，人による手動適用 |
 | `~/.spsheet-auto/history.sqlite` | 管理画面と実行側 | `rules / headers / appends / disclosures` は許可と範囲，`settings` は一時停止，`managed` は作成タブ，`jobs / reservations / retry_attempts` は履歴と重複防止 |
 | `~/.spsheet-auto/execution.lock` | 実行側 | オンライン依頼を直列化するSQLiteの排他ロック |
@@ -341,6 +342,7 @@ spsheetでは，利用者がAIに依頼した範囲と，実行時に保存済�
 | BR-012 | 同じ実行ユーザーではオンライン依頼を1件ずつ処理 | 実行ロックが競合した場合は未実行．管理画面は実行中にも設定変更可．別OSユーザー間では許可・排他・予約を共有しない | 実行 `exclusive / run`〔コード: spsheet_core/access.py〕 |
 | BR-013 | 成否不明の変更は再送しない | 接続・認証時の通信待ちは各5秒，送信後の応答待ちは3,600秒．送信後の切断で受信側の処理は取り消されない．人が履歴と反映先を照合する．5xx応答も結果不明とする．4xx応答（499を除く）は未適用の「送信拒否」とする．見送り・禁止・適用前停止・送信拒否・中断だけが記録された案は人が `retry` で再確認できる．受信方式では受信側で実行する．禁止中は適用不可 | 実行・手順〔コード: spsheet_core/receiver.py，spsheet_write/engine.py〕〔資料: docs/user/auto.md，2026-12-14〕 |
 | BR-014 | 案件の保存先を限定する | 新規案件名は1〜100文字で禁止文字・予約名を検査．案件内のJSON名にディレクトリを指定できない．既存の同名結果は上書きしない | 実行 `project_name / json_path / save`〔コード: spsheet_core/projects.py，spsheet_get/structure.py，spsheet_write/changes.py〕 |
+| BR-015 | GASソースの共有は毎回人が決める | 原本は実行側の配置フォルダだけに置く．認証情報は開示レベルにかかわらず伏せ，限定開示では文字列・コメントも伏せる．構文を解析できないファイルは共有しない．確認画面で確定した内容だけを `sources/` に置き換える．禁止は管理画面で設定できる | 画面・実行 `gas.review / gas_redact.process`〔コード: spsheet_get/gas.py，spsheet_get/gas_redact.py〕 |
 
 ### 権限マトリクス
 

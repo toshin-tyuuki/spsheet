@@ -1,6 +1,7 @@
 """Grouping and dependency analysis over a single, bounded Sheets parse."""
 from importlib.resources import files
 import re
+import unicodedata
 
 from spsheet_core import column_number, extract_id
 from .syntax import Analysis, indirect_sheet, parse, sheet_title
@@ -143,15 +144,36 @@ def uses_decimal_comma(locale):
     }
 
 
+def normalized_name(value):
+    return unicodedata.normalize("NFC", value).casefold()
+
+
+def _targets(entries):
+    # Keep exact spellings only where folded lookup would be ambiguous.
+    groups = {}
+    for spelling, target in entries:
+        group = groups.setdefault(normalized_name(spelling), {})
+        group[spelling] = target if spelling not in group else None
+    return {key: next(iter(group.values())) if len(group) == 1 else group for key, group in groups.items()}
+
+
+def _target(index, token):
+    target = index.get(normalized_name(token))
+    return target.get(str(token)) if isinstance(target, dict) else target
+
+
 def workbook_names(meta):
     """Resolve to tabs only. No values or table rows are needed."""
-    tabs = {s["properties"].get("sheetId", 0): s["properties"]["title"] for s in meta.get("sheets", [])
-            if isinstance(s.get("properties"), dict) and "title" in s["properties"]}
-    ranges = {n["name"].casefold(): tabs[n["range"].get("sheetId", 0)]
-              for n in meta.get("namedRanges", [])
-              if isinstance(n.get("range"), dict) and n["range"].get("sheetId", 0) in tabs}
-    tables = {t["name"].casefold(): s["properties"]["title"]
-              for s in meta.get("sheets", []) for t in s.get("tables", [])}
+    tabs = {}
+    for sheet in meta.get("sheets", []):
+        props = sheet.get("properties")
+        if isinstance(props, dict) and "title" in props:
+            sid = props.get("sheetId", 0)
+            tabs[sid] = props["title"] if sid not in tabs else None
+    ranges = _targets((n["name"], tabs.get(n["range"].get("sheetId", 0)))
+                      for n in meta.get("namedRanges", []) if isinstance(n.get("range"), dict))
+    tables = _targets((t["name"], s["properties"]["title"])
+                      for s in meta.get("sheets", []) for t in s.get("tables", []))
     return ranges, tables
 
 
@@ -164,7 +186,8 @@ def _dependencies_analysis(analysis, names=None):
             sheets.add(key)
         elif role in {"table", "name"}:
             # A table can also be named bare (=SUM(orders)).
-            target = (tables if role == "table" else ranges).get(key) or tables.get(key)
+            index = ranges if role == "name" and normalized_name(token) in ranges else tables
+            target = _target(index, token)
             if target is None:
                 dynamic.add("UNRESOLVED_NAME")
             else:
@@ -175,9 +198,11 @@ def _dependencies_analysis(analysis, names=None):
             if token.start_pos in calls:
                 _builtin_call(token.upper(), calls[token.start_pos], sheets, dynamic, imports)
             elif token.type in {"COL", "COL_START"} and not token.startswith("$"):
-                target = ranges.get(token.casefold())
+                target = _target(ranges, token)
                 if target is not None:
                     sheets.add(target)
+                elif normalized_name(token) in ranges:
+                    dynamic.add("UNRESOLVED_NAME")
     return {
         "sheets": sorted(sheets),
         "imports": imports,

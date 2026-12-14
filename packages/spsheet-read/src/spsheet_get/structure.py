@@ -260,13 +260,15 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
     return result, imports
 
 
-def mask_ids(result):
+def mask_ids(result, label=None):
+    """Replace spreadsheet IDs. label(id) gives a stable label; by default they are numbered in this result."""
     text = json.dumps(result, ensure_ascii=False)
     found = set(URL_ID.findall(text))
     found.update(s["spreadsheet_id"] for s in result["spreadsheets"])
     found.update(result["unfollowed_import_ids"])
     found.update(item["spreadsheet_id"] for item in result.get("failed_imports", []))
-    replacements = {value: f"<spreadsheet-{i}>" for i, value in enumerate(sorted(found), 1)}
+    replacements = {value: label(value) if label else f"<spreadsheet-{i}>"
+                    for i, value in enumerate(sorted(found), 1)}
 
     def replace(value):
         if isinstance(value, str):
@@ -411,8 +413,11 @@ def save(path, text):
         handle.write(text)
 
 
-def extract(client, args, reviewed_cells=None):
-    """Return the compact JSON text and how many followed spreadsheets failed."""
+def extract(client, args, reviewed_cells=None, titles=None):
+    """Return the compact JSON text and how many followed spreadsheets failed.
+
+    titles, when given, receives each extracted spreadsheet's title by ID, for the executor only.
+    """
     pending = deque([args.spreadsheet_id])
     allowed = set(args.follow_id)
     visited = set()
@@ -435,6 +440,8 @@ def extract(client, args, reviewed_cells=None):
                 result.setdefault("failed_imports", []).append({"spreadsheet_id": spreadsheet_id, "error": type(exc).__name__})
                 continue
             dialects.append(data.pop("_decimal_comma", False))
+            if titles is not None:
+                titles[spreadsheet_id] = data.get("title")
             result["spreadsheets"].append(data)
             pending.extend(sorted((imports & allowed) - visited))
             result["unfollowed_import_ids"].extend(sorted(imports - allowed - visited))
@@ -445,11 +452,14 @@ def extract(client, args, reviewed_cells=None):
     result["unfollowed_import_ids"] = sorted(set(result["unfollowed_import_ids"]) - visited)
     if reviewed_cells is not None:
         result["reviewed_cells"] = reviewed_cells
+    if getattr(args, "disclosure", "full") != "limited" and getattr(args, "pseudonyms", None):
+        for book in compact.to_v2(result)["spreadsheets"]:
+            args.pseudonyms.remember(book["spreadsheet_id"], book)
     if args.mask_ids and getattr(args, "disclosure", "full") != "limited":
         result = mask_ids(result)
     document = compact.to_v2(result)
     if getattr(args, "disclosure", "full") == "limited":
-        document = redact.limited(document, dialects)
+        document = redact.limited(document, dialects, getattr(args, "pseudonyms", None))
     return compact.dumps(document), len(result.get("failed_imports", []))
 
 

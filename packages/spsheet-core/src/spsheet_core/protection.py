@@ -33,8 +33,8 @@ KEY_FILE = re.compile(r"\.(?:pem|key|p12)$")
 APP_STATE = re.compile(_EDGE + r"\.spsheet-(?:auto|receiver)(?![\w-])")
 # Legacy cell exports carry no record of a human releasing them. Project names may contain spaces.
 REVIEWED = re.compile(_EDGE + r"(?:projects/[^/\n]+/reviewed(?:/|\s|$)|output/reviewed-cells[^/\n]*\.json)")
-# Released cell values: readable, but only the release step writes them.
-SHARED = re.compile(_EDGE + r"projects/[^/\n]+/shared(?:/|\s|$)")
+# Released cell values and Apps Script sources: readable, but only the release step writes them.
+SHARED = re.compile(_EDGE + r"projects/[^/\n]+/(?:shared|sources)(?:/|\s|$)")
 SOURCE = re.compile(_EDGE + r"packages/[^/\s]+/src(?:/|\s|$)")
 HOOK = re.compile(_EDGE + r"(?:" + "|".join(re.escape(path) for path in FILES) + r"|guard\.py|protection\.py)" + _END)
 # Agent settings can switch hooks off or start a session in development mode.

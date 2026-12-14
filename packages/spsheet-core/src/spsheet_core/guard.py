@@ -34,7 +34,7 @@ REASONS = {
     "key_variables": "受信方式と書き込み鍵の環境変数（SPSHEET_RECEIVER，SPSHEET_WRITE_KEY）は人だけが設定します．AIは参照・変更できません．",
     "dev_switch": "開発用の環境への切替（SPSHEET_GUARD_DEV の設定）はAIが行えません．",
     "reviewed": "旧 reviewed/ のセル値は人が共有したか判別できないため，人だけが扱えます．",
-    "shared": "共有済みのセル値（shared/）は共有の手続きだけが書き込めます．読み取りはできます．",
+    "shared": "共有済みのセル値（shared/）とGASソース（sources/）は共有の手続きだけが書き込めます．読み取りはできます．",
     "agent_settings": "エージェントの設定ファイルはAIが変更できません．フックの無効化や開発用の環境への切替を防ぐためです．",
     "search_root": "認証情報や許可データを含む場所（ホームフォルダとその上位，AppData，.config）は検索範囲にできません．範囲をリポジトリ内に絞ってください．",
     "network": "Google APIへの直接の通信はできません．取得は spsheet-read request を使ってください．",

@@ -129,7 +129,7 @@ def private_review(args):
     cell_exports.save_private({"spreadsheet_id": args.spreadsheet_id, "cells": ["private-canary"]})
     return {"ok": False, "status": "保存のみ"}
 execution._review_cells = private_review
-execution.structure.extract = lambda *args: ('{}', 0)
+execution.structure.extract = lambda *args, **kwargs: ('{}', 0)
 def process(store, proposal, writer, *, require_review, project, retry=False):
     assert require_review and project == 'demo'
     print('private-debug', flush=True)

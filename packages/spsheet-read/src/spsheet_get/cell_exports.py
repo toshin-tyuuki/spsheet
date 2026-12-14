@@ -43,6 +43,47 @@ def _identity(path, book):
     return os.path.normcase(str(path.absolute())), book
 
 
+def project_pseudonyms(project):
+    """The labels used for this project's limited structures and shared Apps Script sources.
+
+    The key stays with the executor: AI tools cannot read it, so a label cannot be matched against a
+    guessed name. Each project, identified by its folder, has its own key.
+    """
+    from .redact import Pseudonyms
+
+    root = projects.project(project.name)
+    identity = os.path.normcase(str(root.absolute()))
+    with _registry() as db:
+        with db:
+            db.execute("CREATE TABLE IF NOT EXISTS project_keys (project TEXT PRIMARY KEY, key BLOB NOT NULL)")
+            db.execute("INSERT OR IGNORE INTO project_keys VALUES (?,?)", (identity, secrets.token_bytes(32)))
+        key, = db.execute("SELECT key FROM project_keys WHERE project=?", (identity,)).fetchone()
+        db.execute("CREATE TABLE IF NOT EXISTS name_index (project TEXT, slot TEXT, entries TEXT, PRIMARY KEY(project, slot))")
+        names = Pseudonyms(key)
+        names.index = {slot: json.loads(entries) for slot, entries in db.execute(
+            "SELECT slot, entries FROM name_index WHERE project=?", (identity,))}
+    return names
+
+
+def save_index(project, names):
+    identity = os.path.normcase(str(projects.project(project.name).absolute()))
+    with _registry() as db, db:
+        db.executemany("INSERT OR REPLACE INTO name_index VALUES (?,?,?)",
+                       ((identity, slot, json.dumps(names.index[slot])) for slot in names.updated))
+
+
+
+def gas_receipt(folder, digest=None):
+    """The last confirmed manifest, bound to its destination outside the shared tree."""
+    path = os.path.normcase(str(folder.absolute()))
+    with _registry() as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS gas_releases (path TEXT PRIMARY KEY, digest TEXT)")
+        if digest is not None:
+            db.execute("INSERT OR REPLACE INTO gas_releases VALUES (?,?)", (path, digest))
+        row = db.execute("SELECT digest FROM gas_releases WHERE path=?", (path,)).fetchone()
+        return row[0] if row else None
+
+
 def publish(project, payload, *, name=None, prefix="cells"):
     """Publish the confirmed in-memory snapshot. Never copy from a user-selected path."""
     name = name or f"{prefix}-{projects.timestamp()}-{secrets.token_hex(5)}.json"

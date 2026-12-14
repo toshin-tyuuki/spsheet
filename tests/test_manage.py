@@ -158,8 +158,10 @@ class ManageTest(unittest.TestCase):
 
         def close(_parent, window):
             choices = [w for w in widgets(window) if isinstance(w, ttk.Combobox)]
-            self.assertNotIn("許可", choices[1].cget("values"))
-            self.assertNotIn("許可", choices[5].cget("values"))
+            order = list(permissions.LABELS)
+            self.assertNotIn("許可", choices[order.index("header")].cget("values"))
+            self.assertNotIn("許可", choices[order.index("append")].cget("values"))
+            self.assertNotIn("許可", choices[order.index("gas")].cget("values"))
             next(w for w in widgets(window)
                  if isinstance(w, ttk.Button) and w.cget("text") == "キャンセル").invoke()
 

@@ -41,7 +41,7 @@ flowchart TD
 ## 利用者向け
 
 - [AIで開く](user/agent-installation.md) · [案件を分ける](user/projects.md)
-- [共有するセルを選ぶ](user/getting-started.md#cells) · [読み取りコマンドを調べる](user/reference.md)
+- [共有するセルを選ぶ](user/getting-started.md#cells) · [GASソースを見せる](user/gas.md) · [読み取りコマンドを調べる](user/reference.md)
 - [許可と履歴を管理する](user/auto.md) · [提案ファイルを手動で適用する](user/write.md) · [ピボットテーブルの例](user/analysis-sheet.md)
 
 ## 実行AI向け
@@ -50,9 +50,10 @@ flowchart TD
 
 - [構造と数式を調べる](operator/read.md)
 - [セル値の共有を依頼する](operator/cells.md)
+- [GASソースの共有を依頼する](operator/gas.md)
 - [変更案を作成・送信する](operator/write.md)
 
 
 ## 保守・更新
 
-[実行方式と許可判定](developer/on-demand.md) · [実行前フックの方針](developer/hooks.md) · [変更履歴と移行手順](../CHANGELOG.md)
+[実行方式と許可判定](developer/on-demand.md) · [実行前フックの方針](developer/hooks.md) · [GASソースの取り込み](developer/gas.md) · [変更履歴と移行手順](../CHANGELOG.md)

@@ -1,14 +1,92 @@
 """Field-aware redaction for AI-facing compact structure output."""
 from __future__ import annotations
 
+from collections import Counter
+import hashlib
+import hmac
 import re
 
 from . import formula
 
 
+class Pseudonyms:
+    """Stable labels for one project: the same spreadsheet, tab or named range always gets the same label.
+
+    Labels are keyed hashes. Without the project's key, which stays with the executor, a label
+    cannot be checked against a guessed name, and the same name in another project gets another label.
+    """
+
+    def __init__(self, key: bytes):
+        self.key = key
+        self.index = {}
+        self.updated = set()
+
+    def _digest(self, *parts: str, size: int = 10) -> str:
+        message = "\0".join(parts).encode("utf-8")
+        return hmac.new(self.key, message, hashlib.sha256).hexdigest()[:size]
+
+    def spreadsheet(self, spreadsheet_id: str) -> str:
+        return f"<spreadsheet-{self._digest('spreadsheet', spreadsheet_id)}>"
+
+    def remember(self, book, data):
+        """Replace one book's lookup table. Persist neither names nor raw IDs."""
+        lookup = {}
+        for kind, rows, field, prefix in (
+            ("sheet", data.get("sheets", []), "sheet_id", "シート"),
+            ("named", data.get("named_ranges", []), "namedRangeId", "名前付き範囲"),
+        ):
+            ids = Counter(row[field] for row in rows if isinstance(row, dict)
+                          and isinstance(row.get(field), (int, str)))
+            for row in rows:
+                if not isinstance(row, dict) or not isinstance(row.get("name"), str):
+                    continue
+                name, ident = row["name"], row.get(field)
+                valid = (type(ident) is int and ident >= 0 if kind == "sheet"
+                         else isinstance(ident, str) and bool(ident))
+                basis = ("id", str(ident)) if valid and ids[ident] == 1 else ("name", name)
+                label = prefix + "_" + self._digest(kind, book, *basis, size=24)
+                for mode, value in (("exact", name), ("fold", formula.normalized_name(name))):
+                    key = self._digest(kind, mode, value, size=32)
+                    lookup[key] = label if key not in lookup else None
+        slot = self._digest("index", book, size=32)
+        self.index[slot] = lookup
+        self.updated.add(slot)
+
+    def resolve(self, book, kind, name):
+        lookup = self.index.get(self._digest("index", book, size=32), {})
+        exact = self._digest(kind, "exact", name, size=32)
+        if exact in lookup:
+            return lookup[exact]
+        return lookup.get(self._digest(kind, "fold", formula.normalized_name(name), size=32))
+
+    def sheet(self, spreadsheet_id: str, title: str) -> str:
+        return self.resolve(spreadsheet_id, "sheet", title) or (
+            f"〈未解決シート_{self._digest('unknown-sheet', spreadsheet_id, title)}〉")
+
+    def named_range(self, spreadsheet_id: str, name: str) -> str:
+        return self.resolve(spreadsheet_id, "named", name) or (
+            f"〈未解決名前付き範囲_{self._digest('unknown-range', spreadsheet_id, name)}〉")
+
+    def text(self, kind: str, value: str) -> str:
+        """Equal hidden values share a label; the label says nothing else about the value."""
+        return self._digest("text", kind, value, size=8)
+
+
 HIDDEN = "=〈数式を非開示〉"
 _PUNCTUATION = re.compile(r"[\s=():,;\\{}\[\].&^%]*")
 _PREFIX = {"table": "表", "column": "項目", "attribute": "属性", "function": "関数", "name": "識別子"}
+
+
+class ReferenceNames:
+    """Lookup for references in formulas and ranges, preserving the original spelling."""
+
+    def __init__(self, names, book, kind):
+        self.names, self.book, self.kind = names, book, kind
+
+    def get(self, key):
+        if self.book and isinstance(key, str):
+            return self.names.resolve(self.book, self.kind, key)
+        return None
 
 
 class Aliases:
@@ -45,20 +123,22 @@ def _formula(value, sheets, names, decimal_comma=False, aliases=None):
             return HIDDEN
         out.append(gap)
         if role == "syntax":
-            if token.type in {"COL", "COL_START"} and not token.startswith("$") and token.casefold() in names:
-                replacement = names[token.casefold()]
+            label = None
+            if token.type in {"COL", "COL_START"}:
+                label = names.get(str(token) if isinstance(names, ReferenceNames) else token.casefold())
+            if label and not token.startswith("$"):
+                replacement = label
             else:
                 replacement = token.upper() if token.type == "NAME" else token
         elif role == "literal":
             replacement = '"〈伏せ字〉"'
         elif role == "sheet":
-            index = sheets.get(key)
-            title = f"シート{index}" if index is not None else "sheet_ref"
+            title = sheets.get(key) or "sheet_ref"
             replacement = f"'{title}'!" if token.startswith("'") else title + "!"
         elif role == "variable":
             replacement = variables.setdefault(key, f"変数{len(variables)+1}")
         elif role in _PREFIX:
-            replacement = (role == "name" and names.get(key)) or aliases(role, key)
+            replacement = (role == "name" and names.get(str(token) if isinstance(names, ReferenceNames) else key)) or aliases(role, key)
         else:
             return HIDDEN
         out.append(replacement)
@@ -69,22 +149,20 @@ def _formula(value, sheets, names, decimal_comma=False, aliases=None):
 
 def _ranges(value, sheets):
     if isinstance(value, str) and value.startswith("'") and value.endswith("'"):
-        index = sheets.get(value[1:-1].replace("''", "'"))
-        return f"シート{index}" if index is not None else "sheet_ref"
+        return sheets.get(value[1:-1].replace("''", "'")) or "sheet_ref"
     if isinstance(value, str):
         coord = value.rsplit("!", 1)[-1]
         if re.fullmatch(r"[A-Z0-9]+(?::[A-Z0-9]+)?", coord):
             if coord == value:
                 return coord
             title = formula.sheet_title(value[:-len(coord)])
-            index = sheets.get(title)
-            return (f"シート{index}!" if index is not None else "sheet_ref!") + coord
+            return (sheets.get(title) or "sheet_ref") + "!" + coord
     return "range_ref"
 
 
 def _import_ref(ref):
     ident = ref.get("spreadsheet_id")
-    if not isinstance(ident, str) or not re.fullmatch(r"<spreadsheet-[0-9]+>", ident):
+    if not isinstance(ident, str) or not re.fullmatch(r"<spreadsheet-[0-9a-f]+>", ident):
         ident = None
     return {"spreadsheet_id": ident, "resolved": bool(ref.get("resolved") and ident)}
 
@@ -132,14 +210,20 @@ def _settings(values, sheets, names, decimal_comma, aliases):
     return out
 
 
-def limited(document: dict, dialects=()) -> dict:
+def limited(document: dict, dialects=(), pseudonyms: Pseudonyms | None = None) -> dict:
     """Return a compact structure with authored labels and constants masked.
 
     This is deliberately schema-aware: unexpected fields are dropped instead of
     being recursively copied into the AI-facing document.
+
+    With the project's pseudonyms, spreadsheets, tabs and named ranges get labels that stay the same
+    across extractions and match those in shared Apps Script sources. Without them, labels are
+    numbered in order within this document.
     """
     from .structure import mask_ids
-    result = mask_ids({"unfollowed_import_ids": [], **document})
+    real_ids = [s.get("spreadsheet_id") if isinstance(s, dict) else None for s in document.get("spreadsheets", [])]
+    result = mask_ids({"unfollowed_import_ids": [], **document},
+                      label=pseudonyms.spreadsheet if pseudonyms else None)
     safe_result = {"format_version": result.get("format_version", 2)}
     if "extracted_at_utc" in result:
         safe_result["extracted_at_utc"] = result["extracted_at_utc"]
@@ -151,11 +235,22 @@ def limited(document: dict, dialects=()) -> dict:
         sheets = spreadsheet.get("sheets", [])
         if not isinstance(sheets, list):
             sheets = []
-        sheet_names = {s.get("name"): i for i, s in enumerate(sheets, 1)
-                       if isinstance(s, dict) and isinstance(s.get("name"), str)}
-        named = {n["name"].casefold(): f"名前付き範囲{i}" for i, n in enumerate(spreadsheet.get("named_ranges", []), 1)
-                 if isinstance(n, dict) and isinstance(n.get("name"), str)}
+        book = real_ids[index] if index < len(real_ids) and isinstance(real_ids[index], str) else None
+        keyed = pseudonyms is not None and book is not None
 
+        if keyed:
+            pseudonyms.remember(book, document["spreadsheets"][index])
+
+        ranges = [n for n in spreadsheet.get("named_ranges", []) if isinstance(n, dict)]
+        if keyed:
+            sheet_names = ReferenceNames(pseudonyms, book, "sheet")
+            named = ReferenceNames(pseudonyms, book, "named")
+        else:
+            sheet_names = {s["name"]: f"シート{i}" for i, s in enumerate(sheets, 1)
+                           if isinstance(s, dict) and isinstance(s.get("name"), str)}
+            named = {n["name"].casefold(): f"名前付き範囲{i}" for i, n in enumerate(ranges, 1)
+                     if isinstance(n.get("name"), str)}
+        range_labels = [named.get(n.get("name")) if keyed else None for n in ranges]
         aliases = Aliases()
         out = {"spreadsheet_id": spreadsheet.get("spreadsheet_id"), "title": "スプレッドシート"}
         if isinstance(spreadsheet.get("overview"), list):
@@ -164,22 +259,22 @@ def limited(document: dict, dialects=()) -> dict:
                 if not isinstance(item, dict):
                     continue
                 row = {k: item[k] for k in ("rows", "cols", "formula_groups", "formula_cells", "error_cells", "imports", "dynamic_cells", "unparsed_cells") if k in item}
-                row["sheet"] = f"シート{sheet_names[item['sheet']]}" if item.get("sheet") in sheet_names else f"シート{i}"
+                row["sheet"] = sheet_names.get(item.get("sheet")) or f"シート{i}"
                 if isinstance(item.get("refers_to"), list):
-                    row["refers_to"] = [f"シート{sheet_names[x]}" if x in sheet_names else "sheet_ref" for x in item["refers_to"]]
+                    row["refers_to"] = [sheet_names.get(x) or "sheet_ref" for x in item["refers_to"]]
                 overview.append(row)
             out["overview"] = overview
         if isinstance(spreadsheet.get("named_ranges"), list):
             out["named_ranges"] = [
-                {"name": f"名前付き範囲{i}", "range": _ranges(n.get("range"), sheet_names)}
-                for i, n in enumerate(spreadsheet["named_ranges"], 1) if isinstance(n, dict)
+                {"name": label or f"名前付き範囲{i}", "range": _ranges(n.get("range"), sheet_names)}
+                for i, (n, label) in enumerate(zip(ranges, range_labels), 1)
             ]
 
         safe_sheets = []
         for i, sheet in enumerate(sheets, 1):
             if not isinstance(sheet, dict):
                 continue
-            safe = {"name": f"シート{i}"}
+            safe = {"name": sheet_names.get(sheet.get("name")) or f"シート{i}"}
             for key in ("sheet_id", "rows", "cols", "hidden", "type", "frozen_rows", "frozen_cols"):
                 if key in sheet:
                     safe[key] = sheet[key]
@@ -212,7 +307,7 @@ def limited(document: dict, dialects=()) -> dict:
                         if isinstance(ref, dict):
                             item["reference"] = _import_ref(ref)
                         elif isinstance(ref, str):
-                            item["reference"] = f"シート{sheet_names[ref]}" if ref in sheet_names else "sheet_ref"
+                            item["reference"] = sheet_names.get(ref) or "sheet_ref"
                     entries.append(item)
                 if entries:
                     safe[key] = entries
@@ -226,7 +321,7 @@ def limited(document: dict, dialects=()) -> dict:
                                    for k, val in x.get("location", {}).items()
                                    if k in {"conditional_format_index", "validation_ranges"}},
                      "dependencies": {
-                         "sheets": [f"シート{sheet_names[s]}" if s in sheet_names else "sheet_ref"
+                         "sheets": [sheet_names.get(s) or "sheet_ref"
                                     for s in x.get("dependencies", {}).get("sheets", [])],
                          "imports": [_import_ref(ref) for ref in x["dependencies"].get("imports", [])
                                      if isinstance(ref, dict)],

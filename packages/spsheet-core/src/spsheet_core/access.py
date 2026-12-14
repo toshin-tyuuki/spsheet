@@ -20,9 +20,10 @@ READS = {
     "structure": "構造と数式の取得",
     "header": "見出し行の値の取得",
     "cells": "任意のセルの値",
+    "gas": "GASソースの共有",
 }
 STATES = ("確認", "許可", "禁止")
-ALWAYS_REVIEWED = {"cells", "edit", "delete"}
+ALWAYS_REVIEWED = {"cells", "gas", "edit", "delete"}
 
 
 def states(action):

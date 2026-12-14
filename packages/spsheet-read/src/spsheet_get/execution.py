@@ -5,9 +5,9 @@ import sqlite3
 import sys
 
 from spsheet_core import access, google, projects
-from spsheet_get import cell_exports, review_cells, structure
+from spsheet_get import cell_exports, gas, review_cells, structure
 
-KINDS = ("structure", "header", "cells")
+KINDS = ("structure", "header", "cells", "gas")
 
 
 class Rejected(ValueError):
@@ -36,6 +36,15 @@ def read_request(kind, argv):
             raise Rejected("構造の依頼には案件名，ID，--reviewed-cells，--chunk-rows，--mask-ids だけを指定できます．")
         structure_paths(args)
         sid = args.spreadsheet_id
+    elif kind == "gas":
+        args = parse(gas_parser("spsheet-read request gas"), argv)
+        if args.spreadsheet_id is not None:
+            args.spreadsheet_id = review_cells.extract_spreadsheet_id(args.spreadsheet_id)
+            if args.spreadsheet_id is None:
+                raise Rejected("スプレッドシートのIDを確認してください．")
+        if not args.project:
+            raise Rejected("--project で案件を指定してください．")
+        return args.spreadsheet_id, args
     else:
         parser = review_cells.build_parser(f"spsheet-read request {kind}")
         args = parse(parser, argv)
@@ -54,6 +63,18 @@ def read_request(kind, argv):
     if not structure.ID.fullmatch(sid):
         raise Rejected("スプレッドシートのIDを確認してください．")
     return sid, args
+
+
+def gas_parser(prog):
+    import argparse
+
+    parser = argparse.ArgumentParser(prog=prog, description="人が配置したGASソースを確認画面で隠蔽し，共有を確定した内容を案件の sources/ に保存します．")
+    projects.add_project_option(parser)
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--id", dest="spreadsheet_id", help="GASが関連付けられたスプレッドシートのIDまたはURL")
+    parser.add_argument("--verify", action="store_true", help="共有済みGASを実行側の記録と照合する")
+    target.add_argument("--standalone", action="store_true", help="案件の独立型スクリプト")
+    return parser
 
 
 def structure_paths(args):
@@ -75,11 +96,20 @@ def fetch_structure(args, *, check=None):
             reviewed = structure.parse_reviewed_cells(raw, args.spreadsheet_id)
         except ValueError as exc:
             raise Rejected(f"--reviewed-cells: {exc}") from None
-    text, failed = structure.extract(google.reader(), args, reviewed)
+    # The same labels as the project's shared Apps Script sources.
+    args.pseudonyms = cell_exports.project_pseudonyms(args.project)
+    titles = {}
+    text, failed = structure.extract(google.reader(), args, reviewed, titles=titles)
     if check:
         check()
     path = args.output
     structure.save(path, text)
+    cell_exports.save_index(args.project, args.pseudonyms)
+    try:
+        # The person's drop folder for this spreadsheet's Apps Script, named after its title.
+        gas.ensure_folder(args.project, args.spreadsheet_id, titles.get(args.spreadsheet_id))
+    except (OSError, ValueError) as exc:
+        access.record_error(exc)
     status = f"構造を保存しました　{path.parent.name}/{path.name}"
     if failed:
         status += f"　参照先 {failed} 件は取得できませんでした"
@@ -151,11 +181,21 @@ def _review_cells(suggestion):
             pass
 
 
+class _FullBooks:
+    """The spreadsheets whose stored disclosure limit is "full", read when asked."""
+
+    def __init__(self, store):
+        self.store = store
+
+    def __contains__(self, book):
+        return isinstance(book, str) and self.store.disclosure(book) == "full"
+
+
 def _perform(store, kind, args, mode):
     sid = args.spreadsheet_id
 
     def check():
-        current = store.mode(sid, kind)
+        current = store.mode(sid, kind) if sid else "確認"
         if current == "禁止" or (mode == "許可" and current != mode):
             raise Rejected("許可が変更されたか期限が切れたため，取得を中止しました．")
         if kind == "structure" and getattr(args, "disclosure", "limited") == "full":
@@ -175,6 +215,30 @@ def _perform(store, kind, args, mode):
         args.include_setting_values = False
         check()
         return fetch_structure(args, check=check)
+
+    if kind == "gas":
+        check()
+        pseudonyms = cell_exports.project_pseudonyms(args.project)
+        if args.verify:
+            try:
+                folder = gas.verify(args.project, sid, pseudonyms)
+            except (OSError, ValueError):
+                raise Rejected("GAS共有記録と照合できません．分析を中止し，再共有を依頼してください．") from None
+            return {"ok": True, "status": f"GAS共有記録と一致しました　sources/{folder.parent.name}/gas/"}
+        # Detail about any spreadsheet the script touches follows that spreadsheet's own limit.
+        full_books = _FullBooks(store)
+        bundle = gas.review(args.project, sid, store.disclosure(sid) if sid else "limited", pseudonyms, full_books)
+        if bundle is None:
+            return {"ok": False, "status": "見送り"}
+        check()
+        if bundle.disclosure == "full" and (not sid or store.disclosure(sid) != "full") or any(
+                store.disclosure(book) != "full" for book in bundle.revealed):
+            raise Rejected("開示上限が変更されたため，詳細なGASソースの共有を中止しました．")
+        folder = gas.publish(args.project, bundle, pseudonyms)
+        withheld = len(bundle.results) - len(bundle.shared)
+        return {"ok": True, "status": (
+            f"GASソースを共有しました　sources/{folder.parent.name}/gas/　{len(bundle.shared)} ファイル"
+            + (f"（解析できず共有しなかったファイル {withheld} 件）" if withheld else ""))}
 
     if kind == "header" and mode == "許可":
         client = google.reader()
@@ -221,7 +285,8 @@ def _perform(store, kind, args, mode):
 
 def execute(store, kind, args, *, report=print):
     sid = args.spreadsheet_id
-    mode = store.mode(sid, kind)
+    # A standalone Apps Script belongs to no spreadsheet: every share is confirmed and none is prohibited per file.
+    mode = store.mode(sid, kind) if sid else "確認"
     try:
         if mode == "禁止":
             result = {"ok": False, "status": "禁止"}
@@ -238,7 +303,7 @@ def execute(store, kind, args, *, report=print):
         result = {"ok": False, "status": structure.describe_error(exc)}
         status = "取得失敗"
     try:
-        store.log(sid, status, access.READS[kind])
+        store.log(sid or gas.STANDALONE, status, access.READS[kind])
     except sqlite3.Error:
         report("履歴を記録できませんでした．再依頼せず，保存結果を確認してください．", file=sys.stderr)
         return 3 if result["ok"] else 1
