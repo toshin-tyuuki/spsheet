@@ -87,9 +87,35 @@ CodexとClaude Codeは `mcp__.*`，Antigravityは `call_mcp_tool`（`ToolName` �
 - 公式文書の例と配布設定を照合し，Codexの `turn_id` と `tool_input.command`，Claude Codeの `old_string` と `new_string`，Antigravityの `toolCall.args.CommandLine` を合成イベントで検査する．WindowsのCodex（`turn_id` 付きBash）とネイティブシェルはPowerShellと推定する．実際の既定シェルが異なる場合や，別のシェル方言では誤判定し得る．
 - 構文エラー，対象不明・パーサー起動失敗，明確な違反は理由を分けて拒否する．いずれも拒否時の停止規則に従い，人が入力，依存関係，方針のいずれを確認すべきか判断する．編集断片が単独でPythonとして成立しない場合はパスの保護を適用し，断片からimportを推定しない．
 
+## 操作と引数の対応
+
+`commands` は起動プログラムとコードの境界を取り出し，`operands` はファイル入力，出力，通信先を判定側に渡す．実行コードや引数全体にパスの正規化を適用しない．
+
+| 対象 | 判定するもの | データとして扱うもの |
+| --- | --- | --- |
+| [Git commit](https://git-scm.com/docs/git-commit)・差分 | `-F` は入力，`diff --output` は出力．`status` と `commit` のパス指定は作業ツリーの読み取り | `commit -m`，`--message`，`--author`，Gitの `-c` 設定値 |
+| コピー・検索 | コピー元は入力，宛先は出力．検索の対象ファイル，パターンファイルは入力 | 検索語，glob，PowerShellの `Set-Content -Value` |
+| [Python](https://docs.python.org/3/using/cmdline.html) | `-c` のコード，`-m` のモジュール，スクリプトのパスを区別する．`open` と直接の `Path(...).open` はモードで読み書きを区別する | パスオブジェクトの生成，単なる属性参照，スクリプトに渡した `-c` |
+| uv・spsheet | `uv run` の実行先，`--changes`・`--reviewed-cells` の入力，`-o` の出力 | `--project`（spsheetの案件名），`--suggest`，`--reason` |
+
+[Codex](https://developers.openai.com/codex/hooks/)の `turn_id` はイベントの識別に使う．シェル名を示すフィールドではない．[Claude Code](https://code.claude.com/docs/en/hooks)の Bash / PowerShell はツール名に従う．[Antigravity](https://antigravity.google/docs/hooks/) の `CommandLine` などネイティブシェルの文字列入力は，明示された `shell` があれば優先し，なければWindowsはPowerShell，その他はBashと仮定する．配列形式は引数をそのまま使う．
+
+入れ子の [Bash](https://www.gnu.org/software/bash/manual/html_node/Invoking-Bash.html) は `-c` 直後の1引数だけを解析する．[pwsh -Command](https://learn.microsoft.com/powershell/module/microsoft.powershell.core/about/about_pwsh) は後続をコマンドとして扱う．`cmd /c`・`/k` は引数に分かれた単純な呼び出しだけ扱い，複合構文は判定不能として拒否する．未対応の明示シェル，`sh -c`，`zsh -c` も判定不能とする．
+
+## PowerShellの負荷
+
+Windows，PowerShell 7.7.1で `Get-Content README.md -First 3; git diff --stat; uv run python -m unittest discover -s tests` を実行せずに解析した．毎回新しいpwshを起動し，初回を除く10回の中央値（ms）を示す．一時コピーでParseInput，構文木の走査，JSON化をStopwatchで，Python側でプロセス呼び出しと復号・判定を計測した．残差には起動，入出力，終了等が含まれる．中央値の和は全体の中央値と一致しない．
+
+| 方式 | 起動等の残差 | 構文解析 | 走査 | JSON化 | Python側 | 全体 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| ConvertTo-Json | 267 | 3.7 | 20.8 | 151 | 0.19 | 441 |
+| System.Text.Json | 248 | 3.6 | 19.1 | 6.8 | 0.19 | 279 |
+
+別に初回を除く5回で測った変更後のプロセス全体はPython起動込み377 ms，配布時のuv起動込み436 ms．PowerShellイベントが直列に10回続けば約4.4秒，50回で約22秒に相当する．実利用の頻度分布は未計測．ファイルツールとBashはpwshを必要としない．入力を保持するキャッシュや常駐プロセスは，効果を裏付ける再利用率が不明で，入力の保持やプロセス管理も必要になるため導入しない．
+
 ## 静的判定の限界
 
-- 変数の値，別名，実行中の作業ディレクトリ変更，任意のコマンドのオプション体系やデータの流れは復元しない．未知のコマンドでは引数を変更対象の候補として扱う．パスはイベントの作業フォルダ基準で，対象のファイルは開かない．
+- 変数の値，別名，実行中の作業ディレクトリ変更，Gitの設定から呼ばれる外部プログラム，任意のオプション体系やデータの流れは復元しない．未知のコマンドは位置引数と `--名前=値` の値を変更対象の候補とし，保護対象に一致した場合に拒否する．パスはイベントの作業フォルダ基準で，対象のファイルは開かない．
 - 書き込んだスクリプトを後から実行する場合，通常モードでは `.py` ファイルの内容にある直接importを検査するが，それ以外の手段は検査できない．
 - 開発モードでは任意のコードを実行できる．鍵と許可・承認データは，[開発用の環境](README.md#開発用の環境)の運用条件で隔離する．
 - シンボリックリンクやジャンクションの先は解決しない．

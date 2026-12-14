@@ -265,10 +265,15 @@ def read_event(event):
             return Operation("shell", (cwd,), argv=tuple(command))
         if not isinstance(command, str) or not command.strip():
             raise ValueError("no command")
+        # Claude names the interpreter. Codex uses Bash for a native shell too.
         native = name in {"exec_command", "run_command", "shell", "local_shell"} or (
             name == "bash" and "turn_id" in event)
-        ps = name == "powershell" or (native and os.name == "nt")
-        return Operation("shell", (cwd,), command, "powershell" if ps else "bash")
+        shell = name
+        if native:
+            shell = program(args["shell"]) if args.get("shell") else ("pwsh" if os.name == "nt" else "bash")
+        if shell not in {"bash", "pwsh", "powershell"}:
+            raise ValueError("unsupported shell")
+        return Operation("shell", (cwd,), command, "bash" if shell == "bash" else "powershell")
     if name == "apply_patch":
         patch = next((args[k] for k in ("command", "patch", "input") if isinstance(args.get(k), str)), None)
         if patch is None:
@@ -299,9 +304,8 @@ def read_event(event):
 # --- 2. Shell command lines ------------------------------------------------------------------
 
 # Words that run the next word as a command, and options that take a command string.
-PREFIXES = {"&", ".", "call", "exec", "env", "nohup", "time", "sudo", "start", "start-process", "open", "command",
-            "xargs", "uvx", "cmd", "bash", "sh", "zsh", "pwsh", "powershell"}
-NESTED = {"-c", "/c", "/k", "-command", "-argumentlist", "iex", "invoke-expression", "eval"}
+PREFIXES = {"&", ".", "call", "exec", "env", "nohup", "time", "sudo", "start", "start-process",
+            "xargs", "uvx", "command"}
 UV_VALUES = {"--project", "--directory", "--with", "--python", "-p", "--package", "--env-file", "--extra",
              "--group", "--index", "--with-requirements", "--from", "--config-file", "--cache-dir",
              "--python-preference", "--python-fetch", "--color"}
@@ -318,13 +322,15 @@ READ_ONLY = {"cat", "type", "get-content", "gc", "head", "tail", "less", "more",
              "select-object", "where-object", "foreach-object", "format-table", "format-list", "out-string"}
 GIT_READ_ONLY = {"status", "diff", "log", "show", "grep", "ls-files", "blame", "rev-parse", "cat-file", "describe"}
 NETWORK = {"curl", "wget", "invoke-webrequest", "iwr", "invoke-restmethod", "irm", "http", "https"}
+
+
 def program(word):
-    word = word.rsplit("/", 1)[-1].lstrip("&")
+    word = word.replace("\\", "/").casefold().rsplit("/", 1)[-1].lstrip("&")
     return re.sub(r"\.(?:exe|cmd|bat|ps1|command|sh)$", "", word)
 
 
 # Python's flags that take no value may share a word with -m (-Im x), and the module may follow it (-mx).
-PYTHON_MODULE = re.compile(r"-[bdehiopqsuvx]*m(\S*)")
+PYTHON_ENTRY = re.compile(r"-[bBdEhiIOPqsSuvVx]*(c|m)(.*)", re.S)
 UV_MODULE = re.compile(r"-[a-z]*m|--module")
 
 
@@ -338,59 +344,92 @@ def module_command(words, start):
 
 
 def commands(command, depth=0):
+    """Unwrap launchers without normalizing their payload as a path."""
     if depth > 4:
         raise syntax.ParseError
-    words = [normalize(w) for w in command.words]
-    if words:
-        i = 0
-        while i < len(words):
-            raw = words[i]
-            word = program(raw)
-            if word in {"bash", "sh", "zsh", "pwsh", "powershell", "cmd"}:
-                args = words[i + 1:]
-                if word in {"pwsh", "powershell"} and set(args) & {"-e", "-ec", "-enc", "-encodedcommand"}:
+    words = list(command.words)
+    i = 0
+    while i < len(words):
+        raw = words[i]
+        word = program(raw)
+        i += 1
+        args = words[i:]
+        if word in {"bash", "pwsh", "powershell", "cmd", "sh", "zsh"}:
+            for j, value in enumerate(args):
+                flag = value.casefold()
+                if word in {"pwsh", "powershell"} and flag in {"-e", "-ec", "-enc", "-encodedcommand"}:
                     yield ":encoded", []
                     return
-                for j, opt in enumerate(args, i + 1):
-                    if opt in NESTED and j + 1 < len(words):
-                        parser = syntax.powershell if word in {"pwsh", "powershell"} else syntax.bash
-                        for child in parser(" ".join(command.words[j + 1:])):
-                            yield from commands(child, depth + 1)
-                        return
-            if raw in NESTED or not word or word in PREFIXES or raw.startswith("-") or raw.isdigit() or "=" in raw:
-                i += 1
-            elif word == "uv":
-                j = i + 1
-                while j < len(words) and words[j].startswith("-"):
-                    j += 2 if words[j] in UV_VALUES and "=" not in words[j] else 1
-                if j < len(words) and words[j] == "run":
-                    i = j + 1
-                    module = False
-                    while i < len(words) and words[i].startswith("-"):
-                        module |= bool(UV_MODULE.fullmatch(words[i]))
-                        i += 2 if words[i] in UV_VALUES and "=" not in words[i] else 1
-                    if module:  # uv run -m NAME: the first word after the options is a module
-                        yield module_command(words, i)
-                        break
-                else:
-                    yield word, words[i + 1:]
+                if flag == "-file":
                     break
-            elif PYTHON.fullmatch(word) and "-c" in command.words[i + 1:]:
-                k = command.words.index("-c", i + 1)
-                yield ":python", [command.words[k + 1]]
-                yield ":input", words[k + 2:]
+                if word == "cmd" and flag in {"/c", "/k"}:
+                    # Already separated argv only. Never parse cmd syntax as Bash.
+                    rest = args[j + 1:]
+                    if not rest or " " in rest[0] or any(set(arg) & set("&|<>^()%!") for arg in rest):
+                        raise ValueError("unsupported cmd syntax")
+                    yield from commands(syntax.Command(tuple(rest)), depth + 1)
+                    return
+                if word == "bash" and value in {"-c", "-lc", "-ic"}:
+                    children = syntax.bash(args[j + 1])
+                elif word in {"pwsh", "powershell"} and flag in {"-command", "-c"}:
+                    children = syntax.powershell(" ".join(args[j + 1:]))
+                elif word in {"sh", "zsh"} and value in {"-c", "-lc"}:
+                    raise ValueError("unsupported shell")
+                else:
+                    continue
+                for child in children:
+                    yield from commands(child, depth + 1)
                 return
-            elif PYTHON.fullmatch(word) and (flag := next(
-                    (k for k in range(i + 1, len(words)) if PYTHON_MODULE.fullmatch(words[k])), None)) is not None:
-                inline = PYTHON_MODULE.fullmatch(words[flag])[1]
-                yield module_command([inline] + words[flag + 1:], 0) if inline else module_command(words, flag + 1)
-                break
-            elif PYTHON.fullmatch(word) and command.stdin is not None:
+        if word in PREFIXES or raw.startswith("-") or "=" in raw:
+            continue
+        if word == "uv":
+            module = running = False
+            while i < len(words):
+                opt = words[i]
+                if opt == "run" and not running:
+                    running = True
+                elif opt.startswith("-"):
+                    module |= running and bool(UV_MODULE.fullmatch(opt))
+                    key, sep, value = opt.partition("=")
+                    if key in UV_VALUES and not sep:
+                        i += 1
+                        value = words[i]
+                    if key in {"--project", "--directory", "--env-file", "--with-requirements", "--config-file"}:
+                        yield ":input", [value]
+                else:
+                    break
+                i += 1
+            if module:
+                yield module_command(words, i)
+                return
+            if running:
+                continue
+        if PYTHON.fullmatch(word):
+            while i < len(words) and words[i].startswith("-"):
+                opt = words[i]
+                i += 1
+                if opt in {"-", "--"}:
+                    break
+                if opt in {"-W", "-X", "--check-hash-based-pycs"}:
+                    i += 1
+                    continue
+                if flag := PYTHON_ENTRY.fullmatch(opt):
+                    value = flag[2]
+                    if not value:
+                        value = words[i]
+                        i += 1
+                    if flag[1] == "c":
+                        yield ":python", [value]
+                    else:
+                        yield module_command([value, *words[i:]], 0)
+                    return
+            if i < len(words):
+                yield ":input", [words[i]]
+            elif command.stdin is not None:
                 yield ":python", [command.stdin]
-                return
-            else:
-                yield word, words[i + 1:]
-                break
+            return
+        yield word, args
+        return
 
 
 def human_command(name, args):
@@ -401,31 +440,117 @@ def human_command(name, args):
     return f"{name} {sub}" if sub in subcommands else None
 
 
+# Option values are data unless the command gives them a filesystem role.
 GIT_VALUES = {"-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix"}
+SEARCH = {"rg", "grep", "findstr", "select-string", "sls"}
+PS_OPTIONS = {"copy-item", "move-item", "set-content", "add-content", "out-file", "get-content", "gc",
+              "get-childitem", "gci", "get-item", "test-path", "select-string", "sls", "invoke-webrequest",
+              "invoke-restmethod"}
 
 
-def _is_reader(name, args):
+def operands(name, args):
+    """Yield (target, writes). None denotes a network endpoint, not a file."""
+    reads, outputs, data = set(), set(), set()
+    search = name in SEARCH
+    write = name not in READ_ONLY and name != ":input"
     if name == "git":
-        idx = 0
-        while idx < len(args):
-            arg = args[idx]
-            if arg == "--config-env" or arg.startswith("--config-env="):
-                return False
-            if arg == "-c" and idx + 1 < len(args) and "=" in args[idx + 1]:
-                return False
-            if arg.startswith("-c") and "=" in arg:
-                return False
-            if arg.startswith("-"):
-                idx += 2 if arg in GIT_VALUES and "=" not in arg else 1
-                continue
-            return arg in GIT_READ_ONLY
-        return False
-    if name == "sort":
-        return not any(a in ("-o", "--output") or a.startswith(("-o", "--output=")) for a in args)
-    if name == "find":
-        return not any(a in ("-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls")
-                       for a in args)
-    return name in READ_ONLY
+        i = 0
+        while i < len(args) and args[i].startswith("-"):
+            key, sep, _ = args[i].partition("=")
+            if key == "-C":
+                yield args[i + 1], False
+                i += 2
+            elif key in GIT_VALUES and not sep:
+                i += 2
+            else:
+                i += 1
+        if i >= len(args):
+            return
+        sub, args = args[i], args[i + 1:]
+        search = sub == "grep"
+        write = sub not in GIT_READ_ONLY | {"commit", "add"}
+        reads = {"-F", "--file", "--pathspec-from-file", "--template"}
+        outputs = {"--output"}
+        data = {"--format", "--pretty", "--grep", "-S", "-G"}
+        if sub == "commit":
+            data |= {"-m", "--message", "--author", "--date", "--trailer"}
+    elif name in HUMAN_ONLY:
+        reads = {"--changes", "--reviewed-cells"}
+        outputs = {"-o", "--output"}
+        data = {"--project", "--id", "--reason", "--suggest", "--title", "--purpose", "--source",
+                "--source-id", "--range", "--group"}
+        write = False
+    elif name in {"cp", "copy", "copy-item", "mv", "move-item"}:
+        outputs = {"-t", "--target-directory", "-destination"}
+        reads = {"-path", "-literalpath"} if name == "copy-item" else set()
+        write = name in {"mv", "move-item"}
+    elif name in {"set-content", "add-content", "out-file"}:
+        outputs = {"-path", "-literalpath", "-filepath"}
+        data = {"-value", "-encoding", "-inputobject"}
+    elif name in {"get-content", "gc", "get-childitem", "gci", "get-item", "test-path"}:
+        reads = {"-path", "-literalpath"}
+        data = {"-first", "-last", "-totalcount", "-encoding", "-filter", "-include", "-exclude"}
+    elif name == "sort":
+        outputs = {"-o", "--output"}
+    elif name == "find":
+        write = any(a in {"-delete", "-exec", "-execdir", "-ok", "-okdir"} for a in args)
+        outputs = {"-fprint", "-fprint0", "-fprintf", "-fls"}
+        data = {"-name", "-iname", "-type"}
+    elif name == "uv":
+        reads = {"-r", "--requirements", "--project", "--directory", "--env-file", "--config-file"}
+        outputs = {"-o", "--output"}
+        data = {"--package", "--group", "--extra", "--python", "--index"}
+        write = False
+    elif name.startswith("python -m "):
+        outputs = {"-o", "--output"}
+        if name == "python -m unittest":
+            data = {"-k", "-p", "--pattern"}
+        write = False
+    if search:
+        data |= {"-g", "--glob", "-t", "--type", "-A", "-B", "-C", "--context", "--color", "-e", "--regexp", "-pattern"}
+        reads |= {"-f", "--file", "-path", "-literalpath"}
+    if name in NETWORK:
+        outputs = {"-o", "--output", "-outfile"}
+        reads = {"-infile", "--upload-file"}
+        data = {"-d", "--data", "-H", "--header", "-body", "-method"}
+        write = False
+    positional = []
+    options = True
+    explicit_output = False
+    pattern = "--files" in args
+    it = iter(args)
+    for arg in it:
+        if options and arg == "--":
+            options = False
+        elif options and arg.startswith("-"):
+            key, sep, value = arg.partition("=")
+            if name in PS_OPTIONS:
+                key = key.casefold()
+            if name in NETWORK and key in {"--url", "-uri"}:
+                yield value if sep else next(it), None
+            elif key in reads or key in outputs or key in data:
+                if not sep:
+                    value = next(it, None)
+                    if value is None:
+                        raise ValueError("missing option value")
+                if key in reads or key in outputs:
+                    yield value, key in outputs
+                    explicit_output |= key in outputs
+                pattern |= key in {"-e", "--regexp", "-pattern", "-f", "--file"}
+            elif name == "sort" and arg.startswith("-o"):
+                yield arg[2:], True
+            elif sep and (write or name in {":input", ":output"}):
+                yield value, write
+        else:
+            positional.append(arg)
+    if search and not pattern:
+        positional = positional[1:]
+    if name in {"set-content", "add-content", "out-file"}:
+        positional = [] if explicit_output else positional[:1]
+    if name in {"cp", "copy", "copy-item", "mv", "move-item"} and positional and not explicit_output:
+        yield positional.pop(), True
+    for arg in positional:
+        yield arg, None if name in NETWORK else write
 
 
 # --- 3. Policy -------------------------------------------------------------------------------
@@ -502,6 +627,8 @@ def check_paths(paths, writes, developing):
 
 
 def check_command(name, args, cwd, developing):
+    if name in {":input", ":output"}:
+        return check_paths(tuple(absolute(a, cwd) for a in args), name == ":output", developing)
     if name == ":encoded":
         return deny("encoded")
     if name == ":python":
@@ -510,41 +637,22 @@ def check_command(name, args, cwd, developing):
         return deny("direct")
     if command := human_command(name, args):
         return deny(None, HUMAN.format(command))
-    if name in NETWORK and any(map(google_url, args)):
-        return deny("network")
     if name in {":variable", ":assignment", "unset", "export", "setx", "set", "remove-item",
                 "set-item", "get-item", "env"}:
         for arg in args:
-            var = arg.split("=")[0].lstrip("$").removeprefix("env:")
+            var = arg.casefold().split("=")[0].lstrip("$").removeprefix("env:")
             if var in p.KEY_VARIABLES:
                 return deny("key_variables")
             if var == p.GUARD_VARIABLE and name not in {":variable", "get-item"}:
                 return deny("dev_switch")
     if name in {":variable", ":assignment", "echo", "printf", "write-output"}:
         return None
-    git_grep = name == "git" and args[:1] == ["grep"]
-    if (git_grep or name in {"rg", "grep", "findstr", "select-string", "sls"}) and "--files" not in args:
-        args = list(args)
-        pattern = next((i + 1 for i, arg in enumerate(args) if arg in {"-pattern", "-e", "--regexp"}), None)
-        if pattern is None:
-            pattern = next((i for i, arg in enumerate(args) if not arg.startswith("-") and
-                            (not git_grep or i > 0)), None)
-        if pattern is not None and pattern < len(args):
-            del args[pattern]
-    if name in {"set-content", "add-content", "out-file"}:
-        target = next((i + 1 for i, a in enumerate(args) if a in {"-path", "-literalpath", "-filepath"}), None)
-        if target is not None:
-            args = [args[target]]
-        else:
-            args = [a for i, a in enumerate(args) if not a.startswith("-") and
-                    (not i or args[i - 1] not in {"-value", "-encoding", "-inputobject"})][:1]
-    if name in {"cp", "copy-item", "copy"} and len(args) >= 2 and not any(a.startswith("-") for a in args):
-        return (check_paths(tuple(absolute(arg, cwd) for arg in args[:-1]), False, developing)
-                or check_paths((absolute(args[-1], cwd),), True, developing))
-    writes = name != ":input" and not _is_reader(name, args)
-    paths = tuple(absolute(arg.partition("=")[2] if arg.startswith("--") else arg, cwd)
-                  for arg in args if arg and (not arg.startswith("-") or arg.startswith("--") and "=" in arg))
-    return check_paths(paths, writes, developing)
+    for value, writes in operands(name, args):
+        if writes is None:
+            if google_url(value):
+                return deny("network")
+        elif value and (reason := check_paths((absolute(value, cwd),), writes, developing)):
+            return reason
 
 
 def decide(op, developing):

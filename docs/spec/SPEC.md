@@ -281,7 +281,7 @@ flowchart LR
 
 spsheetの処理を変更するときは，各入口と次の判定箇所を合わせて確認する．
 
-- **共通処理**　`guard.inspect_event` はツール入力を判定する．`protection.warning` は開発設定と保護対象の差分を検査する．`access.run` は実行ユーザーの保存領域を開く．検査に通ったことだけではフックの実発火を確認できない．〔コード: spsheet_core/guard.py，spsheet_core/protection.py，spsheet_core/access.py〕
+- **共通処理**　`guard.inspect_event` はツール入力を解析し，既知のコマンドの引数を入力元・出力先・通信先・データに分けて判定する．Pythonではパスの生成とファイルの読み書きを区別する．[判定範囲](../developer/hooks.md#操作と引数の対応)外の動的な呼び出しは追跡しない．`protection.warning` は開発設定と保護対象の差分を検査する．`access.run` は実行ユーザーの保存領域を開く．検査に通ったことだけではフックの実発火を確認できない．〔コード: spsheet_core/guard.py，spsheet_core/guard_syntax.py，spsheet_core/protection.py，spsheet_core/access.py〕
 - **取得**　`structure.extract` は数式の相対参照をそろえ，エラー種別や設定をまとめる．集約・依存抽出・限定開示はLarkによる共通の数式解析結果を使う．`redact.limited` は名称・文字列・条件値を伏せ，未解析の数式は全文を伏せる．詳細開示や直接取得では入力規則の説明文を既定で伏せるが，数式内の文字列，条件値，シート名，参照先IDは残り得る．共有済みセルの結合は保存済みの値を使う．`check` は形式の検査であり，機密情報の有無を保証しない．〔コード: spsheet_get/structure.py，spsheet_get/formula.py，spsheet_get/check.py〕
 - **変更**　`Plan` はピボット用の新規タブ，`ChangePlan` は複数の変更を表す．`compile_changes` がリクエストを作り，`approval_groups` が一緒に選ぶ変更をまとめる．対象の再照合と送信は `apply_once` に集約する．[変更案の書式](../operator/write.md)を参照．`GasPlan` はGASの共有済みソースへの置換を表し，Googleに接続せず配置フォルダの原本に反映する（[設計](../developer/gas.md#変更の適用)）．〔コード: spsheet_write/plan.py，spsheet_write/changes.py，spsheet_write/cli.py，spsheet_write/gas.py〕
 - **管理・受信**　`dashboard` は履歴と許可を扱う．`server.dispatch` は取得か変更かを識別して検査し直し，許可設定を送信元から受け取らない．〔コード: spsheet_auto/cli.py，spsheet_auto/server.py〕

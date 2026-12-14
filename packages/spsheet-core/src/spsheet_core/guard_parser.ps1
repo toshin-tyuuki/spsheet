@@ -35,4 +35,4 @@ $items = foreach ($node in $tree.FindAll({param($n) $true}, $true)) {
         }
     }
 }
-ConvertTo-Json -InputObject @($items) -Compress -Depth 5
+[Console]::WriteLine([System.Text.Json.JsonSerializer]::Serialize([object[]]@($items), [object[]]))

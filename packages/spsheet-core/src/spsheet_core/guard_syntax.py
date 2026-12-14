@@ -119,37 +119,53 @@ def python_facts(source):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             return node.value
 
+    def literal_path(node):
+        if isinstance(node, ast.Call):
+            if dotted(node.func) in {"Path", "pathlib.Path", "os.path.expanduser"} and len(node.args) == 1:
+                return string(node.args[0])
+            return None
+        return string(node)
+
+    def dotted(node):
+        parts = []
+        while isinstance(node, ast.Attribute):
+            parts.append(node.attr)
+            node = node.value
+        return ".".join([node.id, *reversed(parts)]) if isinstance(node, ast.Name) else ""
+
     modules, files, urls = set(), [], []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             modules.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
             modules.update(f"{node.module}.{alias.name}" for alias in node.names)
-        elif isinstance(node, ast.Attribute):
-            parts = []
-            while isinstance(node, ast.Attribute):
-                parts.append(node.attr)
-                node = node.value
-            if isinstance(node, ast.Name):
-                modules.add(".".join([node.id, *reversed(parts)]))
         elif isinstance(node, ast.Call):
-            name = getattr(node.func, "attr", getattr(node.func, "id", ""))
+            name = dotted(node.func)
+            if name:
+                modules.add(name)
             keywords = {kw.arg: kw.value for kw in node.keywords}
             first = node.args[0] if node.args else None
-            owner = getattr(node.func, "value", None)
-            if name in {"open", "Path", "expanduser"}:
-                path = string(first or keywords.get("file"))
-                mode = string(node.args[1] if len(node.args) > 1 else keywords.get("mode"))
+            owner = node.func.value if isinstance(node.func, ast.Attribute) else None
+            method = getattr(node.func, "attr", "")
+            if name in {"open", "io.open"}:
+                path = literal_path(first or keywords.get("file"))
+                mode = node.args[1] if len(node.args) > 1 else keywords.get("mode")
                 if path:
-                    files.append((path, name == "open" and bool(set(mode or "") & set("wax+"))))
-            if isinstance(owner, ast.Call) and owner.args and getattr(owner.func, "id", "") == "Path":
-                path = string(owner.args[0])
-                if path and name in {"write_text", "write_bytes", "unlink", "touch", "mkdir"}:
+                    files.append((path, bool(set(string(mode) or "") & set("wax+"))))
+            elif isinstance(owner, ast.Call) and (path := literal_path(owner)):
+                if method == "open":
+                    mode = string(first or keywords.get("mode")) or "r"
+                    files.append((path, bool(set(mode) & set("wax+"))))
+                elif method in {"read_text", "read_bytes", "stat", "exists", "iterdir", "is_file", "is_dir"}:
+                    files.append((path, False))
+                elif method in {"write_text", "write_bytes", "unlink", "touch", "mkdir", "rename", "replace"}:
                     files.append((path, True))
-            if name in {"urlopen", "Request"} or (
-                    getattr(owner, "id", "") in {"requests", "httpx", "session", "client"}
-                    and name in {"get", "post", "put", "patch", "delete", "request"}):
-                url = node.args[1] if name == "request" and len(node.args) > 1 else first
+                    if method in {"rename", "replace"} and (dest := literal_path(first)):
+                        files.append((dest, True))
+            if name in {"urlopen", "urllib.request.urlopen", "urllib.request.Request"} or (
+                    dotted(owner) in {"requests", "httpx", "session", "client"}
+                    and method in {"get", "post", "put", "patch", "delete", "request"}):
+                url = node.args[1] if method == "request" and len(node.args) > 1 else first
                 if value := string(url or keywords.get("url")):
                     urls.append(value)
     return modules, files, urls

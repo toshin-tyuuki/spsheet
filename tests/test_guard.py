@@ -59,6 +59,56 @@ class HookCase(unittest.TestCase):
 
 
 class AllowedWorkTest(HookCase):
+    def test_operand_roles(self):
+        shared = "projects/a/shared/input.json"
+        config = ".codex/config.toml"
+        self.check([
+            (sh('git commit -m "docs: .codex/config.toml の説明を更新"'), ALLOW, ALLOW),
+            (codex("git", "commit", "--message=guard.py", "--", "notes.md"), ALLOW, ALLOW),
+            (sh(f"git commit -F {shared}"), ALLOW, ALLOW),
+            (sh("git commit -F guard.py"), "フック", ALLOW),
+            (sh(f"git diff --output={shared}"), "shared", "shared"),
+            (sh("rg -g '*.py' 'guard.py' docs"), ALLOW, ALLOW),
+            (sh("curl -d https://sheets.googleapis.com https://example.invalid"), ALLOW, ALLOW),
+            (sh("curl --url=https://sheets.googleapis.com"), "Google API", "Google API"),
+            (sh("rg -e term -- guard.py"), "フック", ALLOW),
+            (ps("Select-String -Path README.md -Pattern 'guard.py'"), ALLOW, ALLOW),
+            (ps(f"Copy-Item -LiteralPath {shared} -Destination result.txt"), ALLOW, ALLOW),
+            (ps(f"Copy-Item -Path report -Destination {shared}"), "shared", "shared"),
+            (ps(f"Set-Content -Value '{config}' -Path test.txt"), ALLOW, ALLOW),
+            (sh(f"cp {shared} result.txt"), ALLOW, ALLOW),
+            (sh(f"cp result.txt {shared}"), "shared", "shared"),
+            (sh(f"unknown-tool {config}"), "エージェント", "エージェント"),
+            (sh("uv sync --locked"), ALLOW, ALLOW),
+            (sh("uv run python -m unittest discover -s tests -p 'guard.py'"), ALLOW, ALLOW),
+            (sh(f"uv run spsheet-write plan --changes {shared} -o p.json"), ALLOW, ALLOW),
+            (sh(f"spsheet-write plan --changes x.json --output={shared}"), "shared", "shared"),
+            (sh(f"spsheet-read request cells --project demo --id x --reason '{config}'"), ALLOW, ALLOW),
+        ])
+
+    def test_python_file_calls_and_data(self):
+        self.check([
+            (codex("python", "-c", "p = Path('.spsheet-auto/test')"), ALLOW, ALLOW),
+            (codex("python", "-c", "Path('.spsheet-auto/test').read_text()"), "許可", "許可"),
+            (codex("python", "-c", "Path('projects/a/shared/x').open(mode='w')"), "shared", "shared"),
+            (codex("python", "-c", "open(Path('projects/a/shared/x'), 'r')"), ALLOW, ALLOW),
+            (codex("python", "-c", "Path('note').write_text('.spsheet-auto/test')"), ALLOW, ALLOW),
+            (codex("python", "-c", "print('guard.py')", "guard.py"), ALLOW, ALLOW),
+            (codex("python", "script.py", "-c", "not code!"), ALLOW, ALLOW),
+            (codex("python", "-Ic", "import gspread"), "モジュール", ALLOW),
+        ])
+
+    def test_shell_selection_and_nested_arguments(self):
+        self.check([
+            (codex("bash", "-c", "echo ok", "dummy", "; spsheet-auto manage"), ALLOW, ALLOW),
+            (codex("bash", "-lc", "spsheet-auto manage"), "人だけ", "人だけ"),
+            (codex("cmd.exe", "/c", "echo x & dir"), "判定できなかった", "判定できなかった"),
+            (codex("zsh", "-c", "echo x"), "判定できなかった", "判定できなかった"),
+            (claude("exec_command", shell="/bin/bash", cmd="python - <<'PY'\nimport gspread\nPY"), "モジュール", ALLOW),
+            (claude("exec_command", shell="pwsh.exe", cmd="Get-Content README.md"), ALLOW, ALLOW),
+            (claude("exec_command", shell="unknown", cmd="echo ok"), "判定できなかった", "判定できなかった"),
+        ])
+
     def test_official_event_examples(self):
         # Documented envelopes, synthetic inputs. Descriptions are never commands.
         def codex_event(name, command):
@@ -351,11 +401,12 @@ class EventTest(HookCase):
         for cmd in (
             "sort -o packages/spsheet-core/src/spsheet_core/access.py input.txt",
             "find packages/spsheet-core/src -delete",
-            "git -c core.pager=evil status packages/spsheet-core/src/spsheet_core/access.py",
         ):
             with self.subTest(cmd=cmd):
                 self.assertIsNotNone(inspect_event(sh(cmd)))
-        # Legitimate read-only git -C remains allowed in normal mode.
+        # -c changes invocation settings, not the worktree path inspected by status.
+        self.assertIsNone(inspect_event(sh("git -c core.pager=evil status packages/spsheet-core/src/spsheet_core/access.py")))
+        self.assertIsNone(inspect_event(sh("git -c color.ui=false status packages/spsheet-core/src/spsheet_core/access.py")))
         self.assertIsNone(inspect_event(sh("git -C . diff packages/spsheet-core/src/spsheet_core/access.py")))
 
     def test_mcp_tools_cannot_reach_protected_files(self):
