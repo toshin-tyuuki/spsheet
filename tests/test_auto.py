@@ -125,7 +125,8 @@ class AutoTest(unittest.TestCase):
 
     def test_server_errors_and_cancellation_stay_unknown(self):
         self.allow("create")
-        for status in (499, 500, 503):
+        # 408, 409 (ABORTED) and other 4xx outside Google's validation codes do not prove nothing was applied.
+        for status in (408, 409, 413, 499, 500, 503):
             with self.subTest(status=status):
                 self.http.batch_update.side_effect = self.rejection(status)
                 proposal = ChangePlan(SID, "test", {}, [dict(ADD, rows=status)])
@@ -134,6 +135,15 @@ class AutoTest(unittest.TestCase):
                                  "前回の状態を確認できないため，再確認できません")
         cli_writes = [r for r in self.store.history() if r[2] == "送信拒否"]
         self.assertEqual(cli_writes, [])
+
+    def test_only_validation_and_access_errors_count_as_not_applied(self):
+        from spsheet_core import google
+        for status in range(100, 600):
+            with self.subTest(status=status):
+                expected = status if status in (400, 401, 403, 404, 429) else None
+                self.assertEqual(google.rejected_status(self.rejection(status)), expected)
+        self.assertIsNone(google.rejected_status(TimeoutError()))
+        self.assertIsNone(google.rejected_status(self.rejection(True)))  # not an HTTP status line
 
     def test_rejected_partial_selection_can_be_sent_after_retry(self):
         self.allow("append")
@@ -457,6 +467,103 @@ class AutoTest(unittest.TestCase):
             review.assert_called_once()
         self.http.batch_update.assert_not_called()
         self.assertEqual(self.store.decide(PLAN), "許可")
+
+    @unittest.skipIf(os.environ.get("SPSHEET_SKIP_GUI_TESTS"), "GUI disabled")
+    def test_review_window_outcomes_match_screen_result_and_history(self):
+        # Review finding: a failure in the pre-send check was recorded and returned as 見送り.
+        import tkinter as tk
+        from tkinter import ttk
+
+        try:
+            tk.Tk().destroy()
+        except tk.TclError:
+            self.skipTest("no display")
+        original = tk.Misc.wait_window
+        shown = []
+
+        def labels(widget):
+            for child in widget.winfo_children():
+                if isinstance(child, ttk.Label):
+                    yield str(child.cget("text"))
+                yield from labels(child)
+
+        def button(root, text):
+            def find(widget):
+                for child in widget.winfo_children():
+                    if isinstance(child, ttk.Button) and child.cget("text") == text and not child.instate(["disabled"]):
+                        return child
+                    found = find(child)
+                    if found:
+                        return found
+            return find(root)
+
+        def drive(root, window=None):
+            def close():
+                closing = button(root, "閉じる")
+                if closing is None:
+                    root.after(20, close)
+                    return
+                shown.extend(labels(root))
+                closing.invoke()
+
+            def apply():
+                if clicks == "見送る":
+                    button(root, "今回は見送る").invoke()
+                else:
+                    button(root, "確認してタブを追加").invoke()
+                    root.after(20, close)
+
+            root.after(20, apply)
+            root.after(10000, root.destroy)
+            original(root, window)
+
+        failures = {
+            "見送る": (None, None),
+            "照合失敗": (ConnectionError("synthetic"), None),
+            "送信拒否": (None, self.rejection(400)),
+            "結果不明": (None, TimeoutError()),
+        }
+        expected = {
+            "見送る": ("見送り", "見送り", 1),
+            "照合失敗": ("適用前に停止　" + cli.UNSENT, "適用前に停止", 1),
+            "送信拒否": ("送信拒否", "送信拒否", 1),
+            "結果不明": ("結果未確認", "結果未確認", 3),
+        }
+        with patch.object(tk.Misc, "wait_window", drive):
+            for clicks, (check_error, send_error) in failures.items():
+                with self.subTest(clicks=clicks):
+                    shown.clear()
+                    self.store.db.execute("DELETE FROM jobs")
+                    self.store.db.execute("DELETE FROM reservations")
+                    self.store.db.commit()
+                    responses = iter([metadata(), check_error or metadata()])
+
+                    def fetch(*_args, **_kwargs):
+                        value = next(responses)
+                        if isinstance(value, Exception):
+                            raise value
+                        return value
+
+                    self.http.fetch_sheet_metadata.side_effect = fetch
+                    self.http.batch_update.reset_mock()
+                    self.http.batch_update.side_effect = send_error
+                    reports = []
+
+                    def run(callback, *, store_class, report):
+                        return callback(self.store)
+
+                    with patch.object(access, "run", side_effect=run), patch.object(cli, "writer", self.connect):
+                        code = cli.execute_local(PLAN, require_review=True, project=None,
+                                                 report=lambda message, **_: reports.append(message))
+                    outcome, status, exit_code = expected[clicks]
+                    self.assertTrue(reports[-1].startswith("実行結果　" + outcome), reports)
+                    self.assertEqual(self.store.history()[0][2], status)
+                    self.assertEqual(code, exit_code)
+                    self.assertEqual(self.http.batch_update.called, clicks in ("送信拒否", "結果不明"))
+                    if clicks == "照合失敗":
+                        self.assertIn(cli.UNSENT, shown)
+                    if clicks == "結果不明":
+                        self.assertTrue(any("適用結果を確認できません" in text for text in shown))
 
     def test_pre_send_review_error_in_gui_is_recorded_as_stopped_before_apply(self):
         def stop_in_review(_proposal, _http, *, session=None, project=None):

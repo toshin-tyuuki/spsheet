@@ -14,6 +14,7 @@ from .changes import (ChangePlan, ReviewError, Reviewed, SendRejected, approval_
                       describe, destructive, load_plan, selected_plan, snapshot)
 
 FIELDS = "properties(title),sheets(properties(sheetId,title,sheetType,gridProperties(rowCount,columnCount)))"
+UNSENT = "適用直前の照合または送信の準備に失敗しました．変更は送信していません．通信と履歴の保存先を確認してください．"
 
 
 def target(http, plan):
@@ -349,7 +350,12 @@ def review_details(plan, http=None, *, can_return=False, session=None, project=N
             status.configure(text=str(exc))
         except Exception as exc:
             access.record_error(exc)
-            status.configure(text="適用結果を確認できません．再実行する前に対象ファイルを確認してください．")
+            if session and not session.submitted:
+                # Failed before the batch was sent: not the person's choice to skip, and nothing was applied.
+                session.error = UNSENT
+                status.configure(text=UNSENT)
+            else:
+                status.configure(text="適用結果を確認できません．再実行する前に対象ファイルを確認してください．")
         else:
             result = 0
             status.configure(text="変更を適用しました．シートを開いて結果を確認してください．")

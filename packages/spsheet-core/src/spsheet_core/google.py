@@ -32,16 +32,19 @@ class RetryingReader(HTTPClient):
             self.sleep(min(2 ** (attempt + 1) + random.random(), MAX_WAIT))
 
 
-def rejected_status(exc):
-    """The HTTP status of a write that Sheets answered with a client error, else None.
+# Answers given before anything runs: a request that fails validation (400), authentication (401),
+# permission (403), an unknown spreadsheet (404) or quota (429). batchUpdate applies nothing then.
+# Anything else is unknown: 408 can come from a proxy after the request reached Sheets, 409 (ABORTED)
+# and 499 (CANCELLED) can end a request already running, and 5xx answers say nothing about the outcome.
+NOT_APPLIED = frozenset({400, 401, 403, 404, 429})
 
-    batchUpdate is atomic: a 4xx answer means no request in the batch was applied.
-    5xx answers, 499 (cancelled), timeouts and broken connections leave the outcome unknown.
-    """
+
+def rejected_status(exc):
+    """The HTTP status of a write that Sheets refused before applying anything, else None."""
     # Use the HTTP status line, not the code inside the body, which may be missing or unparsable.
     response = getattr(exc, "response", None) if isinstance(exc, APIError) else None
     code = getattr(response, "status_code", None)
-    return code if type(code) is int and 400 <= code < 499 else None
+    return code if type(code) is int and code in NOT_APPLIED else None
 
 
 def require_local():

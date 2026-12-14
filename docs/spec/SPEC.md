@@ -145,7 +145,7 @@ sequenceDiagram
 
 ### 変更案の状態
 
-次の図は変更案の履歴を表す．「適用前に停止」は送信前の照合や通信で処理を中止した状態である．「送信拒否」はGoogleが4xx（499を除く）で応答した状態で，一括更新が原子的なので未適用である．同じ内容を再度送ったときの「受付済み」は既存の履歴を変更しない．〔コード: spsheet_write/engine.py，spsheet_core/google.py，tests/test_auto.py〕
+次の図は変更案の履歴を表す．「適用前に停止」は送信前の照合や通信で処理を中止した状態である．「送信拒否」はGoogleが400・401・403・404・429で応答した状態で，一括更新が原子的なので未適用である．その他の4xx（408，409，499など）は結果未確認とする．同じ内容を再度送ったときの「受付済み」は既存の履歴を変更しない．〔コード: spsheet_write/engine.py，spsheet_core/google.py，tests/test_auto.py〕
 
 ```mermaid
 stateDiagram-v2
@@ -159,8 +159,8 @@ stateDiagram-v2
     Pending --> Closed : 送信せず終了
     Pending --> Sending : 送信直前の予約を確定
     Sending --> Applied : 成功を記録
-    Sending --> Rejected : 4xx応答を記録
-    Sending --> Unknown : 5xx・通信断・送信後の例外を記録
+    Sending --> Rejected : 400・401・403・404・429応答を記録
+    Sending --> Unknown : 5xx・その他の4xx・通信断・送信後の例外を記録
     Applied --> [*]
     Closed --> [*]
     Rejected --> [*]
@@ -340,7 +340,7 @@ spsheetでは，利用者がAIに依頼した範囲と，実行時に保存済�
 | BR-010 | 同じ変更を再適用しない | 目的文・グループ名などを除いた提案のSHA-256を判定前に予約．禁止や見送りでも予約が残る．人による再確認は元の予約を維持し別の試行として記録する．部分適用では選択内容も予約．重複なら「受付済み」．前回の成否は履歴と対象で確認 | 実行 `fingerprint / claim / claim_retry / start_send`〔コード: spsheet_write/engine.py〕 |
 | BR-011 | 送信直前に対象と許可を再検査 | 照合対象の差分変化，禁止への変更，自動適用での許可失効時は停止．送信前に「送信中・結果未確認」を記録．送信後の許可取消は実行済みの変更を戻さない | 実行 `apply_once / start_send`〔コード: spsheet_write/cli.py，spsheet_write/engine.py〕 |
 | BR-012 | 同じ実行ユーザーではオンライン依頼を1件ずつ処理 | 実行ロックが競合した場合は未実行．管理画面は実行中にも設定変更可．別OSユーザー間では許可・排他・予約を共有しない | 実行 `exclusive / run`〔コード: spsheet_core/access.py〕 |
-| BR-013 | 成否不明の変更は再送しない | 接続・認証時の通信待ちは各5秒，送信後の応答待ちは3,600秒．送信後の切断で受信側の処理は取り消されない．人が履歴と反映先を照合する．5xx応答も結果不明とする．4xx応答（499を除く）は未適用の「送信拒否」とする．見送り・禁止・適用前停止・送信拒否・中断だけが記録された案は人が `retry` で再確認できる．受信方式では受信側で実行する．禁止中は適用不可 | 実行・手順〔コード: spsheet_core/receiver.py，spsheet_write/engine.py〕〔資料: docs/user/auto.md，2026-12-14〕 |
+| BR-013 | 成否不明の変更は再送しない | 接続・認証時の通信待ちは各5秒，送信後の応答待ちは3,600秒．送信後の切断で受信側の処理は取り消されない．人が履歴と反映先を照合する．5xx応答も結果不明とする．400・401・403・404・429応答は未適用の「送信拒否」とし，その他の4xxは結果不明とする．見送り・禁止・適用前停止・送信拒否・中断だけが記録された案は人が `retry` で再確認できる．受信方式では受信側で実行する．禁止中は適用不可 | 実行・手順〔コード: spsheet_core/receiver.py，spsheet_write/engine.py〕〔資料: docs/user/auto.md，2026-12-14〕 |
 | BR-014 | 案件の保存先を限定する | 新規案件名は1〜100文字で禁止文字・予約名を検査．案件内のJSON名にディレクトリを指定できない．既存の同名結果は上書きしない | 実行 `project_name / json_path / save`〔コード: spsheet_core/projects.py，spsheet_get/structure.py，spsheet_write/changes.py〕 |
 | BR-015 | GASソースの共有は毎回人が決める | 原本は実行側の配置フォルダだけに置く．認証情報は開示レベルにかかわらず伏せ，限定開示では文字列・コメントも伏せる．構文を解析できないファイルは共有しない．確認画面で確定した内容だけを `sources/` に置き換える．禁止は管理画面で設定できる | 画面・実行 `gas.review / gas_redact.process`〔コード: spsheet_get/gas.py，spsheet_get/gas_redact.py〕 |
 | BR-016 | GASの変更は毎回人が決める | AIは共有済みソースへの置換だけを提案する．実行側は共有記録・原本・隠蔽し直した結果の一致を確かめ，字句の対応で原本に写像する．伏せた字句の一部だけを変える変更と，再共有で伏せた値の全部または一部が見える選択は拒否する．人が選んだ変更だけを，バックアップを取って原本に反映する．禁止は管理画面で設定できる | 実行 `spsheet_write.gas.process`〔コード: spsheet_write/gas.py〕 |

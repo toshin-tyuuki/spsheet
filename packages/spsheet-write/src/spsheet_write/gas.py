@@ -194,7 +194,8 @@ class Change:
         expected = {f["name"]: f.get("sha256") for f in manifest["files"]}
         found = {name: hashlib.sha256(r.text.encode()).hexdigest() if r.text is not None else None
                  for name, r in results.items()}
-        check(found == expected, "共有時の隠蔽結果を再現できません（開示上限の変更など）．"
+        check(found == expected, "共有時の隠蔽結果を再現できません．開示上限の変更のほか，共有後に構造を再取得して"
+              "タブ名・名前付き範囲の仮名が変わった場合（タブの追加・改名など）にも起こります．"
               "人にGASの再共有を依頼し，最新の共有から変更案を作り直してください．")
         aliases = {}
         for result in results.values():
@@ -462,8 +463,11 @@ class Change:
         return execution.publish_gas(self.store, self.project, bundle, self.pseudonyms)
 
 
-def review(change, on_apply):
-    """The person checks the originals before and after, chooses edits and applies them."""
+def review(change, on_apply, on_failure=None):
+    """The person checks the originals before and after, chooses edits and applies them.
+
+    on_failure(): an unexpected error in the window, so that closing it is not recorded as declined.
+    """
     import tkinter as tk
     from tkinter import messagebox, ttk
     from spsheet_core import review_style as ui
@@ -472,8 +476,14 @@ def review(change, on_apply):
     root.title("GASの変更を確認  |  spsheet")
     ui.configure(root)
     ui.fit_window(root, 1080, 720, min_width=760, min_height=480)
-    root.report_callback_exception = lambda _t, exc, _tb: (access.record_error(exc), status.set(
-        "処理できませんでした．原本と配置フォルダを確認してください．"))
+
+    def failed(_type, exc, _traceback):
+        access.record_error(exc)
+        status.set("処理できませんでした．原本と配置フォルダを確認してください．")
+        if on_failure:
+            on_failure()
+
+    root.report_callback_exception = failed
     frame = ttk.Frame(root, padding=(18, 14))
     frame.pack(fill="both", expand=True)
 
@@ -618,12 +628,18 @@ def process(store, plan, project, *, retry=False):
             outcome["shared"] = None
             return "原本に適用しました．再共有はできませんでした．GASの共有をやり直してください．"
 
+    def on_failure():
+        # Only before anything was replaced: on_apply records its own outcome first.
+        if outcome["status"] == "見送り":
+            outcome.update(status="適用前に停止", reason="変更内容を検査できませんでした．原本は変更していません．",
+                           unrecorded=True)
+
     try:
         if not allowed():
             store.record(digest, "禁止")
             return "禁止"
         change = Change(store, root, plan, pseudonyms)
-        review(change, on_apply)
+        review(change, on_apply, on_failure)
     except ReviewError as exc:
         store.record(digest, "適用前に停止")
         return f"適用前に停止　{exc}"
@@ -634,7 +650,7 @@ def process(store, plan, project, *, retry=False):
         store.record(digest, "適用前に停止")
         return "適用前に停止　変更案を確認できませんでした．"
     status = outcome["status"]
-    if status == "見送り":
+    if status == "見送り" or (status == "適用前に停止" and outcome.get("unrecorded")):
         store.record(digest, status)
     if status == "確認して適用":
         status += "　" + "・".join(outcome["files"])

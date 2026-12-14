@@ -331,6 +331,20 @@ def program(word):
     return re.sub(r"\.(?:exe|cmd|bat|ps1|command|sh)$", "", word)
 
 
+# Python's flags that take no value may share a word with -m (-Im x), and the module may follow it (-mx).
+PYTHON_MODULE = re.compile(r"-[bdehiopqsuvx]*m(\S*)")
+UV_MODULE = re.compile(r"-[a-z]*m|--module")
+
+
+def module_command(words, start):
+    """(program, arguments) for the module named at words[start].
+
+    python -m and uv run -m run the same modules: one name for both, so the same rules apply.
+    """
+    name = words[start] if start < len(words) else ""
+    return MODULES.get(name, "python -m " + name), words[start + 1:]
+
+
 def commands(text, depth=0):
     """Yield (program, arguments) for each simple command, including -c strings."""
     for segment in SEPARATOR.split(text):
@@ -351,15 +365,20 @@ def commands(text, depth=0):
                     j += 2 if words[j] in UV_VALUES and "=" not in words[j] else 1
                 if j < len(words) and words[j] == "run":
                     i = j + 1
+                    module = False
                     while i < len(words) and words[i].startswith("-"):
+                        module |= bool(UV_MODULE.fullmatch(words[i]))
                         i += 2 if words[i] in UV_VALUES and "=" not in words[i] else 1
+                    if module:  # uv run -m NAME: the first word after the options is a module
+                        yield module_command(words, i)
+                        break
                 else:
                     yield word, words[i + 1:]
                     break
-            elif PYTHON.fullmatch(word) and "-m" in words[i + 1:]:
-                module = words.index("-m", i + 1) + 1
-                name = words[module] if module < len(words) else ""
-                yield MODULES.get(name, "python -m " + name), words[module + 1:]
+            elif PYTHON.fullmatch(word) and (flag := next(
+                    (k for k in range(i + 1, len(words)) if PYTHON_MODULE.fullmatch(words[k])), None)) is not None:
+                inline = PYTHON_MODULE.fullmatch(words[flag])[1]
+                yield module_command([inline] + words[flag + 1:], 0) if inline else module_command(words, flag + 1)
                 break
             else:
                 yield word, words[i + 1:]
@@ -502,7 +521,10 @@ def decide(op, developing):
         return deny("source")
     # Python code: run by this command line, or written to a .py file to be run later.
     runs_python = any(PYTHON.fullmatch(name) or name.startswith("python -m ") for name, _ in found)
-    if direct_code(op.text) and (runs_python or (op.kind == "write" and any(path.endswith(".py") for path in op.paths))):
+    # The module itself, also when written without a space (python -mspsheet_get.structure).
+    modules = " ".join("import " + name.removeprefix("python -m ") for name, _ in found if name.startswith("python -m "))
+    if (direct_code(op.text) or direct_code(modules)) and (
+            runs_python or (op.kind == "write" and any(path.endswith(".py") for path in op.paths))):
         return deny("direct")
     return None
 

@@ -137,7 +137,38 @@ class ProtectionTest(HookCase):
             sh("echo ok && uv run --project . spsheet-write apply p.json"),
             codex("uv", "run", "spsheet-auto", "start"),
             agy("run_command", CommandLine="spsheet-auto manage"),
+            # uv run -m runs a module like python -m: the same human-only commands.
+            sh("uv run -m spsheet_get.cli structure x"), sh("uv run --locked --module spsheet_auto manage"),
+            ps("uv run --no-sync -m spsheet_auto.cli manage"), sh("uv run -qm spsheet_write retry p.json"),
+            sh("python -Im spsheet_auto manage"), sh("python -mspsheet_auto start"),
+            codex("uv", "run", "-m", "spsheet_write", "apply", "p.json"),
         ]])
+
+    def test_module_runs_follow_one_rule(self):
+        # Review finding: uv run -m reached the direct structure read and human-only windows.
+        self.check([(event, "モジュール", ALLOW) for event in [
+            sh("uv run -m spsheet_get.structure abcdefghijklmnopqrstuv -o out.json"),
+            sh("uv run --locked --no-sync -m spsheet_get.review_cells"),
+            sh("uv run -m spsheet_get.structure --help"), sh("uv run --module spsheet_core.google"),
+            sh("python -mspsheet_get.structure abcdefghijklmnopqrstuv"), sh("python -I -m spsheet_get.review_cells"),
+        ]])
+        self.check([(event, ALLOW, ALLOW) for event in [
+            sh('uv run -m spsheet_get request structure abcdefghijklmnopqrstuv --project "a"'),
+            sh("uv run -m spsheet_get structure --help"), sh("uv run --module spsheet_auto manage --help"),
+            sh("uv run -m spsheet_auto check"), sh("uv run -m spsheet_get.show --project a data.json"),
+            sh("uv run --locked --no-sync -m unittest discover -s tests"),
+            sh("uv run -m cProfile -o p.out benchmarks/formula_pipeline_benchmark.py"),
+            sh("python -Im spsheet_get.check x.json"), sh("uv run --with rich python -m spsheet_get.show x.json"),
+        ]])
+        modules = ["spsheet_get structure x", "spsheet_get request cells --project a --id x --suggest A1",
+                   "spsheet_get.structure x", "spsheet_get.show x.json", "spsheet_auto manage --help",
+                   "spsheet_auto.cli start", "spsheet_write apply p.json", "spsheet_core.access", "unittest -v"]
+        for developing in ("", "1"):
+            with patch.dict(os.environ, SPSHEET_GUARD_DEV=developing):
+                for module in modules:
+                    with self.subTest(module=module, developing=developing):
+                        self.assertEqual(inspect_event(sh("uv run -m " + module)),
+                                         inspect_event(sh("python -m " + module)))
 
     def test_credentials_and_approval_data(self):
         with patch.dict(os.environ, SPSHEET_WRITE_KEY="/synthetic/other-key.json"):
