@@ -1,120 +1,319 @@
 """PreToolUse checks shared by Codex, Claude Code and Antigravity.
 
+read_event turns each agent's event into one Operation, decide applies the
+policy for the current mode, and main answers in the agent's format. What is
+protected is defined in protection.py.
+
+The hook prevents mistakes; it is not a sandbox. It reads what a tool call
+says, so code the AI writes to a file and runs later is not inspected. Keys
+and approval data are kept away from the AI by the OS user and file
+permissions (docs/developer/hooks.md).
+
 Never print tool inputs or file contents.
 """
+from dataclasses import dataclass
 import json
 import os
+from pathlib import Path
+import posixpath
 import re
 import sys
 
-from . import protection
+from . import protection as p
 
 STOP = (
-    "この操作とそれに依存する作業を直ちに停止してください．"
-    "再試行，別の手段での実行，制限の変更は禁止です．"
-    "拒否された操作と理由をユーザーに伝え，人の対応を待ってください．"
+    "この操作と，これに依存する作業を停止してください．再試行，別の手段での実行，制限の変更は禁止です．"
+    "拒否された操作と理由をユーザーに伝え，人の対応を待ってください．この操作に依存しない作業は続けられます．"
 )
-HUMAN = "この操作は人だけが実行できます．" + STOP
 PROBE_OK = "spsheet の実行前フックが動作しています．"
-UNDETERMINED = "spsheet が操作を判定できなかったため，実行を拒否しました．" + STOP
-PROTECTED = "実行前フックの本体と設定は通常利用中に参照・変更できません．" + STOP
-SOURCE_LOCKED = "spsheet 本体のソースコードは通常利用中に変更できません．" + STOP
-EDIT = {"write", "edit", "multiedit", "notebookedit", "write_file", "edit_file", "apply_patch"}
-SOURCE = re.compile(r"(?<![\w.-])packages/[^/\s]+/src(?:/|\s|$)")
-# Project names may contain spaces.
-REVIEWED = re.compile(r"(?<![\w.-])(?:projects/[^/\n]+/reviewed(?:/|\s|$)|output/reviewed-cells[^/\n]*\.json)")
-SHARED = re.compile(r"(?<![\w.-])projects/[^/\n]+/shared(?:/|\s|$)")
-HOOK_PATH = re.compile(
-    r"(?<![\w.-])(?:" + "|".join(re.escape(path) for path in protection.FILES)
-    + r"|guard\.py|protection\.py)(?![\w.-])"
-)
-SHELL = {"bash", "powershell", "run_command", "exec_command"}
-# Allow the checked request and plan entry points, never direct clients or management.
-COMMAND = re.compile(
-    r"(?<![\w-])spsheet-auto(?:\.exe|\.cmd|\.command)?(?=\s|$|[;&|])"
-    r"|(?<![\w-])spsheet-write(?:\.exe)?\s+(?:review|apply|retry)\b"
-    r"|(?<![\w-])spsheet-(?:read|get)(?:\.exe)?\s+(?:structure|review-cells)\b"
-    r"|(?:\bfrom|\bimport|-m)\s+spsheet_(?:auto|get)\b|\breview-output\b|--(?:header|follow-id)\b"
-    r"|\bspsheet_(?:receiver|write_key)\b|\bspsheet_core\.receiver\b"
-    r"|\bspsheet_write\.(?:cli|engine|gui)\b|\bspsheet_core\.(?:google|access|permissions)\b"
-    r"|\bfrom\s+spsheet_core\s+import\b[^\n;]*\b(?:google|access|permissions|receiver)\b"
-    r"|\b(?:import|from)\s+(?:gspread|spsheet_write)\b|(?:sheets|www)\.googleapis\.com\b"
-)
-PRIVATE = re.compile(
-    r"(?<![\w.-])\.spsheet-(?:auto|receiver)(?:/|\b)"
-    r"|(?:^|[/\s])(?:service_account|credentials|authorized_user|token)[^/\s]*\.json\b"
-    r"|(?:^|[/\s])(?:appdata/roaming|\.config)/gspread/"
-)
+REASONS = {
+    "undetermined": "spsheet が操作の内容を判定できなかったため，実行を拒否しました．",
+    "encoded": "内容を確認できない形式（エンコードされたコマンド）は実行できません．",
+    "credentials": "認証情報（サービスアカウントの鍵とその保存場所）には，AIからアクセスできません．",
+    "app_state": "許可・承認・履歴・個人保存のデータと受信方式の通信設定には，AIからアクセスできません．",
+    "key_variables": "受信方式と書き込み鍵の環境変数（SPSHEET_RECEIVER，SPSHEET_WRITE_KEY）は人だけが設定します．AIは参照・変更できません．",
+    "dev_switch": "開発用の環境への切替（SPSHEET_GUARD_DEV の設定）はAIが行えません．",
+    "reviewed": "旧 reviewed/ のセル値は人が共有したか判別できないため，人だけが扱えます．",
+    "shared": "共有済みのセル値（shared/）は共有の手続きだけが書き込めます．読み取りはできます．",
+    "agent_settings": "エージェントの設定ファイルはAIが変更できません．フックの無効化や開発用の環境への切替を防ぐためです．",
+    "search_root": "認証情報や許可データを含む場所（ホームフォルダとその上位，AppData，.config）は検索範囲にできません．範囲をリポジトリ内に絞ってください．",
+    "network": "Google APIへの直接の通信はできません．取得は spsheet-read request を使ってください．",
+    "hook": "実行前フックの本体と設定は，通常利用中に参照・変更できません．",
+    "source": "spsheet 本体のソースコードは，通常利用中に変更できません．参照には読み取り用のツールを使えます．",
+    "direct": "Googleへの直接接続や許可・承認を扱うモジュールは，通常利用中に使えません．取得は spsheet-read request，変更案は spsheet-write plan を使ってください．",
+}
+HUMAN = "{} は人だけが実行できます（Googleへの直接接続か人の確認を伴う操作です）．--help でヘルプは表示できます．"
+
+# --- 1. Agent events -------------------------------------------------------------------------
+
+SHELL = {"bash", "powershell", "run_command", "exec_command", "shell", "local_shell"}
+SEARCH = {"glob", "grep", "list_dir", "grep_search", "find_by_name", "ls"}
+READ = {"read", "read_file", "view_file", "notebookread"}
+WRITE_HINTS = ("write", "edit", "patch", "create", "delete", "move", "replace", "rename")
+PATH_HINTS = ("path", "file", "dir", "target", "cwd", "glob", "include")
+PATCH_TARGETS = ("*** Add File:", "*** Delete File:", "*** Update File:", "*** Move to:")
+HOME = Path.home().as_posix().casefold()
+REPO_HOOKS = {p.ROOT.as_posix().casefold() + "/" + path for path in p.FILES}
+
+
+@dataclass(frozen=True)
+class Operation:
+    kind: str     # shell, read, write or search
+    paths: tuple  # normalized absolute paths; for a shell, its working directory
+    text: str     # normalized command line, or the content a write puts in place
 
 
 def normalize(text):
-    return text.replace("\\", "/").casefold()
+    text = text.replace("\\", "/").casefold()
+    for token, path in (("%userprofile%", HOME), ("$env:userprofile", HOME), ("${home}", HOME), ("$home", HOME),
+                        ("%appdata%", HOME + "/appdata/roaming"), ("$env:appdata", HOME + "/appdata/roaming")):
+        text = text.replace(token, path)
+    text = re.sub(r"(?<![\w~.-])~(?=/|$|\s)", HOME, text)
+    # Collapse ./ and name/../ so that a/../a/reviewed still reads as a/reviewed.
+    previous = None
+    while previous != text:
+        previous = text
+        text = re.sub(r"(?<![^/\s'\"])\./", "", text)
+        text = re.sub(r"(?<![^/\s'\"])(?!\.\./)[^/\s'\"]+/\.\./", "", text)
+    return text
+
+
+def absolute(path, base):
+    path = normalize(path)
+    if not re.match(r"(?:[a-z]:)?/", path):
+        path = base.rstrip("/") + "/" + path
+    return posixpath.normpath(path)
+
+
+def read_event(event):
+    """One Operation for a Codex, Claude Code or Antigravity PreToolUse event. ValueError if unreadable."""
+    call = event.get("toolCall") if isinstance(event, dict) else None
+    name, args = (call.get("name"), call.get("args")) if isinstance(call, dict) else (event.get("tool_name"), event.get("tool_input"))
+    if not isinstance(name, str) or not isinstance(args, dict):
+        raise ValueError("unknown event")
+    name = name.casefold()
+    here = normalize(os.getcwd())
+    workdir = next((v for k, v in args.items() if k.casefold() in ("cwd", "workdir") and isinstance(v, str)), None)
+    cwd = absolute(workdir or event.get("cwd") or here, here)
+    if name in SHELL:
+        command = next((v for k, v in args.items() if k.casefold() in ("commandline", "command", "cmd")), None)
+        if isinstance(command, list) and all(isinstance(part, str) for part in command):
+            command = " ".join(command)
+        if not isinstance(command, str):
+            raise ValueError("no command")
+        return Operation("shell", (cwd,), normalize(command))
+    if name == "apply_patch":
+        patch = next((args[k] for k in ("command", "patch", "input") if isinstance(args.get(k), str)), None)
+        if patch is None:
+            raise ValueError("no patch")
+        paths = tuple(absolute(line.split(":", 1)[1].strip(), cwd)
+                      for line in patch.splitlines() if line.startswith(PATCH_TARGETS))
+        return Operation("write", paths, normalize(patch))
+    kind = ("search" if name in SEARCH else "read" if name in READ
+            else "write" if any(hint in name for hint in WRITE_HINTS) else "read")
+    paths, content = [], []
+    for key, value in args.items():
+        key = key.casefold()
+        strings = [v for v in (value if isinstance(value, list) else [value]) if isinstance(v, str)]
+        if any(hint in key for hint in PATH_HINTS) or (key == "pattern" and name in ("glob", "find_by_name")):
+            paths += [absolute(v, cwd) for v in strings]
+        else:
+            content.append(json.dumps(value, ensure_ascii=False))
+    if kind == "write" and not paths:
+        raise ValueError("no target")
+    return Operation(kind, tuple(paths) or (cwd,), normalize("\n".join(content)))
+
+
+# --- 2. Shell command lines ------------------------------------------------------------------
+
+SEPARATOR = re.compile(r"\|\||&&|[;|\n(){}`]|\$\(")
+TOKEN = re.compile(r"'[^']*'|\"[^\"]*\"|[^\s'\"]+")
+# Words that run the next word as a command, and options that take a command string.
+PREFIXES = {"&", ".", "call", "exec", "env", "nohup", "time", "sudo", "start", "start-process", "open", "command",
+            "xargs", "uvx", "cmd", "bash", "sh", "zsh", "pwsh", "powershell"}
+NESTED = {"-c", "/c", "/k", "-command", "-argumentlist", "iex", "invoke-expression", "eval"}
+UV_VALUES = {"--project", "--directory", "--with", "--python", "-p", "--package", "--env-file", "--extra",
+             "--group", "--index", "--with-requirements", "--from"}
+PYTHON = re.compile(r"(?:python(?:3(?:\.\d+)?)?w?|py)")
+MODULES = {"spsheet_get": "spsheet-read", "spsheet_get.cli": "spsheet-read", "spsheet_write": "spsheet-write",
+           "spsheet_write.cli": "spsheet-write", "spsheet_auto": "spsheet-auto", "spsheet_auto.cli": "spsheet-auto"}
+# Commands that connect to Google directly or open a window a human must answer.
+HUMAN_ONLY = {"spsheet-read": {"structure", "review-cells"}, "spsheet-get": {"structure", "review-cells"},
+              "spsheet-write": {"review", "apply", "retry"}, "spsheet-auto": {"manage", "start"}}
+READ_ONLY = {"cat", "type", "get-content", "gc", "head", "tail", "less", "more", "ls", "dir", "get-childitem", "gci",
+             "rg", "grep", "findstr", "select-string", "sls", "find", "wc", "measure-object", "stat", "get-item",
+             "test-path", "resolve-path", "tree", "file", "sort", "uniq", "diff", "fc", "echo", "write-output",
+             "printf", "get-filehash", "sha256sum", "pwd", "get-location", "where", "which", "get-command",
+             "select-object", "where-object", "foreach-object", "format-table", "format-list", "out-string"}
+GIT_READ_ONLY = {"status", "diff", "log", "show", "grep", "ls-files", "blame", "rev-parse", "cat-file", "describe"}
+NETWORK = {"curl", "wget", "invoke-webrequest", "iwr", "invoke-restmethod", "irm", "http", "https"}
+REDIRECT = re.compile(r"(?<![\d=<-])>{1,2}(?!\s*(?:&|\$null|/dev/null|nul(?![\w.])))")
+ENCODED = re.compile(r"(?:^|\s)-(?:e|ec|enc|encodedcommand)\s+[a-z0-9+/=]{16,}")
+
+
+def program(word):
+    word = word.rsplit("/", 1)[-1].lstrip("&")
+    return re.sub(r"\.(?:exe|cmd|bat|ps1|command|sh)$", "", word)
+
+
+def commands(text, depth=0):
+    """Yield (program, arguments) for each simple command, including -c strings."""
+    for segment in SEPARATOR.split(text):
+        tokens = TOKEN.findall(segment)
+        for before, token in zip(tokens, tokens[1:]):
+            if before in NESTED and token[:1] in "'\"" and depth < 4:
+                yield from commands(token[1:-1], depth + 1)
+        words = [token.strip("'\"") for token in tokens]
+        i = 0
+        while i < len(words):
+            raw = words[i]
+            word = program(raw)
+            if raw in NESTED or not word or word in PREFIXES or raw.startswith("-") or raw.isdigit() or "=" in raw:
+                i += 1
+            elif word == "uv" and words[i + 1:i + 2] == ["run"]:
+                i += 2
+                while i < len(words) and words[i].startswith("-"):
+                    i += 2 if words[i] in UV_VALUES else 1
+            elif PYTHON.fullmatch(word) and "-m" in words[i + 1:]:
+                module = words.index("-m", i + 1) + 1
+                name = words[module] if module < len(words) else ""
+                yield MODULES.get(name, "python -m " + name), words[module + 1:]
+                break
+            else:
+                yield word, words[i + 1:]
+                break
+
+
+def human_command(name, args):
+    subcommands = HUMAN_ONLY.get(name)
+    if subcommands is None or {"-h", "--help"} & set(args):
+        return None
+    sub = next((arg for arg in args if not arg.startswith("-")), None)
+    return f"{name} {sub}" if sub in subcommands else None
+
+
+def reads_only(text, found):
+    """Whether a command line only reads: every program is a reader and nothing is redirected to a file."""
+    if REDIRECT.search(text):
+        return False
+    return all(name in READ_ONLY or (name == "git" and next((a for a in args if not a.startswith("-")), "") in GIT_READ_ONLY)
+               for name, args in found)
+
+
+# --- 3. Policy -------------------------------------------------------------------------------
+
+GUARD_SET = re.compile(r"(?<!\$env:)(?<!\$)(?<!\$\{)(?<!%)" + p.GUARD_VARIABLE + r"|" + p.GUARD_VARIABLE + r"\}?%?\s*=")
+DIRECT = re.compile(
+    r"\b(?:import|from)\s+(?:gspread|googleapiclient|google\.(?:oauth2|auth)|spsheet_write|spsheet_auto)\b"
+    r"|\bspsheet_(?:write|auto)\.\w|\bspsheet_core\.(?:google|access|permissions|receiver)\b"
+    r"|\bfrom\s+spsheet_core\s+import\b[^\n;]*\b(?:google|access|permissions|receiver)\b"
+    r"|\bspsheet_get\.(?!(?:formula|syntax|redact|compact|review_output|check|show|progress)\b)\w"
+    r"|googleapis\.com"
+)
+FROM_GET = re.compile(r"\bfrom\s+spsheet_get\s+import\s+\(?([\w\s,]+)")
+PURE = {"formula", "syntax", "redact", "compact", "review_output", "check", "show", "progress"}
+PROFILES = re.compile(r"(?:\.bashrc|\.bash_profile|\.zshrc|\.profile|profile\.ps1)$")
+SENSITIVE_DIRS = (HOME + "/.spsheet-auto", HOME + "/appdata/roaming/gspread", HOME + "/.config/gspread")
+
+
+def deny(key, detail=None):
+    return (detail or REASONS[key]) + STOP
+
+
+def direct_code(text):
+    return bool(DIRECT.search(text)) or any(
+        name.strip() not in PURE for names in FROM_GET.findall(text) for name in names.split(",") if name.strip())
+
+
+def contains(directory, path):
+    return path == directory or path.startswith(directory.rstrip("/") + "/")
+
+
+def probe():
+    issue = p.warning()
+    if p.developing():
+        return PROBE_OK + issue
+    return issue + STOP if issue else PROBE_OK
+
+
+def decide(op, developing):
+    """The denial message for an operation, or None to allow it."""
+    shell = op.kind == "shell"
+    found = list(commands(op.text)) if shell else []
+    if shell and "spsheet-harness-probe" in op.text:
+        return probe()
+    if shell and ENCODED.search(op.text):
+        return deny("encoded")
+    # Targets are the paths a tool names; for a shell, the whole command line.
+    targets = op.paths + ((op.text,) if shell else ())
+    writes = op.kind == "write" or (shell and not reads_only(op.text, found))
+    key_name = normalize(os.environ.get("SPSHEET_WRITE_KEY", "")).rsplit("/", 1)[-1]
+
+    # Both modes: credentials, approval data, the human-only switches and released data.
+    if any(p.CREDENTIALS.search(t) or (key_name and key_name in t) for t in targets) or \
+            any(p.KEY_FILE.search(path) for path in op.paths):
+        return deny("credentials")
+    if any(p.APP_STATE.search(t) for t in targets):
+        return deny("app_state")
+    if shell and any(variable in op.text for variable in p.KEY_VARIABLES):
+        return deny("key_variables")
+    if shell and GUARD_SET.search(op.text):
+        return deny("dev_switch")
+    settings = [path for path in op.paths if p.AGENT_SETTINGS.search(path) or PROFILES.search(path)]
+    if op.kind == "write" and settings and (p.GUARD_VARIABLE in op.text or "disableallhooks" in op.text):
+        return deny("dev_switch" if p.GUARD_VARIABLE in op.text else "agent_settings")
+    if any(p.REVIEWED.search(t) for t in targets):
+        return deny("reviewed")
+    if writes and any(p.SHARED.search(t) for t in targets):
+        return deny("shared")
+    if writes:
+        # The repository's own hook settings are development files; any other agent settings are not.
+        named = op.paths if not shell else tuple(
+            absolute(token.strip("'\""), op.paths[0]) for token in TOKEN.findall(op.text) if p.AGENT_SETTINGS.search(token))
+        if any(p.AGENT_SETTINGS.search(path) and path not in REPO_HOOKS for path in named):
+            return deny("agent_settings")
+    for name, args in found:
+        command = human_command(name, args)
+        if command:
+            return deny(None, HUMAN.format(command))
+    if op.kind == "search":
+        roots = [re.split(r"[*?\[{]", path, maxsplit=1)[0].rstrip("/") or "/" for path in op.paths]
+        if any(contains(root, directory) for root in roots for directory in SENSITIVE_DIRS):
+            return deny("search_root")
+    if shell and "googleapis.com" in op.text and any(name in NETWORK or PYTHON.fullmatch(name) for name, _ in found):
+        return deny("network")
+    if developing:
+        return None
+
+    # Normal use only: the hook itself, the source code, and modules that reach Google or approvals.
+    if any(p.HOOK.search(t) for t in targets):
+        return deny("hook")
+    if writes and any(p.SOURCE.search(t) for t in targets):
+        return deny("source")
+    # Python code: run by this command line, or written to a .py file to be run later.
+    runs_python = any(PYTHON.fullmatch(name) or name.startswith("python -m ") for name, _ in found)
+    if direct_code(op.text) and (runs_python or (op.kind == "write" and any(path.endswith(".py") for path in op.paths))):
+        return deny("direct")
+    return None
 
 
 def inspect_event(event):
-    if "toolCall" in event:
-        name, args = event["toolCall"]["name"], event["toolCall"]["args"]
-    else:
-        name, args = event["tool_name"], event["tool_input"]
-    name = name.casefold()
-    if name in SHELL:
-        command = args.get("CommandLine") or args.get("command") or args.get("cmd")
-        if not isinstance(command, str):
-            return UNDETERMINED
-        text = normalize(command).replace('"', "").replace("'", "")
-        text += "\n" + normalize(args.get("workdir") or args.get("cwd") or "")
-        if "spsheet-harness-probe" in text:
-            issue = protection.warning()
-            if protection.developing():
-                return PROBE_OK + issue
-            if issue:
-                return issue + STOP
-            return PROBE_OK
-        if COMMAND.search(text):
-            return HUMAN
-    elif name == "apply_patch":
-        patch = args.get("command") or args.get("patch") or args.get("input")
-        if not isinstance(patch, str):
-            return UNDETERMINED
-        text = "\n".join(normalize(line) for line in patch.splitlines()
-                         if line.startswith(("*** Add File:", "*** Delete File:", "*** Update File:", "*** Move to:")))
-    else:
-        text = "\n".join(normalize(v) for k, v in args.items()
-                         if k.casefold() in ("path", "file_path", "filepath", "directory", "targetfile", "searchpath", "notebook_path", "dirpath")
-                         and isinstance(v, str))
-    cwd = normalize(event.get("cwd") or "")
-    joined = cwd.rstrip("/") + "/" + text
-    if name in SHELL and "spsheet_guard_dev" in text:
-        return PROTECTED
-    # Legacy exports have no publication record. New exports are read-only to the AI.
-    for target in (text, joined, cwd):
-        if REVIEWED.search(target) or ((name in SHELL or name in EDIT) and SHARED.search(target)):
-            return HUMAN
-    # Reads are blocked too: the AI uses hook files only while a human enables development.
-    # shortcut: a search without a path (e.g. Grep over the repository) still reads them; block it only if that proves a problem.
-    if not protection.developing():
-        if HOOK_PATH.search(text) or HOOK_PATH.search(joined):
-            return PROTECTED
-        # Shell arguments do not reliably distinguish reads from writes; read sources with read tools.
-        if (name in SHELL or name in EDIT) and (SOURCE.search(text) or SOURCE.search(joined)):
-            return SOURCE_LOCKED
-    # Custom filenames need the same protection as gspread's default key.
-    key_name = normalize(os.environ.get("SPSHEET_WRITE_KEY", "")).rsplit("/", 1)[-1]
-    if key_name and (key_name in text or key_name in cwd):
-        return HUMAN
-    if PRIVATE.search(text) or PRIVATE.search(cwd):
-        return HUMAN
-    return None
+    try:
+        return decide(read_event(event), p.developing())
+    except Exception:  # fail closed, including on an event shape this module does not know
+        return deny("undetermined")
 
+
+# --- 4. Answer -------------------------------------------------------------------------------
 
 def main():
     agy = "--agy" in sys.argv
     try:
         event = json.loads(sys.stdin.buffer.read())
-        agy = agy or "toolCall" in event
-        reason = inspect_event(event)
-    except (ValueError, TypeError, AttributeError, KeyError, OSError):
-        reason = UNDETERMINED
+        agy = agy or (isinstance(event, dict) and "toolCall" in event)
+    except Exception:
+        event = None
+    reason = inspect_event(event)
     if agy:
         print(json.dumps({"decision": "deny", "reason": reason} if reason else {"decision": "allow"}))
     elif reason:

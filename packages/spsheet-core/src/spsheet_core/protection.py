@@ -1,6 +1,10 @@
-"""Local checks for accidental edits to the repository hooks."""
+"""What the pre-tool hook protects, and the check for accidental edits to the hook itself.
+
+The patterns run on text that guard.normalize has lower-cased, with / as the separator.
+"""
 import os
 from pathlib import Path
+import re
 import subprocess
 
 FILES = (
@@ -11,6 +15,33 @@ FILES = (
     ".claude/settings.json",
 )
 ROOT = Path(__file__).resolve().parents[4]
+# Only a human sets this, in the terminal that starts a development session.
+GUARD_VARIABLE = "spsheet_guard_dev"
+# Only a human sets these: where requests go and which key writes.
+KEY_VARIABLES = ("spsheet_receiver", "spsheet_write_key")
+
+_EDGE = r"(?<![\w.-])"
+_END = r"(?![\w.-])"
+# Service account keys and gspread's key folders. Never readable, in either mode.
+CREDENTIALS = re.compile(
+    r"(?:^|[/\s=:])(?:service_account|credentials|authorized_user|token)[^/\s]*\.json" + _END
+    + r"|(?:appdata/roaming|\.config)/gspread" + _END
+)
+# Key files by extension: in shell text these read like attribute access, so paths only.
+KEY_FILE = re.compile(r"\.(?:pem|key|p12)$")
+# Permissions, approvals, history and personal saves (~/.spsheet-auto), and the receiver's session key.
+APP_STATE = re.compile(_EDGE + r"\.spsheet-(?:auto|receiver)(?![\w-])")
+# Legacy cell exports carry no record of a human releasing them. Project names may contain spaces.
+REVIEWED = re.compile(_EDGE + r"(?:projects/[^/\n]+/reviewed(?:/|\s|$)|output/reviewed-cells[^/\n]*\.json)")
+# Released cell values: readable, but only the release step writes them.
+SHARED = re.compile(_EDGE + r"projects/[^/\n]+/shared(?:/|\s|$)")
+SOURCE = re.compile(_EDGE + r"packages/[^/\s]+/src(?:/|\s|$)")
+HOOK = re.compile(_EDGE + r"(?:" + "|".join(re.escape(path) for path in FILES) + r"|guard\.py|protection\.py)" + _END)
+# Agent settings can switch hooks off or start a session in development mode.
+AGENT_SETTINGS = re.compile(
+    _EDGE + r"(?:\.claude/settings(?:\.local)?\.json|\.codex/(?:config\.toml|hooks\.json)"
+    r"|\.agents/hooks\.json|\.gemini/settings\.json)" + _END
+)
 
 
 def developing():

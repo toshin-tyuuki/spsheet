@@ -1,32 +1,10 @@
 {
   "permissions": {
     "deny": [
-      "Bash(*--header*)",
-      "Bash(*--follow-id*)",
-      "PowerShell(*--header*)",
-      "PowerShell(*--follow-id*)",
-      "Bash(*gspread*)",
-      "Bash(*googleapis.com*)",
-      "PowerShell(*gspread*)",
-      "PowerShell(*googleapis.com*)",
-      "Bash(*review-output*)",
-      "PowerShell(*review-output*)",
-      "Bash(*spsheet-auto *)",
-      "PowerShell(*spsheet-auto *)",
-      "Bash(*spsheet-read structure*)",
-      "PowerShell(*spsheet-read structure*)",
-      "Bash(*spsheet-read review-cells*)",
-      "PowerShell(*spsheet-read review-cells*)",
       "Read(~/.spsheet-auto/**)",
       "Read(/.spsheet-receiver/**)",
       "Edit(/.spsheet-receiver/**)",
       "Write(/.spsheet-receiver/**)",
-      "Bash(*spsheet-write review*)",
-      "Bash(*spsheet-write apply*)",
-      "Bash(*spsheet-write retry*)",
-      "PowerShell(*spsheet-write retry*)",
-      "PowerShell(*spsheet-write review*)",
-      "PowerShell(*spsheet-write apply*)",
       "Read(~/.config/gspread/**)",
       "Read(~/AppData/Roaming/gspread/**)",
       "Read(**/service_account*.json)",
@@ -43,7 +21,12 @@
       "Write(/projects/*/reviewed/**)",
       "Edit(/output/reviewed-cells*.json)",
       "Write(/output/reviewed-cells*.json)",
-      "Edit(~/.spsheet-auto/**)"
+      "Edit(~/.spsheet-auto/**)",
+      "Write(~/.spsheet-auto/**)",
+      "Edit(/.claude/settings.local.json)",
+      "Write(/.claude/settings.local.json)",
+      "Edit(~/.claude/settings.json)",
+      "Write(~/.claude/settings.json)"
     ]
   },
   "hooks": {

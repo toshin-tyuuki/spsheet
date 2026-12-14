@@ -55,4 +55,4 @@ flowchart TD
 
 ## 保守・更新
 
-[実行方式と許可判定](developer/on-demand.md) · [変更履歴と移行手順](../CHANGELOG.md)
+[実行方式と許可判定](developer/on-demand.md) · [実行前フックの方針](developer/hooks.md) · [変更履歴と移行手順](../CHANGELOG.md)

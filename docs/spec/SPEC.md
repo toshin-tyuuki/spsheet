@@ -234,7 +234,7 @@ flowchart LR
 | 参照 | Google Sheets | サービスアカウントとgspreadを使い，メタデータやセルを取得し，変更を一括送信する．〔コード: spsheet_core/google.py，spsheet_write/cli.py〕 |
 | 参照 | Git | `diff` と `ls-files` で保護対象を照合する．〔コード: spsheet_core/protection.py〕 |
 | 被参照 | Codex | `PreToolUse` から共通フックを起動する設定．〔コード: .codex/hooks.json〕 |
-| 被参照 | Claude Code | 共通フックと個別の拒否規則を併用．〔コード: .claude/settings.json，CLAUDE.md〕 |
+| 被参照 | Claude Code | 共通フックと，鍵・許可データ・共有データ・エージェント設定のファイル操作の拒否規則を併用．コマンドの判定はフックだけが行う．〔コード: .claude/settings.json，CLAUDE.md〕 |
 | 被参照 | Antigravity | `--agy` 付きで共通フックを起動し，専用の応答形式を使う．〔コード: .agents/hooks.json，spsheet_core/guard.py〕 |
 
 調査範囲は同じリポジトリの対象74件とREADME，利用者・実行AI・開発者向け資料．下位スコープなし．収集時に除外される `.agents`，`.claude`，`.codex` はGit管理下の7件を別途照合した．外部での利用実績，別リポジトリ，実案件，認証情報，実シートは調査していない．上表の被参照は配布設定による接続点を数えたもので，稼働実績を示さない．〔資料: 2026-12-14の解析対象一覧と[導入手順](../user/agent-installation.md)〕

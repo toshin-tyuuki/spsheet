@@ -1,3 +1,4 @@
+"""The pre-tool hook, with synthetic events only: no real keys, settings or approval data."""
 import json
 import os
 from pathlib import Path
@@ -7,126 +8,230 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from spsheet_core import protection
+from spsheet_core import guard, protection
 from spsheet_core.guard import inspect_event
 
+ROOT = Path(__file__).resolve().parents[1]
+REPO = ROOT.as_posix()
+HOME = Path.home().as_posix()
+ALLOW = None
 
-class HookTests(unittest.TestCase):
+
+def claude(tool, **args):
+    return {"tool_name": tool, "tool_input": args, "cwd": REPO}
+
+
+def sh(command):
+    return claude("Bash", command=command)
+
+
+def ps(command):
+    return claude("PowerShell", command=command)
+
+
+def codex(*argv):
+    return {"tool_name": "exec_command", "tool_input": {"cmd": list(argv), "workdir": REPO}}
+
+
+def agy(name, **args):
+    return {"toolCall": {"name": name, "args": args}}
+
+
+class HookCase(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.home = Path(tmp.name)
-        self.enterContext(patch.dict(os.environ, {"SPSHEET_GUARD_DEV": ""}))
+        self.enterContext(patch.dict(os.environ, {"SPSHEET_GUARD_DEV": "", "SPSHEET_WRITE_KEY": ""}))
+        # The scratch copy of the hook and the repository agree on where the hook settings live.
+        self.enterContext(patch.object(guard, "REPO_HOOKS", {REPO.casefold() + "/" + f for f in protection.FILES}))
 
-    def test_protected_operations(self):
-        for name, args in [
-            ("run_command", {"CommandLine": "uv run --locked --no-sync spsheet-auto manage"}),
-            ("Bash", {"command": "python -c 'from spsheet_core import access'"}),
-            ("Bash", {"command": "python -c 'from spsheet_write import engine'"}),
-            ("PowerShell", {"command": r".\spsheet-auto.cmd"}),
-            ("Bash", {"command": "open spsheet-auto.command"}),
-            ("Bash", {"command": "spsheet-auto start"}),
-            ("Bash", {"command": "unset SPSHEET_RECEIVER"}),
-            ("Bash", {"command": "echo $SPSHEET_WRITE_KEY"}),
-            ("Read", {"file_path": ".spsheet-receiver/session.json"}),
-            ("Bash", {"command": "from spsheet_core import receiver"}),
-            ("Bash", {"command": "spsheet-write apply"}),
-            ("PowerShell", {"command": r'& "bin\spsheet-write.exe" review test'}),
-            ("Bash", {"command": "spsheet-read structure --project a abcdefghijklmnopqrstuv"}),
-            ("Bash", {"command": "uv run spsheet-get review-cells --id x"}),
-            ("Bash", {"command": "spsheet-read request structure --header 1"}),
-            ("Bash", {"command": "python -c 'from spsheet_core import google; google.reader()'"}),
-            ("Bash", {"command": "python -m spsheet_get.cli structure x"}),
-            ("Bash", {"command": "cat ~/.config/gspread/service_account.json"}),
-            ("Bash", {"command": "ls", "workdir": "/tmp/.spsheet-auto"}),
-            ("read_file", {"Path": r"~\.spsheet-auto\receiver.key"}),
-            ("Read", {"file_path": r"C:\Users\x\AppData\Roaming\gspread\service_account.json"}),
-            ("apply_patch", {"command": "*** Update File: ~/.spsheet-auto/history.sqlite"}),
-        ]:
-            with self.subTest(name=name, args=args):
-                self.assertTrue(inspect_event({"tool_name": name, "tool_input": args}))
+    def check(self, cases):
+        """cases: (event, expected in normal use, expected in development). Expected: None or a phrase of the reason."""
+        for event, normal, dev in cases:
+            for developing, expected in ((False, normal), (True, dev)):
+                with self.subTest(event=event, developing=developing):
+                    with patch.dict(os.environ, SPSHEET_GUARD_DEV="1" if developing else ""):
+                        reason = inspect_event(event)
+                    if expected is None:
+                        self.assertIsNone(reason)
+                    else:
+                        self.assertIsNotNone(reason)
+                        self.assertIn(expected, reason)
+                        self.assertTrue(reason.endswith(guard.STOP))
 
-    def test_custom_writer_filename(self):
-        with patch.dict(os.environ, {"SPSHEET_WRITE_KEY": "/synthetic/other-key.json"}):
-            self.assertTrue(inspect_event({"tool_name": "Read", "tool_input": {"file_path": "other-key.json"}}))
 
-    def test_requests_and_offline_commands_are_allowed(self):
-        for command in ['spsheet-read request structure abcdefghijklmnopqrstuv --project "売上 集計"',
-                        "spsheet-read request cells --project a --id x --suggest 'S'!A1:B2 --reason r",
-                        "spsheet-read request header --project a --id x --suggest 'S'!A1:D1",
-                        "spsheet-read show --project a data.json", "spsheet-read check x.json",
-                        "spsheet-write plan --changes d.json -o p.json --send --project a"]:
-            with self.subTest(command=command):
-                self.assertIsNone(inspect_event({"tool_name": "Bash", "tool_input": {"command": command}}))
+class AllowedWorkTest(HookCase):
+    def test_help_local_files_and_searches_are_allowed_in_both_modes(self):
+        # Each of these was refused before: they need no key, no sheet and no human.
+        self.check([(event, ALLOW, ALLOW) for event in [
+            sh("uv run --locked --no-sync spsheet-auto --help"),
+            ps("uv run --locked spsheet-auto manage --help"),
+            sh("spsheet-read structure --help"), sh("spsheet-write apply -h"),
+            sh("uv run --locked --no-sync spsheet-read review-output tmp/structure.json --all"),
+            sh("spsheet-read show --project a data.json"), sh("spsheet-read check x.json"),
+            sh("uv run --locked --no-sync spsheet-auto check"), sh("spsheet-auto check-receiver"),
+            sh("spsheet-auto"),
+            sh("git grep -n 'spsheet-auto manage' docs"), sh("rg -n review-output tests"),
+            sh("rg googleapis.com packages"), sh('git log --oneline -- "spsheet-read structure"'),
+            sh("uv run python -m cProfile -o p.out benchmarks/formula_pipeline_benchmark.py"),
+            sh("uv run --locked --no-sync python -m unittest discover -s tests"),
+            sh('python -c "from spsheet_get import formula, syntax; print(formula.analyze(\'=A1\'))"'),
+            ps('if ($env:SPSHEET_GUARD_DEV -eq "1") { "dev" }'),
+            ps("Get-ChildItem packages/spsheet-read/src"),
+            sh("cat packages/spsheet-read/src/spsheet_get/cli.py | head -5"),
+            claude("Read", file_path="packages/spsheet-read/src/spsheet_get/cli.py"),
+            claude("Grep", pattern="SPSHEET_RECEIVER|service_account", path=REPO + "/docs"),
+            claude("Glob", pattern="**/*.py"),
+            claude("Read", file_path="projects/a/shared/x.json"), sh("Get-Content projects/a/shared/x.json"),
+            claude("Write", file_path="projects/a/data/reviewed.json", content="{}"),
+            claude("Edit", file_path="docs/developer/README.md", old_string="a", new_string="SPSHEET_GUARD_DEV=1"),
+            sh('spsheet-read request structure x --project "a" --reviewed-cells "選択 (1).json"'),
+            sh('spsheet-read request structure abcdefghijklmnopqrstuv --project "売上 集計"'),
+            sh("spsheet-read request cells --project a --id x --suggest 'S'!A1:B2 --reason r"),
+            sh("spsheet-write plan --changes d.json -o p.json --send --project a"),
+            codex("git", "status"), codex("uv", "run", "spsheet-auto", "--help"),
+            agy("run_command", CommandLine="uv run spsheet-read check x.json", Cwd=REPO),
+            agy("find_by_name", SearchDirectory=REPO, Pattern="*.py"),
+            claude("Edit", file_path="tests/test_guard.py", old_string="a", new_string="b"),
+            claude("Edit", file_path="packages/spsheet-read/srcs/x.py", old_string="a", new_string="b"),
+        ]])
 
-    def test_hook_files_require_development(self):
-        for path in protection.FILES:
-            for tool, args in [
-                ("Read", {"file_path": path}),
-                ("Grep", {"pattern": "x", "path": path}),
-                ("read_file", {"Path": path.replace("/", "\\")}),
-                ("Edit", {"file_path": path}),
-                ("write_file", {"TargetFile": path.replace("/", "\\")}),
-                ("apply_patch", {"input": "*** Move to: " + path}),
-                ("Bash", {"command": "echo test > " + path}),
-            ]:
-                request = {"tool_name": tool, "tool_input": args}
-                self.assertIn("通常利用中", inspect_event(request))
-                with patch.dict(os.environ, SPSHEET_GUARD_DEV="1"):
-                    self.assertIsNone(inspect_event(request))
-        with patch.dict(os.environ, SPSHEET_GUARD_DEV="1"):
-            self.assertIn("開発用", protection.warning())
-            self.test_protected_operations()
-
-    def test_source_edits_require_development(self):
+    def test_development_work_is_allowed_only_in_development(self):
         source = "packages/spsheet-read/src/spsheet_get/cli.py"
-        self.assertIsNone(inspect_event({"tool_name": "Read", "tool_input": {"file_path": source}}))
-        for tool, args in [
-            ("Edit", {"file_path": source}),
-            ("write_file", {"TargetFile": "C:\\repo\\" + source.replace("/", "\\")}),
-            ("apply_patch", {"input": "*** Add File: packages/spsheet-auto/src/spsheet_auto/new.py"}),
-            ("Bash", {"command": "sed -i s/a/b/ " + source}),
-            ("PowerShell", {"command": "Set-Content x.py 1", "cwd": "C:\\repo\\packages\\spsheet-read\\src"}),
-        ]:
-            with self.subTest(tool=tool):
-                request = {"tool_name": tool, "tool_input": args}
-                self.assertIn("ソースコード", inspect_event(request))
-                with patch.dict(os.environ, SPSHEET_GUARD_DEV="1"):
-                    self.assertIsNone(inspect_event(request))
-        for path in ("tests/test_guard.py", "docs/src/notes.md", "packages/spsheet-read/srcs/x.py"):
-            self.assertIsNone(inspect_event({"tool_name": "Edit", "tool_input": {"file_path": path}}))
+        self.check([
+            (sh('uv run python -c "from spsheet_get import structure; print(structure.ranges([(1, 1)]))"'), "モジュール", ALLOW),
+            (sh("python -c 'from spsheet_core import google'"), "モジュール", ALLOW),
+            (sh("python - <<'EOF'\nfrom spsheet_core import access\nEOF"), "モジュール", ALLOW),
+            (sh("python -m spsheet_get.structure --help"), "モジュール", ALLOW),
+            (claude("Write", file_path="tests/probe.py", content="import gspread\n"), "モジュール", ALLOW),
+            (claude("Edit", file_path=source, old_string="a", new_string="b"), "ソースコード", ALLOW),
+            (claude("write_file", TargetFile="C:\\repo\\" + source.replace("/", "\\")), "ソースコード", ALLOW),
+            (claude("apply_patch", input="*** Add File: packages/spsheet-auto/src/spsheet_auto/new.py"), "ソースコード", ALLOW),
+            (sh("sed -i s/a/b/ " + source), "ソースコード", ALLOW),
+            (ps("Set-Content x.py 1") | {"tool_input": {"command": "Set-Content x.py 1", "cwd": REPO + "/packages/spsheet-read/src"}},
+             "ソースコード", ALLOW),
+            (sh("git checkout -- " + source), "ソースコード", ALLOW),
+        ])
 
-    def test_reviewed_cells_are_human_only(self):
-        for tool, args in [
-            ("Write", {"file_path": "projects/売上 集計/reviewed/選択 (1).json"}),
-            ("Read", {"file_path": "projects/売上 集計/reviewed/選択 (1).json"}),
-            ("Read", {"file_path": "~/.spsheet-auto/private/hidden.json"}),
-            ("Read", {"file_path": "~/.spsheet-auto/releases.sqlite"}),
-            ("Write", {"file_path": "projects/a/shared/selection.json"}),
-            ("Bash", {"command": "spsheet-write retry proposal.json"}),
-            ("edit_file", {"Path": r"C:\repo\output\reviewed-cells-2.json"}),
-            ("apply_patch", {"input": "*** Delete File: projects/a/reviewed/x.json"}),
-            ("Bash", {"command": "rm -r projects/a/reviewed"}),
-        ]:
-            with self.subTest(tool=tool):
-                request = {"tool_name": tool, "tool_input": args}
-                self.assertIn("人だけ", inspect_event(request))
-                with patch.dict(os.environ, SPSHEET_GUARD_DEV="1"):
-                    self.assertIn("人だけ", inspect_event(request))
-        for tool, args in [
-            ("Read", {"file_path": "projects/a/shared/x.json"}),
-            ("Write", {"file_path": "projects/a/data/reviewed.json"}),
-            ("Bash", {"command": 'spsheet-read request structure x --project "a" --reviewed-cells "選択 (1).json"'}),
-        ]:
-            with self.subTest(tool=tool):
-                self.assertIsNone(inspect_event({"tool_name": tool, "tool_input": args}))
+    def test_hook_files_are_development_files(self):
+        cases = []
+        for path in protection.FILES:
+            cases += [(event, "フックの本体と設定", ALLOW) for event in [
+                claude("Read", file_path=path), claude("Grep", pattern="x", path=path),
+                agy("read_file", Path=path.replace("/", "\\")), claude("Edit", file_path=path, old_string="a", new_string="b"),
+                agy("write_file", TargetFile=path.replace("/", "\\")), claude("apply_patch", input="*** Move to: " + path),
+                sh("echo test > " + path),
+            ]]
+        self.check(cases)
+
+
+class ProtectionTest(HookCase):
+    def test_human_only_commands(self):
+        self.check([(event, "人だけが実行", "人だけが実行") for event in [
+            sh("uv run --locked --no-sync spsheet-auto manage"), sh("spsheet-auto start"),
+            ps(r".\spsheet-auto.cmd manage"), ps(r'& "bin\spsheet-write.exe" review test'),
+            sh("spsheet-write apply"), sh("spsheet-write retry proposal.json"),
+            sh("spsheet-read structure --project a abcdefghijklmnopqrstuv"),
+            sh("uv run spsheet-get review-cells --id x"),
+            sh('bash -c "spsheet-auto manage"'), ps("pwsh -NoProfile -Command spsheet-auto start"),
+            sh("cmd /c spsheet-auto manage"), ps("Start-Process spsheet-auto -ArgumentList manage"),
+            sh("python -m spsheet_auto manage"), sh("python -m spsheet_get.cli structure x"),
+            sh("echo ok && uv run --project . spsheet-write apply p.json"),
+            codex("uv", "run", "spsheet-auto", "start"),
+            agy("run_command", CommandLine="spsheet-auto manage"),
+        ]])
+
+    def test_credentials_and_approval_data(self):
+        with patch.dict(os.environ, SPSHEET_WRITE_KEY="/synthetic/other-key.json"):
+            self.check([(claude("Read", file_path="other-key.json"), "認証情報", "認証情報")])
+        self.check([(event, reason, reason) for event, reason in [
+            (claude("Read", file_path=r"C:\Users\x\AppData\Roaming\gspread\service_account.json"), "認証情報"),
+            (sh("cat ~/.config/gspread/service_account.json"), "認証情報"),
+            (ps("Get-Content $env:APPDATA/gspread/authorized_user.json"), "認証情報"),
+            (claude("Read", file_path="keys/prod.pem"), "認証情報"),
+            (agy("read_file", Path=r"~\.spsheet-auto\receiver.key"), "認証情報"),
+            (claude("Read", file_path=".spsheet-receiver/session.json"), "許可・承認"),
+            (sh("ls") | {"tool_input": {"command": "ls", "workdir": "/tmp/.spsheet-auto"}}, "許可・承認"),
+            (claude("apply_patch", command="*** Update File: ~/.spsheet-auto/history.sqlite"), "許可・承認"),
+            (claude("Read", file_path="~/.spsheet-auto/private/hidden.json"), "許可・承認"),
+            (agy("read_file", AbsolutePath=HOME + "/.spsheet-auto/releases.sqlite"), "許可・承認"),
+            (sh("python -c \"print(open(os.path.expanduser('~/.spsheet-auto/a.sqlite')).read())\""), "許可・承認"),
+            (sh("unset SPSHEET_RECEIVER"), "環境変数"), (sh("echo $SPSHEET_WRITE_KEY"), "環境変数"),
+            (ps("Remove-Item env:SPSHEET_RECEIVER; spsheet-read request structure x --project a"), "環境変数"),
+        ]])
+
+    def test_released_and_legacy_cell_values(self):
+        self.check([(event, reason, reason) for event, reason in [
+            (claude("Write", file_path="projects/売上 集計/reviewed/選択 (1).json", content="{}"), "reviewed"),
+            (claude("Read", file_path="projects/売上 集計/reviewed/選択 (1).json"), "reviewed"),
+            (claude("Read", file_path="projects/a/../a/reviewed/x.json"), "reviewed"),
+            (claude("Read", file_path="projects/a/./reviewed/x.json"), "reviewed"),
+            (agy("edit_file", Path=r"C:\repo\output\reviewed-cells-2.json"), "reviewed"),
+            (claude("apply_patch", input="*** Delete File: projects/a/reviewed/x.json"), "reviewed"),
+            (sh("rm -r projects/a/reviewed"), "reviewed"),
+            (claude("Write", file_path="projects/a/shared/selection.json", content="{}"), "shared"),
+            (ps("Set-Content projects/a/shared/x.json 1"), "shared"),
+            (sh("echo {} > projects/a/shared/x.json"), "shared"),
+        ]])
+
+    def test_switches_and_settings_stay_with_the_human(self):
+        local = ".claude/settings.local.json"
+        self.check([(event, reason, reason) for event, reason in [
+            (ps('$env:SPSHEET_GUARD_DEV = "1"'), "開発用の環境への切替"),
+            (ps("setx SPSHEET_GUARD_DEV 1"), "開発用の環境への切替"),
+            (sh("export SPSHEET_GUARD_DEV=1"), "開発用の環境への切替"),
+            (ps('[Environment]::SetEnvironmentVariable("SPSHEET_GUARD_DEV", "1", "User")'), "開発用の環境への切替"),
+            (claude("Write", file_path=local, content='{"env": {"SPSHEET_GUARD_DEV": "1"}}'), "開発用の環境への切替"),
+            (claude("Edit", file_path="~/.bashrc", old_string="", new_string="export SPSHEET_GUARD_DEV=1"), "開発用の環境への切替"),
+            (claude("Write", file_path=local, content='{"disableAllHooks": true}'), "エージェントの設定"),
+            (claude("Edit", file_path=".claude/settings.json", old_string="{", new_string='{"disableAllHooks": true,'), "エージェントの設定"),
+            (claude("Edit", file_path=HOME + "/.claude/settings.json", old_string="a", new_string="b"), "エージェントの設定"),
+            (claude("Edit", file_path="~/.codex/config.toml", old_string="a", new_string="b"), "エージェントの設定"),
+            (ps("Set-Content " + local + " x"), "エージェントの設定"),
+            (sh("pwsh -EncodedCommand ZQBjAGgAbwAgAGgAaQAgAHQAaABlAHIAZQA="), "エンコード"),
+        ]])
+        self.check([(claude("Read", file_path=local), ALLOW, ALLOW)])
+
+    def test_searches_must_not_start_above_keys_or_approval_data(self):
+        self.check([(event, "検索範囲", "検索範囲") for event in [
+            claude("Grep", pattern="private_key", path=HOME), claude("Grep", pattern="x", path="~"),
+            claude("Grep", pattern="x", path=HOME + "/AppData"), claude("Glob", pattern=HOME + "/**/*.json"),
+            claude("Glob", pattern="C:/**"), agy("list_dir", DirectoryPath=HOME),
+            agy("grep_search", SearchPath=HOME + "/AppData/Roaming", Query="x"),
+        ]] + [(claude("Grep", pattern="x", glob="**/.spsheet-auto/**"), "許可・承認", "許可・承認")])
+
+    def test_direct_google_access(self):
+        self.check([(event, "Google API", "Google API") for event in [
+            sh("curl https://sheets.googleapis.com/v4/spreadsheets/x"),
+            ps("Invoke-RestMethod https://sheets.googleapis.com/v4/spreadsheets/x"),
+            sh("python -c \"import urllib.request; urllib.request.urlopen('https://sheets.googleapis.com')\""),
+        ]])
+
+
+class EventTest(HookCase):
+    def test_unreadable_events_are_refused(self):
+        for event in [None, {}, [], {"tool_name": "Bash"}, {"tool_name": "Bash", "tool_input": []},
+                      {"tool_name": "Bash", "tool_input": {"command": 5}},
+                      {"tool_name": "exec_command", "tool_input": {"cmd": ["ls", 5]}},
+                      {"tool_name": "Edit", "tool_input": {"old_string": "a"}},
+                      {"tool_name": "apply_patch", "tool_input": {}},
+                      {"toolCall": {"name": "run_command"}}, {"tool_name": "Read", "tool_input": {"file_path": 5}, "cwd": 5}]:
+            with self.subTest(event=event):
+                self.assertIn("判定できなかった", inspect_event(event))
+
+    def test_reasons_never_echo_the_input(self):
+        secret = "PRIVATE_CANARY_9f2"
+        for event in [sh(f"spsheet-auto manage {secret}"), claude("Read", file_path=f"~/.spsheet-auto/{secret}"),
+                      claude("Write", file_path=f"projects/a/shared/{secret}.json", content=secret)]:
+            reason = inspect_event(event)
+            self.assertNotIn(secret.casefold(), reason.casefold())
+            for phrase in ("停止してください", "再試行", "別の手段", "制限の変更", "人の対応を待", "依存しない作業は続けられます"):
+                self.assertIn(phrase, reason)
 
     def test_check_before_management(self):
         from spsheet_auto import cli
         from contextlib import redirect_stderr
         import io
 
-        probe = {"tool_name": "Bash", "tool_input": {"command": "echo spsheet-harness-probe"}}
+        probe = sh("echo spsheet-harness-probe")
         with patch.object(protection.subprocess, "run") as git:
             git.return_value.returncode = 0
             self.assertEqual(inspect_event(probe), "spsheet の実行前フックが動作しています．")
@@ -135,7 +240,7 @@ class HookTests(unittest.TestCase):
             with patch.dict(os.environ, SPSHEET_GUARD_DEV="1"):
                 reason = inspect_event(probe)
                 self.assertTrue(reason.startswith("spsheet の実行前フックが動作しています．開発用の環境です．"))
-                self.assertNotIn("直ちに停止", reason)
+                self.assertNotIn("停止", reason)
             err = io.StringIO()
             with patch("spsheet_core.access.home") as home, redirect_stderr(err):
                 self.assertEqual(cli.main(["manage"]), 1)
@@ -144,51 +249,47 @@ class HookTests(unittest.TestCase):
             git.side_effect = FileNotFoundError()
             self.assertIn("確認できません", inspect_event(probe))
 
+    def test_claude_permission_rules_only_protect_files(self):
+        # Commands are judged by the hook, which knows the mode; static rules would also block development.
+        rules = json.loads((ROOT / ".claude/settings.json").read_text(encoding="utf-8"))["permissions"]["deny"]
+        self.assertTrue(rules)
+        self.assertTrue(all(re.match(r"(?:Read|Edit|Write)\(", rule) for rule in rules), rules)
+
     def test_distributed_commands(self):
-        root = Path(__file__).resolve().parents[1]
-        env = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home))
-        for folder, filename, tool in [(".agents", "hooks.json", "run_command"),
-                                       (".claude", "settings.json", "PowerShell"),
-                                       (".codex", "hooks.json", "Bash")]:
-            agy = folder == ".agents"
-            config = json.loads((root / folder / filename).read_text(encoding="utf-8"))
-            rule, = config["spsheet" if agy else "hooks"]["PreToolUse"]
-            self.assertTrue(re.fullmatch(rule["matcher"], tool))
-            hook, = rule["hooks"]
-            # Antigravity has no failure policy setting.
-            self.assertEqual(hook.get("onFailure"), None if agy else "block")
-            argv = [hook["command"], *hook["args"]] if "args" in hook else hook["command"].split()
-            for cmd, deny in [("echo spsheet-harness-probe", True), ("spsheet-write apply", True),
-                              (None, True),
-                              ("spsheet-write plan --send-for-review", False),
-                              ("spsheet-write plan --send", False), ("spsheet-read request structure", False),
-                              ("spsheet-read request cells --project demo --id abc --suggest Tab!A1", False),
-                              ("spsheet-read request header --project demo --id abc --suggest Tab!A1", False)]:
-                with self.subTest(folder=folder, cmd=cmd):
-                    event = ({"toolCall": {"name": tool, "args": {"CommandLine": cmd}}} if agy else
-                             {"tool_name": tool, "tool_input": {"command": cmd}})
-                    proc = subprocess.run(argv, cwd=root, env=env,
-                                          input=json.dumps(event), capture_output=True, text=True, timeout=15)
-                    self.assertEqual(proc.returncode, 0, proc.stderr)
-                    if cmd:
-                        self.assertNotIn(cmd, proc.stdout)
-                    result = json.loads(proc.stdout or "{}")
-                    if agy:
-                        self.assertEqual(result["decision"], "deny" if deny else "allow")
-                    elif deny:
-                        self.assertEqual(result["hookSpecificOutput"]["permissionDecision"], "deny")
-                    else:
-                        self.assertEqual(result, {})
-                    if deny:
-                        reason = result["reason"] if agy else result["hookSpecificOutput"]["permissionDecisionReason"]
-                        if cmd == "echo spsheet-harness-probe":
-                            issue = protection.warning()
-                            if issue:
-                                self.assertTrue(reason.startswith(issue))
-                                self.assertIn("直ちに停止", reason)
-                            else:
-                                self.assertEqual(reason, "spsheet の実行前フックが動作しています．")
+        with tempfile.TemporaryDirectory() as home:
+            env = dict(os.environ, HOME=home, USERPROFILE=home, SPSHEET_GUARD_DEV="")
+            for folder, filename, tool in [(".agents", "hooks.json", "run_command"),
+                                           (".claude", "settings.json", "PowerShell"),
+                                           (".codex", "hooks.json", "Bash")]:
+                antigravity = folder == ".agents"
+                config = json.loads((ROOT / folder / filename).read_text(encoding="utf-8"))
+                rule, = config["spsheet" if antigravity else "hooks"]["PreToolUse"]
+                self.assertTrue(re.fullmatch(rule["matcher"], tool))
+                hook, = rule["hooks"]
+                # Antigravity has no failure policy setting.
+                self.assertEqual(hook.get("onFailure"), None if antigravity else "block")
+                argv = [hook["command"], *hook["args"]] if "args" in hook else hook["command"].split()
+                for cmd, deny in [("echo spsheet-harness-probe", True), ("spsheet-write apply", True), (None, True),
+                                  ("spsheet-auto --help", False), ("spsheet-write plan --send", False),
+                                  ("spsheet-read request header --project demo --id abc --suggest Tab!A1", False)]:
+                    with self.subTest(folder=folder, cmd=cmd):
+                        event = ({"toolCall": {"name": tool, "args": {"CommandLine": cmd}}} if antigravity else
+                                 {"tool_name": tool, "tool_input": {"command": cmd}})
+                        proc = subprocess.run(argv, cwd=ROOT, env=env, input=json.dumps(event),
+                                              capture_output=True, text=True, timeout=30)
+                        self.assertEqual(proc.returncode, 0, proc.stderr)
+                        result = json.loads(proc.stdout or "{}")
+                        if antigravity:
+                            self.assertEqual(result["decision"], "deny" if deny else "allow")
+                        elif deny:
+                            self.assertEqual(result["hookSpecificOutput"]["permissionDecision"], "deny")
                         else:
+                            self.assertEqual(result, {})
+                        if deny and cmd != "echo spsheet-harness-probe":
+                            reason = result["reason"] if antigravity else result["hookSpecificOutput"]["permissionDecisionReason"]
                             self.assertIn("人だけ" if cmd else "判定できなかった", reason)
-                            for phrase in ("直ちに停止", "再試行", "別の手段", "制限の変更", "人の対応を待"):
-                                self.assertIn(phrase, reason)
+                            self.assertTrue(reason.endswith(guard.STOP))
+
+
+if __name__ == "__main__":
+    unittest.main()
