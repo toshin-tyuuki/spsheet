@@ -26,7 +26,6 @@
 | フック本体と設定（`protection.FILES`）の参照・変更 | 拒否 | 許可 |
 | `spsheet_get` の純粋な解析モジュール（`formula`，`syntax`，`redact`，`compact`，`review_output`，`check`，`show`，`progress`）のimport | 許可 | 許可 |
 | Google・許可データに届くモジュール（`gspread`，`spsheet_core.google`・`access`・`permissions`・`receiver`，`spsheet_write`，`spsheet_auto`，上記以外の `spsheet_get`）を使うPython | 拒否 | 許可 |
-| Pythonの実行内容・`.py` への書き込みに含まれる `gspread.service_account()` や，`import_module`・`__import__` に文字列リテラルで `gspread` を指定する処理 | 拒否 | 許可 |
 | テスト，ベンチマーク，プロファイリング，依存関係の更新 | 内容による | 許可 |
 | 人専用コマンド（`spsheet-read structure`・`review-cells`，`spsheet-write review`・`apply`・`retry`，`spsheet-auto manage`・`start`） | 拒否 | 拒否 |
 | 鍵（gspreadの保存場所，`service_account*.json` など，`SPSHEET_WRITE_KEY` のファイル，`.pem`・`.key`） | 拒否 | 拒否 |
