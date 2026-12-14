@@ -2,6 +2,7 @@
 from dataclasses import asdict
 import hashlib
 import json
+import secrets
 import sqlite3
 import time
 
@@ -49,6 +50,13 @@ def classify(plan, managed):
 
 
 class Store(access.Store):
+    def __init__(self, path):
+        super().__init__(path)
+        with self.db:
+            self.db.execute("""CREATE TABLE IF NOT EXISTS retry_attempts (
+                digest TEXT PRIMARY KEY, proposal_digest TEXT NOT NULL, created INTEGER NOT NULL
+            )""")
+
     def required(self, plan):
         managed = set(self.db.execute("SELECT gid,name FROM managed WHERE book=?", (plan.spreadsheet_id,)))
         return classify(plan, managed)
@@ -75,13 +83,22 @@ class Store(access.Store):
             WHERE NOT EXISTS (SELECT 1 FROM jobs WHERE digest=?)
         """, (digest, digest)).rowcount == 1
 
+    def _bind_legacy(self, legacy, digest):
+        # A legacy proposal can differ only in tabs omitted by a partial review.
+        # Do not repurpose a reservation made by another proposal's selection.
+        if legacy != digest and self.db.execute(
+                "SELECT 1 FROM jobs WHERE digest=?", (legacy,)).fetchone():
+            if self.reserve(digest):
+                self.db.execute("INSERT INTO retry_attempts VALUES(?,?,?)",
+                                (legacy, digest, int(time.time())))
+            return True
+        return False
+
     def claim(self, plan):
         digest = fingerprint(plan)
         legacy = fingerprint(plan, legacy=True) if isinstance(plan, ChangePlan) else digest
         with self.db:
-            if legacy != digest and self.db.execute(
-                    "SELECT 1 FROM jobs WHERE digest=?", (legacy,)).fetchone():
-                self.reserve(digest)
+            if self._bind_legacy(legacy, digest):
                 return None
             if not self.reserve(digest):
                 return None
@@ -89,11 +106,39 @@ class Store(access.Store):
                             (digest, plan.spreadsheet_id, int(time.time()), "確認中", operations(plan)))
         return digest
 
+    def claim_retry(self, plan):
+        """Create a human-confirmed attempt only after a known pre-send outcome."""
+        digest = fingerprint(plan)
+        legacy = fingerprint(plan, legacy=True) if isinstance(plan, ChangePlan) else digest
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self._bind_legacy(legacy, digest)
+            if not self.db.execute("""SELECT 1 FROM jobs WHERE digest=?
+                    OR digest IN (SELECT digest FROM retry_attempts WHERE proposal_digest=?)""",
+                    (digest, digest)).fetchone():
+                return None
+            statuses = self.db.execute(
+                """SELECT status FROM jobs
+                   WHERE digest IN (?,?)
+                      OR digest IN (SELECT digest FROM retry_attempts WHERE proposal_digest=?)
+                   ORDER BY rowid""", (digest, legacy, digest)
+            ).fetchall()
+            retryable = {"見送り", "禁止", "適用前に停止"}
+            if not statuses or any(status not in retryable for (status,) in statuses):
+                return None
+            attempt = "retry-" + secrets.token_hex(24)
+            self.db.execute("INSERT INTO jobs VALUES(?,?,?,?,?)",
+                            (attempt, plan.spreadsheet_id, int(time.time()),
+                             "再確認中", operations(plan)))
+            self.db.execute("INSERT INTO retry_attempts VALUES(?,?,?)",
+                            (attempt, digest, int(time.time())))
+        return attempt
+
     def record(self, digest, status):
         with self.db:
             self.db.execute("UPDATE jobs SET status=? WHERE digest=?", (status, digest))
 
-    def start_send(self, digest, plan, *, automatic=False):
+    def start_send(self, digest, plan, *, automatic=False, retry_of=None):
         selected = fingerprint(plan)
         with self.db:
             # A manager can change grants during a review or a network read.
@@ -102,7 +147,8 @@ class Store(access.Store):
             verdict = self.decide(plan)
             if verdict == "禁止" or (automatic and verdict != "許可"):
                 raise ReviewError("許可が変更されたか期限が切れました．適用を中止しました．")
-            if selected != digest and not self.reserve(selected):
+            reusable = retry_of if retry_of and selected == retry_of else digest
+            if selected != reusable and not self.reserve(selected):
                 raise ReviewError("選択した変更は受付済みです．履歴とシートを確認してください．")
             self.db.execute("UPDATE jobs SET status=?, operations=? WHERE digest=?",
                             ("送信中・結果未確認", operations(plan), digest))
@@ -130,12 +176,13 @@ def operations(plan):
 
 class Session:
     """One claimed proposal. Persist permissions only after a confirmed write."""
-    def __init__(self, store, digest):
+    def __init__(self, store, digest, retry_of=None):
         self.store = store
         self.digest = digest
         self.pending = {}
         self.submitted = None
         self.automatic = False
+        self.retry_of = retry_of
 
     def options(self, frame, plan, reviewed):
         from .gui import permission_options
@@ -151,15 +198,17 @@ class Session:
             self.store.update(chosen.spreadsheet_id, self.pending)
 
     def before_send(self, plan, reviewed):
-        self.store.start_send(self.digest, plan, automatic=self.automatic)
+        self.store.start_send(self.digest, plan, automatic=self.automatic,
+                              retry_of=self.retry_of)
         self.submitted = plan, reviewed
 
 
-def process(store, plan, connect, *, require_review=False, project=None):
-    digest = store.claim(plan)
+def process(store, plan, connect, *, require_review=False, project=None, retry=False):
+    require_review = require_review or retry
+    digest = store.claim_retry(plan) if retry else store.claim(plan)
     if not digest:
-        return "受付済み"
-    session = Session(store, digest)
+        return "前回の状態を確認できないため，再確認できません" if retry else "受付済み"
+    session = Session(store, digest, retry_of=fingerprint(plan) if retry else None)
     try:
         decision = store.decide(plan)
         if decision == "禁止":

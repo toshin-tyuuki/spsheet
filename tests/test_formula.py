@@ -6,6 +6,26 @@ from spsheet_get import formula
 
 
 class FormulaParserTest(unittest.TestCase):
+    def test_synthetic_reference_families_group_without_reading_literals_as_references(self):
+        families = (
+            lambda row: f"=SUM(A{row}:C{row})",
+            lambda row: f'=IF(A{row}="Data!B2",$B$2+B{row},0)',
+            lambda row: f"=Data!A{row}*($C{row}+D$3)",
+            lambda row: f'=COUNTIF($A:$A,"Sheet9!C9")+SUM(B{row}:B)',
+        )
+        expected_dependencies = ([], [], ["Data"], [])
+        for family, make_formula in enumerate(families):
+            with self.subTest(family=family):
+                normalized = {
+                    formula.normalize_formula(make_formula(row), row, 5)
+                    for row in range(1, 201)
+                }
+                self.assertEqual(len(normalized), 1)
+                for row in (1, 27, 200):
+                    deps = formula.dependencies(make_formula(row))
+                    self.assertFalse(deps["unparsed"])
+                    self.assertEqual(deps["sheets"], expected_dependencies[family])
+
     def test_quoted_tab_is_not_a_string_or_function(self):
         tab = '''売上"旧" INDIRECT(OFFSET(IMPORTRANGE('''
         source = f"""='{tab}'!A1&"text" """

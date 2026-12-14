@@ -282,19 +282,21 @@ def choose_plan():
         root.destroy()
 
 
-def send(proposal, *, require_review=False, project=None):
+def send(proposal, *, require_review=False, project=None, retry=False):
     from spsheet_core import receiver
 
     if receiver.enabled():
-        return receiver.submit({"write": asdict(proposal), "review": require_review, "project": project})
-    return execute_local(proposal, require_review=require_review, project=project)
+        return receiver.submit({"write": asdict(proposal), "review": require_review or retry,
+                                "project": project, **({"retry": True} if retry else {})})
+    return execute_local(proposal, require_review=require_review, project=project, retry=retry)
 
 
-def execute_local(proposal, *, require_review, project, report=print):
+def execute_local(proposal, *, require_review, project, report=print, retry=False):
     from . import engine
 
     def execute(store):
-        outcome = engine.process(store, proposal, writer, require_review=require_review, project=project)
+        outcome = engine.process(store, proposal, writer, require_review=require_review,
+                                 project=project, retry=retry)
         report(f"実行結果　{outcome}")
         if outcome in {"結果未確認", "送信中・結果未確認"}:
             return 3
@@ -330,6 +332,7 @@ def main(argv=None):
     plan.add_argument("-o", "--output", required=True)
     commands.add_parser("review", help="提案だけをオフラインで確認").add_argument("file", type=Path)
     commands.add_parser("apply", help="人が接続先と提案を確認して適用").add_argument("file", type=Path, nargs="?")
+    commands.add_parser("retry", help="見送り・禁止・適用前停止となった提案を人が再確認").add_argument("file", type=Path)
     args = vars(parser.parse_args(argv))
     command = args.pop("command")
     try:
@@ -391,6 +394,8 @@ def main(argv=None):
         parser.error(str(exc))
     if command == "apply":
         return send(proposal, require_review=True, project=projects.proposal_project(path))
+    if command == "retry":
+        return send(proposal, require_review=True, project=projects.proposal_project(path), retry=True)
     try:
         return review(proposal, None, project=projects.proposal_project(path))
     except ReviewError as exc:

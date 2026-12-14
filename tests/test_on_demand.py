@@ -75,11 +75,25 @@ class OnDemandTest(unittest.TestCase):
     def test_revoke_structure_while_confirming(self):
         def deny(*_):
             self.store.update(SID, {"structure": ("禁止", 0)})
-            return True
+            return "limited"
 
-        with patch.object(execution, "_confirm", side_effect=deny):
+        with patch.object(execution, "_choose_structure_disclosure", side_effect=deny):
             self.assertEqual(read.main(self.request), 1)
         self.reader.assert_not_called()
+
+    def test_downgrade_during_fetch_discards_full_output(self):
+        self.store.update(SID, {"structure": ("許可", 0)}, disclosure="full")
+
+        def downgrade(_client, args, _reviewed):
+            self.assertEqual(args.disclosure, "full")
+            self.store.update(SID, {}, disclosure="limited")
+            return "private-canary", 0
+
+        with patch.object(execution.structure, "extract", side_effect=downgrade) as extract:
+            self.assertEqual(read.main(self.request), 1)
+            extract.assert_called_once()
+        self.assertNotIn("private-canary", self.out.getvalue() + self.err.getvalue())
+        self.assertFalse(list(Path("projects/demo/data").iterdir()))
 
     def test_local_save_and_revocation_never_publish_a_file_name(self):
         request = ["request", "cells", "--project", "demo", "--id", SID, "--suggest", "Tab!A1"]
@@ -89,7 +103,7 @@ class OnDemandTest(unittest.TestCase):
 
         def revoke(_args):
             self.store.update(SID, {"cells": ("禁止", 0)})
-            return {"ok": True, "status": "reviewed/private.json"}
+            return {"ok": True, "release": ({"spreadsheet_id": SID, "cells": []}, "private.json")}
 
         with patch.object(execution, "_review_cells", side_effect=revoke):
             self.assertEqual(read.main(request), 1)
@@ -137,7 +151,8 @@ class OnDemandTest(unittest.TestCase):
         values = {"sheets": [{"properties": props, "data": [{"rowData": [
             {"values": [{"userEnteredValue": {"stringValue": "synthetic-heading"}}]}]}]}]}
         fetch = self.reader.return_value.http_client.fetch_sheet_metadata
-        output = Path("projects/demo/reviewed")
+        output = Path("projects/demo/shared")
+        output.mkdir()
         with patch.object(execution, "_review_cells", return_value={"ok": False, "status": "見送り"}) as confirm:
             fetch.return_value = metadata
             self.assertEqual(read.main(request + ["--suggest", "Tab!C1"]), 1)

@@ -79,8 +79,9 @@ def dashboard(store):
             return
         changes = result.pop("__changes__", {})
         headers, append_ids = result.pop("__scopes__", (None, None))
+        disclosure = result.pop("__disclosure__", None)
         try:
-            store.update(book, changes, headers=headers, append_ids=append_ids)
+            store.update(book, changes, headers=headers, append_ids=append_ids, disclosure=disclosure)
         except (ValueError, OverflowError, sqlite3.Error):
             messagebox.showerror("保存できません", "設定値と履歴の保存先を確認してください．", parent=root)
         refresh()
@@ -116,15 +117,21 @@ def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
-    parser = argparse.ArgumentParser(prog="spsheet-auto", description="許可設定と実行履歴を管理します．")
-    parser.add_argument("command", choices=["manage", "start"], help="manage は許可と履歴，start は依頼の受信")
+    parser = argparse.ArgumentParser(prog="spsheet-auto", description="受信，許可管理，環境診断を行います．")
+    parser.add_argument("command", choices=["manage", "start", "check", "check-receiver"],
+                        help="manage で許可と履歴を管理し，start で受信を開始します．check で実行環境を，check-receiver で受信側との通信を確認します．")
     args = parser.parse_args(argv)
     if args.command == "start":
         from .server import start
         return start()
+    if args.command == "check":
+        from .diagnostics import main as check
+        return check()
 
     from spsheet_core import access, receiver
 
+    if args.command == "check-receiver":
+        return receiver.check_receiver()
     if receiver.enabled():
         print("許可と履歴は受信側の端末で管理してください．", file=sys.stderr)
         return 1

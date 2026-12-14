@@ -6,8 +6,8 @@ from . import execution
 
 KINDS = {
     "structure": "構造と数式を取得し，案件の data/ に保存",
-    "header": "許可範囲の見出し値を取得し，案件の reviewed/ に保存",
-    "cells": "人が選んだセル値を reviewed/ に保存",
+    "header": "許可範囲の見出し値を取得し，案件の shared/ に保存",
+    "cells": "人が共有を確定したセル値を shared/ に保存",
 }
 USAGE = """使い方　spsheet-read request <種類> --project 案件名 [引数]
 

@@ -46,6 +46,131 @@ class AutoTest(unittest.TestCase):
         self.assertEqual(self.store.rules(SID), {})
         self.http.batch_update.assert_not_called()
 
+    def test_human_retry_rechecks_only_known_pre_send_outcomes(self):
+        with patch.object(cli, "review", return_value=1):
+            self.assertEqual(self.process(PLAN), "見送り")
+        self.assertEqual(self.store.history()[0][2], "見送り")
+        self.allow("create")
+        with patch.object(cli, "review", return_value=1) as review:
+            self.assertEqual(engine.process(self.store, PLAN, self.connect, retry=True), "見送り")
+            review.assert_called_once()
+        self.assertEqual([row[2] for row in self.store.history()], ["見送り", "見送り"])
+        with patch.object(cli, "review", return_value=1) as review:
+            self.assertEqual(engine.process(self.store, PLAN, self.connect, retry=True), "見送り")
+            review.assert_called_once()
+        self.assertEqual(len(self.store.history()), 3)
+        self.http.batch_update.assert_not_called()
+
+    def test_retry_is_denied_for_unknown_or_applied_results(self):
+        self.allow("create")
+        self.http.batch_update.side_effect = TimeoutError()
+        self.assertEqual(self.process(PLAN), "結果未確認")
+        before = len(self.store.history())
+        self.assertEqual(engine.process(self.store, PLAN, self.connect, retry=True),
+                         "前回の状態を確認できないため，再確認できません")
+        self.assertEqual(len(self.store.history()), before)
+        self.http.batch_update.side_effect = None
+        self.http.batch_update.reset_mock()
+        self.assertEqual(self.process(PLAN), "受付済み")
+        self.assertEqual(engine.process(self.store, PLAN, self.connect, retry=True),
+                         "前回の状態を確認できないため，再確認できません")
+        self.http.batch_update.assert_not_called()
+
+    def test_legacy_retry_reserves_canonical_form_before_review(self):
+        proposal = plan(ADD)
+        legacy = engine.fingerprint(proposal, legacy=True)
+        with self.store.db:
+            self.store.db.execute("INSERT INTO jobs VALUES(?,?,?,?,?)",
+                                  (legacy, SID, 1, "見送り", "追加"))
+        attempt = self.store.claim_retry(proposal)
+        self.assertIsNotNone(attempt)
+        self.assertIsNone(self.store.claim(ChangePlan(SID, "再送", {}, [ADD])))
+        self.assertIsNone(self.store.claim_retry(proposal))
+        self.store.record(attempt, "見送り")
+        self.assertIsNotNone(self.store.claim_retry(proposal))
+
+    def test_legacy_retry_cannot_reuse_an_unrelated_selection(self):
+        proposal = plan(ADD)
+        with self.store.db:
+            self.store.db.execute("INSERT INTO jobs VALUES(?,?,?,?,?)",
+                                  (engine.fingerprint(proposal, legacy=True), SID, 1, "見送り", "追加"))
+            self.assertTrue(self.store.reserve(engine.fingerprint(proposal)))
+        self.assertIsNone(self.store.claim_retry(proposal))
+
+    def test_retry_uses_latest_history_and_rejects_success_in_legacy_alias(self):
+        proposal = plan(ADD)
+        digest = engine.fingerprint(proposal)
+        legacy = engine.fingerprint(proposal, legacy=True)
+        self.assertNotEqual(digest, legacy)
+        with self.store.db:
+            self.store.db.execute("INSERT INTO jobs VALUES(?,?,?,?,?)",
+                                  (legacy, SID, 1, "自動適用", "追加"))
+            self.store.db.execute("INSERT INTO jobs VALUES(?,?,?,?,?)",
+                                  (digest, SID, 2, "見送り", "追加"))
+        self.assertIsNone(self.store.claim_retry(proposal))
+
+    def test_retry_never_reuses_an_existing_partial_selection_reservation(self):
+        proposal = plan(op("append", values=[[1]]), ADD)
+        first = self.store.claim(proposal)
+        self.store.record(first, "見送り")
+        chosen = selected_plan(proposal, approval_groups(proposal), [True, False])
+        with self.store.db:
+            self.store.db.execute("INSERT INTO reservations VALUES(?)",
+                                  (engine.fingerprint(chosen),))
+        retry = self.store.claim_retry(proposal)
+        with self.assertRaisesRegex(ReviewError, "受付済み"):
+            self.store.start_send(retry, chosen, retry_of=engine.fingerprint(proposal))
+
+    def test_retry_keeps_original_reservation_and_rechecks_permission(self):
+        with patch.object(cli, "review", return_value=1):
+            self.assertEqual(self.process(PLAN), "見送り")
+        self.allow("create")
+        calls = []
+
+        def apply_again(proposal, http, session, project=None):
+            calls.append(session.automatic)
+            reviewed = cli.target(http, proposal)
+            gid = cli.apply_once(http, proposal, reviewed, before_send=session.before_send)
+            session.applied(gid)
+            return 0
+
+        with patch.object(cli, "review", apply_again):
+            self.assertEqual(engine.process(self.store, PLAN, self.connect, retry=True),
+                             "確認して適用")
+        self.assertEqual(calls, [False])
+        self.assertEqual(self.store.history()[0][2], "確認して適用")
+        self.assertEqual(len(self.store.history()), 2)
+        self.assertEqual(self.process(PLAN), "受付済み")
+        self.http.batch_update.assert_called_once()
+
+    def test_retry_preserves_prohibition_and_requires_current_permission(self):
+        self.store.update(SID, {"create": ("禁止", 0)})
+        self.assertEqual(self.process(PLAN), "禁止")
+        self.store.update(SID, {"create": ("確認", 0)})
+        with patch.object(cli, "review", return_value=1) as review:
+            self.assertEqual(engine.process(self.store, PLAN, self.connect, retry=True), "見送り")
+            review.assert_called_once()
+        self.http.batch_update.assert_not_called()
+
+    def test_retry_command_is_human_flow_and_uses_a_new_history_attempt(self):
+        draft = self.home / "retry.json"
+        PLAN.save(draft)
+        with patch.object(cli, "review", return_value=1):
+            self.assertEqual(self.process(PLAN), "見送り")
+
+        def run(callback, *, store_class, report):
+            self.assertIs(store_class, engine.Store)
+            return callback(self.store)
+
+        output = io.StringIO()
+        with patch.object(access, "run", side_effect=run), \
+                patch.object(cli, "review", return_value=1) as review, \
+                patch.object(cli, "writer", return_value=self.http), \
+                redirect_stdout(output):
+            self.assertEqual(cli.main(["retry", str(draft)]), 1)
+        self.assertEqual(review.call_count, 1, output.getvalue())
+        self.assertEqual([r[2] for r in self.store.history()], ["見送り", "見送り"])
+
     def test_explicit_denial_takes_priority_and_never_connects(self):
         self.store.update(SID, {"delete": ("禁止", 0)})
         self.assertEqual(self.process(plan(ADD, op("delete"))), "禁止")

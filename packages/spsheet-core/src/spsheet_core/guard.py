@@ -23,6 +23,7 @@ EDIT = {"write", "edit", "multiedit", "notebookedit", "write_file", "edit_file",
 SOURCE = re.compile(r"(?<![\w.-])packages/[^/\s]+/src(?:/|\s|$)")
 # Project names may contain spaces.
 REVIEWED = re.compile(r"(?<![\w.-])(?:projects/[^/\n]+/reviewed(?:/|\s|$)|output/reviewed-cells[^/\n]*\.json)")
+SHARED = re.compile(r"(?<![\w.-])projects/[^/\n]+/shared(?:/|\s|$)")
 HOOK_PATH = re.compile(
     r"(?<![\w.-])(?:" + "|".join(re.escape(path) for path in protection.FILES)
     + r"|guard\.py|protection\.py)(?![\w.-])"
@@ -31,7 +32,7 @@ SHELL = {"bash", "powershell", "run_command", "exec_command"}
 # Allow the checked request and plan entry points, never direct clients or management.
 COMMAND = re.compile(
     r"(?<![\w-])spsheet-auto(?:\.exe|\.cmd|\.command)?(?=\s|$|[;&|])"
-    r"|(?<![\w-])spsheet-write(?:\.exe)?\s+(?:review|apply)\b"
+    r"|(?<![\w-])spsheet-write(?:\.exe)?\s+(?:review|apply|retry)\b"
     r"|(?<![\w-])spsheet-(?:read|get)(?:\.exe)?\s+(?:structure|review-cells)\b"
     r"|(?:\bfrom|\bimport|-m)\s+spsheet_(?:auto|get)\b|\breview-output\b|--(?:header|follow-id)\b"
     r"|\bspsheet_(?:receiver|write_key)\b|\bspsheet_core\.receiver\b"
@@ -85,9 +86,10 @@ def inspect_event(event):
     joined = cwd.rstrip("/") + "/" + text
     if name in SHELL and "spsheet_guard_dev" in text:
         return PROTECTED
-    # Cells saved by a human are approval data, even during development. The AI passes only file names to --project commands.
-    if (name in SHELL or name in EDIT) and (REVIEWED.search(text) or REVIEWED.search(joined)):
-        return HUMAN
+    # Legacy exports have no publication record. New exports are read-only to the AI.
+    for target in (text, joined, cwd):
+        if REVIEWED.search(target) or ((name in SHELL or name in EDIT) and SHARED.search(target)):
+            return HUMAN
     # Reads are blocked too: the AI uses hook files only while a human enables development.
     # shortcut: a search without a path (e.g. Grep over the repository) still reads them; block it only if that proves a problem.
     if not protection.developing():

@@ -35,6 +35,66 @@ def mac(key, data):
     return hmac.digest(key, data, "sha256")
 
 
+def _session():
+    projects.direct(FOLDER)
+    with projects.direct(SESSION).open("rb") as f:
+        port, token = json.loads(f.read(512))
+    key = bytes.fromhex(token)
+    if type(port) is not int or not 0 < port < 65536 or len(key) != 32:
+        raise ValueError
+    return port, key
+
+
+def _authenticate(sock, stream, key):
+    # Prove the listener knows this session before disclosing the request.
+    challenge = secrets.token_bytes(32)
+    sock.sendall(challenge)
+    nonce = stream.read(32)
+    if len(nonce) != 32 or not hmac.compare_digest(
+            stream.read(32), mac(key, b"server" + challenge + nonce)):
+        raise ValueError
+    return nonce
+
+
+def _exchange(sock, stream, key, nonce, raw, timeout):
+    sock.sendall(mac(key, b"request" + nonce + raw) + raw + b"\n")
+    sock.settimeout(timeout)
+    signature = stream.read(32)
+    response = receive(stream)
+    if not hmac.compare_digest(signature, mac(key, b"result" + nonce + response)):
+        raise ValueError
+    code, message = json.loads(response)
+    if type(code) is not int or code not in range(5) or not isinstance(message, str):
+        raise ValueError
+    return code, message
+
+
+def check_receiver():
+    """Check the configured receiver without submitting a spreadsheet request."""
+    issue = protection.warning()
+    if issue:
+        print("実行前フックの保護状態を確認してください．", file=sys.stderr)
+        return 1
+    try:
+        port, key = _session()
+    except (OSError, ValueError, TypeError, RecursionError):
+        print("受信側の接続設定を読めません．受信プロセスの起動状態と共有フォルダの権限を確認してください．", file=sys.stderr)
+        return 1
+
+    try:
+        with socket.create_connection((HOST, port), timeout=5) as sock, sock.makefile("rb") as stream:
+            nonce = _authenticate(sock, stream, key)
+            result = _exchange(sock, stream, key, nonce, encode({"health": True}), 5)
+            if result != (0, "受信側は応答しています．"):
+                raise ValueError
+    except (OSError, ValueError, TypeError, RecursionError):
+        print("受信側から正しい応答を確認できません．受信プロセスの起動状態，両者の作業フォルダ，通信フォルダの権限を確認してください．",
+              file=sys.stderr)
+        return 1
+    print("受信側に接続できました．Googleの鍵，共有権限，実シートへの接続は検査していません．")
+    return 0
+
+
 def submit(request):
     issue = protection.warning()
     if issue or os.environ.get("SPSHEET_RECEIVER") != "1":
@@ -45,30 +105,11 @@ def submit(request):
         raw = encode(request)
         if len(raw) + 1 > LIMIT:
             raise ValueError
-        projects.direct(FOLDER)
-        with projects.direct(SESSION).open("rb") as f:
-            port, token = json.loads(f.read(512))
-        key = bytes.fromhex(token)
-        if type(port) is not int or not 0 < port < 65536 or len(key) != 32:
-            raise ValueError
+        port, key = _session()
         with socket.create_connection((HOST, port), timeout=5) as sock, sock.makefile("rb") as stream:
-            # Prove the listener knows this session before disclosing the request.
-            challenge = secrets.token_bytes(32)
-            sock.sendall(challenge)
-            nonce = stream.read(32)
-            if len(nonce) != 32 or not hmac.compare_digest(
-                    stream.read(32), mac(key, b"server" + challenge + nonce)):
-                raise ValueError
+            nonce = _authenticate(sock, stream, key)
             sent = True
-            sock.sendall(mac(key, b"request" + nonce + raw) + raw + b"\n")
-            sock.settimeout(3600)
-            signature = stream.read(32)
-            response = receive(stream)
-            if not hmac.compare_digest(signature, mac(key, b"result" + nonce + response)):
-                raise ValueError
-            code, message = json.loads(response)
-            if type(code) is not int or code not in range(5) or not isinstance(message, str):
-                raise ValueError
+            code, message = _exchange(sock, stream, key, nonce, raw, 3600)
             print(message, file=sys.stdout if code == 0 else sys.stderr)
             return code
     except (OSError, ValueError, TypeError, RecursionError, KeyboardInterrupt):

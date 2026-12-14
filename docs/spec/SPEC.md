@@ -169,14 +169,14 @@ stateDiagram-v2
 ## 5. ファイル・コンポーネント一覧
 <!-- section: files -->
 
-spsheetの解析対象は4パッケージ34件，テスト19件，ルートの共通設定など5件，AI向け設定・手順7件の計65件である．各パッケージに `pyproject.toml` と `__init__.py` がある．〔資料: [解析設定](../../spec-settings.yaml)と対象ファイル一覧，2026-12-14〕
+spsheetの解析対象は4パッケージ40件，テスト22件，ルートの共通設定など5件，AI向け設定・手順7件の計74件である．各パッケージに `pyproject.toml` と `__init__.py` がある．〔資料: [解析設定](../../spec-settings.yaml)と対象ファイル一覧，2026-12-14〕
 
 | 実装 | 主なファイルと役割 |
 | --- | --- |
-| [共通処理](../../packages/spsheet-core/src/spsheet_core/) | `access.py` 許可・排他・履歴，`google.py` 認証・通信，`receiver.py` 転送，`guard.py` ツール操作の検査，`protection.py` Gitとの照合，`projects.py` 案件，`permissions.py` 許可設定，`review_style.py` 画面部品 |
-| [取得](../../packages/spsheet-read/src/spsheet_get/) | `cli.py` コマンド選択，`request.py` 依頼，`execution.py` 取得の制御，`structure.py` 抽出，`formula.py` 数式解析，`compact.py` 出力の集約，`progress.py` 進捗，`review_cells.py` セル選択，`review_output.py` 共有前の確認，`show.py` 表示，`check.py` 検査 |
+| [共通処理](../../packages/spsheet-core/src/spsheet_core/) | `access.py` 許可・排他・履歴，`google.py` 認証・通信，`receiver.py` 転送，`guard.py` ツール操作の検査，`protection.py` Gitとの照合，`projects.py` 案件，`permissions.py` 許可設定，`access_scopes.py` タブと範囲，`review_style.py` 画面部品 |
+| [取得](../../packages/spsheet-read/src/spsheet_get/) | `cli.py` コマンド選択，`request.py` 依頼，`execution.py` 取得の制御，`structure.py` 抽出，`formula.py` 数式解析，`compact.py` 出力の集約，`progress.py` 進捗，`review_cells.py` 確認画面，`cell_selection.py` 選択と仮名化，`cell_grid.py` 表描画，`cell_exports.py` 保存と共有記録，`redact.py` 構造の限定開示，`review_output.py` 共有前の確認，`show.py` 表示，`check.py` 検査 |
 | [変更](../../packages/spsheet-write/src/spsheet_write/) | `cli.py` 提案・差分確認・適用，`plan.py` ピボットテーブル，`changes.py` 変更案の検査と一括更新への変換，`engine.py` 予約・判定・記録，`gui.py` 今後の許可 |
-| [管理・受信](../../packages/spsheet-auto/src/spsheet_auto/) | `cli.py` 管理画面と起動処理，`server.py` 通信と依頼の振り分け |
+| [管理・受信](../../packages/spsheet-auto/src/spsheet_auto/) | `cli.py` 管理画面と起動処理，`server.py` 通信と依頼の振り分け，`diagnostics.py` 環境診断 |
 | [回帰テスト](../../tests/) | コマンド，権限，画面，別プロセス通信，構造抽出，提案と適用を合成データで検査 |
 
 各行のリンク先が定義元である．〔コード: packages/，tests/〕フックの設定は「外部との参照関係」，ルートの設定は「ビルド・デプロイ構成」に示す．
@@ -191,6 +191,8 @@ spsheetは，依頼がどちらの方式で届いても同じ取得処理と変�
 | `spsheet-read request` | 種類 `structure / header / cells` と引数列．転送時は `read, args` | `execution.read_request` で検査し，`access.run` から `execution.execute` |
 | `spsheet-write plan` | ピボットの項目または `--changes` の下書き．送信指定がなければ新規保存で終了 | `Plan` または `ChangePlan` |
 | `plan --send`，`plan --send-for-review`，`apply` | 転送時は `write` に提案本体，`review` に確認の強制有無，`project` に案件名または空値 | `parse_plan` で復元し，`execute_local` から `engine.process` |
+| `spsheet-write retry` | 人が保存済みの案を指定．転送時は `retry` と `review` を有効にする | `claim_retry` で履歴を確認し，許可と差分を再検査 |
+| `spsheet-auto check`，`check-receiver` | 前者はローカル診断，後者は `health` のみを送信 | 環境検査または認証付きの応答確認．Google接続なし |
 | `spsheet-auto manage` | 実行ユーザーの許可と直近200件の履歴 | `access.run(manage=True)` が実行ロックを取らずに管理画面を開く |
 
 ### 受信方式の通信仕様
@@ -235,7 +237,7 @@ flowchart LR
 | 被参照 | Claude Code | 共通フックと個別の拒否規則を併用．〔コード: .claude/settings.json，CLAUDE.md〕 |
 | 被参照 | Antigravity | `--agy` 付きで共通フックを起動し，専用の応答形式を使う．〔コード: .agents/hooks.json，spsheet_core/guard.py〕 |
 
-調査範囲は同じリポジトリの対象65件とREADME，利用者・実行AI・開発者向け資料．下位スコープなし．収集時に除外される `.agents`，`.claude`，`.codex` はGit管理下の7件を別途照合した．外部での利用実績，別リポジトリ，実案件，認証情報，実シートは調査していない．上表の被参照は配布設定による接続点を数えたもので，稼働実績を示さない．〔資料: 2026-12-14の解析対象一覧と[導入手順](../user/agent-installation.md)〕
+調査範囲は同じリポジトリの対象74件とREADME，利用者・実行AI・開発者向け資料．下位スコープなし．収集時に除外される `.agents`，`.claude`，`.codex` はGit管理下の7件を別途照合した．外部での利用実績，別リポジトリ，実案件，認証情報，実シートは調査していない．上表の被参照は配布設定による接続点を数えたもので，稼働実績を示さない．〔資料: 2026-12-14の解析対象一覧と[導入手順](../user/agent-installation.md)〕
 
 ## 8. ファイル相関表
 <!-- section: file-correlation -->
@@ -246,9 +248,12 @@ spsheetは，案件を共有するためのファイルと実行ユーザーに�
 | --- | --- | --- |
 | `projects/<案件>/PROJECT.md`，`notes/` | 案件コマンド，利用者，AI | 案件の目的とメモ．指示や承認として扱わない |
 | `data/` | 構造取得 | AIや利用者が数式，タブID，依存関係を調べる |
-| `reviewed/` | セル確認画面，許可された見出し取得 | 共有した結果の参照，`--reviewed-cells` で同じ対象の構造に結合 |
+| `shared/` | 人が共有を確定したセル，許可済み見出し | `request structure --reviewed-cells` で同じ案件・対象の共有記録と照合して結合 |
+| `reviewed/` | 人の直接保存，旧版の結果 | 人専用．自動移行しない |
+| `~/.spsheet-auto/private/` | 依頼画面の「保存のみ」 | 実行ユーザーの個人用ファイル |
+| `~/.spsheet-auto/releases.sqlite` | 共有時に実行側が記録 | 絶対パス，対象ID，SHA-256の照合 |
 | `changes/` | 下書き作成，`plan` | 送信，オフライン確認，人による手動適用 |
-| `~/.spsheet-auto/history.sqlite` | 管理画面と実行側 | `rules / headers / appends` は許可と範囲，`settings` は一時停止，`managed` は作成タブ，`jobs / reservations` は履歴と重複防止 |
+| `~/.spsheet-auto/history.sqlite` | 管理画面と実行側 | `rules / headers / appends / disclosures` は許可と範囲，`settings` は一時停止，`managed` は作成タブ，`jobs / reservations / retry_attempts` は履歴と重複防止 |
 | `~/.spsheet-auto/execution.lock` | 実行側 | オンライン依頼を直列化するSQLiteの排他ロック |
 | `.spsheet-receiver/` | 受信側 | 起動の重複防止と通信先の共有．依頼内容は蓄積しない |
 
@@ -258,7 +263,8 @@ spsheetは，案件を共有するためのファイルと実行ユーザーに�
 flowchart LR
     S["構造取得"] --> D["構造・数式"]
     C["セルの選択と共有"] --> V["共有した値"]
-    V -->|"対象IDを照合して結合"| S
+    C -->|"保存のみ"| Private["個人用フォルダ"]
+    V -->|"共有記録と対象IDを照合して結合"| S
     D -->|"タブID・名前"| P["変更案"]
     P --> E["変更の適用"]
     E --> L[("実行履歴・予約")]
@@ -272,7 +278,7 @@ flowchart LR
 spsheetの処理を変更するときは，各入口と次の判定箇所を合わせて確認する．
 
 - **共通処理**　`guard.inspect_event` はツール入力を判定する．`protection.warning` は開発設定と保護対象の差分を検査する．`access.run` は実行ユーザーの保存領域を開く．検査に通ったことだけではフックの実発火を確認できない．〔コード: spsheet_core/guard.py，spsheet_core/protection.py，spsheet_core/access.py〕
-- **取得**　`structure.extract` は数式の相対参照をそろえ，エラー種別や設定をまとめる．入力規則の説明文は既定で伏せるが，数式内の文字列，条件値，シート名，参照先IDは残り得る．共有済みセルの結合は保存済みの値を使う．`check` は形式の検査であり，機密情報の有無を保証しない．〔コード: spsheet_get/structure.py，spsheet_get/formula.py，spsheet_get/check.py〕
+- **取得**　`structure.extract` は数式の相対参照をそろえ，エラー種別や設定をまとめる．AIへの限定開示は `redact.limited` で名称・文字列・条件値を伏せる．詳細開示や直接取得では入力規則の説明文を既定で伏せるが，数式内の文字列，条件値，シート名，参照先IDは残り得る．共有済みセルの結合は保存済みの値を使う．`check` は形式の検査であり，機密情報の有無を保証しない．〔コード: spsheet_get/structure.py，spsheet_get/formula.py，spsheet_get/check.py〕
 - **変更**　`Plan` はピボット用の新規タブ，`ChangePlan` は複数の変更を表す．`compile_changes` がリクエストを作り，`approval_groups` が一緒に選ぶ変更をまとめる．対象の再照合と送信は `apply_once` に集約する．[変更案の書式](../operator/write.md)を参照．〔コード: spsheet_write/plan.py，spsheet_write/changes.py，spsheet_write/cli.py〕
 - **管理・受信**　`dashboard` は履歴と許可を扱う．`server.dispatch` は取得か変更かを識別して検査し直し，許可設定を送信元から受け取らない．〔コード: spsheet_auto/cli.py，spsheet_auto/server.py〕
 
@@ -289,10 +295,11 @@ flowchart TB
       Open["案件と対象を確認して開く"] --> Sel["セルを選ぶ"]
       Sel --> Preview["保存内容を確認"]
       Preview -->|"選び直す"| Sel
-      Preview --> Save["新規保存"]
-      Save -->|"保存のみ"| Sel
-      Save --> Share["この内容をAIに共有"]
-      Share -->|"確定"| Notify["ファイル名と件数を通知"]
+      Preview -->|"保存のみ"| Private["個人用フォルダに保存して終了"]
+      Preview --> Share["この内容をAIに共有"]
+      Share -->|"確定"| Check["許可と対象を再確認"]
+      Check -->|"許可"| Notify["共有用に保存しファイル名と件数を通知"]
+      Check -->|"禁止"| Stop["保存せず終了"]
     end
     subgraph Write["変更の確認"]
       Pick["適用する変更を選択"] --> Diff["変更内容の確認"]
@@ -303,7 +310,7 @@ flowchart TB
     end
 ```
 
-構造取得の確認には案件とIDが表示される．ピボット用の提案は「確認してタブを追加」で確定する．管理画面は履歴またはファイルIDから許可を編集し，自動実行を一時停止・再開できる．〔コード: spsheet_get/execution.py，spsheet_write/cli.py，spsheet_auto/cli.py〕
+構造取得の確認には案件とIDが表示され，管理画面で設定した上限内で開示範囲を選ぶ．管理画面では，タブ名とA1形式の範囲を指定する．ピボット用の提案は「確認してタブを追加」で確定する．管理画面は履歴またはファイルIDから許可を編集し，自動実行を一時停止・再開できる．〔コード: spsheet_get/execution.py，spsheet_write/cli.py，spsheet_auto/cli.py〕
 
 
 ## 11. 業務ルールと権限
@@ -321,15 +328,15 @@ spsheetでは，利用者がAIに依頼した範囲と，実行時に保存済�
 | BR-002 | 通常利用では保護を有効にする | フックが拒否した操作と依存作業は停止．実行側では開発設定，保護対象の未コミット差分，照合不能時にオンライン依頼・管理・受信開始を拒否．人の直接取得は依頼の許可・排他を通らない | フック・実行 `inspect_event / warning`〔コード: spsheet_core/guard.py，spsheet_core/protection.py，spsheet_get/cli.py〕 |
 | BR-003 | 受信方式を選んだ端末では直接接続しない | `SPSHEET_RECEIVER` 未設定で直接，文字列 `1` で転送，その他は失敗．停止中も直接接続に切り替えない．送信端末では管理画面，受信開始，人の直接取得も拒否 | 実行 `submit / require_local`〔コード: spsheet_core/receiver.py，spsheet_core/google.py，spsheet_auto/cli.py〕 |
 | BR-004 | 許可はファイルIDと操作に対して有効 | 案件をまたいで適用．禁止を優先し，未設定・一時停止・期限切れは確認．期限は設定時のUNIX秒に1・7・30日分を加算し，1日を86,400秒とする．現在時刻が期限以上なら失効，0は無期限．表示は端末の現地時刻 | 実行 `Store.mode`・画面 `expiry`〔コード: spsheet_core/access.py，spsheet_core/permissions.py〕 |
-| BR-005 | 構造取得は依頼した1ファイルに限る | 通常セルの値・計算結果は既定で含めない．参照先追跡や任意の出力先は依頼では拒否．別の参照先は個別に依頼．共有済みセルは同じ対象の保存分だけ結合 | 実行 `read_request / fetch_structure`〔コード: spsheet_get/execution.py，spsheet_get/structure.py〕 |
+| BR-005 | 構造取得は依頼した1ファイルに限る | 通常セルの値・計算結果は既定で含めない．構造の開示は既定で「限定」．参照先追跡や任意の出力先は依頼では拒否．別の参照先は個別に依頼．共有済みセルは同じ対象の保存分だけ結合 | 実行 `read_request / fetch_structure`〔コード: spsheet_get/execution.py，spsheet_get/structure.py〕 |
 | BR-006 | 見出しの自動取得は登録範囲内だけ | 各範囲は1行．タブID・行が一致し，登録開始列≦先頭列≦末尾列≦登録終了列．行列は1から数える．複数行指定は入力エラー，有効な範囲でも一つが登録外なら全体を確認．同一座標の値の変化は検知しない | 実行 `allows_header / _perform`〔コード: spsheet_core/access.py，spsheet_get/execution.py〕 |
-| BR-007 | 任意セルの共有は毎回人が決める | 提案は12範囲まで，各200セル以下，理由600文字以下．上限超過は拒否．人が選んで必要に応じて仮名化し，保存後に共有を確定．保存のみでは値も保存先も通知しない | 画面・実行 `suggestion_from_args / _review_cells`〔コード: spsheet_get/review_cells.py，spsheet_get/execution.py〕 |
+| BR-007 | 任意セルの共有は毎回人が決める | 提案は12範囲まで，各200セル以下，理由600文字以下．上限超過は拒否．人が選んで必要に応じて仮名化し，共有を確定してから案件に保存．保存のみでは値も保存先も通知しない | 画面・実行 `suggestion_from_args / _review_cells`〔コード: spsheet_get/review_cells.py，spsheet_get/execution.py〕 |
 | BR-008 | 変更案は含まれる全操作で判定 | 一つでも禁止なら全体を拒否．`edit / delete` は毎回確認．既存タブへの追記は対象タブIDがすべて登録済みの場合だけ自動許可の候補．管理対象は作成記録のタブIDと名前を照合し，削除・改名時は登録を外す | 実行 `classify / decide / sent`〔コード: spsheet_write/engine.py〕 |
 | BR-009 | 変更の適用前に必要な確認を省かない | `apply` と確認付き送信では適用前に人が確認．通常送信でも手動判定の操作，数式，リッチテキスト，上書きがあれば確認．削除・行列除去・名前解除・入力値の消去は破壊的変更．変更対象がなければ送信しない | 実行 `process / destructive`〔コード: spsheet_write/engine.py，spsheet_write/changes.py〕 |
-| BR-010 | 同じ変更を再適用しない | 目的文・グループ名などを除いた提案のSHA-256を判定前に予約．禁止や見送りでも予約が残る．部分適用では選択内容も予約．重複なら「受付済み」．前回の成否は履歴と対象で確認 | 実行 `fingerprint / claim / start_send`〔コード: spsheet_write/engine.py〕 |
+| BR-010 | 同じ変更を再適用しない | 目的文・グループ名などを除いた提案のSHA-256を判定前に予約．禁止や見送りでも予約が残る．人による再確認は元の予約を維持し別の試行として記録する．部分適用では選択内容も予約．重複なら「受付済み」．前回の成否は履歴と対象で確認 | 実行 `fingerprint / claim / claim_retry / start_send`〔コード: spsheet_write/engine.py〕 |
 | BR-011 | 送信直前に対象と許可を再検査 | 照合対象の差分変化，禁止への変更，自動適用での許可失効時は停止．送信前に「送信中・結果未確認」を記録．送信後の許可取消は実行済みの変更を戻さない | 実行 `apply_once / start_send`〔コード: spsheet_write/cli.py，spsheet_write/engine.py〕 |
 | BR-012 | 同じ実行ユーザーではオンライン依頼を1件ずつ処理 | 実行ロックが競合した場合は未実行．管理画面は実行中にも設定変更可．別OSユーザー間では許可・排他・予約を共有しない | 実行 `exclusive / run`〔コード: spsheet_core/access.py〕 |
-| BR-013 | 成否不明の変更は再送しない | 接続・認証時の通信待ちは各5秒，送信後の応答待ちは3,600秒．送信後の切断で受信側の処理は取り消されない．人が履歴と反映先を照合する | 実行・手順〔コード: spsheet_core/receiver.py，spsheet_write/engine.py〕〔資料: docs/user/auto.md，2026-12-14〕 |
+| BR-013 | 成否不明の変更は再送しない | 接続・認証時の通信待ちは各5秒，送信後の応答待ちは3,600秒．送信後の切断で受信側の処理は取り消されない．人が履歴と反映先を照合する．見送り・禁止・適用前停止だけが記録された案は人が `retry` で再確認できる．禁止中は適用不可 | 実行・手順〔コード: spsheet_core/receiver.py，spsheet_write/engine.py〕〔資料: docs/user/auto.md，2026-12-14〕 |
 | BR-014 | 案件の保存先を限定する | 新規案件名は1〜100文字で禁止文字・予約名を検査．案件内のJSON名にディレクトリを指定できない．既存の同名結果は上書きしない | 実行 `project_name / json_path / save`〔コード: spsheet_core/projects.py，spsheet_get/structure.py，spsheet_write/changes.py〕 |
 
 ### 権限マトリクス
@@ -387,3 +394,4 @@ spsheetの仕様書の改訂を記録する．製品の変更は[変更履歴](.
 | 日付 | リリース | 変更票 | 主な変更 |
 | --- | --- | --- | --- |
 | 2026-12-14 | 未リリース | なし | 初版．直接実行と任意の受信方式，鍵の分離，取得・共有・変更の判定と障害時の扱いを整理．〔資料: 同日の解析対象一覧〕 |
+| 2026-12-14 | 未リリース | なし | 個人用保存と確定共有の分離，開示上限，タブと範囲の選択，再確認，診断と接続確認を反映．〔資料: [変更履歴](../../CHANGELOG.md)〕 |

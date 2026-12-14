@@ -81,6 +81,14 @@ class ReceiverTest(unittest.TestCase):
                 server.dispatch(request)
         self.auth.assert_not_called()
 
+    def test_receiver_retry_requires_review(self):
+        payload = {"write": asdict(plan(ADD)), "review": False, "project": None, "retry": True}
+        with patch.object(server.cli, "execute_local", return_value=1) as execute:
+            self.assertEqual(server.dispatch(payload), (1, ""))
+        execute.assert_called_once()
+        self.assertTrue(execute.call_args.kwargs["require_review"])
+        self.assertTrue(execute.call_args.kwargs["retry"])
+
     def test_disconnect_after_submission_is_unknown(self):
         from concurrent.futures import ThreadPoolExecutor
         with server.listen() as (listener, key), patch.object(server, "dispatch", side_effect=RuntimeError):
@@ -107,10 +115,15 @@ from spsheet_core import access, google
 from spsheet_get import execution
 from spsheet_write import engine
 access.protection.warning = lambda: None
-access.home = Path.cwd
+access.home = lambda: Path.cwd() / "receiver-home"
 google.reader = lambda: object()
+def private_review(args):
+    from spsheet_get import cell_exports
+    cell_exports.save_private({"spreadsheet_id": args.spreadsheet_id, "cells": ["private-canary"]})
+    return {"ok": False, "status": "保存のみ"}
+execution._review_cells = private_review
 execution.structure.extract = lambda *args: ('{}', 0)
-def process(store, proposal, writer, *, require_review, project):
+def process(store, proposal, writer, *, require_review, project, retry=False):
     assert require_review and project == 'demo'
     print('private-debug', flush=True)
     return '確認して適用'
@@ -118,10 +131,14 @@ engine.process = process
 with server.listen() as (listener, key):
     listener.settimeout(10)
     print('ready', flush=True)
-    for _ in range(3):
+    for _ in range(5):
         server.serve_one(listener, key)
 """
-        store = access.Store(self.root / "history.sqlite")
+        receiver_home = self.root / "receiver-home"
+        receiver_home.mkdir()
+        sender_home = self.root / "sender-home"
+        self.enterContext(patch.object(access, "home", return_value=sender_home))
+        store = access.Store(receiver_home / "history.sqlite")
         store.update(SID, {"structure": ("許可", 0)})
         store.db.close()
         env = dict(os.environ)
@@ -130,6 +147,17 @@ with server.listen() as (listener, key):
         with subprocess.Popen([sys.executable, "-c", script], env=env, stdout=subprocess.PIPE) as proc:
             try:
                 self.assertEqual(proc.stdout.readline().strip(), b"ready")
+                self.assertEqual(receiver.check_receiver(), 0)
+                self.assertEqual(read.main(["request", "cells", "--project", "demo", "--id", SID,
+                                            "--suggest", "Tab!A1"]), 1)
+                private, = (receiver_home / "private").glob("*.json")
+                self.assertIn("private-canary", private.read_text(encoding="utf-8"))
+                self.assertFalse(sender_home.exists())
+                self.assertFalse(Path("projects/demo/shared").exists())
+                messages = self.out.getvalue() + self.err.getvalue()
+                self.assertIn("保存のみ", messages)
+                for text in ("private-canary", private.name, "receiver-home"):
+                    self.assertNotIn(text, messages)
                 with socket.create_connection((receiver.HOST, json.loads(
                         receiver.SESSION.read_bytes())[0]), timeout=3) as sock:
                     sock.sendall(b"x" * 32)

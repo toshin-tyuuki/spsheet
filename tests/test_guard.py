@@ -99,6 +99,11 @@ class HookTests(unittest.TestCase):
     def test_reviewed_cells_are_human_only(self):
         for tool, args in [
             ("Write", {"file_path": "projects/売上 集計/reviewed/選択 (1).json"}),
+            ("Read", {"file_path": "projects/売上 集計/reviewed/選択 (1).json"}),
+            ("Read", {"file_path": "~/.spsheet-auto/private/hidden.json"}),
+            ("Read", {"file_path": "~/.spsheet-auto/releases.sqlite"}),
+            ("Write", {"file_path": "projects/a/shared/selection.json"}),
+            ("Bash", {"command": "spsheet-write retry proposal.json"}),
             ("edit_file", {"Path": r"C:\repo\output\reviewed-cells-2.json"}),
             ("apply_patch", {"input": "*** Delete File: projects/a/reviewed/x.json"}),
             ("Bash", {"command": "rm -r projects/a/reviewed"}),
@@ -109,7 +114,7 @@ class HookTests(unittest.TestCase):
                 with patch.dict(os.environ, SPSHEET_GUARD_DEV="1"):
                     self.assertIn("人だけ", inspect_event(request))
         for tool, args in [
-            ("Read", {"file_path": "projects/a/reviewed/x.json"}),
+            ("Read", {"file_path": "projects/a/shared/x.json"}),
             ("Write", {"file_path": "projects/a/data/reviewed.json"}),
             ("Bash", {"command": 'spsheet-read request structure x --project "a" --reviewed-cells "選択 (1).json"'}),
         ]:

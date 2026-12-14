@@ -42,7 +42,10 @@ class Store:
                 version, = self.db.execute("PRAGMA user_version").fetchone()
                 if version == 0:
                     self._migrate()
-                elif version != 1:
+                    version = 1
+                if version == 1:
+                    self._migrate_disclosures()
+                elif version != 2:
                     raise sqlite3.DatabaseError("unsupported history version")
         except BaseException:
             self.db.close()
@@ -64,6 +67,17 @@ class Store:
         self.db.execute("UPDATE rules SET mode='確認', expires=0 WHERE mode='許可'")
         self.db.execute("PRAGMA user_version=1")
 
+    def _migrate_disclosures(self):
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS disclosures "
+            "(book TEXT PRIMARY KEY, level TEXT NOT NULL CHECK(level IN ('limited','full')))"
+        )
+        self.db.execute("PRAGMA user_version=2")
+
+    def disclosure(self, book):
+        row = self.db.execute("SELECT level FROM disclosures WHERE book=?", (book,)).fetchone()
+        return row[0] if row else "limited"
+
     def paused(self):
         return bool(self.db.execute("SELECT 1 FROM settings WHERE name='paused' AND value=1").fetchone())
 
@@ -84,8 +98,12 @@ class Store:
             return "確認"
         return "許可"
 
-    def update(self, book, changes, *, headers=None, append_ids=None):
+    def update(self, book, changes, *, headers=None, append_ids=None, disclosure=None):
         with self.db:
+            if disclosure is not None:
+                if disclosure not in {"limited", "full"}:
+                    raise ValueError("開示レベルを確認してください．")
+                self.db.execute("INSERT OR REPLACE INTO disclosures VALUES(?,?)", (book, disclosure))
             for action, (mode, expiry) in changes.items():
                 if action not in ACTIONS | READS or mode not in states(action):
                     raise ValueError("設定を確認してください．")

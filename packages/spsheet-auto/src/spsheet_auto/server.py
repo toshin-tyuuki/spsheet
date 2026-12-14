@@ -14,6 +14,8 @@ from spsheet_write import cli, changes
 
 def dispatch(request):
     # Return only explicit command results. Never forward process output or tracebacks.
+    if type(request) is dict and set(request) == {"health"} and request["health"] is True:
+        return 0, "受信側は応答しています．"
     messages = []
 
     def report(message, **kwargs):
@@ -23,14 +25,19 @@ def dispatch(request):
         kind = request["read"]
         _, args = execution.read_request(kind, request["args"])
         code = access.run(lambda store: execution.execute(store, kind, args, report=report), report=report)
-    elif isinstance(request, dict) and set(request) == {"write", "review", "project"}:
+    elif isinstance(request, dict) and set(request) in (
+            {"write", "review", "project"}, {"write", "review", "project", "retry"}):
         project = request["project"]
         if project is not None:
             projects.project_name(project)
         if type(request["review"]) is not bool:
             raise ValueError
+        retry = request.get("retry", False)
+        if type(retry) is not bool:
+            raise ValueError
         proposal = changes.parse_plan(receiver.encode(request["write"]))
-        code = cli.execute_local(proposal, require_review=request["review"], project=project, report=report)
+        code = cli.execute_local(proposal, require_review=request["review"] or retry,
+                                 project=project, report=report, retry=retry)
     else:
         raise ValueError
     return code, "\n".join(messages)

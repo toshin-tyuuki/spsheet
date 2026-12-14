@@ -59,6 +59,23 @@ class AccessTest(unittest.TestCase):
             self.assertEqual(db.execute("SELECT mode FROM rules").fetchone(), ("許可",))
             self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='jobs'").fetchone())
 
+    def test_disclosure_migration_defaults_to_limited_and_keeps_existing_access(self):
+        store = self.store()
+        store.update("a", {"structure": ("許可", 0), "delete": ("禁止", 0)})
+        store.db.close()
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("PRAGMA user_version=1")
+            db.execute("DROP TABLE disclosures")
+        store = self.store()
+        self.assertEqual(store.disclosure("a"), "limited")
+        self.assertEqual(store.mode("a", "structure"), "許可")
+        self.assertEqual(store.mode("a", "delete"), "禁止")
+        self.assertEqual(store.db.execute("PRAGMA user_version").fetchone(), (2,))
+        store.update("a", {}, disclosure="full")
+        self.assertEqual(store.disclosure("a"), "full")
+        with self.assertRaises(ValueError):
+            store.update("a", {}, disclosure="unmasked")
+
     def test_scope_and_pause(self):
         store = self.store()
         store.update("a", {"header": ("許可", 0), "cells": ("禁止", 0)},

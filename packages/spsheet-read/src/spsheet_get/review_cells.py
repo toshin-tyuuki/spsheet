@@ -16,28 +16,26 @@ import re
 import sys
 import threading
 import tkinter as tk
-import tkinter.font as tkfont
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from spsheet_core import google, projects, review_style as ui
-from . import structure
+from . import cell_exports, structure
+from .cell_grid import GridView, MASKED_FG
+from .cell_selection import (
+    DEFAULT_GROUP, MAX_CELLS, MAX_COLUMN, MAX_FETCH_CELLS, TILE_ROWS, TILE_COLS,
+    Candidate, CellRange, SheetInfo, SelectionStore, approved_payload, cell,
+    column_label, column_number, parse_range, split_cell,
+)
 
-MAX_CELLS = 200  # the largest range the AI may suggest
-TILE_ROWS, TILE_COLS = 20, 10  # cells are read in blocks of this size
-MAX_FETCH_CELLS = 4000  # one request never asks for more
 PREFETCH_ROWS = 20  # rows read beyond the window, so scrolling rarely shows an unread cell
-DEFAULT_ROWS, DEFAULT_COLS = 1000, 26  # when the sheet size is unknown
-MAX_COLUMN = 18_278
 FIELDS = (
     "sheets(properties(sheetId,title),data(startRow,startColumn,rowData(values("
     "userEnteredValue(stringValue,numberValue,boolValue,formulaValue),"
     "effectiveValue(stringValue,numberValue,boolValue,errorValue(type)),formattedValue))))"
 )
 SHEET_FIELDS = "sheets(properties(sheetId,title,hidden,sheetType,gridProperties(rowCount,columnCount)))"
-CELL = re.compile(r"^\$?([A-Z]{1,3})\$?([1-9][0-9]*)$")
-MASK_LABEL = "〈仮名{}〉"
 TYPE_LABELS = {"string": "文字列", "number": "数値", "boolean": "真偽値"}
 SOURCE_LABELS = {
     "formula": "数式の計算結果",
@@ -45,118 +43,6 @@ SOURCE_LABELS = {
     "calculated": "計算結果（配列等）",
     "blank": "空欄",
 }
-
-
-@dataclass(frozen=True)
-class CellRange:
-    sheet: str
-    first_row: int
-    first_col: int
-    last_row: int
-    last_col: int
-
-    def contains(self, key) -> bool:
-        sheet, row, col = key
-        return (self.sheet == sheet and self.first_row <= row <= self.last_row
-                and self.first_col <= col <= self.last_col)
-
-    @property
-    def size(self) -> int:
-        return (self.last_row - self.first_row + 1) * (self.last_col - self.first_col + 1)
-
-    @property
-    def a1(self) -> str:
-        quoted_sheet = self.sheet.replace("'", "''")
-        return f"'{quoted_sheet}'!{self.cells_a1}"
-
-    @property
-    def cells_a1(self) -> str:
-        return f"{cell(self.first_row, self.first_col)}:{cell(self.last_row, self.last_col)}"
-
-
-@dataclass(frozen=True)
-class Candidate:
-    sheet: str
-    cell: str
-    source: str
-    value_type: str
-    value: str | float | bool | None
-    display_value: str
-    error_type: str | None = None
-
-    @property
-    def selectable(self) -> bool:
-        return self.value_type in ("string", "number", "boolean")
-
-
-@dataclass(frozen=True)
-class SheetInfo:
-    title: str
-    rows: int = 0
-    cols: int = 0
-    hidden: bool = False
-    has_grid: bool = True
-    id: int = -1
-
-
-def column_number(label: str) -> int:
-    value = 0
-    for char in label:
-        value = value * 26 + ord(char) - ord("A") + 1
-    return value
-
-
-def column_label(value: int) -> str:
-    label = ""
-    while value > 0:  # never loop on zero or negative input
-        value, remainder = divmod(value - 1, 26)
-        label = chr(65 + remainder) + label
-    return label
-
-
-def cell(row: int, col: int) -> str:
-    return f"{column_label(col)}{row}"
-
-
-def split_cell(a1: str) -> tuple[int, int]:
-    match = CELL.fullmatch(a1)
-    if match is None:
-        raise ValueError("A1形式のセルではありません")
-    return int(match.group(2)), column_number(match.group(1))
-
-
-def parse_range(value: str) -> CellRange:
-    """Parse one explicit sheet-qualified A1 cell or rectangular range."""
-    if "!" not in value:
-        raise ValueError("範囲にはシート名と ! を含めてください（例: 'シート名'!A1:D10）")
-    sheet_part, cells_part = value.rsplit("!", 1)
-    if sheet_part.startswith("'") and sheet_part.endswith("'"):
-        inner = sheet_part[1:-1]
-        if not inner or "'" in inner.replace("''", ""):
-            raise ValueError("シート名の引用符が正しくありません")
-        sheet = inner.replace("''", "'")
-    elif re.fullmatch(r"[A-Za-z0-9_.]+", sheet_part):
-        sheet = sheet_part
-    else:
-        raise ValueError("空白や記号を含むシート名は，一重引用符で囲んでください")
-
-    parts = cells_part.split(":")
-    if len(parts) not in (1, 2):
-        raise ValueError("範囲は，単一のセルか矩形の範囲で指定してください")
-    first = CELL.fullmatch(parts[0])
-    last = CELL.fullmatch(parts[-1])
-    if first is None or last is None:
-        raise ValueError("開始セルと終了セルをA1形式で指定してください")
-    first_col, first_row = column_number(first.group(1)), int(first.group(2))
-    last_col, last_row = column_number(last.group(1)), int(last.group(2))
-    if max(first_col, last_col) > MAX_COLUMN:
-        raise ValueError("列番号がGoogle Sheetsの上限を超えています")
-    if last_row < first_row or last_col < first_col:
-        raise ValueError("終了セルは開始セル以降に指定してください")
-    result = CellRange(sheet, first_row, first_col, last_row, last_col)
-    if result.size > MAX_CELLS:
-        raise ValueError(f"範囲は{MAX_CELLS}セル以下にしてください")
-    return result
 
 
 def typed_value(value: dict) -> tuple[str, str | float | bool | None]:
@@ -229,21 +115,6 @@ def fetch_candidates(client, spreadsheet_id: str, requested: CellRange, *, expec
     return candidates_from_response(response, requested, expected_gid)
 
 
-def approved_payload(spreadsheet_id: str, candidates: list[Candidate], selected: list[bool]) -> dict:
-    cells = []
-    for candidate, approved in zip(candidates, selected, strict=True):
-        if approved and candidate.selectable:
-            cells.append({
-                "sheet": candidate.sheet,
-                "cell": candidate.cell,
-                "source": candidate.source,
-                "value_type": candidate.value_type,
-                "value": candidate.value,
-                "display_value": candidate.display_value,
-            })
-    return {"spreadsheet_id": spreadsheet_id, "cells": cells}
-
-
 def fetch_sheet_names(client, spreadsheet_id: str) -> list[str]:
     response = client.http_client.fetch_sheet_metadata(
         spreadsheet_id,
@@ -288,7 +159,6 @@ def extract_spreadsheet_id(text: str) -> str | None:
 
 MAX_SUGGESTIONS = 12
 MAX_REASON = 600
-DEFAULT_GROUP = "共通"
 # The saved path is shown in a command the person may paste into a shell: no quote, $, backtick or ; from the AI.
 SAFE_SAVE_AS = re.compile(r"[\w .\-/\\:~]+")
 
@@ -350,7 +220,7 @@ def build_parser(prog=None) -> argparse.ArgumentParser:
     return parser
 
 
-def suggestion_from_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Suggestion:
+def suggestion_from_args(parser: argparse.ArgumentParser, args: argparse.Namespace, *, share=False) -> Suggestion:
     spreadsheet_id = None
     if args.spreadsheet_id is not None:
         spreadsheet_id = extract_spreadsheet_id(args.spreadsheet_id)
@@ -397,7 +267,8 @@ def suggestion_from_args(parser: argparse.ArgumentParser, args: argparse.Namespa
         parser.error(str(exc))
     if args.project and args.save_as:
         try:
-            args.save_as = projects.json_path(args.project, "reviewed", args.save_as)
+            args.save_as = (cell_exports.shared_path(args.project, args.save_as) if share
+                            else projects.json_path(args.project, "reviewed", args.save_as))
         except (OSError, ValueError) as exc:
             parser.error(str(exc))
     return Suggestion(spreadsheet_id, tuple(ranges), reason, Path(args.save_as) if args.save_as else None,
@@ -428,208 +299,6 @@ def candidate_details(candidate: Candidate) -> str:
     if candidate.error_type is not None:
         lines.append(f"エラー種別: {candidate.error_type}")
     return "\n".join(lines)
-
-
-class SelectionStore:
-    """What the person has seen (per cell) and what they have chosen to hand over.
-
-    Chosen cells are kept as the snapshot the person saw, so the saved JSON is
-    exactly what was on screen when they clicked. Selected strings and numbers can be
-    replaced with pseudonyms such as 〈仮名1〉. Equal values of the same type and group
-    get the same pseudonym within a save.
-    Pseudonyms are one-way: no mapping is stored anywhere.
-    """
-
-    def __init__(self) -> None:
-        self.spreadsheet_id: str | None = None
-        self.sheet_order: list[str] = []
-        self._cells: dict[tuple[str, int, int], Candidate] = {}
-        self._selected: dict[tuple[str, int, int], Candidate] = {}
-        self._masked: dict[tuple[str, int, int], str] = {}
-        self._tiles: set[tuple[str, int, int]] = set()
-
-    def reset(self, spreadsheet_id: str, sheet_titles: list[str]) -> None:
-        self.spreadsheet_id = spreadsheet_id
-        self.sheet_order = list(sheet_titles)
-        self._cells.clear()
-        self._selected.clear()
-        self._masked.clear()
-        self._tiles.clear()
-
-    def is_loaded(self, sheet: str, row: int, col: int) -> bool:
-        """Has the block holding this cell been read? (A read cell that is empty has no entry in `get`.)"""
-        return (sheet, (row - 1) // TILE_ROWS, (col - 1) // TILE_COLS) in self._tiles
-
-    def mark_loaded(self, requested: CellRange) -> None:
-        for block_row in range((requested.first_row - 1) // TILE_ROWS, (requested.last_row - 1) // TILE_ROWS + 1):
-            for block_col in range((requested.first_col - 1) // TILE_COLS, (requested.last_col - 1) // TILE_COLS + 1):
-                self._tiles.add((requested.sheet, block_row, block_col))
-
-    def plan(self, window: CellRange, rows: int, cols: int) -> CellRange | None:
-        """One block-aligned range that covers the unread blocks under `window`, or None when all are read."""
-        last_row, last_col = min(window.last_row, rows), min(window.last_col, cols)
-        missing = [
-            (block_row, block_col)
-            for block_row in range((window.first_row - 1) // TILE_ROWS, (last_row - 1) // TILE_ROWS + 1)
-            for block_col in range((window.first_col - 1) // TILE_COLS, (last_col - 1) // TILE_COLS + 1)
-            if (window.sheet, block_row, block_col) not in self._tiles
-        ]
-        if not missing:
-            return None
-        first_row = min(r for r, _ in missing) * TILE_ROWS + 1
-        first_col = min(c for _, c in missing) * TILE_COLS + 1
-        box_last_col = min((max(c for _, c in missing) + 1) * TILE_COLS, cols)
-        max_rows = max(TILE_ROWS, MAX_FETCH_CELLS // (box_last_col - first_col + 1) // TILE_ROWS * TILE_ROWS)
-        box_last_row = min((max(r for r, _ in missing) + 1) * TILE_ROWS, rows, first_row + max_rows - 1)
-        return CellRange(window.sheet, first_row, first_col, box_last_row, box_last_col)
-
-    @staticmethod
-    def key(candidate: Candidate) -> tuple[str, int, int]:
-        row, col = split_cell(candidate.cell)
-        return candidate.sheet, row, col
-
-    def update(self, requested: CellRange, candidates: list[Candidate]) -> int:
-        """Replace what is known about a range; return how many chosen cells no longer match."""
-        inside = [
-            key for key in self._cells
-            if key[0] == requested.sheet
-            and requested.first_row <= key[1] <= requested.last_row
-            and requested.first_col <= key[2] <= requested.last_col
-        ]
-        for key in inside:
-            del self._cells[key]
-        for candidate in candidates:
-            self._cells[self.key(candidate)] = candidate
-        dropped = 0
-        touched = set(inside) | set(map(self.key, candidates))
-        for key in [k for k in self._selected if k in touched]:
-            old, new = self._selected[key], self._cells.get(key)
-            if new is None or not new.selectable or (new.value_type, new.value) != (old.value_type, old.value):
-                del self._selected[key]
-                self._masked.pop(key, None)
-                dropped += 1
-        return dropped
-
-    def get(self, sheet: str, row: int, col: int) -> Candidate | None:
-        return self._cells.get((sheet, row, col))
-
-    def is_selected(self, key: tuple[str, int, int]) -> bool:
-        return key in self._selected
-
-    def is_masked(self, key: tuple[str, int, int]) -> bool:
-        return key in self._masked
-
-    def set_selected(self, keys, state: bool, masked: bool = False) -> int:
-        """Choose or release cells. `masked` applies to newly chosen string cells only."""
-        changed = 0
-        for key in keys:
-            candidate = self._cells.get(key)
-            if candidate is None or not candidate.selectable:
-                continue
-            if state and key not in self._selected:
-                self._selected[key] = candidate
-                if masked and candidate.value_type == "string":
-                    self._masked[key] = DEFAULT_GROUP
-                changed += 1
-            elif not state and key in self._selected:
-                del self._selected[key]
-                self._masked.pop(key, None)
-                changed += 1
-        return changed
-
-    def restore(self, key: tuple[str, int, int], selected: bool, masked: bool | str) -> None:
-        """Put one cell back to an earlier (chosen, masked) state, e.g. when a drag shrinks."""
-        self.set_selected([key], False)
-        if selected:
-            self.set_selected([key], True)
-            if masked and key in self._selected:
-                self._masked[key] = masked if isinstance(masked, str) else DEFAULT_GROUP
-
-    def group_for(self, key):
-        return self._masked.get(key)
-
-    def mask_targets(self, areas):
-        """Return only selected cells. A None area means the entire selection."""
-        return {key: name for area, name in areas for key, item in self._selected.items()
-                if (area is None or area.contains(key)) and item.value_type in ("number", "string")}
-
-    def apply_groups(self, targets):
-        for key, name in targets.items():
-            if name is None:
-                self._masked.pop(key, None)
-            elif key in self._selected and self._selected[key].value_type in ("number", "string"):
-                self._masked[key] = name
-
-    def warnings(self, targets=None):
-        groups = {**self._masked, **(targets or {})}
-        kinds = {}
-        for key, name in groups.items():
-            if name and key in self._selected:
-                kinds.setdefault(name, set()).add(self._selected[key].value_type)
-        return [f"「{name}」には数値と文字列が混在します．同じ表示でも型が違うと別の仮名になります．"
-                for name, types in kinds.items() if len(types) > 1]
-
-    def maskable_count(self, kind: str) -> int:
-        return sum(item.value_type == kind and key not in self._masked for key, item in self._selected.items())
-
-    def mask_selected(self, kind: str | None) -> None:
-        """Apply to existing choices only. None restores all original values."""
-        if kind is None:
-            self._masked.clear()
-        elif kind in ("number", "string"):
-            self._masked.update({key: DEFAULT_GROUP for key, item in self._selected.items()
-                                 if item.value_type == kind and key not in self._masked})
-
-    def clear(self) -> None:
-        self._selected.clear()
-        self._masked.clear()
-
-    @property
-    def count(self) -> int:
-        return len(self._selected)
-
-    @property
-    def masked_count(self) -> int:
-        return len(self._masked)
-
-    def count_for(self, sheet: str) -> int:
-        return sum(1 for key in self._selected if key[0] == sheet)
-
-    @property
-    def sheet_count(self) -> int:
-        return len({key[0] for key in self._selected})
-
-    def selected_keys(self) -> frozenset:
-        return frozenset((key, self.group_for(key)) for key in self._selected)
-
-    def selected_candidates(self) -> list[Candidate]:
-        """Exactly what would be saved: sheet order, then row, then column, with masking applied."""
-        def order(key):
-            sheet = key[0]
-            index = self.sheet_order.index(sheet) if sheet in self.sheet_order else len(self.sheet_order)
-            return index, key[1], key[2]
-
-        pseudonyms: dict[tuple, str] = {}
-        reserved = {item.value for item in self._selected.values() if item.value_type == "string"}
-        next_label = 1
-        result = []
-        for key in sorted(self._selected, key=order):
-            candidate = self._selected[key]
-            if key in self._masked:
-                identity = (self._masked[key], candidate.value_type, candidate.value)
-                if identity not in pseudonyms:
-                    while MASK_LABEL.format(next_label) in reserved:
-                        next_label += 1
-                    pseudonyms[identity] = MASK_LABEL.format(next_label)
-                    next_label += 1
-                label = pseudonyms[identity]
-                candidate = replace(candidate, value_type="string", value=label, display_value=label)
-            result.append(candidate)
-        return result
-
-    def payload(self) -> dict:
-        candidates = self.selected_candidates()
-        return approved_payload(self.spreadsheet_id or "", candidates, [True] * len(candidates))
 
 
 def write_payload(destination: str | Path, payload: dict) -> None:
@@ -719,450 +388,10 @@ class ThreadWorker:
             pass
 
 
-HEAD_BG, BORDER = ui.SUBTLE, ui.LINE
-SELECTED_BG, SELECTED_FG = "#e2efff", "#15467a"
-DISABLED_BG, DISABLED_FG = "#fafbfc", ui.MUTED
-ERROR_BG, ERROR_FG = "#fdecec", "#a4262c"
-MASKED_BG, MASKED_FG = "#e6f3ee", "#155845"
-FOCUS = "#243a58"
-LOADING_BG = "#f0f3f6"
-SUGGESTED = ui.BLUE
-
-
-class GridView(ttk.Frame):
-    """A spreadsheet-like grid over a whole sheet.
-
-    Only the cells inside the window are drawn. The window moves with the scroll
-    bars, wheel and keys, and `on_view` tells the screen which cells to load, so
-    the person never has to ask for the next rows or columns.
-    """
-
-    def __init__(self, master, get_cell, is_loaded, is_selected, group_for, on_toggle, on_restore, on_focus,
-                 on_view=None, on_notice=None):
-        super().__init__(master)
-        self.get_cell, self.is_loaded, self.is_selected, self.group_for = get_cell, is_loaded, is_selected, group_for
-        self.on_toggle, self.on_restore, self.on_focus = on_toggle, on_restore, on_focus
-        self.on_view, self.on_notice = on_view, on_notice
-        self._fitted: dict[tuple[str, int], str] = {}
-        self.font = tkfont.nametofont("TkDefaultFont")
-        self.cell_w = max(112, self.font.measure("〈仮名12〉 サンプル1") + 16)
-        self.cell_h = self.font.metrics("linespace") + 12
-        self.head_h = self.cell_h
-        self.head_w = max(self.font.measure("表示分") + 12, self.font.measure("0") * 4 + 20)
-        self.sheet: SheetInfo | None = None
-        self.n_rows = self.n_cols = 0
-        self.highlight: CellRange | None = None
-        self.proposals = ()
-        self.aliases = {}
-        self.on_header = None
-        self.last_range = None
-        self.focus_pos: tuple[int, int] | None = None
-        self.anchor: tuple[int, int] | None = None
-        self.paint_state: bool | None = None
-        self.drag_prev: dict[tuple[str, int, int], tuple[bool, str | None]] = {}
-        self._refresh_pending = None
-
-        self.corner = tk.Canvas(self, height=self.head_h, highlightthickness=0, bg=HEAD_BG)
-        self.cols = tk.Canvas(self, height=self.head_h, highlightthickness=0, bg=HEAD_BG)
-        self.rows = tk.Canvas(self, width=self.head_w, highlightthickness=0, bg=HEAD_BG)
-        self.body = tk.Canvas(self, highlightthickness=1, highlightbackground=BORDER,
-                              highlightcolor=FOCUS, bg="white", takefocus=True)
-        self.vbar = ttk.Scrollbar(self, orient="vertical", command=self.body.yview)
-        self.hbar = ttk.Scrollbar(self, orient="horizontal", command=self.body.xview)
-        self.body.configure(xscrollcommand=self._xscroll, yscrollcommand=self._yscroll,
-                            xscrollincrement=self.cell_w, yscrollincrement=self.cell_h)
-        self.corner.grid(row=0, column=0, sticky="nsew")
-        self.cols.grid(row=0, column=1, sticky="ew")
-        self.rows.grid(row=1, column=0, sticky="ns")
-        self.body.grid(row=1, column=1, sticky="nsew")
-        self.vbar.grid(row=1, column=2, sticky="ns")
-        self.hbar.grid(row=2, column=1, sticky="ew")
-        self.columnconfigure(1, weight=1)
-        self.rowconfigure(1, weight=1)
-
-        self.corner.bind("<Button-1>", lambda _e: self._toggle_all(self._all_keys()))
-        self.cols.bind("<Button-1>", self._column_click)
-        self.rows.bind("<Button-1>", self._row_click)
-        self.body.bind("<Button-1>", self._press)
-        self.body.bind("<B1-Motion>", self._motion)
-        self.body.bind("<ButtonRelease-1>", self._release)
-        self.body.bind("<Motion>", self._hover)
-        for name, step in (("Left", (0, -1)), ("Right", (0, 1)), ("Up", (-1, 0)), ("Down", (1, 0))):
-            self.body.bind(f"<{name}>", lambda _e, s=step: self._move(*s))
-        self.body.bind("<space>", lambda _e: self.toggle_focused() or "break")
-        self.body.bind("<Control-a>", lambda _e: self._toggle_all(self._all_keys()) or "break")
-        self.body.bind("<MouseWheel>", lambda e: self._wheel(e, False))
-        self.body.bind("<Shift-MouseWheel>", lambda e: self._wheel(e, True))
-        self.body.bind("<Next>", lambda _e: self._page(1, 0))
-        self.body.bind("<Prior>", lambda _e: self._page(-1, 0))
-        self.body.bind("<Shift-Next>", lambda _e: self._page(0, 1))
-        self.body.bind("<Shift-Prior>", lambda _e: self._page(0, -1))
-        self.body.bind("<Configure>", lambda _e: self._schedule())
-        self.show_message("上の欄に，スプレッドシートのIDまたはURLを貼り付けてください")
-
-    # --- scrolling -------------------------------------------------------
-    def _xscroll(self, first, last):
-        self.hbar.set(first, last)
-        self.cols.xview_moveto(first)
-        self._schedule()
-
-    def _yscroll(self, first, last):
-        self.vbar.set(first, last)
-        self.rows.yview_moveto(first)
-        self._schedule()
-
-    def _schedule(self) -> None:
-        """Redraw once when the event loop is idle, however many scroll events arrived."""
-        if self._refresh_pending is None:
-            self._refresh_pending = self.after_idle(self.refresh)
-
-    def _cancel_refresh(self):
-        if self._refresh_pending is not None:
-            self.after_cancel(self._refresh_pending)
-            self._refresh_pending = None
-
-    def destroy(self):
-        self._cancel_refresh()
-        super().destroy()
-
-    def window(self) -> tuple[int, int, int, int] | None:
-        """(first_row, last_row, first_col, last_col) of the cells in view, partly visible ones included."""
-        if self.sheet is None:
-            return None
-        left, top, width, height = self._view()
-        # a sheet smaller than the grid is drawn from the origin, but the view can start left of or above it
-        return (max(1, 1 + int(top // self.cell_h)), min(self.n_rows, 1 + int((top + height - 1) // self.cell_h)),
-                max(1, 1 + int(left // self.cell_w)), min(self.n_cols, 1 + int((left + width - 1) // self.cell_w)))
-
-    def _view(self) -> tuple[float, float, int, int]:
-        """Canvas coordinates of the drawing area's top left corner, and its size (the border is not drawing area)."""
-        inset = int(self.body.cget("highlightthickness")) + int(self.body.cget("borderwidth"))
-        width, height = self.body.winfo_width() - 2 * inset, self.body.winfo_height() - 2 * inset
-        if width <= 1 or height <= 1:
-            width, height = 10 * self.cell_w, 20 * self.cell_h  # not laid out yet
-        return self.body.canvasx(inset), self.body.canvasy(inset), width, height
-
-    def visible_range(self) -> CellRange | None:
-        window = self.window()
-        return None if window is None else CellRange(self.sheet.title, window[0], window[2], window[1], window[3])
-
-    def goto(self, row: int, col: int) -> None:
-        """Scroll so that this cell is at the top left."""
-        if self.sheet is None:
-            return
-        row, col = min(max(row, 1), self.n_rows), min(max(col, 1), self.n_cols)
-        self.body.xview_moveto((col - 1) * self.cell_w / (self.n_cols * self.cell_w))
-        self.body.yview_moveto((row - 1) * self.cell_h / (self.n_rows * self.cell_h))
-        self._schedule()
-
-    # --- content ---------------------------------------------------------
-    def show_message(self, text: str) -> None:
-        self.sheet = None
-        self.focus_pos = None
-        for canvas in (self.corner, self.cols, self.rows, self.body):
-            canvas.delete("all")
-        self.corner.configure(width=self.head_w)
-        self.body.configure(scrollregion=(0, 0, 1, 1))
-        self.body.create_text(24, 24, text=text, anchor="nw", fill="#666666", font=self.font, tags="message")
-
-    def set_sheet(self, sheet: SheetInfo, start: tuple[int, int] = (1, 1), highlight: CellRange | None = None) -> None:
-        self.sheet = sheet
-        self.n_rows, self.n_cols = max(1, sheet.rows or DEFAULT_ROWS), max(1, sheet.cols or DEFAULT_COLS)
-        self.highlight = highlight
-        self.last_range = None
-        self.head_w = max(self.font.measure("表示分") + 12, self.font.measure("0") * len(str(self.n_rows)) + 24)
-        self.corner.configure(width=self.head_w)
-        self.rows.configure(width=self.head_w)
-        total_w, total_h = self.n_cols * self.cell_w, self.n_rows * self.cell_h
-        self.body.configure(scrollregion=(0, 0, total_w, total_h))
-        self.cols.configure(scrollregion=(0, 0, total_w, self.head_h))
-        self.rows.configure(scrollregion=(0, 0, self.head_w, total_h))
-        self.corner.delete("all")
-        self.corner.create_rectangle(0, 0, self.head_w, self.head_h, fill=HEAD_BG, outline=BORDER)
-        self.corner.create_text(self.head_w / 2, self.head_h / 2, text="表示分", fill="#555555", font=self.font)
-        self.focus_pos = (min(start[0], self.n_rows), min(start[1], self.n_cols))
-        self.goto(*start)
-        self.refresh()
-
-    def _fit(self, text: str, width: int) -> str:
-        key = (text, width)
-        fitted = self._fitted.get(key)
-        if fitted is None:
-            if len(self._fitted) > 5000:  # re-drawing a selection repeats the same cells; bound the memory
-                self._fitted.clear()
-            fitted = self._fitted[key] = self._fit_uncached(text, width)
-        return fitted
-
-    def _fit_uncached(self, text: str, width: int) -> str:
-        text = re.sub(r"[\r\n\t]+", " ", text)
-        if self.font.measure(text) <= width:
-            return text
-        low, high = 0, len(text)
-        while low < high:
-            mid = (low + high + 1) // 2
-            if self.font.measure(text[:mid] + "…") <= width:
-                low = mid
-            else:
-                high = mid - 1
-        return text[:low] + "…"
-
-    def refresh(self) -> None:
-        self._cancel_refresh()
-        if not self.winfo_exists():
-            return
-        window = self.window()
-        if window is None:
-            return
-        first_row, last_row, first_col, last_col = window
-        title = self.sheet.title
-        self.body.delete("cell")
-        pad = 6
-        for row in range(first_row, last_row + 1):
-            y = (row - 1) * self.cell_h
-            for col in range(first_col, last_col + 1):
-                x = (col - 1) * self.cell_w
-                candidate = self.get_cell(title, row, col)
-                selected = self.is_selected((title, row, col))
-                fill, fg, text, anchor = "white", "#222222", "", "w"
-                tx = x + pad
-                if candidate is not None:
-                    text = candidate.display_value
-                    if candidate.value_type == "number":
-                        anchor, tx = "e", x + self.cell_w - pad
-                    if candidate.value_type == "error":
-                        fill, fg, text = ERROR_BG, ERROR_FG, candidate.display_value or "エラー"
-                    elif not candidate.selectable:
-                        fill, fg = DISABLED_BG, DISABLED_FG
-                elif self.is_loaded(title, row, col):
-                    fill = DISABLED_BG
-                else:
-                    fill = LOADING_BG  # not read yet: the screen is fetching it
-                if selected:
-                    masked = self.group_for((title, row, col))
-                    fill, fg = (MASKED_BG, MASKED_FG) if masked else (SELECTED_BG, SELECTED_FG)
-                    alias = self.aliases.get((title, row, col))
-                    text = f"{alias} {text}" if alias else "✓ " + text
-                    anchor, tx = "w", x + pad
-                self.body.create_rectangle(x, y, x + self.cell_w, y + self.cell_h, fill=fill, outline=BORDER, tags="cell")
-                if text:
-                    self.body.create_text(tx, y + self.cell_h / 2, text=self._fit(text, self.cell_w - 2 * pad),
-                                          anchor=anchor, fill=fg, font=self.font, tags="cell")
-        for marked in self.proposals:
-            if marked.sheet != title:
-                continue
-            self.body.create_rectangle((marked.first_col - 1) * self.cell_w + 1, (marked.first_row - 1) * self.cell_h + 1,
-                                       marked.last_col * self.cell_w - 1, marked.last_row * self.cell_h - 1,
-                                       outline=SUGGESTED, width=2 if marked == self.highlight else 1, tags="cell")
-        if self.focus_pos is not None:
-            frow, fcol = self.focus_pos
-            x, y = (fcol - 1) * self.cell_w, (frow - 1) * self.cell_h
-            self.body.create_rectangle(x + 1, y + 1, x + self.cell_w - 1, y + self.cell_h - 1,
-                                       outline=FOCUS, width=2, tags="cell")
-        self._draw_headers(first_row, last_row, first_col, last_col)
-        if self.on_view is not None:
-            self.on_view(CellRange(title, first_row, first_col, last_row, last_col))
-
-    def _draw_headers(self, first_row: int, last_row: int, first_col: int, last_col: int) -> None:
-        self.cols.delete("all")
-        self.rows.delete("all")
-        for col in range(max(1, first_col - 1), min(self.n_cols, last_col + 1) + 1):
-            x = (col - 1) * self.cell_w
-            marked = any(a.sheet == self.sheet.title and a.first_col <= col <= a.last_col for a in self.proposals)
-            self.cols.create_rectangle(x, 0, x + self.cell_w, self.head_h, fill=ui.TINT if marked else HEAD_BG, outline=BORDER)
-            self.cols.create_text(x + self.cell_w / 2, self.head_h / 2, text=column_label(col), fill=ui.MUTED, font=self.font)
-        for row in range(max(1, first_row - 1), min(self.n_rows, last_row + 1) + 1):
-            y = (row - 1) * self.cell_h
-            marked = any(a.sheet == self.sheet.title and a.first_row <= row <= a.last_row for a in self.proposals)
-            self.rows.create_rectangle(0, y, self.head_w, y + self.cell_h, fill=ui.TINT if marked else HEAD_BG, outline=BORDER)
-            self.rows.create_text(self.head_w / 2, y + self.cell_h / 2, text=str(row), fill=ui.MUTED, font=self.font)
-
-    # --- keys of cells that can be chosen ---------------------------------
-    def _selectable(self, row: int, col: int):
-        candidate = self.get_cell(self.sheet.title, row, col)
-        return (self.sheet.title, row, col) if candidate is not None and candidate.selectable else None
-
-    def _keys(self, rows, cols):
-        keys = []
-        for row in rows:
-            for col in cols:
-                key = self._selectable(row, col)
-                if key is not None:
-                    keys.append(key)
-        return keys
-
-    def _all_keys(self):
-        window = self.window()
-        return [] if window is None else self._keys(range(window[0], window[1] + 1), range(window[2], window[3] + 1))
-
-    def _column_keys(self, col):
-        window = self.window()
-        return [] if window is None else self._keys(range(window[0], window[1] + 1), [col])
-
-    def _row_keys(self, row):
-        window = self.window()
-        return [] if window is None else self._keys([row], range(window[2], window[3] + 1))
-
-    def _toggle_all(self, keys) -> str:
-        if keys:
-            selecting = not all(self.is_selected(k) for k in keys)
-            self.on_toggle(keys, selecting)
-        if self.on_notice and self.sheet:
-            area = self.visible_range()
-            if area:
-                count = sum(self.is_selected(key) for key in keys)
-                self.on_notice(f"表示範囲 {area.cells_a1}　対象の {len(keys)} 件中 {count} 件を選択中．画面外の選択は変わりません")
-        return "break"
-
-    def _column_click(self, event) -> str:
-        col = 1 + int(self.cols.canvasx(event.x) // self.cell_w)
-        if self.sheet and 1 <= col <= self.n_cols:
-            if self.on_header:
-                self.on_header(column_label(col))
-            return self._toggle_all(self._column_keys(col))
-        return "break"
-
-    def _row_click(self, event) -> str:
-        row = 1 + int(self.rows.canvasy(event.y) // self.cell_h)
-        if self.sheet and 1 <= row <= self.n_rows:
-            if self.on_header:
-                self.on_header(str(row))
-            return self._toggle_all(self._row_keys(row))
-        return "break"
-
-    # --- mouse and keyboard ----------------------------------------------
-    def _pos(self, event):
-        if self.sheet is None:
-            return None
-        col = 1 + int(self.body.canvasx(event.x) // self.cell_w)
-        row = 1 + int(self.body.canvasy(event.y) // self.cell_h)
-        if not (1 <= row <= self.n_rows and 1 <= col <= self.n_cols):
-            return None
-        return row, col
-
-    def _set_focus(self, pos) -> None:
-        self.focus_pos = pos
-        self.on_focus(self.sheet.title, *pos, self.get_cell(self.sheet.title, *pos))
-
-    def _press(self, event) -> None:
-        self.body.focus_set()
-        pos = self._pos(event)
-        if pos is None:
-            return
-        self.drag_prev = {}
-        self.last_range = CellRange(self.sheet.title, *pos, *pos)
-        if getattr(event, "state", 0) & 0x1 and self.focus_pos is not None:
-            # Shift+click: take the rectangle from the previously clicked cell, so a long range needs no dragging
-            self.anchor, self.paint_state = self.focus_pos, True
-            self._paint(self.anchor, pos)
-            self._set_focus(pos)
-            skipped = sum(1 for row in range(min(self.anchor[0], pos[0]), max(self.anchor[0], pos[0]) + 1)
-                          for col in range(min(self.anchor[1], pos[1]), max(self.anchor[1], pos[1]) + 1)
-                          if not self.is_loaded(self.sheet.title, row, col))
-            if skipped and self.on_notice is not None:
-                self.on_notice("まだ読み込んでいないセルは選択されません．範囲を表示して読み込んでから選んでください")
-            return
-        self.anchor = pos
-        key = self._selectable(*pos)
-        self.paint_state = None if key is None else not self.is_selected(key)
-        self._set_focus(pos)
-        if self.paint_state is None:
-            self.refresh()
-        else:
-            self._paint(pos, pos)
-
-    def _motion(self, event) -> None:
-        pos = self._pos(event)
-        if pos is None or self.anchor is None or pos == self.focus_pos:
-            return  # still in the same cell: nothing to repaint
-        if self.paint_state is not None:
-            self._paint(self.anchor, pos)
-        self._set_focus(pos)
-
-    def _release(self, _event) -> None:
-        self.anchor = None
-        self.paint_state = None
-        self.drag_prev = {}
-
-    def _hover(self, event) -> None:
-        if self.anchor is None:
-            pos = self._pos(event)
-            if pos is not None:
-                self.on_focus(self.sheet.title, *pos, self.get_cell(self.sheet.title, *pos))
-
-    def _paint(self, first, last) -> None:
-        self.last_range = CellRange(self.sheet.title, min(first[0], last[0]), min(first[1], last[1]),
-                                    max(first[0], last[0]), max(first[1], last[1]))
-        rows = range(min(first[0], last[0]), max(first[0], last[0]) + 1)
-        cols = range(min(first[1], last[1]), max(first[1], last[1]) + 1)
-        keys = self._keys(rows, cols)
-        inside = set(keys)
-        for key, (was_selected, was_masked) in list(self.drag_prev.items()):
-            if key not in inside:
-                self.on_restore(key, was_selected, was_masked)
-                del self.drag_prev[key]
-        for key in keys:
-            self.drag_prev.setdefault(key, (self.is_selected(key), self.group_for(key)))
-        self.on_toggle(keys, bool(self.paint_state))
-
-    def toggle_focused(self) -> bool:
-        if self.sheet is None or self.focus_pos is None:
-            return False
-        key = self._selectable(*self.focus_pos)
-        if key is not None:
-            self.on_toggle([key], not self.is_selected(key))
-        return True
-
-    def _wheel(self, event, horizontal: bool) -> str:
-        step = 1 if event.delta < 0 else -1
-        if horizontal:
-            self.body.xview_scroll(2 * step, "units")
-        else:
-            self.body.yview_scroll(3 * step, "units")
-        return "break"
-
-    def _move(self, d_row: int, d_col: int) -> str:
-        if self.sheet is None or self.focus_pos is None:
-            return "break"
-        row = min(max(self.focus_pos[0] + d_row, 1), self.n_rows)
-        col = min(max(self.focus_pos[1] + d_col, 1), self.n_cols)
-        if (row, col) != self.focus_pos:
-            self._set_focus((row, col))
-            self._see(row, col)
-            self.refresh()
-        return "break"
-
-    def _page(self, d_row: int, d_col: int) -> str:
-        """PageUp/PageDown (Shift for columns): scroll by a window and take the focus along."""
-        window = self.window()
-        if window is None or self.focus_pos is None:
-            return "break"
-        step_rows, step_cols = max(1, window[1] - window[0]), max(1, window[3] - window[2])
-        self.body.yview_scroll(d_row * step_rows, "units")
-        self.body.xview_scroll(d_col * step_cols, "units")
-        row = min(max(self.focus_pos[0] + d_row * step_rows, 1), self.n_rows)
-        col = min(max(self.focus_pos[1] + d_col * step_cols, 1), self.n_cols)
-        self._set_focus((row, col))
-        self.refresh()
-        return "break"
-
-    def _see(self, row: int, col: int) -> None:
-        total_w, total_h = self.n_cols * self.cell_w, self.n_rows * self.cell_h
-        x0, y0 = (col - 1) * self.cell_w, (row - 1) * self.cell_h
-        left, top, width, height = self._view()
-        if x0 < left:
-            self.body.xview_moveto(x0 / total_w)
-        elif x0 + self.cell_w > left + width:
-            self.body.xview_moveto(max(0, col - max(1, width // self.cell_w)) * self.cell_w / total_w)
-        if y0 < top:
-            self.body.yview_moveto(y0 / total_h)
-        elif y0 + self.cell_h > top + height:
-            self.body.yview_moveto(max(0, row - max(1, height // self.cell_h)) * self.cell_h / total_h)
-
-
 class ConfirmDialog(tk.Toplevel):
     """Final check: the exact values that will be written to the JSON handed to the AI."""
 
-    def __init__(self, parent, candidates: list[Candidate], masked_count: int = 0, *, originals=None, groups=None):
+    def __init__(self, parent, candidates: list[Candidate], masked_count: int = 0, *, originals=None, groups=None, share=False):
         super().__init__(parent)
         self.title("保存する値の最終確認")
         self.transient(parent)
@@ -1178,7 +407,13 @@ class ConfirmDialog(tk.Toplevel):
         ui.steps(frame, 2)
         buttons = ttk.Frame(frame)
         buttons.pack(side="bottom", fill="x", pady=(10, 0))
-        ttk.Button(buttons, text="保存先を選ぶ…", style="Primary.TButton", command=self._accept).pack(side="right")
+        if share:
+            ttk.Button(buttons, text="この内容をAIに共有", command=lambda: self._accept("share")).pack(side="right")
+            ttk.Button(buttons, text="保存のみ", command=lambda: self._accept("private")).pack(side="right", padx=6)
+            ttk.Label(frame, text="「保存のみ」は個人用フォルダに保存します．AIに共有すると案件の shared/ に保存されます．",
+                      wraplength=570, style="Hint.TLabel").pack(anchor="w")
+        else:
+            ttk.Button(buttons, text="保存先を選ぶ…", style="Primary.TButton", command=self._accept).pack(side="right")
         ttk.Button(buttons, text="戻って選び直す", command=self._cancel).pack(side="right", padx=8)
         ttk.Label(frame, text=f"保存するセル　{len(candidates)} 件", style="Title.TLabel").pack(anchor="w")
         ttk.Label(frame, style="Hint.TLabel", text=f"仮名 {masked_count} 件　／　元の値 {len(candidates)-masked_count} 件"
@@ -1226,15 +461,15 @@ class ConfirmDialog(tk.Toplevel):
                                 f"画面の表示　{original.display_value}\n元の値　{stored_text(original)}\n保存する値　{stored_text(saved)}")
         self.details.configure(state="disabled")
 
-    def _accept(self) -> None:
-        self.result = True
+    def _accept(self, action=True) -> None:
+        self.result = action
         self.destroy()
 
     def _cancel(self) -> None:
         self.result = False
         self.destroy()
 
-    def show(self) -> bool:
+    def show(self) -> bool | str:
         self.wait_window(self)
         return self.result
 
@@ -1242,7 +477,7 @@ class ConfirmDialog(tk.Toplevel):
 class CommandDialog(tk.Toplevel):
     """After saving: where the file is and the command that merges it into the structure output."""
 
-    def __init__(self, parent, saved: Path, count: int, command: str, *, share_callback=None):
+    def __init__(self, parent, saved: Path, count: int, command: str):
         super().__init__(parent)
         self.title("保存しました")
         self.transient(parent)
@@ -1252,9 +487,7 @@ class CommandDialog(tk.Toplevel):
         frame.pack(fill="both", expand=True)
         ui.steps(frame, 3)
         ttk.Label(frame, text=f"{count} 件のセルを保存しました", style="Title.TLabel").pack(anchor="w", pady=(12, 5))
-        message = ("AIにはまだ共有していません．共有するには「この内容をAIに共有」を押してください．"
-                   if share_callback is not None else
-                   "AIにはまだ送信されていません．保存先をコピーして，依頼中のチャットに貼り付けてください．")
+        message = "手動で保存しました．AIに共有する場合は，AIからの依頼画面で共有するセルを選んでください．"
         ttk.Label(frame, text=message,
                   wraplength=490).pack(anchor="w")
         path = ttk.Entry(frame)
@@ -1263,7 +496,7 @@ class CommandDialog(tk.Toplevel):
         path.pack(fill="x", pady=(16, 10))
         actions = ttk.Frame(frame)
         actions.pack(fill="x")
-        ttk.Button(actions, text="保存先をコピー" if share_callback is not None else "AIに伝える保存先をコピー",
+        ttk.Button(actions, text="保存先をコピー",
                    style="Primary.TButton",
                    command=lambda: self._copy(str(saved))).pack(side="left")
         self.feedback = ttk.Label(actions, style="Status.TLabel", wraplength=260)
@@ -1271,10 +504,7 @@ class CommandDialog(tk.Toplevel):
         ui.divider(frame, pady=(18, 8))
         buttons = ttk.Frame(frame)
         buttons.pack(side="bottom", fill="x")
-        ttk.Button(buttons, text="保存のみ" if share_callback else "閉じる", command=self.destroy).pack(side="right")
-        if share_callback is not None:
-            ttk.Button(buttons, text="この内容をAIに共有", style="Primary.TButton",
-                       command=lambda: self.share(share_callback, saved, count)).pack(side="right", padx=8)
+        ttk.Button(buttons, text="閉じる", command=self.destroy).pack(side="right")
         self.more = ttk.Button(frame, text="＋  自分で構造と統合する場合", style="Plain.TButton",
                                command=self.toggle_commands)
         self.more.pack(anchor="w")
@@ -1292,13 +522,6 @@ class CommandDialog(tk.Toplevel):
             entry.pack(side="left", fill="x", expand=True, padx=(6, 0))
         self.bind("<Escape>", lambda _e: self.destroy())
         self.grab_set()
-
-    def share(self, callback, saved, count):
-        if callback(saved, count):
-            try:
-                self.destroy()
-            except tk.TclError:
-                pass
 
     def toggle_commands(self):
         if self.commands.winfo_manager():
@@ -1342,8 +565,7 @@ class CellReview:
         self.saved_keys: frozenset = frozenset()
         self.saves: list[tuple[str, frozenset]] = []  # (spreadsheet ID, cells) of every file written
         self.share = share
-        self.shared_path: Path | None = None
-        self.shared_cells = 0
+        self.release: tuple[dict, str | None] | None = None
         self.unsaved_at_close = 0
         self._badges: tuple = ()
         self.id_text = tk.StringVar()
@@ -1976,7 +1198,7 @@ class CellReview:
             self.refresh_selection()
 
     # --- saving ----------------------------------------------------------
-    def confirm_values(self, candidates: list[Candidate]) -> bool:
+    def confirm_values(self, candidates: list[Candidate]) -> bool | str:
         expected = self.store.mask_targets(self.active_suggestion().groups)
         mismatch = sum(self.store.group_for(key) != group for key, group in expected.items())
         issues = self.store.warnings()
@@ -1987,7 +1209,7 @@ class CellReview:
         if issues and not messagebox.askokcancel("保存前の確認", "\n".join(issues) + "\n保存内容の確認に進みますか？", parent=self.root):
             return False
         return ConfirmDialog(self.root, candidates, sum(bool(g) for g in groups.values()),
-                             originals=originals, groups=groups).show()
+                             originals=originals, groups=groups, share=self.share).show()
 
     def choose_destination(self) -> str:
         suggested = self.active_suggestion().save_as
@@ -2033,9 +1255,24 @@ class CellReview:
         spreadsheet_id = self.store.spreadsheet_id
         selected_keys = self.store.selected_keys()
         candidates = self.store.selected_candidates()
-        if not self.confirm_values(candidates):
+        action = self.confirm_values(candidates)
+        if not action:
             return
         payload = approved_payload(spreadsheet_id, candidates, [True] * len(candidates))
+        if self.share:
+            if action == "share":
+                self.confirm_release(payload)
+            elif action == "private":
+                try:
+                    saved = cell_exports.save_private(payload)
+                except (OSError, ValueError):
+                    messagebox.showerror("保存できません", "個人用フォルダの権限と空き容量を確認してください．", parent=self.root)
+                    return
+                self.saved_keys = selected_keys
+                self.saves.append((spreadsheet_id, frozenset(key for key, _ in selected_keys)))
+                messagebox.showinfo("保存のみ", f"AIには共有していません．個人用の保存先\n{saved}", parent=self.root)
+                self.root.destroy()
+            return
         while True:
             try:
                 destination = self.choose_destination()
@@ -2063,23 +1300,24 @@ class CellReview:
         self.saves.append((spreadsheet_id, frozenset(key for key, _masked in selected_keys)))
         saved = Path(destination)
         self.status.set(f"{len(candidates)} 件を保存しました　{saved.name}")
-        share_callback = self.share_saved if self.share else None
-        CommandDialog(self.root, saved, len(payload["cells"]), follow_up_command(spreadsheet_id, saved, self.project),
-                      share_callback=share_callback)
+        CommandDialog(self.root, saved, len(payload["cells"]), follow_up_command(spreadsheet_id, saved, self.project))
 
-    def share_saved(self, saved: Path, count: int) -> bool:
-        if self.suggestion.spreadsheet_id and self.store.spreadsheet_id != self.suggestion.spreadsheet_id:
-            return False
+    def confirm_release(self, payload: dict) -> None:
+        sid = payload["spreadsheet_id"]
+        if not self.project or sid != self.suggestion.spreadsheet_id or sid != self.store.spreadsheet_id:
+            self.status.set("案件または対象IDが一致しません．共有を中止しました．")
+            return
+        suggested = self.suggestion.save_as
+        name = suggested.name if suggested else None
         if not messagebox.askyesno(
-            "AIに共有", f"確認した {count} 件のセルを依頼中のAIに共有しますか？\n\n"
-            f"案件　{self.project.name if self.project else '指定なし'}\nファイル　{saved.name}",
+            "AIに共有", f"案件　{self.project.name}\n対象ID　{sid}\n保存先　shared/{name or '自動採番'}\n\n"
+            f"確認した {len(payload['cells'])} 件のセルをAIに共有しますか？",
             parent=self.root, default="no",
         ):
-            return False
-        self.shared_path = saved
-        self.shared_cells = count
+            return
+        # Execution checks grants again before publishing this exact snapshot.
+        self.release = payload, name
         self.root.destroy()
-        return True
 
     def on_close(self) -> None:
         if self.store.count and self.store.selected_keys() != self.saved_keys and not messagebox.askokcancel(
@@ -2113,7 +1351,7 @@ def outcome_report(suggestion: Suggestion, saves: list, unsaved: int) -> str:
     if unsaved:
         lines.append(f"- 保存されないまま閉じた選択: {unsaved} 件")
     if mine:
-        lines.append("- 保存したファイルは，人にファイル名を示してもらってから `--reviewed-cells` で使う")
+        lines.append("- 手動保存したファイルは自分で確認する．AIからの依頼では共有を別途確定する")
     return "\n".join(lines)
 
 

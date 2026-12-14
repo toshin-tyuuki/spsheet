@@ -1005,35 +1005,46 @@ class ScreenTest(unittest.TestCase):
                 yield child
                 yield from widgets(child)
 
-        saved = Path("projects/demo/reviewed/selected.json")
-        shared = []
-        result = rc.CommandDialog(self.root, saved, 2, "follow-up", share_callback=
-                                 lambda path, count: shared.append((path, count)) or True)
-        share = next(w for w in widgets(result) if isinstance(w, ttk.Button) and w.cget("text") == "この内容をAIに共有")
-        share.invoke()
-        self.settle()
-        self.assertEqual(shared, [(saved, 2)])
-        self.assertFalse(result.winfo_exists())
+        self.load()
+        self.click(1, 1)
+        for label, action in [("この内容をAIに共有", "share"), ("保存のみ", "private"), ("戻って選び直す", False)]:
+            dialog = rc.ConfirmDialog(self.root, self.app.store.selected_candidates(), share=True)
+            next(w for w in widgets(dialog) if isinstance(w, ttk.Button) and w.cget("text") == label).invoke()
+            self.assertEqual(dialog.result, action)
+
+    def test_private_save_does_not_create_an_export_or_ask_for_a_project_path(self):
+        self.load()
+        self.click(1, 1)
+        self.app.share = True
+        with mock.patch.object(self.app, "confirm_values", return_value="private"), \
+             mock.patch.object(rc.cell_exports, "save_private", return_value=Path("private.json")) as save, \
+             mock.patch.object(self.app, "choose_destination") as choose, \
+             mock.patch.object(rc.messagebox, "showinfo"), mock.patch.object(self.root, "destroy") as close:
+            self.app.save()
+        save.assert_called_once_with(self.app.store.payload())
+        choose.assert_not_called()
+        close.assert_called_once()
+        self.assertIsNone(self.app.release)
 
     def test_share_confirmation_is_explicit_and_locks_the_suggested_book(self):
-        for child in self.root.winfo_children():
-            child.destroy()
-        self.app = CellReview(self.root, client_factory=lambda: fake_client(self.sheets, self.log),
-                              worker=ImmediateWorker(), share=True)
-        self.settle()
         self.load()
-        self.assertTrue(self.app.source_button.instate(["disabled"]))
-        path = Path("projects/demo/reviewed/selected.json")
-        with mock.patch.object(rc.messagebox, "askyesno", return_value=False), \
+        self.app.share = True
+        self.app.project = Path("projects/demo")
+        self.app.suggestion = rc.Suggestion(spreadsheet_id=SID, project=self.app.project)
+        self.click(1, 1)
+        payload = self.app.store.payload()
+        with mock.patch.object(rc.messagebox, "askyesno", return_value=False) as confirm, \
                 mock.patch.object(self.root, "destroy") as close:
-            self.assertFalse(self.app.share_saved(path, 2))
+            self.app.confirm_release(payload)
+            confirm.assert_called_once()
             close.assert_not_called()
-        with mock.patch.object(rc.messagebox, "askyesno", return_value=True), \
-                mock.patch.object(self.root, "destroy") as close:
-            self.assertTrue(self.app.share_saved(path, 2))
+            self.assertIsNone(self.app.release)
+            confirm.return_value = True
+            self.app.confirm_release(dict(payload, spreadsheet_id="Z" * 24))
+            close.assert_not_called()
+            self.app.confirm_release(payload)
             close.assert_called_once()
-        self.assertEqual(self.app.shared_path, path)
-        self.assertEqual(self.app.shared_cells, 2)
+            self.assertEqual(self.app.release, (payload, None))
 
     def test_footer_with_the_save_button_stays_visible_at_the_minimum_window_size(self):
         self.load()

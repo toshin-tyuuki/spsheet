@@ -16,6 +16,7 @@ from pathlib import Path
 from spsheet_core import google, projects, ID, cell, column, column_number
 
 from . import compact
+from . import redact
 from .formula import dependencies, normalize_formula
 from .progress import Progress
 
@@ -274,7 +275,15 @@ def mask_ids(result):
 def load_reviewed_cells(path, spreadsheet_id: str):
     """Load human-reviewed cell records without making any Sheets API calls."""
     try:
-        document = json.loads(path.read_text(encoding="utf-8"), parse_constant=reject_json_constant)
+        data = path.read_bytes()
+    except OSError as exc:
+        raise ValueError("reviewed-cells file is not valid UTF-8 JSON") from exc
+    return parse_reviewed_cells(data, spreadsheet_id)
+
+
+def parse_reviewed_cells(data, spreadsheet_id):
+    try:
+        document = json.loads(data.decode("utf-8"), parse_constant=reject_json_constant)
     except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as exc:
         raise ValueError("reviewed-cells file is not valid UTF-8 JSON") from exc
     if (not isinstance(document, dict) or set(document) != {"spreadsheet_id", "cells"}
@@ -422,9 +431,12 @@ def extract(client, args, reviewed_cells=None):
     result["unfollowed_import_ids"] = sorted(set(result["unfollowed_import_ids"]) - visited)
     if reviewed_cells is not None:
         result["reviewed_cells"] = reviewed_cells
-    if args.mask_ids:
+    if args.mask_ids and getattr(args, "disclosure", "full") != "limited":
         result = mask_ids(result)
-    return compact.dumps(compact.to_v2(result)), len(result.get("failed_imports", []))
+    document = compact.to_v2(result)
+    if getattr(args, "disclosure", "full") == "limited":
+        document = redact.limited(document)
+    return compact.dumps(document), len(result.get("failed_imports", []))
 
 
 def warn_if_not_git_ignored(path: Path) -> None:

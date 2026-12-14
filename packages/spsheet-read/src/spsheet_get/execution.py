@@ -5,7 +5,7 @@ import sqlite3
 import sys
 
 from spsheet_core import access, google, projects
-from spsheet_get import review_cells, structure
+from spsheet_get import cell_exports, review_cells, structure
 
 KINDS = ("structure", "header", "cells")
 
@@ -41,7 +41,7 @@ def read_request(kind, argv):
         args = parse(parser, argv)
         try:
             with contextlib.redirect_stderr(io.StringIO()):
-                args = review_cells.suggestion_from_args(parser, args)
+                args = review_cells.suggestion_from_args(parser, args, share=True)
         except SystemExit:
             raise Rejected("依頼の引数が不正です．範囲や理由の指定を確認してください．") from None
         sid = args.spreadsheet_id
@@ -62,7 +62,7 @@ def structure_paths(args):
             return
         args.output = projects.json_path(args.project, "data", f"structure-{projects.timestamp()}.json")
         if args.reviewed_cells:
-            args.reviewed_cells = projects.json_path(args.project, "reviewed", args.reviewed_cells)
+            args.reviewed_cells = cell_exports.shared_path(args.project, args.reviewed_cells)
     except (OSError, ValueError) as exc:
         raise Rejected(str(exc)) from None
 
@@ -71,7 +71,8 @@ def fetch_structure(args, *, check=None):
     reviewed = None
     if args.reviewed_cells:
         try:
-            reviewed = structure.load_reviewed_cells(args.reviewed_cells, args.spreadsheet_id)
+            raw = cell_exports.read_shared(args.reviewed_cells, args.spreadsheet_id)
+            reviewed = structure.parse_reviewed_cells(raw, args.spreadsheet_id)
         except ValueError as exc:
             raise Rejected(f"--reviewed-cells: {exc}") from None
     text, failed = structure.extract(google.reader(), args, reviewed)
@@ -85,16 +86,47 @@ def fetch_structure(args, *, check=None):
     return {"ok": True, "status": status}
 
 
-def _confirm(title, message):
+def _choose_structure_disclosure(project, spreadsheet_id, maximum):
+    """Confirm this request and choose a disclosure level within the stored limit."""
     import tkinter as tk
-    from tkinter import messagebox
+    from tkinter import ttk
+    from spsheet_core import review_style
 
     root = tk.Tk()
-    root.withdraw()
-    try:
-        return messagebox.askyesno(title, message, parent=root, default="no")
-    finally:
+    root.title("構造取得の確認  |  spsheet")
+    review_style.configure(root)
+    frame = ttk.Frame(root, padding=22)
+    frame.pack(fill="both", expand=True)
+    ttk.Label(frame, text="AIに渡す構造情報を確認", style="Title.TLabel").pack(anchor="w")
+    ttk.Label(frame, text=f"案件　{project}\n対象ID　{spreadsheet_id}",
+              style="Strong.TLabel", wraplength=560).pack(anchor="w", pady=(8, 12))
+    choice = tk.StringVar(root, value="limited")
+    ttk.Radiobutton(frame, text="限定　シート名，数式内の文字列，設定値を伏せる",
+                    variable=choice, value="limited").pack(anchor="w")
+    if maximum == "full":
+        ttk.Radiobutton(frame, text="詳細　シート名，数式内の文字列，設定値も含める",
+                        variable=choice, value="full").pack(anchor="w", pady=(6, 0))
+    hint = "「限定」でもタブIDと数式中の数値は残ります．共有済みセルを取り込むと，そのシート名と共有した値も含まれます．"
+    if maximum != "full":
+        hint += " 詳細が必要な場合は管理画面で開示上限を変更できます．"
+    ttk.Label(frame, text=hint,
+              style="Hint.TLabel", wraplength=560).pack(anchor="w", pady=(10, 14))
+    result = None
+
+    def finish(accepted):
+        nonlocal result
+        if accepted:
+            result = choice.get()
         root.destroy()
+
+    buttons = ttk.Frame(frame)
+    buttons.pack(fill="x")
+    ttk.Button(buttons, text="今回は見送る", command=lambda: finish(False)).pack(side="left")
+    ttk.Button(buttons, text="この範囲で取得", style="Primary.TButton",
+               command=lambda: finish(True)).pack(side="right")
+    root.protocol("WM_DELETE_WINDOW", lambda: finish(False))
+    root.mainloop()
+    return result
 
 
 def _sheet_ids(client, suggestion):
@@ -109,9 +141,8 @@ def _review_cells(suggestion):
     try:
         app = review_cells.CellReview(root, suggestion=suggestion, share=True)
         root.wait_window(root)
-        shared = app.shared_path
-        if shared is not None:
-            return {"ok": True, "status": f"共有済み　reviewed/{shared.name}　{app.shared_cells} セル"}
+        if app.release is not None:
+            return {"ok": True, "release": app.release}
         return {"ok": False, "status": "保存のみ" if app.saves else "見送り"}
     finally:
         try:
@@ -127,13 +158,21 @@ def _perform(store, kind, args, mode):
         current = store.mode(sid, kind)
         if current == "禁止" or (mode == "許可" and current != mode):
             raise Rejected("許可が変更されたか期限が切れたため，取得を中止しました．")
+        if kind == "structure" and getattr(args, "disclosure", "limited") == "full":
+            current_limit = store.disclosure(sid)
+            if current_limit != "full":
+                raise Rejected("開示上限が変更されたため，詳細な構造の取得を中止しました．")
 
     if kind == "structure":
-        if mode == "確認" and not _confirm(
-                "構造の取得", f"通常のセル値を除き，構造・数式・設定内の文字列を取得します．\n\n"
-                f"案件　{args.project.name}\nID　{sid}\n\n今回の取得を許可しますか？"
-                "\n継続して許可する場合は管理画面で設定できます．"):
-            return {"ok": False, "status": "見送り"}
+        maximum = store.disclosure(sid)
+        if mode == "確認":
+            args.disclosure = _choose_structure_disclosure(args.project.name, sid, maximum)
+            if args.disclosure is None:
+                return {"ok": False, "status": "見送り"}
+        else:
+            args.disclosure = maximum
+        # AI request arguments never control whether setting help text is included.
+        args.include_setting_values = False
         check()
         return fetch_structure(args, check=check)
 
@@ -154,17 +193,24 @@ def _perform(store, kind, args, mode):
                     raise Rejected("見出しの許可範囲が変更されました．")
                 candidates.extend(review_cells.fetch_candidates(client, sid, area, expected_gid=gid))
             payload = review_cells.approved_payload(sid, candidates, [True] * len(candidates))
-            path = projects.json_path(args.project, "reviewed", f"header-{projects.timestamp()}.json")
             check()
             if not all(included(gid, area) for gid, area in ranges):
                 raise Rejected("見出しの許可範囲が変更されました．")
-            review_cells.write_payload(path, payload)
-            return {"ok": True, "status": f"見出し行 {len(payload['cells'])} セルを保存しました　reviewed/{path.name}"}
+            path = cell_exports.publish(args.project, payload, prefix="header")
+            return {"ok": True, "status": f"見出し行 {len(payload['cells'])} セルを保存しました　shared/{path.name}"}
 
     check()
     result = _review_cells(args)
     if result["ok"]:
         check()
+        payload, name = result["release"]
+        if payload["spreadsheet_id"] != sid:
+            raise Rejected("共有対象が依頼と一致しません．")
+        try:
+            path = cell_exports.publish(args.project, payload, name=name)
+        except FileExistsError:
+            raise Rejected("この名前は使用済みです．別のファイル名を指定してください．") from None
+        return {"ok": True, "status": f"共有済み　shared/{path.name}　{len(payload['cells'])} セル"}
     return result
 
 
