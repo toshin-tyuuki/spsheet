@@ -168,7 +168,7 @@ def _perform(store, kind, args, mode):
     return result
 
 
-def execute(store, kind, args):
+def execute(store, kind, args, *, report=print):
     sid = args.spreadsheet_id
     mode = store.mode(sid, kind)
     try:
@@ -188,9 +188,9 @@ def execute(store, kind, args):
     try:
         store.log(sid, status, access.READS[kind])
     except sqlite3.Error:
-        print("履歴を記録できませんでした．再依頼せず，保存結果を確認してください．", file=sys.stderr)
+        report("履歴を記録できませんでした．再依頼せず，保存結果を確認してください．", file=sys.stderr)
         return 3 if result["ok"] else 1
-    print(result["status"], file=sys.stdout if result["ok"] else sys.stderr)
+    report(result["status"], file=sys.stdout if result["ok"] else sys.stderr)
     return 0 if result["ok"] else 1
 
 

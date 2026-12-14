@@ -1,4 +1,6 @@
 """Google clients for approved requests and human-only direct commands."""
+import os
+from pathlib import Path
 import random
 import time
 
@@ -30,7 +32,13 @@ class RetryingReader(HTTPClient):
             self.sleep(min(2 ** (attempt + 1) + random.random(), MAX_WAIT))
 
 
+def require_local():
+    if "SPSHEET_RECEIVER" in os.environ:
+        raise RuntimeError("受信側でのみ接続できます．")
+
+
 def reader():
+    require_local()
     client = gspread.service_account(scopes=[READONLY], http_client=RetryingReader)
     client.http_client.set_timeout(TIMEOUT)
     return client
@@ -38,6 +46,11 @@ def reader():
 
 def writer():
     # Never retried: a write whose answer was lost may already be applied.
-    http = gspread.service_account(scopes=[EDIT]).http_client
+    require_local()
+    filename = os.environ.get("SPSHEET_WRITE_KEY")
+    if filename is not None and not Path(filename).is_absolute():
+        raise ValueError("書き込み用の鍵には絶対パスを指定してください．")
+    options = {} if filename is None else {"filename": filename}
+    http = gspread.service_account(scopes=[EDIT], **options).http_client
     http.set_timeout(TIMEOUT)
     return http

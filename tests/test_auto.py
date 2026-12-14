@@ -193,7 +193,8 @@ class AutoTest(unittest.TestCase):
         draft = self.home / "draft.json"
         proposal = plan(ADD)
         draft.write_text(json.dumps(vars(proposal)))
-        def run(callback, *, store_class):
+        def run(callback, *, store_class, report):
+            self.assertIs(report, print)
             self.assertIs(store_class, engine.Store)
             with patch.object(cli, "review", return_value=1):
                 return callback(self.store)
@@ -208,7 +209,8 @@ class AutoTest(unittest.TestCase):
         draft = self.home / "pivot.json"
         PLAN.save(draft)
 
-        def run(callback, *, store_class):
+        def run(callback, *, store_class, report):
+            self.assertIs(report, print)
             self.assertIs(store_class, engine.Store)
             with patch.object(cli, "writer", self.connect), patch.object(cli, "review", return_value=1):
                 return callback(self.store)

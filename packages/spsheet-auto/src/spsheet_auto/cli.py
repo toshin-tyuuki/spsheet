@@ -117,11 +117,17 @@ def main(argv=None):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(prog="spsheet-auto", description="許可設定と実行履歴を管理します．")
-    parser.add_argument("command", choices=["manage"], help="人専用の管理画面を開く")
-    parser.parse_args(argv)
+    parser.add_argument("command", choices=["manage", "start"], help="manage は許可と履歴，start は依頼の受信")
+    args = parser.parse_args(argv)
+    if args.command == "start":
+        from .server import start
+        return start()
 
-    from spsheet_core import access
+    from spsheet_core import access, receiver
 
+    if receiver.enabled():
+        print("許可と履歴は受信側の端末で管理してください．", file=sys.stderr)
+        return 1
     return access.run(dashboard, manage=True)
 
 

@@ -1,6 +1,7 @@
 """On-demand reads with local permission checks and human review."""
 import sys
 
+from spsheet_core import receiver
 from . import execution
 
 KINDS = {
@@ -29,4 +30,6 @@ def main(argv, prog):
     except execution.Rejected as exc:
         print(exc, file=sys.stderr)
         return 2
+    if receiver.enabled():
+        return receiver.submit({"read": kind, "args": rest})
     return execution.run(kind, args)

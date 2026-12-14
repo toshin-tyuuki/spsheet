@@ -382,10 +382,16 @@ version = "0.1.0"
 source = { editable = "packages/spsheet-auto" }
 dependencies = [
     { name = "spsheet-core" },
+    { name = "spsheet-read" },
+    { name = "spsheet-write" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "spsheet-core", editable = "packages/spsheet-core" }]
+requires-dist = [
+    { name = "spsheet-core", editable = "packages/spsheet-core" },
+    { name = "spsheet-read", editable = "packages/spsheet-read" },
+    { name = "spsheet-write", editable = "packages/spsheet-write" },
+]
 
 [[package]]
 name = "spsheet-core"

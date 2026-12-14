@@ -7,6 +7,33 @@
 | 開発者 | [開発者ガイド](developer/README.md) | パッケージ構成，テスト，変更時の確認事項 |
 | spsheetを開発するAI | [spsheet-dev](../.agents/skills/spsheet-dev/SKILL.md) | 作業範囲，テストデータの扱い，検証と報告 |
 
+## 依頼から結果を受け取るまで
+
+AIに頼むときは，対象と目的に加えて，変更案の作成までか，適用までかを伝える．
+
+```mermaid
+flowchart TD
+    A["対象と目的をAIに伝える"] --> B{"依頼内容"}
+    B -->|調査| C["構造と数式を依頼"]
+    B -->|変更| D["変更案を保存"]
+    D -->|提案だけ| E["人が提案を受け取る"]
+    D -->|適用も依頼| F["変更案を送信"]
+    C --> G{"実行側で許可を判定"}
+    F --> G
+    G -->|禁止| H["実行せず終了"]
+    G -->|確認が必要| I{"人が対象と内容を確認"}
+    I -->|見送り| H
+    I -->|承認| J["取得・変更を実行"]
+    G -->|自動実行の条件を満たす| J
+    J --> K["保存先や適用結果を確認"]
+    classDef human fill:#fff3d6,stroke:#b86d13,color:#593708
+    classDef done fill:#dcf5ef,stroke:#128574,color:#10493f
+    class A,I human
+    class E,K done
+```
+
+通常セルの値が必要な場合は，別途[共有するセルを人が選ぶ](user/getting-started.md#cells)．変更前の照合や差分の表示では，適用を確定する前にGoogleから対象の情報を読み取る．
+
 ## 利用者向け
 
 - [AIで開く](user/agent-installation.md) · [案件を分ける](user/projects.md)
@@ -20,3 +47,8 @@
 - [構造と数式を調べる](operator/read.md)
 - [セル値の共有を依頼する](operator/cells.md)
 - [変更案を作成・送信する](operator/write.md)
+
+
+## 保守・更新
+
+[実行方式と許可判定](developer/on-demand.md) · [変更履歴と移行手順](../CHANGELOG.md)

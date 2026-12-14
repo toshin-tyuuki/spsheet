@@ -43,7 +43,11 @@
 
 フックの仕様は [Codex](https://developers.openai.com/codex/hooks/)，[Claude Code](https://code.claude.com/docs/en/hooks)，[Antigravity](https://antigravity.google/docs/hooks/) の各ガイドを参照．
 
-## 4. URLと依頼内容を伝える
+## 4. 必要なら受信方式を選ぶ
+
+通常は各コマンドが許可を判定してGoogleに接続する．希望する場合は[人が受信プロセスを起動し，AIの依頼を転送する](auto.md#受信プロセスを使う場合)方式を使える．AIの実行前に，人がAI側のターミナルで `SPSHEET_RECEIVER=1` を設定する．受信プロセスは人が起動・停止し，認証情報も人が設定する．
+
+## 5. URLと依頼内容を伝える
 
 必要な場合，コマンドが確認画面を開く．通常は先に画面を起動しない．
 

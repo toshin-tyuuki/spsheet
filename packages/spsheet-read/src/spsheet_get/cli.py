@@ -1,5 +1,6 @@
 """Single entry point: ``spsheet-read project | request | structure | review-cells | review-output | show | check``."""
 
+import os
 import sys
 
 USAGE = """使い方　spsheet-read <コマンド> [オプション]
@@ -37,6 +38,9 @@ def main(argv=None, *, name="spsheet-get") -> int:
     if command == "request":
         from . import request
         return request.main(rest, prog)
+    if command in ("structure", "review-cells") and "SPSHEET_RECEIVER" in os.environ:
+        print("この端末では直接取得できません．spsheet-read request を使ってください．", file=sys.stderr)
+        return 1
     if command == "structure":
         from . import structure
         return structure.run(rest, prog)

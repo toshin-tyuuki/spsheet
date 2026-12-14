@@ -1,0 +1,149 @@
+"""Loopback in an isolated workspace. Both Google clients are synthetic."""
+from contextlib import chdir, redirect_stderr, redirect_stdout
+from dataclasses import asdict
+import io
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from spsheet_auto import cli as auto, server
+from spsheet_core import access, google, projects, receiver
+from spsheet_get import cli as read
+from spsheet_write import cli as write
+from test_changes import ADD, plan
+from test_write import SID
+
+
+class ReceiverTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(chdir(self.root))
+        self.enterContext(patch.dict(os.environ, {"SPSHEET_RECEIVER": "1"}))
+        self.enterContext(patch.object(access.protection, "warning", return_value=None))
+        self.auth = self.enterContext(patch("gspread.service_account", side_effect=AssertionError))
+        self.out = self.enterContext(redirect_stdout(io.StringIO()))
+        self.err = self.enterContext(redirect_stderr(io.StringIO()))
+        projects.project("demo", create=True)
+        self.args = ["request", "structure", SID, "--project", "demo"]
+
+    def test_no_fallback(self):
+        self.assertEqual(server.start(), 1)
+        self.assertEqual(auto.main(["manage"]), 1)
+        for value in ("1", "", "bad"):
+            os.environ["SPSHEET_RECEIVER"] = value
+            self.assertEqual(read.main(self.args), 1)
+            self.assertEqual(write.send(plan(ADD)), 1)
+            self.assertEqual(read.main(["structure", SID]), 1)
+            for connect in (google.reader, google.writer):
+                with self.assertRaises(RuntimeError):
+                    connect()
+        self.auth.assert_not_called()
+
+    def test_sender_protection_and_manual_apply(self):
+        proposal = plan(ADD)
+        proposal.save(Path("manual.json"))
+        with patch.object(receiver, "submit", return_value=0) as submit:
+            self.assertEqual(write.main(["apply", "manual.json"]), 0)
+            submit.assert_called_once_with({"write": asdict(proposal), "review": True, "project": None})
+        with patch.object(access.protection, "warning", return_value="blocked"), patch.object(
+                receiver.socket, "create_connection") as connect:
+            self.assertEqual(write.send(proposal), 1)
+            connect.assert_not_called()
+        self.auth.assert_not_called()
+
+    def test_optional_write_key(self):
+        del os.environ["SPSHEET_RECEIVER"]
+        for invalid in ("", "relative.json"):
+            os.environ["SPSHEET_WRITE_KEY"] = invalid
+            with self.assertRaises(ValueError):
+                google.writer()
+        self.auth.assert_not_called()
+        self.auth.side_effect = None
+        path = str(self.root / "synthetic.json")
+        os.environ["SPSHEET_WRITE_KEY"] = path
+        google.writer()
+        self.auth.assert_called_once_with(filename=path, scopes=[google.EDIT])
+        google.reader()
+        self.assertNotIn("filename", self.auth.call_args.kwargs)
+
+    def test_revalidate(self):
+        for request in ({"read": "structure", "args": self.args[2:] + ["--output", "x.json"]},
+                        {"write": {}, "review": False, "project": None},
+                        {"write": asdict(plan(ADD)), "review": 0, "project": None},
+                        {"write": asdict(plan(ADD)), "review": False, "project": "../bad"}):
+            with self.assertRaises(ValueError):
+                server.dispatch(request)
+        self.auth.assert_not_called()
+
+    def test_disconnect_after_submission_is_unknown(self):
+        from concurrent.futures import ThreadPoolExecutor
+        with server.listen() as (listener, key), patch.object(server, "dispatch", side_effect=RuntimeError):
+            with ThreadPoolExecutor() as pool:
+                job = pool.submit(server.serve_one, listener, key)
+                self.assertEqual(write.send(plan(ADD)), 3)
+                with self.assertRaises(RuntimeError):
+                    job.result()
+        self.auth.assert_not_called()
+
+    def test_session_is_exclusive_and_removed(self):
+        with server.listen():
+            with self.assertRaises(access.Busy), server.listen():
+                self.fail()
+            self.assertTrue(receiver.SESSION.exists())
+        self.assertFalse(receiver.SESSION.exists())
+
+    def test_separate_process(self):
+        # Start a real receiver without any sender environment or Google access.
+        script = """
+from pathlib import Path
+from spsheet_auto import server
+from spsheet_core import access, google
+from spsheet_get import execution
+from spsheet_write import engine
+access.protection.warning = lambda: None
+access.home = Path.cwd
+google.reader = lambda: object()
+execution.structure.extract = lambda *args: ('{}', 0)
+def process(store, proposal, writer, *, require_review, project):
+    assert require_review and project == 'demo'
+    print('private-debug', flush=True)
+    return '確認して適用'
+engine.process = process
+with server.listen() as (listener, key):
+    listener.settimeout(10)
+    print('ready', flush=True)
+    for _ in range(3):
+        server.serve_one(listener, key)
+"""
+        store = access.Store(self.root / "history.sqlite")
+        store.update(SID, {"structure": ("許可", 0)})
+        store.db.close()
+        env = dict(os.environ)
+        del env["SPSHEET_RECEIVER"]
+        plan(ADD).save(Path("projects/demo/changes/draft.json"))
+        with subprocess.Popen([sys.executable, "-c", script], env=env, stdout=subprocess.PIPE) as proc:
+            try:
+                self.assertEqual(proc.stdout.readline().strip(), b"ready")
+                with socket.create_connection((receiver.HOST, json.loads(
+                        receiver.SESSION.read_bytes())[0]), timeout=3) as sock:
+                    sock.sendall(b"x" * 32)
+                    self.assertEqual(len(sock.makefile("rb").read(64)), 64)
+                    sock.sendall(b"x" * 32 + b"{}\n")
+                    self.assertEqual(sock.recv(1), b"")
+                self.assertEqual(read.main(self.args), 0, self.err.getvalue())
+                self.assertEqual(write.main(["plan", "--project", "demo", "--changes", "draft.json",
+                                             "-o", "p.json", "--send-for-review"]), 0, self.err.getvalue())
+                self.assertEqual(proc.wait(timeout=5), 0)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+        self.assertIn("構造を保存", self.out.getvalue())
+        self.assertIn("確認して適用", self.out.getvalue())
+        self.assertNotIn("private-debug", self.out.getvalue())
+        self.auth.assert_not_called()

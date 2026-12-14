@@ -30,8 +30,9 @@ class ManageTest(unittest.TestCase):
             self.assertEqual(run.call_args.kwargs, {"manage": True})
             self.assertEqual(callback(self.store), 0)
             dashboard.assert_called_once_with(self.store)
-        with self.assertRaises(SystemExit):
-            cli.main(["start"])
+        with patch("spsheet_auto.server.start", return_value=0) as start:
+            self.assertEqual(cli.main(["start"]), 0)
+            start.assert_called_once_with()
 
     @unittest.skipIf(__import__("os").environ.get("SPSHEET_SKIP_GUI_TESTS"), "GUI disabled")
     def test_scope_change_requires_confirmation_and_cancel_discards_it(self):

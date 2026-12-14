@@ -144,11 +144,11 @@ def exclusive(folder):
         yield
 
 
-def run(callback, *, store_class=Store, manage=False):
+def run(callback, *, store_class=Store, manage=False, report=print):
     """Check the installation before opening any user state. Never echo raw exceptions."""
     issue = protection.warning()
     if issue:
-        print(issue, file=sys.stderr)
+        report(issue, file=sys.stderr)
         return 1
     try:
         folder = home()
@@ -158,10 +158,10 @@ def run(callback, *, store_class=Store, manage=False):
             with closing(store.db):
                 return callback(store)
     except Busy:
-        print("別の依頼を処理中です．今回の依頼は実行していません．", file=sys.stderr)
+        report("別の依頼を処理中です．今回の依頼は実行していません．", file=sys.stderr)
         return 4
     except (sqlite3.Error, OSError):
-        print("設定・履歴または保存先を利用できません．再実行前に保存先と履歴を確認してください．", file=sys.stderr)
+        report("設定・履歴または保存先を利用できません．再実行前に保存先と履歴を確認してください．", file=sys.stderr)
     except Exception:
-        print("処理を完了できません．認証設定，共有権限，画面を表示できる環境かを確認してください．", file=sys.stderr)
+        report("処理を完了できません．認証設定，共有権限，画面を表示できる環境かを確認してください．", file=sys.stderr)
     return 1

@@ -3,6 +3,7 @@
 Never print tool inputs or file contents.
 """
 import json
+import os
 import re
 import sys
 
@@ -33,12 +34,13 @@ COMMAND = re.compile(
     r"|(?<![\w-])spsheet-write(?:\.exe)?\s+(?:review|apply)\b"
     r"|(?<![\w-])spsheet-(?:read|get)(?:\.exe)?\s+(?:structure|review-cells)\b"
     r"|(?:\bfrom|\bimport|-m)\s+spsheet_(?:auto|get)\b|\breview-output\b|--(?:header|follow-id)\b"
+    r"|\bspsheet_(?:receiver|write_key)\b|\bspsheet_core\.receiver\b"
     r"|\bspsheet_write\.(?:cli|engine|gui)\b|\bspsheet_core\.(?:google|access|permissions)\b"
-    r"|\bfrom\s+spsheet_core\s+import\b[^\n;]*\b(?:google|access|permissions)\b"
+    r"|\bfrom\s+spsheet_core\s+import\b[^\n;]*\b(?:google|access|permissions|receiver)\b"
     r"|\b(?:import|from)\s+(?:gspread|spsheet_write)\b|(?:sheets|www)\.googleapis\.com\b"
 )
 PRIVATE = re.compile(
-    r"(?<![\w.-])\.spsheet-auto(?:/|\b)"
+    r"(?<![\w.-])\.spsheet-(?:auto|receiver)(?:/|\b)"
     r"|(?:^|[/\s])(?:service_account|credentials|authorized_user|token)[^/\s]*\.json\b"
     r"|(?:^|[/\s])(?:appdata/roaming|\.config)/gspread/"
 )
@@ -94,6 +96,10 @@ def inspect_event(event):
         # Shell arguments do not reliably distinguish reads from writes; read sources with read tools.
         if (name in SHELL or name in EDIT) and (SOURCE.search(text) or SOURCE.search(joined)):
             return SOURCE_LOCKED
+    # Custom filenames need the same protection as gspread's default key.
+    key_name = normalize(os.environ.get("SPSHEET_WRITE_KEY", "")).rsplit("/", 1)[-1]
+    if key_name and (key_name in text or key_name in cwd):
+        return HUMAN
     if PRIVATE.search(text) or PRIVATE.search(cwd):
         return HUMAN
     return None

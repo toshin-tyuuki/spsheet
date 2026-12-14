@@ -1,5 +1,6 @@
 """Offline planning and preview, checked execution and manual application."""
 import argparse
+from dataclasses import asdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import secrets
@@ -282,18 +283,26 @@ def choose_plan():
 
 
 def send(proposal, *, require_review=False, project=None):
+    from spsheet_core import receiver
+
+    if receiver.enabled():
+        return receiver.submit({"write": asdict(proposal), "review": require_review, "project": project})
+    return execute_local(proposal, require_review=require_review, project=project)
+
+
+def execute_local(proposal, *, require_review, project, report=print):
     from . import engine
 
     def execute(store):
         outcome = engine.process(store, proposal, writer, require_review=require_review, project=project)
-        print(f"実行結果　{outcome}")
+        report(f"実行結果　{outcome}")
         if outcome in {"結果未確認", "送信中・結果未確認"}:
             return 3
         if outcome in {"自動適用", "確認して適用", "変更なし"}:
             return 0
         return 1
 
-    return access.run(execute, store_class=engine.Store)
+    return access.run(execute, store_class=engine.Store, report=report)
 
 
 def main(argv=None):

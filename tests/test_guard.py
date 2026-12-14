@@ -25,6 +25,11 @@ class HookTests(unittest.TestCase):
             ("Bash", {"command": "python -c 'from spsheet_write import engine'"}),
             ("PowerShell", {"command": r".\spsheet-auto.cmd"}),
             ("Bash", {"command": "open spsheet-auto.command"}),
+            ("Bash", {"command": "spsheet-auto start"}),
+            ("Bash", {"command": "unset SPSHEET_RECEIVER"}),
+            ("Bash", {"command": "echo $SPSHEET_WRITE_KEY"}),
+            ("Read", {"file_path": ".spsheet-receiver/session.json"}),
+            ("Bash", {"command": "from spsheet_core import receiver"}),
             ("Bash", {"command": "spsheet-write apply"}),
             ("PowerShell", {"command": r'& "bin\spsheet-write.exe" review test'}),
             ("Bash", {"command": "spsheet-read structure --project a abcdefghijklmnopqrstuv"}),
@@ -40,6 +45,10 @@ class HookTests(unittest.TestCase):
         ]:
             with self.subTest(name=name, args=args):
                 self.assertTrue(inspect_event({"tool_name": name, "tool_input": args}))
+
+    def test_custom_writer_filename(self):
+        with patch.dict(os.environ, {"SPSHEET_WRITE_KEY": "/synthetic/other-key.json"}):
+            self.assertTrue(inspect_event({"tool_name": "Read", "tool_input": {"file_path": "other-key.json"}}))
 
     def test_requests_and_offline_commands_are_allowed(self):
         for command in ['spsheet-read request structure abcdefghijklmnopqrstuv --project "売上 集計"',

@@ -239,3 +239,4 @@ token.json
 
 # Local analysis notes, source data and proposals
 /projects/
+/.spsheet-receiver/
