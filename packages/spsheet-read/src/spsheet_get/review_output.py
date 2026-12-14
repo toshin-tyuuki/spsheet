@@ -142,7 +142,7 @@ def _text_values(node, key=None):
 
 # Where each kind of author's text in a formula is listed; literals go to the caller's category.
 FORMULA_ROLES = {"sheet": "sheet", "table": "formula_name", "variable": "formula_name", "function": "formula_name",
-                 "name": "formula_name", "label": "formula_label"}
+                 "name": "formula_name", "column": "formula_label", "attribute": "formula_label"}
 
 
 def _add_formula(report: Report, text: str, where: str, count: int, literal: str, unparsed: str) -> None:

@@ -16,15 +16,12 @@ from spsheet_get.review_cells import (
     Candidate,
     CellRange,
     CellReview,
-    ImmediateWorker,
     SelectionStore,
     SheetInfo,
     approved_payload,
-    candidate_details,
     candidates_from_response,
     describe_error,
     extract_spreadsheet_id,
-    fetch_sheet_names,
     fetch_sheets,
     follow_up_command,
     parse_range,
@@ -33,6 +30,18 @@ from spsheet_get.review_cells import (
 )
 
 SID = "abcdefghijklmnopqrstuvwxyz0123456789ABCD"
+
+
+class ImmediateWorker:
+    """Runs work synchronously, in place of the UI's ThreadWorker: tests have no event loop."""
+
+    def submit(self, work, done) -> None:
+        try:
+            result = work()
+        except Exception as exc:
+            done(None, exc)
+        else:
+            done(result, None)
 
 
 class CellReviewTest(unittest.TestCase):
@@ -117,23 +126,9 @@ class CellReviewTest(unittest.TestCase):
     def test_non_finite_number_is_not_selectable(self):
         self.assertEqual(typed_value({"numberValue": math.inf}), ("unsupported", None))
 
-    def test_full_display_and_saved_values_are_available_in_details(self):
-        display = "表示値 " + ("長い表示" * 100)
-        saved = "保存値 " + ("長い保存" * 100)
-        detail = candidate_details(Candidate("明細", "A1", "input", "string", saved, display))
-        self.assertIn(display, detail)
-        self.assertIn(json.dumps(saved, ensure_ascii=False), detail)
 
 
 class SheetListTest(unittest.TestCase):
-    def test_fetch_sheet_names_requests_titles_only(self):
-        response = {"sheets": [{"properties": {"title": "入力"}}, {"properties": {"title": "集計"}}]}
-        client = SimpleNamespace(http_client=SimpleNamespace(fetch_sheet_metadata=mock.Mock(return_value=response)))
-        self.assertEqual(fetch_sheet_names(client, "sheet-id"), ["入力", "集計"])
-        client.http_client.fetch_sheet_metadata.assert_called_once_with(
-            "sheet-id", params={"fields": "sheets(properties(title))"}
-        )
-
     def test_fetch_sheets_reads_grid_size_hidden_and_non_grid_sheets(self):
         response = {"sheets": [
             {"properties": {"title": "名簿", "sheetType": "GRID", "gridProperties": {"rowCount": 1000, "columnCount": 26}}},

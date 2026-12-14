@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -31,6 +32,20 @@ class DispatchTest(unittest.TestCase):
             with redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(entry(["--help"]), 0)
             self.assertIn(f"{name} <コマンド>", out.getvalue())
+
+    def test_help_is_argparse_help_and_colored_like_the_other_commands(self):
+        env = {k: v for k, v in os.environ.items() if k not in ("NO_COLOR", "PYTHON_COLORS")}
+        env["FORCE_COLOR"] = "1"
+        with mock.patch.dict(os.environ, env, clear=True):
+            for argv in (("--help",), ("request", "--help")):
+                with self.subTest(argv=argv):
+                    code, out, _ = run_cli(*argv)
+                    self.assertEqual(code, 0)
+                    self.assertIn("\x1b[", out)
+        code, out, _ = run_cli("request", "--help")
+        self.assertTrue(out.startswith("usage: spsheet-get request <種類>"))
+        for kind in ("structure", "header", "cells", "--reviewed-cells"):
+            self.assertIn(kind, out)
 
     def test_no_command_and_unknown_command_show_usage_with_exit_code_2(self):
         for argv in ((), ("nothing",)):

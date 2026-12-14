@@ -115,18 +115,6 @@ def fetch_candidates(client, spreadsheet_id: str, requested: CellRange, *, expec
     return candidates_from_response(response, requested, expected_gid)
 
 
-def fetch_sheet_names(client, spreadsheet_id: str) -> list[str]:
-    response = client.http_client.fetch_sheet_metadata(
-        spreadsheet_id,
-        params={"fields": "sheets(properties(title))"},
-    )
-    return [
-        item["properties"]["title"]
-        for item in response.get("sheets", [])
-        if isinstance(item.get("properties", {}).get("title"), str)
-    ]
-
-
 def fetch_sheets(client, spreadsheet_id: str) -> list[SheetInfo]:
     """List sheets in tab order, with the grid size used to pick a first view."""
     response = client.http_client.fetch_sheet_metadata(spreadsheet_id, params={"fields": SHEET_FIELDS})
@@ -289,18 +277,6 @@ def stored_text(candidate: Candidate) -> str:
     return json.dumps(candidate.value, ensure_ascii=False, allow_nan=False)
 
 
-def candidate_details(candidate: Candidate) -> str:
-    lines = [
-        f"セル: {candidate.sheet}!{candidate.cell}",
-        f"種類: {SOURCE_LABELS[candidate.source]} / {TYPE_LABELS.get(candidate.value_type, "対象外")}",
-        f"表示値: {candidate.display_value}",
-        f"保存値: {stored_text(candidate)}",
-    ]
-    if candidate.error_type is not None:
-        lines.append(f"エラー種別: {candidate.error_type}")
-    return "\n".join(lines)
-
-
 def write_payload(destination: str | Path, payload: dict) -> None:
     """Write the approved JSON, refusing to overwrite an existing file."""
     with open(destination, "x", encoding="utf-8", newline="\n") as output:
@@ -333,18 +309,6 @@ def follow_up_command(spreadsheet_id: str, saved: Path, project: Path | None = N
         f'uv run --locked --no-sync spsheet-read structure {spreadsheet_id} '
         f'--reviewed-cells {quoted(saved)} -o {quoted(result)}'
     )
-
-
-class ImmediateWorker:
-    """Runs work synchronously. Used by tests, where there is no event loop."""
-
-    def submit(self, work, done) -> None:
-        try:
-            result = work()
-        except Exception as exc:
-            done(None, exc)
-        else:
-            done(result, None)
 
 
 class ThreadWorker:

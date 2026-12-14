@@ -8,21 +8,26 @@ from . import formula
 
 HIDDEN = "=〈数式を非開示〉"
 _PUNCTUATION = re.compile(r"[\s=():,;\\{}\[\].&^%]*")
-_PREFIX = {"table": "表", "label": "項目", "function": "関数", "name": "識別子"}
+_PREFIX = {"table": "表", "column": "項目", "attribute": "属性", "function": "関数", "name": "識別子"}
 
 
 class Aliases:
-    """Pseudonyms shared by every formula of one spreadsheet, numbered per role."""
+    """Pseudonyms shared by every formula of one spreadsheet: one name, one pseudonym.
+
+    A table can also be written bare (=SUM(orders)), so tables and other names
+    share one namespace; the first use decides whether it reads 表 or 識別子.
+    """
 
     def __init__(self):
         self.known = {}
         self.counts = {}
 
     def __call__(self, role, key):
-        if (role, key) not in self.known:
+        space = "name" if role == "table" else role
+        if (space, key) not in self.known:
             self.counts[role] = self.counts.get(role, 0) + 1
-            self.known[role, key] = f"{_PREFIX[role]}{self.counts[role]}"
-        return self.known[role, key]
+            self.known[space, key] = f"{_PREFIX[role]}{self.counts[role]}"
+        return self.known[space, key]
 
 
 def _formula(value, sheets, names, decimal_comma=False, aliases=None):

@@ -34,9 +34,9 @@ class FormulaParserTest(unittest.TestCase):
         self.assertFalse(deps["dynamic"])
         self.assertFalse(deps["unparsed"])
         self.assertEqual(deps["imports"], [])
-        self.assertEqual(formula.string_literals(source), ["text"])
+        self.assertEqual(formula.authored_text(source), [("sheet", tab), ("literal", "text")])
         self.assertIn(f"'{tab}'!R[0]C[0]", formula.normalize_formula(source, 1, 1))
-        self.assertFalse(formula.has_unterminated_literal("""='a"b'!A1"""))
+        self.assertFalse(formula.analyze("""='a"b'!A1""").warnings)
         self.assertEqual(formula.dependencies("""='a"b'!A1+OFFSET(A1,1,0)""")["dynamic_references"], ["OFFSET"])
 
     def test_indirect_literal_and_computed_targets(self):

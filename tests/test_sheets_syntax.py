@@ -41,7 +41,8 @@ class SheetsSyntaxTest(unittest.TestCase):
         for token in analysis.tokens:
             self.assertEqual(source[token.start_pos:token.end_pos], token)
         self.assertEqual(analysis.calls[0][1][1].data, "omitted")
-        self.assertEqual(formula.string_literals(source), ["氏名", "#N/A"])
+        self.assertEqual(formula.authored_text(source),
+                         [("table", "名簿"), ("column", "受講者"), ("literal", "氏名"), ("literal", "#N/A")])
         self.assertEqual(formula.analyze('=IF(A1,"",0)').calls[0][1][1].data, "string")
 
     def test_precedence_and_locale(self):
@@ -151,6 +152,7 @@ class SheetsSyntaxTest(unittest.TestCase):
     def test_ranges_bounded_by_a_bare_row(self):
         # B2:2 is row 2 from column B rightwards, a Sheets-only form.
         self.assertEqual(formula.normalize_formula("=SUM(B2:2,B2:$2)", 2, 3), "=SUM(R[0]C[-1]:R[0],R[0]C[-1]:R2)")
+        self.assertEqual(formula.normalize_formula("=SUM($B$2:$2)", 3, 3), "=SUM(R2C2:R2)")
         self.assertEqual(formula.normalize_formula("=SUM(B2:2)", 2, 3), formula.normalize_formula("=SUM(B3:3)", 3, 3))
         self.assertEqual(formula.dependencies("=SUM(Data!B2:2)")["sheets"], ["Data"])
         self.assertEqual(redact._formula("=SUM(B2:2)", {}, {}), "=SUM(B2:2)")
@@ -209,6 +211,29 @@ class SheetsSyntaxTest(unittest.TestCase):
         sheets = redact.limited(doc)["spreadsheets"][0]["sheets"]
         self.assertEqual(sheets[0]["formulas"][0]["formula"], "=SUM(表1[項目1])")
         self.assertEqual(sheets[1]["formulas"][0]["formula"], "=COUNT(表2[項目1])+COUNT(表1[項目2])+LET(変数1,1,変数1)")
+
+    def test_variables_named_like_functions(self):
+        # Calling a bound name is valid (a LAMBDA in a variable); calling one that is also
+        # a built-in name is not specified by Google, so it is not guessed.
+        dep = formula.dependencies('=LET(indirect,"A1",INDIRECT(indirect))')
+        self.assertTrue(dep["unparsed"])
+        self.assertEqual(dep["parse_warnings"], ["ambiguous_name"])
+        self.assertEqual(redact._formula('=LET(indirect,"A1",INDIRECT(indirect))', {}, {}), redact.HIDDEN)
+        self.assertEqual(redact._formula("=LET(f,LAMBDA(x,x*2),f(3))", {}, {}),
+                         "=LET(変数1,LAMBDA(変数2,変数2*2),変数1(3))")
+        self.assertFalse(formula.dependencies("=LET(f,LAMBDA(x,x*2),f(3))")["dynamic"])
+        self.assertEqual(redact._formula("=LET(sum,1,sum+1)+SUM(A1)", {}, {}), "=LET(変数1,1,変数1+1)+SUM(A1)")
+        self.assertTrue(formula.dependencies("=LET(sum,1,SUM(sum))")["unparsed"])
+
+    def test_pseudonym_namespaces(self):
+        # A table written bare is the same table; a chip attribute is not a table column.
+        aliases = redact.Aliases()
+        self.assertEqual(redact._formula("=SUM(orders[金額])+SUM(Orders)", {}, {}, aliases=aliases),
+                         "=SUM(表1[項目1])+SUM(表1)")
+        self.assertEqual(redact._formula("=A1.Title&T[Title]&A1.[金額]", {}, {}, aliases=aliases),
+                         "=A1.属性1&表2[項目2]&A1.[属性2]")
+        self.assertEqual(redact._formula("=単価+単価(1)", {}, {"単価": "名前付き範囲1"}),
+                         "=名前付き範囲1+関数1(1)")
 
     def test_generated_inputs_do_not_expose_labels(self):
         rng = random.Random(593)

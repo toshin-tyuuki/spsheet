@@ -19,11 +19,17 @@ SYNTAX = frozenset({"CELL", "ROW", "ROW_START", "COL", "COL_START", "NUMBER", "A
 
 
 def analyze(source, decimal_comma=False):
+    """Parse one formula. decimal_comma: the locale's notation, None when unknown (see syntax.parse)."""
     if not isinstance(source, str):
         raise TypeError("formula must be a string")
     if len(source) > MAX_FORMULA_CHARS:
         return Analysis(warnings=("formula_too_long",))
-    return parse(source, decimal_comma)
+    analysis = parse(source, decimal_comma)
+    bound = dict(analysis.bindings)
+    # Google does not say whether LET(indirect, …, INDIRECT(…)) calls the variable or the function.
+    if any(t.start_pos in bound and t.upper() in BUILTINS for t, _ in analysis.calls):
+        return Analysis(warnings=("ambiguous_name",))
+    return analysis
 
 
 def roles(analysis):
@@ -31,8 +37,8 @@ def roles(analysis):
 
     ``syntax`` is shared by every spreadsheet (including TRUE/FALSE and built-in
     function names). The other roles are text the sheet's author chose: literal,
-    sheet, table, label (table column or chip attribute), variable (key: its
-    declaration), function, name (named range or unresolved identifier).
+    sheet, table, column, attribute (of a smart chip), variable (key: its
+    declaration), function, name (named range, table, or unresolved identifier).
     ``unknown`` is a token this module cannot place; callers must not disclose it.
     """
     calls = {t.start_pos for t, _ in analysis.calls}
@@ -46,7 +52,7 @@ def roles(analysis):
         elif kind == "SHEET":
             yield token, "sheet", sheet_title(token)
         elif kind in {"LABEL", "FIELD"}:
-            yield token, "label", str(token)
+            yield token, "attribute" if pos in analysis.attributes else "column", str(token)
         elif kind != "NAME":
             yield token, "unknown", None
         elif pos in bound:
@@ -77,14 +83,6 @@ def authored_text(formula):
         if role != "syntax":
             out.append((role, _literal(token) if role == "literal" else sheet_title(token) if role == "sheet" else str(token)))
     return out
-
-
-def string_literals(formula):
-    return [_literal(t) for t in analyze(formula, None).tokens if t.type == "STRING"]
-
-
-def has_unterminated_literal(formula):
-    return "unbalanced_double_quote" in analyze(formula, None).warnings
 
 
 def _column_number(label: str) -> int:
@@ -173,48 +171,23 @@ def workbook_names(meta):
 
 def dependencies(formula, names=None, decimal_comma=False):
     analysis = analyze(formula, decimal_comma)
-    sheets = {sheet_title(t) for t in analysis.tokens if t.type == "SHEET"}
     ranges, tables = names or ({}, {})
-    bound = dict(analysis.bindings)
     calls = {token.start_pos: args for token, args in analysis.calls}
-    dynamic = set()
-    imports = []
-    for token in analysis.tokens:
-        if token.type != "NAME" or token.start_pos in bound:
-            continue
-        name = token.upper()
-        args = calls.get(token.start_pos)
-        if args is None:
-            if name in {"TRUE", "FALSE"}:
-                continue
-            registry = tables if token.start_pos in analysis.tables else ranges
-            target = registry.get(token.casefold()) or tables.get(token.casefold())
+    sheets, dynamic, imports = set(), set(), []
+    for token, role, key in roles(analysis):
+        if role == "sheet":
+            sheets.add(key)
+        elif role in {"table", "name"}:
+            # A table can also be named bare (=SUM(orders)).
+            target = (tables if role == "table" else ranges).get(key) or tables.get(key)
             if target is None:
                 dynamic.add("UNRESOLVED_NAME")
             else:
                 sheets.add(target)
-            continue
-        value = _literal(args[0].children[0]) if args and args[0].data == "string" else None
-        if name == "IMPORTRANGE":
-            candidate = _import_candidate(value) if len(args) == 2 and args[1].data != "omitted" else None
-            imports.append({"spreadsheet_id": candidate, "resolved": candidate is not None})
-            if not candidate:
-                dynamic.add(name)
-        elif name == "INDIRECT":
-            mode = "TRUE" if len(args) == 1 else None
-            if len(args) == 2 and args[1].data == "name":
-                mode = args[1].children[0].upper()
-            if value and mode in {"TRUE", "FALSE"}:
-                valid, title = indirect_sheet(value, mode == "FALSE")
-                if valid:
-                    if title:
-                        sheets.add(title)
-                    continue
-            dynamic.add(name)
-        elif name in DYNAMIC:  # OFFSET
-            dynamic.add(name)
-        elif name not in BUILTINS:
+        elif role == "function":
             dynamic.add("UNRESOLVED_FUNCTION")
+        elif role == "syntax" and token.start_pos in calls:
+            _builtin_call(token.upper(), calls[token.start_pos], sheets, dynamic, imports)
     return {
         "sheets": sorted(sheets),
         "imports": imports,
@@ -224,3 +197,26 @@ def dependencies(formula, names=None, decimal_comma=False):
         "unparsed": bool(analysis.warnings),
         "parse_warnings": list(analysis.warnings),
     }
+
+
+def _builtin_call(name, args, sheets, dynamic, imports):
+    """Record what a built-in call refers to: a constant IMPORTRANGE or INDIRECT target, or a dynamic one."""
+    if name not in DYNAMIC:
+        return
+    value = _literal(args[0].children[0]) if args and args[0].data == "string" else None
+    if name == "IMPORTRANGE":
+        candidate = _import_candidate(value) if len(args) == 2 and args[1].data != "omitted" else None
+        imports.append({"spreadsheet_id": candidate, "resolved": candidate is not None})
+        if candidate:
+            return
+    elif name == "INDIRECT":
+        mode = "TRUE" if len(args) == 1 else None
+        if len(args) == 2 and args[1].data == "name":
+            mode = args[1].children[0].upper()
+        if value and mode in {"TRUE", "FALSE"}:
+            valid, title = indirect_sheet(value, mode == "FALSE")
+            if valid:
+                if title:
+                    sheets.add(title)
+                return
+    dynamic.add(name)

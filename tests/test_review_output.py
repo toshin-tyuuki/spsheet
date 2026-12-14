@@ -64,13 +64,15 @@ def real_structure_output():
 
 
 class FormulaHelpersTest(unittest.TestCase):
-    def test_string_literals_unescape_and_skip_references(self):
-        self.assertEqual(formula.string_literals('=IF(A1="x""y","a","")&Sheet1!B2'), ['x"y', "a", ""])
-        self.assertEqual(formula.string_literals("=SUM(A1:B2)"), [])
+    def test_authored_text_unescapes_literals_and_skips_references(self):
+        self.assertEqual(formula.authored_text('=IF(A1="x""y","a","")&Sheet1!B2'),
+                         [("literal", 'x"y'), ("literal", "a"), ("literal", ""), ("sheet", "Sheet1")])
+        self.assertEqual(formula.authored_text("=SUM(A1:B2)"), [])
 
     def test_unterminated_literal_is_detected(self):
-        self.assertTrue(formula.has_unterminated_literal('=IF(A1,"山田'))
-        self.assertFalse(formula.has_unterminated_literal('=IF(A1,"山田")'))
+        self.assertIsNone(formula.authored_text('=IF(A1,"山田'))
+        self.assertEqual(formula.analyze('=IF(A1,"山田').warnings, ("unbalanced_double_quote",))
+        self.assertEqual(formula.authored_text('=IF(A1,"山田")'), [("literal", "山田")])
 
 
 class CollectTest(unittest.TestCase):

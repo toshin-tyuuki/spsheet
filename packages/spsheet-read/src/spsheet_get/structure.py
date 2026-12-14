@@ -355,7 +355,7 @@ def build_parser(prog=None):
     parser.add_argument("--header", action="append", default=[], help="人が指定した見出し範囲（最初の文書のみ）")
     parser.add_argument("--follow-id", action="append", default=[], help="人が追加取得を許可する参照先ID（複数可）")
     parser.add_argument("--chunk-rows", type=positive_rows, help="一度に取得する行数．省略時はシート単位で取得し，必要に応じて分割")
-    parser.add_argument("--include-setting-values", action="store_true", help="互換用．条件値は常に含まれます")
+    parser.add_argument("--include-setting-values", action="store_true", help="入力規則のヘルプテキストも出力します．条件値は指定がなくても出力します")
     parser.add_argument("--mask-ids", action="store_true", help="出力のスプレッドシートIDを置き換える")
     parser.add_argument("--reviewed-cells", help="人が承認したファイルの全セルを追加（値の再取得なし）")
     return parser

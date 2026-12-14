@@ -22,7 +22,16 @@ class Analysis:
     bindings: tuple[tuple[int, int], ...] = ()
     calls: tuple[tuple[Token, list], ...] = ()
     tables: frozenset[int] = frozenset()
+    # Offsets of chip attributes (A1.Title, A1.[file name]); other labels are table columns.
+    attributes: frozenset[int] = frozenset()
     warnings: tuple[str, ...] = ()
+
+    def signature(self):
+        """What two readings of one source must share to mean the same: token kinds and
+        extents, call arities and omitted arguments, scopes, tables and attributes."""
+        return ([(t.type, t.start_pos, t.end_pos) for t in self.tokens],
+                [(t.start_pos, [a.data for a in args]) for t, args in self.calls],
+                self.bindings, self.tables, self.attributes)
 
 
 def sheet_title(token):
@@ -33,7 +42,7 @@ def sheet_title(token):
 def _inspect(root):
     tokens, calls, bindings = [], [], {}
     warnings = set()
-    tables = []
+    tables, attributes = [], []
     scope = {}
     # Explicit enter/leave events keep arbitrarily nested input off the call stack.
     stack = [root]
@@ -72,6 +81,7 @@ def _inspect(root):
             tables.append(children[0].start_pos)
         elif kind == "chip":
             base = children[0]
+            attributes.append(children[1].start_pos)
             simple_column = (base.data == "table" and children[1].type == "LABEL"
                              and getattr(base.children[1], "data", None) == "column")
             if base.data not in {"cell", "interval", "columns"} and not simple_column:
@@ -111,7 +121,7 @@ def _inspect(root):
                         continue
         stack.extend(reversed(children))
     return Analysis(tokens=tuple(tokens), bindings=tuple(bindings.items()), calls=tuple(calls),
-                    tables=frozenset(tables), warnings=tuple(sorted(warnings)))
+                    tables=frozenset(tables), attributes=frozenset(attributes), warnings=tuple(sorted(warnings)))
 
 
 def _try(source, decimal_comma):
@@ -138,7 +148,7 @@ def _parse(source, decimal_comma):
         if analysis is None or (analysis.warnings and other is not None):
             analysis = other
         elif other is not None and not other.warnings and not analysis.warnings and \
-                [(t.type, t) for t in other.tokens] != [(t.type, t) for t in analysis.tokens]:
+                other.signature() != analysis.signature():
             return Analysis(warnings=("ambiguous_locale",))
     if analysis is None:
         return Analysis(warnings=("unbalanced_double_quote" if unterminated else "invalid_syntax",))
