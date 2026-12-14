@@ -13,7 +13,7 @@ from collections import defaultdict, deque
 from datetime import datetime, timezone
 from pathlib import Path
 
-from spsheet_core import google, projects, ID, cell, column, column_number
+from spsheet_core import google, projects, ID, cell, column_number
 
 from . import compact
 from . import redact

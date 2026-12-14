@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import json
 import re
+
+from spsheet_core import column
 from collections import Counter
 
 FORMAT_VERSION = 2
@@ -34,21 +36,6 @@ LIST_SECTIONS = ("formulas", "dependencies", "dynamic_references", "formula_anal
 PROPERTY_KEYS = {"sheetId", "title", "index", "hidden", "sheetType", "gridProperties"}
 GRID_KEYS = {"rowCount", "columnCount", "frozenRowCount", "frozenColumnCount"}
 _VERTICAL_RANGE = re.compile(r"([A-Z]{1,3})([0-9]+)(?::([A-Z]{1,3})([0-9]+))?")
-
-
-def _column_letters(number: int) -> str:
-    result = ""
-    while number > 0:
-        number, digit = divmod(number - 1, 26)
-        result = chr(65 + digit) + result
-    return result
-
-
-def _column_number(letters: str) -> int:
-    value = 0
-    for char in letters:
-        value = value * 26 + ord(char) - 64
-    return value
 
 
 def grid_range_a1(grid_range, titles: dict) -> str | None:
@@ -72,13 +59,13 @@ def grid_range_a1(grid_range, titles: dict) -> str | None:
         return name
     # Open-ended forms A1 notation cannot write ("2:", "B:", "B2:", "B2:5") are left as the raw GridRange.
     if rows_open:
-        return f"{name}!{_column_letters((col0 or 0) + 1)}:{_column_letters(col1)}" if col1 else None
+        return f"{name}!{column((col0 or 0) + 1)}:{column(col1)}" if col1 else None
     if cols_open:
         return f"{name}!{(row0 or 0) + 1}:{row1}" if row1 else None
     if col1 is None:
         return None
-    start = f"{_column_letters((col0 or 0) + 1)}{(row0 or 0) + 1}"
-    end = f"{_column_letters(col1)}{row1 if row1 else ''}"
+    start = f"{column((col0 or 0) + 1)}{(row0 or 0) + 1}"
+    end = f"{column(col1)}{row1 if row1 else ''}"
     return f"{name}!{start}" if end == start else f"{name}!{start}:{end}"
 
 
@@ -286,7 +273,7 @@ def to_v2(document):
     return out
 
 
-def _flat(value) -> str:
+def flat(value) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(", ", ": "))
 
 
@@ -324,11 +311,11 @@ def _min_flat_len(value, limit: int) -> int:
 
 def _dump(value, depth: int) -> str:
     if not isinstance(value, (dict, list)) or not value or depth >= INLINE_DEPTH:
-        return _flat(value)
+        return flat(value)
     if _min_flat_len(value, INLINE_WIDTH) <= INLINE_WIDTH:
-        flat = _flat(value)
-        if len(flat) <= INLINE_WIDTH:
-            return flat
+        rendered = flat(value)
+        if len(rendered) <= INLINE_WIDTH:
+            return rendered
     pad, close = "  " * (depth + 1), "  " * depth
     if isinstance(value, dict):
         body = ",\n".join(f"{pad}{json.dumps(key, ensure_ascii=False)}: {_dump(item, depth + 1)}" for key, item in value.items())

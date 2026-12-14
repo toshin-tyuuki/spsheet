@@ -2,6 +2,7 @@
 from importlib.resources import files
 import re
 
+from spsheet_core import column_number, extract_id
 from .syntax import Analysis, indirect_sheet, parse, sheet_title
 
 MAX_FORMULA_CHARS = 10_000
@@ -85,34 +86,12 @@ def authored_text(formula):
     return out
 
 
-def _column_number(label: str) -> int:
-    value = 0
-    for char in label.upper():
-        value = value * 26 + ord(char) - ord("A") + 1
-    return value
-
-
 def _normalize_cell(match: re.Match[str], row: int, col: int) -> str:
-    ref_col = _column_number(match.group("col"))
+    ref_col = column_number(match.group("col"))
     ref_row = int(match.group("row"))
     col_part = f"C{ref_col}" if match.group("col_abs") else f"C[{ref_col - col}]"
     row_part = f"R{ref_row}" if match.group("row_abs") else f"R[{ref_row - row}]"
     return row_part + col_part
-
-
-_ID_RE = re.compile(r"^[A-Za-z0-9_-]{20,}$")
-_URL_ID_RE = re.compile(r"/spreadsheets/d/([A-Za-z0-9_-]{20,})(?:[/?#]|$)", re.IGNORECASE)
-
-
-def _import_candidate(value: str | None) -> str | None:
-    if value is None:
-        return None
-    url_match = _URL_ID_RE.search(value)
-    if url_match:
-        return url_match.group(1)
-    if _ID_RE.fullmatch(value):
-        return value
-    return None
 
 
 def _normalize_analysis(formula, analysis, row, col):
@@ -129,7 +108,7 @@ def _normalize_analysis(formula, analysis, row, col):
         elif token.type in {"COL", "COL_START", "ROW", "ROW_START"} and token.start_pos not in bound:
             label = token.lstrip("$")
             if token.type.startswith("COL"):
-                axis, value, origin = "C", _column_number(label), col
+                axis, value, origin = "C", column_number(label), col
             else:
                 axis, value, origin = "R", int(label), row
             replacement = f"{axis}{value}" if token.startswith("$") else f"{axis}[{value-origin}]"
@@ -220,7 +199,7 @@ def _builtin_call(name, args, sheets, dynamic, imports):
         return
     value = _literal(args[0].children[0]) if args and args[0].data == "string" else None
     if name == "IMPORTRANGE":
-        candidate = _import_candidate(value) if len(args) == 2 and args[1].data != "omitted" else None
+        candidate = extract_id(value) if len(args) == 2 and args[1].data != "omitted" else None
         imports.append({"spreadsheet_id": candidate, "resolved": candidate is not None})
         if candidate:
             return

@@ -11,7 +11,6 @@ FUNCTIONS = {
     "COUNTA": "空白以外の個数", "MIN": "最小値", "MAX": "最大値",
 }
 RANGE = re.compile(r"([A-Z]{1,3})([1-9][0-9]{0,7}):([A-Z]{1,3})([1-9][0-9]{0,7})?")
-LIMIT = 32768
 
 
 def label(value, size=100):
@@ -72,18 +71,6 @@ class Plan:
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("xb") as f:
             f.write(data)
-
-    @classmethod
-    def load(cls, path: Path):
-        with path.open("rb") as f:
-            raw = f.read(LIMIT + 1)
-        if len(raw) > LIMIT:
-            raise ValueError("提案ファイルが大きすぎます．")
-        try:
-            data = json.loads(raw.decode("utf-8"))
-            return cls.from_dict(data)
-        except (RecursionError, json.JSONDecodeError, UnicodeError):
-            raise ValueError("提案ファイルの形式が不正です．") from None
 
     @classmethod
     def from_dict(cls, data):

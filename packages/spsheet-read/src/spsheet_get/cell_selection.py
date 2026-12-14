@@ -4,6 +4,8 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 import re
 
+from spsheet_core import cell, column as column_label, column_number
+
 MAX_CELLS = 200  # the largest range the AI may suggest
 TILE_ROWS, TILE_COLS = 20, 10  # cells are read in blocks of this size
 MAX_FETCH_CELLS = 4000  # one request never asks for more
@@ -63,25 +65,6 @@ class SheetInfo:
     hidden: bool = False
     has_grid: bool = True
     id: int = -1
-
-
-def column_number(label: str) -> int:
-    value = 0
-    for char in label:
-        value = value * 26 + ord(char) - ord("A") + 1
-    return value
-
-
-def column_label(value: int) -> str:
-    label = ""
-    while value > 0:  # never loop on zero or negative input
-        value, remainder = divmod(value - 1, 26)
-        label = chr(65 + remainder) + label
-    return label
-
-
-def cell(row: int, col: int) -> str:
-    return f"{column_label(col)}{row}"
 
 
 def split_cell(a1: str) -> tuple[int, int]:
@@ -295,17 +278,6 @@ class SelectionStore:
         return [f"「{name}」には数値と文字列が混在します．同じ表示でも型が違うと別の仮名になります．"
                 for name, types in kinds.items() if len(types) > 1]
 
-    def maskable_count(self, kind: str) -> int:
-        return sum(item.value_type == kind and key not in self._masked for key, item in self._selected.items())
-
-    def mask_selected(self, kind: str | None) -> None:
-        """Apply to existing choices only. None restores all original values."""
-        if kind is None:
-            self._masked.clear()
-        elif kind in ("number", "string"):
-            self._masked.update({key: DEFAULT_GROUP for key, item in self._selected.items()
-                                 if item.value_type == kind and key not in self._masked})
-
     def clear(self) -> None:
         self._selected.clear()
         self._masked.clear()
@@ -317,9 +289,6 @@ class SelectionStore:
     @property
     def masked_count(self) -> int:
         return len(self._masked)
-
-    def count_for(self, sheet: str) -> int:
-        return sum(1 for key in self._selected if key[0] == sheet)
 
     def counts_by_sheet(self) -> dict[str, int]:
         counts: dict[str, int] = {}

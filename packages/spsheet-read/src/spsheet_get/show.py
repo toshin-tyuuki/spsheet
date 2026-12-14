@@ -9,17 +9,12 @@ Everything printed comes from the file; nothing is fetched.
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from pathlib import Path
 
 from . import check, compact, review_output
 
 MAX_RANGES_SHOWN = 8
-
-
-def _flat(value) -> str:
-    return json.dumps(value, ensure_ascii=False, separators=(", ", ": "))
 
 
 def _ranges(ranges) -> str:
@@ -38,7 +33,7 @@ def _reference(ref) -> str:
     if isinstance(ref, dict):
         resolved = "" if ref.get("resolved", True) else "（参照先を特定できない）"
         return f"別ファイル {ref.get('spreadsheet_id', '?')}{resolved}"
-    return _flat(ref)
+    return compact.flat(ref)
 
 
 def render_overview(spreadsheet: dict, extracted_at=None, unfollowed=()) -> str:
@@ -91,7 +86,7 @@ def render_sheet(sheet: dict) -> str:
                 continue
             line = f"{item.get('type')} {item.get('count')} セル: {_ranges(item.get('ranges'))}"
             if item.get("ranges_omitted"):
-                line += f"（範囲 {item['ranges_omitted']} 個を省略．列ごとの件数 {_flat(item.get('by_column', {}))}）"
+                line += f"（範囲 {item['ranges_omitted']} 個を省略．列ごとの件数 {compact.flat(item.get('by_column', {}))}）"
             lines.append(line)
     if sheet.get("data_validations"):
         lines += ["", "## 入力規則"]
@@ -100,21 +95,21 @@ def render_sheet(sheet: dict) -> str:
         lines += ["", "## 条件付き書式"]
         lines += [f"{_ranges(item.get('ranges'))}  " + _rule(item) for item in sheet["conditional_formats"] if isinstance(item, dict)]
     if sheet.get("setting_dependencies"):
-        lines += ["", "## 規則内の式の依存", *[_flat(item) for item in sheet["setting_dependencies"]]]
+        lines += ["", "## 規則内の式の依存", *[compact.flat(item) for item in sheet["setting_dependencies"]]]
     known = review_output.KNOWN_SHEET
     for key, value in sheet.items():
         if key not in known:
-            lines += ["", f"## その他: {key}", _flat(value)]
+            lines += ["", f"## その他: {key}", compact.flat(value)]
     return "\n".join(lines)
 
 
 def _rule(item: dict) -> str:
     parts = [str(item.get("type", "-"))]
     if "values" in item:
-        parts.append(" | ".join(_flat(value) for value in item["values"]))
+        parts.append(" | ".join(compact.flat(value) for value in item["values"]))
     for key in ("strict", "dropdown", "format", "gradient", "extra", "input_message"):
         if key in item:
-            parts.append(f"{key}={_flat(item[key])}")
+            parts.append(f"{key}={compact.flat(item[key])}")
     return "  ".join(parts)
 
 

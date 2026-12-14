@@ -195,6 +195,23 @@ class FormulaLimitsTest(unittest.TestCase):
                 formula.normalize_formula(text, 1, 1)
                 self.assertLess(time.perf_counter() - start, 3.0, text[:6])
 
+    def test_extract_id_and_column_number_boundaries(self):
+        from spsheet_core import column_number, extract_id
+        from spsheet_get import compact, review_cells
+
+        sid = "abcdefghijklmnopqrstuv"
+        # IMPORTRANGE must not treat whitespace-padded IDs as resolved, while UI input strips whitespace.
+        self.assertIsNone(extract_id(f" {sid} "))
+        dep = formula.dependencies(f'=IMPORTRANGE(" {sid} ", "Sheet1!A1")')
+        self.assertEqual(dep["unresolved_importrange_count"], 1)
+        self.assertEqual(review_cells.extract_spreadsheet_id(f" {sid} "), sid)
+        # column_number is 1-based, case-insensitive, and rejects non-ASCII-letter input.
+        self.assertEqual((column_number("A"), column_number("z"), column_number("aa")), (1, 26, 27))
+        for bad in ("", "1", "A1", "Ａ", "あ"):
+            with self.assertRaises(ValueError):
+                column_number(bad)
+        self.assertEqual(compact.flat({"a": 1}), '{"a": 1}')
+
 
 if __name__ == "__main__":
     unittest.main()

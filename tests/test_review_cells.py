@@ -263,17 +263,15 @@ class SelectionStoreTest(unittest.TestCase):
         store = self.make()
         num, name = ("評価", 1, 1), ("名簿", 2, 2)
         store.set_selected([num, name], True)
-        self.assertEqual(store.maskable_count("string"), 1)
-        store.mask_selected("string")
-        self.assertEqual(store.maskable_count("string"), 0)
+        store.apply_groups({name: "標準"})
         self.assertFalse(store.is_masked(num))
         self.assertTrue(store.is_masked(name))
-        store.mask_selected("number")
+        store.apply_groups({num: "標準"})
         store.restore(num, True, True)
         store.set_selected([("名簿", 1, 1)], True)
         self.assertEqual([(c.value_type, c.value) for c in store.selected_candidates()],
                          [("string", "氏名"), ("string", "〈仮名1〉"), ("string", "〈仮名2〉")])
-        store.mask_selected(None)
+        store.apply_groups({num: None, name: None})
         self.assertEqual([c.value for c in store.selected_candidates()], ["氏名", "山田", 80])
 
     def test_masked_originals_are_reserved_across_groups(self):
@@ -316,7 +314,7 @@ class SelectionStoreTest(unittest.TestCase):
         self.assertEqual(changed, 2)  # blank and never-shown cells are ignored
         self.assertEqual(store.count, 2)
         self.assertEqual(store.sheet_count, 2)
-        self.assertEqual(store.count_for("名簿"), 1)
+        self.assertEqual(store.counts_by_sheet().get("名簿", 0), 1)
 
     def test_payload_orders_by_sheet_tab_then_row_then_column_and_uses_the_loaded_id(self):
         store = self.make()
@@ -494,7 +492,7 @@ class SheetSwitchTest(unittest.TestCase):
         self.app.store.set_selected([("名簿", 1, 1)], True)
         self.app.refresh_detail()
         self.assertIn("元の値で保存", self.app.detail_text.set.call_args.args[0])
-        self.app.store.mask_selected("string")
+        self.app.store.apply_groups({("名簿", 1, 1): "標準"})
         self.app.refresh_detail()
         self.assertIn("仮名で保存", self.app.detail_text.set.call_args.args[0])
         self.assertNotIn("保存値:", self.app.detail_text.set.call_args.args[0])

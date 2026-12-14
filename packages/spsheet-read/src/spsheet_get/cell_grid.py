@@ -45,7 +45,6 @@ class GridView(ttk.Frame):
         self.proposals = ()
         self.aliases = {}
         self.on_header = None
-        self.on_restore_batch = None
         self._last_view: tuple[str, int, int, int, int] | None = None
         self.last_range = None
         self.focus_pos: tuple[int, int] | None = None
@@ -426,11 +425,7 @@ class GridView(ttk.Frame):
                 restored.append((key, was_selected, was_masked))
                 del self.drag_prev[key]
         if restored:
-            if self.on_restore_batch is not None:
-                self.on_restore_batch(restored)
-            else:
-                for key, was_selected, was_masked in restored:
-                    self.on_restore(key, was_selected, was_masked)
+            self.on_restore(restored)
         for key in keys:
             self.drag_prev.setdefault(key, (self.is_selected(key), self.group_for(key)))
         self.on_toggle(keys, bool(self.paint_state))

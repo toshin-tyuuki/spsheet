@@ -88,7 +88,7 @@ class WriteTest(unittest.TestCase):
 
     def test_timeout_does_not_retry_or_reload_plan(self):
         PLAN.save(self.file)
-        reviewed_plan = Plan.load(self.file)
+        reviewed_plan = cli.load_plan(self.file)
         self.file.write_text("{}", encoding="utf-8")
         self.http.batch_update.side_effect = TimeoutError()
         with self.assertRaises(TimeoutError):

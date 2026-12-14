@@ -20,14 +20,16 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from spsheet_core import google, projects, review_style as ui
+from spsheet_core import extract_id, google, projects, review_style as ui
 from . import cell_exports, structure
 from .cell_grid import GridView, MASKED_FG
 from .cell_selection import (
-    DEFAULT_GROUP, MAX_CELLS, MAX_COLUMN, MAX_FETCH_CELLS, TILE_ROWS, TILE_COLS,
+    DEFAULT_GROUP, MAX_FETCH_CELLS,
     Candidate, CellRange, SheetInfo, SelectionStore, approved_payload, cell,
     column_label, column_number, parse_range, split_cell,
 )
+
+DETAIL_HINT = "✓ 元の値で保存　　〈仮名〉仮名で保存　　クリックで選択・解除"
 
 PREFETCH_ROWS = 20  # rows read beyond the window, so scrolling rarely shows an unread cell
 FIELDS = (
@@ -138,11 +140,7 @@ def fetch_sheets(client, spreadsheet_id: str) -> list[SheetInfo]:
 
 def extract_spreadsheet_id(text: str) -> str | None:
     """Accept a bare spreadsheet ID or a spreadsheet URL."""
-    text = text.strip()
-    match = structure.URL_ID.search(text)
-    if match:
-        return match.group(0)
-    return text if structure.ID.fullmatch(text) else None
+    return extract_id(text.strip())
 
 
 MAX_SUGGESTIONS = 12
@@ -645,7 +643,6 @@ class CellReview:
         self.grid = GridView(right, self.store.get, self.store.is_loaded, self.store.is_selected, self.store.group_for,
                              self.on_toggle, self.on_restore, self.on_focus_cell, self.on_view, self.status.set)
         self.grid.on_header = self.scope.set
-        self.grid.on_restore_batch = self.on_restore_batch
         self.grid.show_message("URL または ID を貼り付けると，ここにシートが表示されます．")
         self.grid.pack(side="top", fill="both", expand=True)
         body.add(right, weight=1)
@@ -772,7 +769,7 @@ class CellReview:
             self.sheet_list.selection_set(index)
             self.sheet_list.see(index)
         self.detail_key = None
-        self.detail_text.set("✓ 元の値で保存　　〈仮名〉仮名で保存　　クリックで選択・解除")
+        self.detail_text.set(DETAIL_HINT)
         self.scope.current(0)
         self.grid.proposals = self.active_suggestion().ranges
         if not highlight:
@@ -865,7 +862,7 @@ class CellReview:
         self.current = None
         self.saved_keys = frozenset()
         self.detail_key = None
-        self.detail_text.set("✓ 元の値で保存　　〈仮名〉仮名で保存　　クリックで選択・解除")
+        self.detail_text.set(DETAIL_HINT)
         self.grid.show_message("シートを選ぶと，先頭の範囲が表示されます")
         self.refresh_sheet_list(force=True)
         self.refresh_selection()
@@ -919,7 +916,7 @@ class CellReview:
             typing = False
         if self.detail_key and not window.contains(self.detail_key):
             self.detail_key = None
-            self.detail_text.set("✓ 元の値で保存　　〈仮名〉仮名で保存　　クリックで選択・解除")
+            self.detail_text.set(DETAIL_HINT)
         if not typing:
             self.range_text.set(window.cells_a1)
         if self.view_timer is not None:
@@ -1015,11 +1012,7 @@ class CellReview:
         self.store.set_selected(keys, state)
         self.refresh_selection()
 
-    def on_restore(self, key, selected: bool, masked: bool | str) -> None:
-        self.store.restore(key, selected, masked)
-        self.refresh_selection()
-
-    def on_restore_batch(self, items) -> None:
+    def on_restore(self, items) -> None:
         self.store.restore_many(items)
 
     def mask_scope(self):
