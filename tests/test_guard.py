@@ -58,6 +58,115 @@ class HookCase(unittest.TestCase):
                         self.assertTrue(reason.endswith(guard.STOP))
 
 
+class ArgumentTest(HookCase):
+    def test_git_operands(self):
+        for args, expected in [
+            (["grep", "-F", "test", "docs"], [("docs", False)]),
+            (["grep", "-F", "--", "test", "docs"], [("docs", False)]),
+            (["grep", "-m", "1", "-C2", "test", "docs"], [("docs", False)]),
+            (["grep", "-G", "test", "docs"], [("docs", False)]),
+            (["grep", "--fixed-strings", "test", "--", "docs"], [("docs", False)]),
+            (["grep", "-f", "terms", "--", "docs"], [("terms", False), ("docs", False)]),
+            (["grep", "-efoo", "HEAD", "--", "docs"], [("docs", False)]),
+            (["log", "-F"], []),
+            (["log", "-G", "name", "HEAD", "--", "docs"], [("docs", False)]),
+            (["commit", "-F", "message.txt"], [("message.txt", False)]),
+            (["commit", "-Fmessage.txt"], [("message.txt", False)]),
+            (["commit", "-C", "HEAD", "--", "-F"], [("-F", False)]),
+            (["-C", "repo", "-c", "color.ui=false", "diff", "--output=out", "--", "a"],
+             [("repo", False), ("out", True), ("a", False)]),
+        ]:
+            with self.subTest(args=args):
+                self.assertEqual(list(guard.operands("git", args)), expected)
+        self.check([
+            (sh("git grep -F guard.py docs"), ALLOW, ALLOW),
+            (sh("git grep -F test guard.py"), "フック", ALLOW),
+            (sh("git log -F"), ALLOW, ALLOW),
+        ])
+
+    def test_python_entry_points(self):
+        for args, expected in [
+            (["-c", "print(1)", "-m", "x"], [(":python", ["print(1)"])]),
+            (["-m", "demo", "-c", "x"], [("python -m demo", ["-c", "x"])]),
+            (["-", "extra"], [(":python", ["pass"])]),
+            (["--", "-", "extra"], [(":python", ["pass"])]),
+            (["--", "-m", "extra"], [(":input", ["-m"])]),
+            (["script.py", "-", "extra"], [(":input", ["script.py"])]),
+        ]:
+            with self.subTest(args=args):
+                cmd = guard.syntax.Command(("python", *args), "pass")
+                self.assertEqual(list(guard.commands(cmd)), expected)
+        for parser, event in [
+            (guard.syntax.bash, sh("python - extra <<'PY'\nimport gspread\nPY")),
+            (guard.syntax.powershell, ps("@'\nimport gspread\n'@ | python - extra")),
+        ]:
+            cmd, = parser(event["tool_input"]["command"])
+            self.assertEqual(list(guard.commands(cmd)), [(":python", [cmd.stdin])])
+            self.assertEqual(cmd.stdin.strip(), "import gspread")
+            self.check([(event, "モジュール", ALLOW)])
+        self.check([(sh("python - guard.py <<'PY'\npass\nPY"), ALLOW, ALLOW),
+                    (ps("@'\npass\n'@ | python - guard.py"), ALLOW, ALLOW)])
+
+    def test_cli_operands(self):
+        for args, expected in [
+            (["show", "input.json", "--sheet", "guard.py", "--sheet=second"], [("input.json", False)]),
+            (["show", "--sheet=a", "--", "-file"], [("-file", False)]),
+            (["request", "cells", "--mask-group", "name", "A1", "--range-note", "A1", "note",
+              "--save-as", "result.json"], [("result.json", True)]),
+            (["request", "structure", "ID", "--reviewed-cells", "cells.json"], [("cells.json", False)]),
+            (["project", "init", "name"], []),
+            (["request", "gas", "--project", "a", "--standalone"], []),
+        ]:
+            self.assertEqual(list(guard.operands("spsheet-read", args)), expected)
+        plan = ["plan", "--metric", "SUM", "score", "guard.py", "--metric", "COUNT", "id", "count", "-op.json"]
+        self.assertEqual(list(guard.operands("spsheet-write", plan)), [("p.json", True)])
+        self.check([(codex("spsheet-write", *plan), ALLOW, ALLOW),
+                    (sh("spsheet-read show input.json --sheet guard.py"), ALLOW, ALLOW),
+                    (sh("spsheet-read show guard.py --sheet name"), "フック", ALLOW)])
+
+    def test_signatures_match_cli_parsers(self):
+        import argparse
+        from spsheet_auto import cli as auto
+        from spsheet_core import projects
+        from spsheet_get import check, cli, execution, review_cells, review_output, show, structure
+        from spsheet_write import cli as write
+
+        # Stop before argument conversion, filesystem checks or command dispatch.
+        class Captured(Exception):
+            pass
+
+        def capture(main, *args):
+            with patch.object(argparse.ArgumentParser, "parse_args", autospec=True, side_effect=Captured) as parse:
+                with self.assertRaises(Captured):
+                    main([], *args)
+                return parse.call_args.args[0]
+
+        def signature(parser):
+            return {key: action.nargs if action.nargs is not None else 1
+                    for action in parser._actions if action.dest != "help"
+                    for key in action.option_strings or [action.dest]}
+
+        def children(parser):
+            return next(a.choices for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+
+        actual = {"read show": signature(capture(show.main)), "read check": signature(capture(check.main)),
+                  "read review-output": signature(capture(review_output.main)),
+                  "read structure": signature(structure.build_parser()),
+                  "read review-cells": signature(review_cells.build_parser())}
+        for kind in execution.KINDS:
+            with patch.object(execution, "parse", side_effect=Captured) as parse:
+                with self.assertRaises(Captured):
+                    execution.read_request(kind, [])
+                actual["read request " + kind] = signature(parse.call_args.args[0])
+        for prefix, parser in [("read project ", capture(projects.run, "project")), ("write ", capture(write.main))]:
+            actual.update({prefix + key: signature(child) for key, child in children(parser).items()})
+        auto_parser = capture(auto.main)
+        self.assertEqual(signature(auto_parser), {"command": 1})
+        actual.update({"auto " + key: {} for key in next(a.choices for a in auto_parser._actions if a.dest == "command")})
+        self.assertEqual(set(cli.COMMANDS), {k.split()[1] for k in actual if k.startswith("read ")})
+        self.assertEqual(actual, guard.CLI_ARGS)
+
+
 class AllowedWorkTest(HookCase):
     def test_operand_roles(self):
         shared = "projects/a/shared/input.json"
@@ -171,7 +280,7 @@ class AllowedWorkTest(HookCase):
             ps("uv run --locked spsheet-auto manage --help"),
             sh("spsheet-read structure --help"), sh("spsheet-write apply -h"),
             sh("uv run --locked --no-sync spsheet-read review-output tmp/structure.json --all"),
-            sh("spsheet-read show --project a data.json"), sh("spsheet-read check x.json"),
+            sh("spsheet-read show data.json --sheet example"), sh("spsheet-read check x.json"),
             sh("uv run --locked --no-sync spsheet-auto check"), sh("spsheet-auto check-receiver"),
             sh("spsheet-auto"),
             sh("git grep -n 'spsheet-auto manage' docs"), sh("rg -n review-output tests"),
@@ -260,7 +369,7 @@ class ProtectionTest(HookCase):
         self.check([(event, ALLOW, ALLOW) for event in [
             sh('uv run -m spsheet_get request structure abcdefghijklmnopqrstuv --project "a"'),
             sh("uv run -m spsheet_get structure --help"), sh("uv run --module spsheet_auto manage --help"),
-            sh("uv run -m spsheet_auto check"), sh("uv run -m spsheet_get.show --project a data.json"),
+            sh("uv run -m spsheet_auto check"), sh("uv run -m spsheet_get.show data.json --sheet example"),
             sh("uv run --locked --no-sync -m unittest discover -s tests"),
             sh("uv run -m cProfile -o p.out benchmarks/formula_pipeline_benchmark.py"),
             sh("python -Im spsheet_get.check x.json"), sh("uv run --with rich python -m spsheet_get.show x.json"),

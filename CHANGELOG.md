@@ -2,6 +2,8 @@
 
 ## 未リリース
 
+- フックでGitのサブコマンドごとにオプションを区別し，追加引数付きの `python -` でも標準入力のコードを検査する．spsheetのシート名や集計指定をパスと誤認しないようにし，CLIとの引数定義の照合を回帰試験に加えた．
+
 - Gitのメッセージ，検索語，spsheetの依頼理由，Pythonのパス生成をファイル変更と区別する．コピー元・出力先とPythonのファイルモードを個別に判定する．PowerShellの解析結果は標準のSystem.Text.Jsonで出力する．対応範囲と計測結果は[フックの設計](docs/developer/hooks.md#操作と引数の対応)に記載した．
 
 - 実行前フックがシェルの各コマンド，Pythonコード，パッチの追加内容を分けて判定する．更新後は `uv sync --locked` を実行し，PowerShellを使う環境では `pwsh` を用意して，[各AIで動作を確認する](docs/user/agent-installation.md#hooks)．

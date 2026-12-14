@@ -405,10 +405,10 @@ def commands(command, depth=0):
             if running:
                 continue
         if PYTHON.fullmatch(word):
-            while i < len(words) and words[i].startswith("-"):
+            while i < len(words) and words[i].startswith("-") and words[i] != "-":
                 opt = words[i]
                 i += 1
-                if opt in {"-", "--"}:
+                if opt == "--":
                     break
                 if opt in {"-W", "-X", "--check-hash-based-pycs"}:
                     i += 1
@@ -423,7 +423,7 @@ def commands(command, depth=0):
                     else:
                         yield module_command([value, *words[i:]], 0)
                     return
-            if i < len(words):
+            if i < len(words) and words[i] != "-":
                 yield ":input", [words[i]]
             elif command.stdin is not None:
                 yield ":python", [command.stdin]
@@ -432,20 +432,74 @@ def commands(command, depth=0):
         return
 
 
+def asks_help(args):
+    options = args[:args.index("--")] if "--" in args else args
+    return bool({"-h", "--help"} & set(options))
+
+
 def human_command(name, args):
     subcommands = HUMAN_ONLY.get(name)
-    if subcommands is None or {"-h", "--help"} & set(args):
+    if subcommands is None or asks_help(args):
         return None
     sub = next((arg for arg in args if not arg.startswith("-")), None)
     return f"{name} {sub}" if sub in subcommands else None
 
 
 # Option values are data unless the command gives them a filesystem role.
-GIT_VALUES = {"-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix"}
+GIT_VALUES = {"-c", "--config-env", "--namespace", "--super-prefix"}
 SEARCH = {"rg", "grep", "findstr", "select-string", "sls"}
 PS_OPTIONS = {"copy-item", "move-item", "set-content", "add-content", "out-file", "get-content", "gc",
               "get-childitem", "gci", "get-item", "test-path", "select-string", "sls", "invoke-webrequest",
               "invoke-restmethod"}
+
+
+# Only syntax and file roles are needed here. Tests compare these signatures with
+# the real CLI parsers, which must never be imported by the hook.
+_STRUCTURE = {"spreadsheet_id": 1, "--project": 1, "-o": 1, "--output": 1, "--header": 1,
+              "--follow-id": 1, "--chunk-rows": 1, "--include-setting-values": 0,
+              "--mask-ids": 0, "--reviewed-cells": 1}
+_CELLS = {"--project": 1, "--id": 1, "--suggest": 1, "--purpose": 1, "--range-note": 2,
+          "--mask-group": 2, "--reason": 1, "--save-as": 1}
+CLI_ARGS = {
+    "read structure": _STRUCTURE, "read review-cells": _CELLS,
+    "read request structure": _STRUCTURE, "read request header": _CELLS, "read request cells": _CELLS,
+    "read request gas": {"--project": 1, "--id": 1, "--standalone": 0, "--verify": 0},
+    "read project list": {}, "read project init": {"name": 1}, "read project note": {"name": 1},
+    "read show": {"path": 1, "--sheet": 1, "--json": 0},
+    "read review-output": {"path": 1, "--limit": 1, "--all": 0},
+    "read check": {"path": 1},
+    "write plan": {"--project": 1, "--send": 0, "--send-for-review": 0, "--changes": 1,
+                   "--id": 1, "--source-id": 1, "--source": 1, "--range": 1, "--title": 1,
+                   "--purpose": 1, "--group": 1, "--metric": 3, "-o": 1, "--output": 1},
+    "write review": {"file": 1}, "write apply": {"file": "?"}, "write retry": {"file": 1},
+    "auto manage": {}, "auto start": {}, "auto check": {}, "auto check-receiver": {},
+}
+CLI_INPUTS = {"path", "file", "--changes", "--reviewed-cells"}
+CLI_OUTPUTS = {"-o", "--output", "--save-as"}
+
+
+def cli_operands(name, args):
+    import argparse
+
+    group = "read" if name == "spsheet-get" else name.removeprefix("spsheet-")
+    depth = 2 if group == "read" and args[:1] in (["project"], ["request"]) else 1
+    signature = CLI_ARGS.get(" ".join([group, *args[:depth]]))
+    if not signature or asks_help(args):
+        return
+    parser = argparse.ArgumentParser(add_help=False, exit_on_error=False)
+    for key, count in signature.items():
+        if not key.startswith("-"):
+            parser.add_argument(key, nargs="?")  # the CLI validates required arguments
+        elif count:
+            parser.add_argument(key, nargs=None if count == 1 else count)
+        else:
+            parser.add_argument(key, action="store_true")
+    values = vars(parser.parse_args(args[depth:]))
+    for key in signature:
+        if key in CLI_INPUTS or key in CLI_OUTPUTS:
+            value = values[key.lstrip("-").replace("-", "_")]
+            if value:
+                yield value, key in CLI_OUTPUTS
 
 
 def operands(name, args):
@@ -453,6 +507,9 @@ def operands(name, args):
     reads, outputs, data = set(), set(), set()
     search = name in SEARCH
     write = name not in READ_ONLY and name != ":input"
+    if name in HUMAN_ONLY:
+        yield from cli_operands(name, args)
+        return
     if name == "git":
         i = 0
         while i < len(args) and args[i].startswith("-"):
@@ -460,6 +517,12 @@ def operands(name, args):
             if key == "-C":
                 yield args[i + 1], False
                 i += 2
+            elif key.startswith("-C"):
+                yield args[i][2:], False
+                i += 1
+            elif key in {"--git-dir", "--work-tree"}:
+                yield args[i].partition("=")[2] if sep else args[i + 1], False
+                i += 1 if sep else 2
             elif key in GIT_VALUES and not sep:
                 i += 2
             else:
@@ -469,17 +532,22 @@ def operands(name, args):
         sub, args = args[i], args[i + 1:]
         search = sub == "grep"
         write = sub not in GIT_READ_ONLY | {"commit", "add"}
-        reads = {"-F", "--file", "--pathspec-from-file", "--template"}
-        outputs = {"--output"}
-        data = {"--format", "--pretty", "--grep", "-S", "-G"}
+        if sub in {"add", "commit", "restore", "reset", "checkout", "rm"}:
+            reads.add("--pathspec-from-file")
         if sub == "commit":
-            data |= {"-m", "--message", "--author", "--date", "--trailer"}
-    elif name in HUMAN_ONLY:
-        reads = {"--changes", "--reviewed-cells"}
-        outputs = {"-o", "--output"}
-        data = {"--project", "--id", "--reason", "--suggest", "--title", "--purpose", "--source",
-                "--source-id", "--range", "--group"}
-        write = False
+            reads |= {"-F", "--file", "-t", "--template"}
+            data = {"-m", "--message", "--author", "--date", "--trailer", "-C", "-c",
+                    "--reuse-message", "--reedit-message", "--fixup", "--squash"}
+        elif sub in {"diff", "log", "show"}:
+            outputs = {"--output"}
+            data = {"-S", "-G", "--diff-filter", "--word-diff-regex"}
+            if sub in {"log", "show"}:
+                data |= {"--format", "--grep", "--author", "--committer", "-n", "--max-count"}
+        elif sub == "config":
+            if any(arg in {"get", "list", "--get", "--list", "-l"} for arg in args):
+                reads = {"-f", "--file"}
+            else:
+                outputs = {"-f", "--file"}
     elif name in {"cp", "copy", "copy-item", "mv", "move-item"}:
         outputs = {"-t", "--target-directory", "-destination"}
         reads = {"-path", "-literalpath"} if name == "copy-item" else set()
@@ -502,11 +570,23 @@ def operands(name, args):
         data = {"--package", "--group", "--extra", "--python", "--index"}
         write = False
     elif name.startswith("python -m "):
-        outputs = {"-o", "--output"}
-        if name == "python -m unittest":
+        module = name.removeprefix("python -m ")
+        if module in {"spsheet_get.show", "spsheet_get.review_output", "spsheet_get.check"}:
+            yield from cli_operands("spsheet-read", [module.split(".")[-1].replace("_", "-"), *args])
+            return
+        if module == "unittest":
             data = {"-k", "-p", "--pattern"}
+        elif module == "cProfile":
+            outputs = {"-o", "--outfile"}
+            data = {"-s", "--sort"}
+        else:
+            return  # arbitrary module arguments have no known file role
         write = False
-    if search:
+    if name == "git" and search:
+        data = {"-e", "-A", "-B", "-C", "--after-context", "--before-context", "--context",
+                "--max-depth", "--threads", "-m", "--max-count"}
+        reads = {"-f"}
+    elif search:
         data |= {"-g", "--glob", "-t", "--type", "-A", "-B", "-C", "--context", "--color", "-e", "--regexp", "-pattern"}
         reads |= {"-f", "--file", "-path", "-literalpath"}
     if name in NETWORK:
@@ -517,13 +597,18 @@ def operands(name, args):
     positional = []
     options = True
     explicit_output = False
-    pattern = "--files" in args
+    pattern = name == "rg" and "--files" in args
     it = iter(args)
     for arg in it:
         if options and arg == "--":
+            if name == "git" and (sub in {"diff", "log", "show"} or sub == "grep" and (pattern or positional)):
+                positional.clear()  # revisions and search terms precede the pathspec
+                pattern = True
             options = False
         elif options and arg.startswith("-"):
             key, sep, value = arg.partition("=")
+            if name == "git" and len(arg) > 2 and arg[:2] in reads | data:
+                key, sep, value = arg[:2], True, arg[2:]
             if name in PS_OPTIONS:
                 key = key.casefold()
             if name in NETWORK and key in {"--url", "-uri"}:

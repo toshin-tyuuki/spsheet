@@ -93,10 +93,14 @@ CodexとClaude Codeは `mcp__.*`，Antigravityは `call_mcp_tool`（`ToolName` �
 
 | 対象 | 判定するもの | データとして扱うもの |
 | --- | --- | --- |
-| [Git commit](https://git-scm.com/docs/git-commit)・差分 | `-F` は入力，`diff --output` は出力．`status` と `commit` のパス指定は作業ツリーの読み取り | `commit -m`，`--message`，`--author`，Gitの `-c` 設定値 |
+| [Git](https://git-scm.com/docs/git) | [commit](https://git-scm.com/docs/git-commit) の `-F` と [grep](https://git-scm.com/docs/git-grep) の `-f` は入力．`diff --output` は出力．グローバルの `-C` は作業ディレクトリ指定 | `grep` と [log](https://git-scm.com/docs/git-log) の `-F` は値を取らない．`commit -C` はコミット，`grep -C` は行数，`commit -m` は本文 |
 | コピー・検索 | コピー元は入力，宛先は出力．検索の対象ファイル，パターンファイルは入力 | 検索語，glob，PowerShellの `Set-Content -Value` |
-| [Python](https://docs.python.org/3/using/cmdline.html) | `-c` のコード，`-m` のモジュール，スクリプトのパスを区別する．`open` と直接の `Path(...).open` はモードで読み書きを区別する | パスオブジェクトの生成，単なる属性参照，スクリプトに渡した `-c` |
+| [Python](https://docs.python.org/3.14/using/cmdline.html) | `-c` はコード，`-m` はモジュール，`-` は標準入力，ファイル名はスクリプトを選ぶ．`--` はオプションを終える．`open` と直接の `Path(...).open` はモードで読み書きを区別する | 標準入力・コード・ファイル名の後にあるプログラム引数．モジュールの引数は対応するCLIだけを解析する |
 | uv・spsheet | `uv run` の実行先，`--changes`・`--reviewed-cells` の入力，`-o` の出力 | `--project`（spsheetの案件名），`--suggest`，`--reason` |
+
+Gitはグローバルオプションを先に消費し，サブコマンドごとに値の有無と用途を決める．`grep` は検索語または `-e`・`-f` の後の `--` からパス指定を取り出す．区切りのないリビジョンとパスの曖昧さはGitに問い合わせて解決しない．
+
+spsheetは `CLI_ARGS` にコマンド別の引数名と個数を持ち，標準の `argparse` で分ける．`--sheet` は1個，`--range-note`・`--mask-group` は2個，`--metric` は3個のデータを取る．`CLI_INPUTS`・`CLI_OUTPUTS` でファイルの役割を指定する．必須条件，値の検証，案件内の保存先決定は実CLIに委ねる．実CLIのモジュールをフックから読み込まない．CLI変更時は [ArgumentTest](../../tests/test_guard.py) で実パーサーとの定義の一致を確認し，新しいパス引数には抽出結果と許可・拒否の試験を加える．
 
 [Codex](https://developers.openai.com/codex/hooks/)の `turn_id` はイベントの識別に使う．シェル名を示すフィールドではない．[Claude Code](https://code.claude.com/docs/en/hooks)の Bash / PowerShell はツール名に従う．[Antigravity](https://antigravity.google/docs/hooks/) の `CommandLine` などネイティブシェルの文字列入力は，明示された `shell` があれば優先し，なければWindowsはPowerShell，その他はBashと仮定する．配列形式は引数をそのまま使う．
 
