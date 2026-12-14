@@ -13,15 +13,13 @@ from collections import defaultdict, deque
 from datetime import datetime, timezone
 from pathlib import Path
 
-import gspread
-
-from spsheet_core import projects, ID, cell, column, column_number
+from spsheet_core import google, projects, ID, cell, column, column_number
 
 from . import compact
 from .formula import dependencies, normalize_formula
 from .progress import Progress
 
-READONLY = "https://www.googleapis.com/auth/spreadsheets.readonly"
+READONLY = google.READONLY
 META_FIELDS = "properties(title),namedRanges(namedRangeId,name,range),sheets(properties(sheetId,title,index,hidden,sheetType,gridProperties(rowCount,columnCount,frozenRowCount,frozenColumnCount)),conditionalFormats)"
 GRID_FIELDS = "sheets(data(startRow,startColumn,rowData(values(userEnteredValue(formulaValue),effectiveValue(errorValue(type)),dataValidation(condition(type,values(userEnteredValue,relativeDate)),strict,showCustomUi)))))"
 HEADER_FIELDS = "sheets(properties(title),data(startRow,startColumn,rowData(values(userEnteredValue(stringValue),effectiveValue(stringValue)))))"
@@ -328,6 +326,13 @@ def reject_json_constant(_value):
     raise ValueError("non-standard JSON constant")
 
 
+def positive_rows(value):
+    rows = int(value)
+    if rows < 1:
+        raise argparse.ArgumentTypeError("1以上の整数を指定してください")
+    return rows
+
+
 def build_parser(prog=None):
     parser = argparse.ArgumentParser(prog=prog, description="通常のセル値を取得せず，数式と構造を抽出します．")
     projects.add_project_option(parser)
@@ -335,7 +340,7 @@ def build_parser(prog=None):
     parser.add_argument("-o", "--output", metavar="PATH", help="新しいファイルに保存します（上書き不可）．省略時は標準出力（--project 指定時は data/ に自動保存）")
     parser.add_argument("--header", action="append", default=[], help="人が指定した見出し範囲（最初の文書のみ）")
     parser.add_argument("--follow-id", action="append", default=[], help="人が追加取得を許可する参照先ID（複数可）")
-    parser.add_argument("--chunk-rows", type=int, help="一度に取得する行数．省略時はシート単位で取得し，必要に応じて分割")
+    parser.add_argument("--chunk-rows", type=positive_rows, help="一度に取得する行数．省略時はシート単位で取得し，必要に応じて分割")
     parser.add_argument("--include-setting-values", action="store_true", help="互換用．条件値は常に含まれます")
     parser.add_argument("--mask-ids", action="store_true", help="出力のスプレッドシートIDを置き換える")
     parser.add_argument("--reviewed-cells", help="人が承認したファイルの全セルを追加（値の再取得なし）")
@@ -347,8 +352,8 @@ def main(argv=None, prog=None):
         sys.stdout.reconfigure(encoding="utf-8")
     parser = build_parser(prog)
     args = parser.parse_args(argv)
-    if (args.chunk_rows is not None and args.chunk_rows < 1) or any(not ID.fullmatch(i) for i in [args.spreadsheet_id, *args.follow_id]):
-        parser.error("スプレッドシートのIDはURLの /d/ と /edit の間の文字列です．--chunk-rows には1以上の整数を指定してください")
+    if any(not ID.fullmatch(i) for i in [args.spreadsheet_id, *args.follow_id]):
+        parser.error("スプレッドシートのIDはURLの /d/ と /edit の間の文字列です")
     if args.project:
         try:
             args.output = projects.json_path(args.project, "data", args.output or f"structure-{projects.timestamp()}.json")
@@ -368,7 +373,27 @@ def main(argv=None, prog=None):
         reviewed_cells = load_reviewed_cells(Path(args.reviewed_cells), args.spreadsheet_id) if args.reviewed_cells else None
     except ValueError as exc:  # the messages are fixed text: no file content or cell value
         parser.error(f"--reviewed-cells: {exc}")
-    client = gspread.service_account(scopes=[READONLY])
+    text, failed = extract(google.reader(), args, reviewed_cells)
+    if failed:  # the exit code stays 0: the root was read and is saved
+        print(f"Warning: {failed} followed spreadsheet(s) could not be read; see failed_imports. The output is incomplete.", file=sys.stderr)
+    if output_path is None:
+        sys.stdout.write(text)
+        return
+    try:
+        save(output_path, text)
+    except FileExistsError:
+        parser.error(f"同名のファイルがあります．別のファイル名を指定してください．\noutput file already exists: {output_path}")
+    print(f"保存しました　{output_path}", file=sys.stderr)
+    warn_if_not_git_ignored(output_path)
+
+
+def save(path, text):
+    with path.open("x", encoding="utf-8", newline="\n") as handle:
+        handle.write(text)
+
+
+def extract(client, args, reviewed_cells=None):
+    """Return the compact JSON text and how many followed spreadsheets failed."""
     pending = deque([args.spreadsheet_id])
     allowed = set(args.follow_id)
     visited = set()
@@ -399,19 +424,7 @@ def main(argv=None, prog=None):
         result["reviewed_cells"] = reviewed_cells
     if args.mask_ids:
         result = mask_ids(result)
-    text = compact.dumps(compact.to_v2(result))
-    if result.get("failed_imports"):  # the exit code stays 0: the root was read and is saved
-        print(f"Warning: {len(result['failed_imports'])} followed spreadsheet(s) could not be read; see failed_imports. The output is incomplete.", file=sys.stderr)
-    if output_path is None:
-        sys.stdout.write(text)
-        return
-    try:
-        with output_path.open("x", encoding="utf-8", newline="\n") as handle:
-            handle.write(text)
-    except FileExistsError:
-        parser.error(f"同名のファイルがあります．別のファイル名を指定してください．\noutput file already exists: {output_path}")
-    print(f"保存しました　{output_path}", file=sys.stderr)
-    warn_if_not_git_ignored(output_path)
+    return compact.dumps(compact.to_v2(result)), len(result.get("failed_imports", []))
 
 
 def warn_if_not_git_ignored(path: Path) -> None:

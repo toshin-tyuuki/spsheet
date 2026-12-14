@@ -179,11 +179,41 @@ class WriteTest(unittest.TestCase):
                 self.assertEqual(cli.review(proposal, self.http), 0)
                 self.http.batch_update.assert_called_once()
 
-    def test_no_default_writer(self):
-        with patch.dict("os.environ", {"SPSHEET_WRITE_KEY": ""}), patch("gspread.service_account") as auth:
-            with self.assertRaises(cli.ReviewError):
-                cli.writer()
-            auth.assert_not_called()
+    def test_shared_key_clients(self):
+        from spsheet_core import google
+        with patch("gspread.service_account") as auth:
+            http = cli.writer()
+            self.assertEqual(auth.call_args.kwargs, {"scopes": [google.EDIT]})
+            http.set_timeout.assert_called_once_with(google.TIMEOUT)
+            google.reader()
+            self.assertEqual(auth.call_args.kwargs, {"scopes": [google.READONLY], "http_client": google.RetryingReader})
+
+    def test_reader_retries_only_transient_errors(self):
+        from gspread.exceptions import APIError
+        from spsheet_core import google
+
+        def error(code):
+            response = Mock(status_code=code)
+            response.json.return_value = {"error": {"code": code, "message": "synthetic", "status": "X"}}
+            return APIError(response)
+
+        reader = google.RetryingReader.__new__(google.RetryingReader)
+        reader.sleep = Mock()
+        with patch.object(google.HTTPClient, "request", side_effect=[error(429), error(500), "ok"]) as send:
+            self.assertEqual(reader.request("get", "u"), "ok")
+            self.assertEqual(send.call_count, 3)
+        waits = [call.args[0] for call in reader.sleep.call_args_list]
+        self.assertTrue(2 <= waits[0] < 3 and 4 <= waits[1] < 5)
+        for code in (503, 403):
+            with self.subTest(code=code), patch.object(google.HTTPClient, "request", side_effect=error(code)) as send:
+                with self.assertRaises(APIError):
+                    reader.request("get", "u")
+                send.assert_called_once()
+        reader.sleep.reset_mock()
+        with patch.object(google.HTTPClient, "request", side_effect=error(429)) as send, self.assertRaises(APIError):
+            reader.request("get", "u")
+        self.assertEqual(send.call_count, google.RETRIES + 1)
+        self.assertLessEqual(max(call.args[0] for call in reader.sleep.call_args_list), google.MAX_WAIT)
 
     @unittest.skipIf(os.environ.get("SPSHEET_SKIP_GUI_TESTS"), "GUI disabled")
     def test_selection_screen(self):

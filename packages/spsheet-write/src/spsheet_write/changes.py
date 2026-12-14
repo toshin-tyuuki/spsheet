@@ -5,7 +5,7 @@ import math
 import re
 import secrets
 
-from spsheet_core import ID, cell, column_number, projects
+from spsheet_core import ID, cell, column_number
 from .plan import Plan, label
 
 
@@ -105,6 +105,7 @@ class Batch:
     writes: list = field(default_factory=list)
     rich: list = field(default_factory=list)
     removals: list = field(default_factory=list)
+    overwrites: bool = False
     formulas: bool = False
     gid: int | None = None
 
@@ -378,22 +379,12 @@ def load_plan(path):
     return parse_plan(raw)
 
 
-def parse_plan(raw, *, delivery=False):
-    """Only the inbox accepts a display label alongside the proposal."""
+def parse_plan(raw):
     check(len(raw) <= LIMIT, "提案ファイルが大きすぎます．")
     try:
         obj = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique)
         check(isinstance(obj, dict))
-        project = None
-        if delivery and set(obj) == {"project", "plan"}:
-            try:
-                project = projects.project_name(obj["project"])
-            except ValueError as exc:
-                raise ReviewError(str(exc)) from exc
-            obj = obj["plan"]
-            check(isinstance(obj, dict))
-        plan = ChangePlan(**obj) if "changes" in obj else Plan.from_dict(obj)
-        return (plan, project) if delivery else plan
+        return ChangePlan(**obj) if "changes" in obj else Plan.from_dict(obj)
     except (TypeError, UnicodeError, RecursionError, json.JSONDecodeError):
         raise ReviewError("提案ファイルの形式を確認してください．") from None
 
@@ -505,6 +496,7 @@ def changed_runs(update, previous, name, batch):
                 if not run:
                     start = x
                 run.append(entry)
+                batch.overwrites |= bool(old.get("userEnteredValue"))
                 ref = f"{show(name)}!{cell(y+1, x+1)}"
                 if old.get("textFormatRuns") or old.get("chipRuns"):
                     batch.rich.append(ref)

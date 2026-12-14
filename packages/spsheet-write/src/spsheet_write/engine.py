@@ -1,21 +1,15 @@
-"""Trusted side of the file queue. No policy or credentials come from proposals."""
+"""Write authorization and idempotent application for on-demand execution."""
 from dataclasses import asdict
 import hashlib
 import json
 import sqlite3
 import time
 
+from spsheet_core import access
 from spsheet_write import cli
 from spsheet_write.changes import ChangePlan, OPERATIONS, ReviewError, destructive
 
-ACTIONS = {
-    "create": "新しいタブの作成と初期設定",
-    "managed": "この仕組みで作成したタブの更新",
-    "append": "既存タブの末尾への追記",
-    "edit": "既存タブの入力・上書きと書式設定",
-    "delete": "タブ・行・列・値・名前付き範囲の削除",
-}
-STATES = ("確認", "許可", "禁止")
+ACTIONS = access.ACTIONS
 
 
 def fingerprint(plan, *, legacy=False):
@@ -54,50 +48,25 @@ def classify(plan, managed):
     return required, manual
 
 
-class Store:
-    def __init__(self, path):
-        # The review window waits for its one sender thread before resuming the queue.
-        self.db = sqlite3.connect(path, check_same_thread=False)
-        self.db.executescript("""
-            CREATE TABLE IF NOT EXISTS rules (
-                book TEXT, action TEXT, mode TEXT, expires INTEGER, PRIMARY KEY(book, action));
-            CREATE TABLE IF NOT EXISTS managed (
-                book TEXT, gid INTEGER, name TEXT, PRIMARY KEY(book, gid));
-            CREATE TABLE IF NOT EXISTS jobs (
-                digest TEXT PRIMARY KEY, book TEXT, created INTEGER, status TEXT, operations TEXT);
-            CREATE TABLE IF NOT EXISTS reservations (digest TEXT PRIMARY KEY);
-            CREATE TABLE IF NOT EXISTS received (filename TEXT PRIMARY KEY);
-        """)
-
-    def rules(self, book):
-        return {action: (mode, expiry) for action, mode, expiry in self.db.execute(
-            "SELECT action,mode,expires FROM rules WHERE book=?", (book,))}
-
-    def update(self, book, changes):
-        with self.db:
-            for action, (mode, expiry) in changes.items():
-                if action not in ACTIONS or mode not in STATES:
-                    raise ValueError("設定を確認してください．")
-                self.db.execute("INSERT OR REPLACE INTO rules VALUES(?,?,?,?)",
-                                (book, action, mode, expiry if mode == "許可" else 0))
-
+class Store(access.Store):
     def required(self, plan):
         managed = set(self.db.execute("SELECT gid,name FROM managed WHERE book=?", (plan.spreadsheet_id,)))
         return classify(plan, managed)
 
     def decide(self, plan):
         actions, manual = self.required(plan)
-        rules = self.rules(plan.spreadsheet_id)
+        book = plan.spreadsheet_id
         for action in actions:
-            mode, expires = rules.get(action, ("確認", 0))
+            mode = self.mode(book, action)
             if mode == "禁止":
                 return "禁止"
-            if mode != "許可" or (expires and expires <= time.time()):
+            if mode != "許可":
                 manual = True
+            if action == "append" and isinstance(plan, ChangePlan):
+                gids = {plan.tabs[item["sheet"]] for item in plan.changes if item["op"] == "append" and item["sheet"] in plan.tabs}
+                if not gids or any(not self.allows_append(book, gid) for gid in gids):
+                    manual = True
         return "確認" if manual or not actions else "許可"
-
-    def received(self):
-        return {name for name, in self.db.execute("SELECT filename FROM received")}
 
     def reserve(self, digest):
         # Check pre-upgrade jobs as well as the exact selections sent to Sheets.
@@ -106,12 +75,10 @@ class Store:
             WHERE NOT EXISTS (SELECT 1 FROM jobs WHERE digest=?)
         """, (digest, digest)).rowcount == 1
 
-    def claim(self, plan, filename=None):
+    def claim(self, plan):
         digest = fingerprint(plan)
         legacy = fingerprint(plan, legacy=True) if isinstance(plan, ChangePlan) else digest
         with self.db:
-            if filename:
-                self.db.execute("INSERT OR IGNORE INTO received VALUES(?)", (filename,))
             if legacy != digest and self.db.execute(
                     "SELECT 1 FROM jobs WHERE digest=?", (legacy,)).fetchone():
                 self.reserve(digest)
@@ -126,9 +93,15 @@ class Store:
         with self.db:
             self.db.execute("UPDATE jobs SET status=? WHERE digest=?", (status, digest))
 
-    def start_send(self, digest, plan):
+    def start_send(self, digest, plan, *, automatic=False):
         selected = fingerprint(plan)
         with self.db:
+            # A manager can change grants during a review or a network read.
+            # Check the final selection and reserve it under the same short lock.
+            self.db.execute("BEGIN IMMEDIATE")
+            verdict = self.decide(plan)
+            if verdict == "禁止" or (automatic and verdict != "許可"):
+                raise ReviewError("許可が変更されたか期限が切れました．適用を中止しました．")
             if selected != digest and not self.reserve(selected):
                 raise ReviewError("選択した変更は受付済みです．履歴とシートを確認してください．")
             self.db.execute("UPDATE jobs SET status=?, operations=? WHERE digest=?",
@@ -147,9 +120,6 @@ class Store:
                     props = req.get("deleteSheet") or req["updateSheetProperties"]["properties"]
                     self.db.execute("DELETE FROM managed WHERE book=? AND gid=?", (book, props["sheetId"]))
             self.db.execute("UPDATE jobs SET status=? WHERE digest=?", (status, digest))
-
-    def history(self):
-        return self.db.execute("SELECT created,book,status,operations FROM jobs ORDER BY rowid DESC LIMIT 200").fetchall()
 
 
 def operations(plan):
@@ -181,15 +151,12 @@ class Session:
             self.store.update(chosen.spreadsheet_id, self.pending)
 
     def before_send(self, plan, reviewed):
-        verdict = self.store.decide(plan)
-        if verdict == "禁止" or (self.automatic and verdict != "許可"):
-            raise ReviewError("許可が変更されたか期限が切れました．適用を中止しました．")
-        self.store.start_send(self.digest, plan)
+        self.store.start_send(self.digest, plan, automatic=self.automatic)
         self.submitted = plan, reviewed
 
 
-def process(store, plan, connect, *, require_review=False, filename=None, project=None):
-    digest = store.claim(plan, filename)
+def process(store, plan, connect, *, require_review=False, project=None):
+    digest = store.claim(plan)
     if not digest:
         return "受付済み"
     session = Session(store, digest)
@@ -199,13 +166,13 @@ def process(store, plan, connect, *, require_review=False, filename=None, projec
             store.record(digest, "禁止")
             return "禁止"
         http = connect()
+        reviewed = cli.target(http, plan)
+        if isinstance(plan, ChangePlan) and not reviewed[3].requests:
+            store.record(digest, "変更なし")
+            return "変更なし"
         if decision == "許可" and not require_review:
-            reviewed = cli.target(http, plan)
             batch = reviewed[3] if isinstance(plan, ChangePlan) else None
-            if batch and not batch.requests:
-                store.record(digest, "変更なし")
-                return "変更なし"
-            if not batch or not (batch.rich or batch.formulas):
+            if not batch or not (batch.rich or batch.formulas or batch.overwrites):
                 session.automatic = True
                 gid = cli.apply_once(http, plan, reviewed, before_send=session.before_send)
                 store.sent(digest, plan, reviewed, gid, "自動適用")
@@ -215,9 +182,18 @@ def process(store, plan, connect, *, require_review=False, filename=None, projec
         result = "結果未確認" if session.submitted else "見送り"
     except ReviewError as exc:
         result = "結果未確認" if session.submitted else "適用前に停止"
-        store.record(digest, result)
+        try:
+            store.record(digest, result)
+        except sqlite3.Error:
+            if not session.submitted:
+                raise
         return result if session.submitted else f"{result}　{exc}"
     except Exception:
         result = "結果未確認" if session.submitted else "適用前に停止"
-    store.record(digest, result)
+    try:
+        store.record(digest, result)
+    except sqlite3.Error:
+        if session.submitted:
+            return "結果未確認"
+        raise
     return result

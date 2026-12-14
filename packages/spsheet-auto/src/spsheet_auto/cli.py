@@ -1,237 +1,129 @@
-"""Run the inbox independently of the submitting AI."""
+"""On-demand access management UI. Network requests run from spsheet-read/write."""
 import argparse
-from collections import deque
-from contextlib import closing
-import json
-from pathlib import Path
-import re
 import sqlite3
 import sys
-
-from spsheet_core import default_inbox, protection
-from spsheet_write.changes import LIMIT, ReviewError, parse_plan
-from spsheet_write.cli import writer
-from .engine import Store, process
+import time
 
 
-def validate(inbox, key, home):
-    if not inbox.is_absolute() or not key.is_absolute() or not inbox.is_dir() or not key.is_file():
-        raise ReviewError("受信フォルダと鍵の場所を確認してください．")
-    if inbox == default_inbox() and inbox.resolve() != inbox.parent.resolve() / inbox.name:
-        raise ReviewError("既定の受信フォルダにリンクは使えません．")
-    shared = inbox.resolve()
-    if (home.resolve().is_relative_to(shared) or shared.is_relative_to(home.resolve())
-            or key.resolve().is_relative_to(shared) or Path(__file__).resolve().is_relative_to(shared)):
-        raise ReviewError("受信フォルダを設定・鍵・実行コードの保管場所から分けてください．")
+def managed_books(store):
+    return sorted({row[0] for row in store.db.execute(
+        "SELECT book FROM jobs UNION SELECT book FROM rules UNION SELECT book FROM headers UNION SELECT book FROM appends"
+    )})
 
 
-DELIVERY = re.compile(r"(?:(\d{20})-)?[0-9a-f]{32}(?:\.review)?\.spsheet")
-
-
-class Inbox:
-    def __init__(self, folder, seen):
-        self.folder = folder
-        self.seen = seen
-        self.pending = deque()
-
-    def scan(self):
-        entries = []
-        for path in self.folder.glob("*.spsheet"):
-            if path.name in self.seen:
-                continue
-            match = DELIVERY.fullmatch(path.name)
-            if not match or path.is_symlink() or not path.is_file():
-                continue
-            # Older senders only recorded the time in the file metadata.
-            stamp = int(match[1]) if match[1] else path.stat().st_mtime_ns
-            entries.append((stamp, path.name))
-        self.pending.extend(name for _, name in sorted(entries))
-
-    def receive(self):
-        if not self.pending:
-            self.scan()
-        while self.pending:
-            name = self.pending[0]
-            path = self.folder / name
-            if path.is_symlink() or not path.is_file() or path.resolve().parent != self.folder:
-                self.pending.popleft()
-                continue
-            with path.open("rb") as stream:
-                raw = stream.read(LIMIT+1)
-            self.pending.popleft()
-            self.seen.add(name)
-            plan, project = parse_plan(raw, delivery=True)
-            return plan, name.endswith(".review.spsheet"), name, project
-        return None
-
-
-def dashboard(store, inbox, connect):
+def dashboard(store):
     import tkinter as tk
-    from tkinter import ttk, messagebox
-    from spsheet_core import review_style as ui
-    from .gui import date, permissions
+    from tkinter import messagebox, ttk
+
+    from spsheet_core import permissions, review_style
 
     root = tk.Tk()
-    root.title("spsheet  |  自動実行")
-    ui.configure(root)
-    box = ttk.Frame(root, padding=22)
+    root.title("spsheet  |  許可と履歴")
+    root.geometry("900x620")
+    root.minsize(680, 440)
+    review_style.configure(root)
+    box = ttk.Frame(root, padding=20)
     box.pack(fill="both", expand=True)
-    ttk.Label(box, text="自動実行と履歴", style="Title.TLabel").pack(anchor="w")
-    ttk.Label(box, text=f"受信フォルダ　{inbox}", wraplength=740, style="Hint.TLabel").pack(anchor="w", pady=6)
-    status = ttk.Label(box, text="受信待ちです．この画面を閉じると受信を停止します．", wraplength=740)
-    status.pack(anchor="w", pady=8)
-    table = ttk.Frame(box)
-    table.pack(fill="both", expand=True)
-    history = ttk.Treeview(table, columns=("date", "status", "ops", "id"), show="headings", height=10)
-    for col, name, width in [("date", "受信日時", 152), ("status", "結果", 148),
-                             ("ops", "操作", 220), ("id", "ファイルID", 240)]:
-        history.heading(col, text=name)
-        history.column(col, width=width)
-    scroll = ttk.Scrollbar(table, command=history.yview)
-    history.configure(yscrollcommand=scroll.set)
+    ttk.Label(box, text="許可と実行履歴", style="Title.TLabel").pack(anchor="w")
+    ttk.Label(box, text="この画面を閉じても許可は有効です．履歴を選ぶと，対象ファイルの許可を変更できます．",
+              style="Hint.TLabel", wraplength=820).pack(anchor="w", pady=(4, 10))
+    pause_var = tk.StringVar()
+    pause_label = ttk.Label(box, textvariable=pause_var)
+    pause_label.pack(anchor="w", pady=4)
+
+    history = ttk.Frame(box)
+    table = ttk.Treeview(history, columns=("date", "status", "ops", "id"), show="headings", height=13)
+    for col, label, width in [("date", "日時", 160), ("status", "結果", 170),
+                              ("ops", "操作", 250), ("id", "スプレッドシートID", 290)]:
+        table.heading(col, text=label)
+        table.column(col, width=width, stretch=(col in ("ops", "id")))
+    scroll = ttk.Scrollbar(history, command=table.yview)
+    table.configure(yscrollcommand=scroll.set)
     scroll.pack(side="right", fill="y")
-    history.pack(fill="both", expand=True)
+    table.pack(side="left", fill="both", expand=True)
+
     controls = ttk.Frame(box)
-    controls.pack(fill="x", pady=(14, 0))
-    books = ttk.Combobox(controls, state="readonly", width=49)
-    books.pack(side="left")
-    busy = False
-    queue = Inbox(inbox, store.received())
+    controls.pack(fill="x", pady=(12, 0))
+    ttk.Label(controls, text="ファイルID").pack(side="left", padx=(0, 6))
+    book_var = tk.StringVar()
+    books = ttk.Combobox(controls, textvariable=book_var, state="readonly", width=53)
+    actions = ttk.Frame(box)
+    actions.pack(fill="x", pady=(10, 0))
 
     def refresh():
-        history.delete(*history.get_children())
-        for created, book, result, ops in store.history():
-            history.insert("", "end", values=(date(created), result, ops, book))
-        ids = [r[0] for r in store.db.execute("SELECT book FROM jobs UNION SELECT book FROM rules")]
+        rows = store.history()
+        table.delete(*table.get_children())
+        for created, book, result, ops in rows:
+            stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(created))
+            table.insert("", "end", values=(stamp, result, ops, book))
+        ids = managed_books(store)
         books.configure(values=ids)
-        if ids and not books.get():
-            books.current(0)
+        if ids and book_var.get() not in ids:
+            book_var.set(ids[0])
+        configure_button.configure(state="normal" if ids else "disabled")
+        update_pause_button()
+        pause_var.set("自動実行は一時停止中です" if store.paused() else "自動実行を許可した操作は，確認画面を開かずに実行します．")
 
-    def select(event):
-        if history.selection():
-            books.set(history.set(history.selection()[0], "id"))
+    def on_select(_event=None):
+        if table.selection():
+            book_var.set(table.item(table.selection()[0], "values")[3])
 
-    history.bind("<<TreeviewSelect>>", select)
+    table.bind("<<TreeviewSelect>>", on_select)
 
     def configure():
-        nonlocal busy
-        book = books.get()
-        if busy or not book:
+        book = book_var.get()
+        if not book:
             return
-        busy = True
+        result = permissions.permissions(root, book, store.rules(book), store=store)
+        if not result:
+            return
+        changes = result.pop("__changes__", {})
+        headers, append_ids = result.pop("__scopes__", (None, None))
         try:
-            updates = permissions(root, book, store.rules(book))
-            if updates:
-                store.update(book, updates)
-                status.configure(text="設定を保存しました．次に処理する提案から反映します．")
-        finally:
-            busy = False
+            store.update(book, changes, headers=headers, append_ids=append_ids)
+        except (ValueError, OverflowError, sqlite3.Error):
+            messagebox.showerror("保存できません", "設定値と履歴の保存先を確認してください．", parent=root)
+        refresh()
 
-    ttk.Button(controls, text="許可を管理", command=configure).pack(side="left", padx=6)
-    def stop():
-        if not busy:
-            if timer is not None:
-                root.after_cancel(timer)
-            root.destroy()
-        else:
-            status.configure(text="確認中の画面を閉じてから受信を停止してください．")
+    def toggle_pause():
+        pause = not store.paused()
+        action = "停止" if pause else "再開"
+        if messagebox.askyesno("自動実行の確認",
+                               f"許可済みの自動実行を{action}しますか？\n"
+                               "人の確認が必要な依頼は引き続き確認画面に表示します．",
+                               parent=root, default="no"):
+            store.set_paused(pause)
+            refresh()
 
-    root.protocol("WM_DELETE_WINDOW", stop)
-    ttk.Button(controls, text="受信を停止して閉じる", command=stop).pack(side="right")
+    configure_button = ttk.Button(controls, text="許可と範囲を設定", command=configure)
+    configure_button.pack(side="right", padx=(6, 0))
+    books.pack(side="left", fill="x", expand=True, padx=(0, 4))
+    history.pack(fill="both", expand=True, pady=(10, 0))
+    pause_button = ttk.Button(actions, text="一時停止", command=toggle_pause)
+    pause_button.pack(side="left", padx=5)
+    ttk.Button(actions, text="更新", command=refresh).pack(side="left", padx=5)
+    ttk.Button(actions, text="閉じる", command=root.destroy).pack(side="right")
 
-    def poll():
-        nonlocal busy, timer
-        timer = None
-        if busy:
-            timer = root.after(1500, poll)
-            return
-        busy = True
-        delay = 1500
-        try:
-            incoming = queue.receive()
-            if queue.pending:
-                delay = 1
-            if incoming:
-                plan, require_review, filename, project = incoming
-                status.configure(text="変更案を確認しています．")
-                root.update_idletasks()
-                outcome = process(store, plan, connect, require_review=require_review,
-                                  filename=filename, project=project)
-                if outcome == "受付済み":
-                    status.configure(text="すでに受け付けた提案のため，再実行しません．履歴を確認してください．")
-                else:
-                    refresh()
-                    label = f"案件　{project}　" if project else ""
-                    status.configure(text=outcome + "　" + label + plan.spreadsheet_id)
-                if outcome == "結果未確認":
-                    messagebox.showwarning("実行結果を確認してください",
-                                           "適用結果が不明です．再送前に対象ファイルを確認してください．", parent=root)
-        except sqlite3.Error:
-            status.configure(text="履歴を保存できないため，受信を停止しました．対象ファイルの状態を確認してください．")
-            return
-        except ReviewError as exc:
-            status.configure(text=f"この提案は実行しません．{exc}")
-        except ValueError:
-            status.configure(text="提案の形式が不正です．この提案は実行しません．")
-        except OSError:
-            status.configure(text="受信できません．フォルダへの接続を確認してください．")
-        finally:
-            busy = False
-        timer = root.after(delay, poll)
+    def update_pause_button():
+        pause_button.configure(text="自動実行を再開" if store.paused() else "自動実行を一時停止")
 
     refresh()
-    timer = root.after(300, poll)
     root.mainloop()
+    return 0
 
 
 def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
-    parser = argparse.ArgumentParser(prog="spsheet-auto", description="変更案を受信します．")
-    parser.add_argument("command", choices=["setup", "start"], help="setup は初回設定，start は受信と許可の管理")
-    command = parser.parse_args(argv).command
-    issue = protection.warning()
-    if issue:
-        print(f"{issue} 受信は開始していません．", file=sys.stderr)
-        return 1
-    home = Path.home() / ".spsheet-auto"
-    config = home / "settings.json"
-    try:
-        if command == "setup":
-            from .gui import setup_dialog
-            selected = setup_dialog()
-            if not selected:
-                return 1
-            inbox, key = map(Path, selected)
-            if inbox == default_inbox():
-                inbox.mkdir(mode=0o700, exist_ok=True)
-            validate(inbox, key, home)
-            home.mkdir(mode=0o700, exist_ok=True)
-            if (home / "history.sqlite").exists() and (
-                    not config.exists() or json.loads(config.read_text(encoding="utf-8")) != selected):
-                from tkinter import messagebox
-                if not messagebox.askokcancel("設定の変更", "受信先または鍵が変わるため，自動許可をすべて解除します．"
-                                              "禁止設定と履歴は残します．", default="cancel"):
-                    return 1
-                old = Store(home / "history.sqlite")
-                with closing(old.db), old.db:
-                    old.db.execute("DELETE FROM rules WHERE mode='許可'")
-                    old.db.execute("DELETE FROM managed")
-            temp = config.with_suffix(".tmp")
-            temp.write_text(json.dumps(selected), encoding="utf-8")
-            temp.replace(config)
-        else:
-            if not config.is_file():
-                raise ReviewError("初回は spsheet-auto setup を実行してください．")
-            inbox, key = map(Path, json.loads(config.read_text(encoding="utf-8")))
-            validate(inbox, key, home)
-        store = Store(home / "history.sqlite")
-        with closing(store.db):
-            dashboard(store, inbox.resolve(), lambda: writer(str(key)))
-        return 0
-    except ReviewError as exc:
-        print(exc, file=sys.stderr)
-    except Exception:
-        print("自動実行を開始できません．受信設定と画面の状態を確認してください．", file=sys.stderr)
-    return 1
+    parser = argparse.ArgumentParser(prog="spsheet-auto", description="許可設定と実行履歴を管理します．")
+    parser.add_argument("command", choices=["manage"], help="人専用の管理画面を開く")
+    parser.parse_args(argv)
+
+    from spsheet_core import access
+
+    return access.run(dashboard, manage=True)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

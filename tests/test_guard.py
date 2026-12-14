@@ -16,26 +16,39 @@ class HookTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name)
-        settings = self.home / ".spsheet-auto" / "settings.json"
-        settings.parent.mkdir()
-        settings.write_text(json.dumps(["/synthetic/inbox", "/synthetic/example-key.json"]))
-        self.enterContext(patch.dict(os.environ, {"SPSHEET_WRITE_KEY": "", "SPSHEET_GUARD_DEV": ""}))
+        self.enterContext(patch.dict(os.environ, {"SPSHEET_GUARD_DEV": ""}))
 
     def test_protected_operations(self):
         for name, args in [
-            ("run_command", {"CommandLine": "uv run --locked --no-sync spsheet-auto start"}),
+            ("run_command", {"CommandLine": "uv run --locked --no-sync spsheet-auto manage"}),
+            ("Bash", {"command": "python -c 'from spsheet_core import access'"}),
+            ("Bash", {"command": "python -c 'from spsheet_write import engine'"}),
+            ("PowerShell", {"command": r".\spsheet-auto.cmd"}),
+            ("Bash", {"command": "open spsheet-auto.command"}),
             ("Bash", {"command": "spsheet-write apply"}),
             ("PowerShell", {"command": r'& "bin\spsheet-write.exe" review test'}),
-            ("Bash", {"command": "spsheet-read structure --header 1"}),
-            ("Bash", {"command": "cat example-key.json"}),
+            ("Bash", {"command": "spsheet-read structure --project a abcdefghijklmnopqrstuv"}),
+            ("Bash", {"command": "uv run spsheet-get review-cells --id x"}),
+            ("Bash", {"command": "spsheet-read request structure --header 1"}),
+            ("Bash", {"command": "python -c 'from spsheet_core import google; google.reader()'"}),
+            ("Bash", {"command": "python -m spsheet_get.cli structure x"}),
+            ("Bash", {"command": "cat ~/.config/gspread/service_account.json"}),
             ("Bash", {"command": "ls", "workdir": "/tmp/.spsheet-auto"}),
-            ("read_file", {"Path": r"~\.spsheet-auto\history.sqlite"}),
-            ("edit_file", {"Path": "~/.spsheet-inbox/task.spsheet"}),
-            ("Write", {"file_path": "~/.spsheet-inbox/item"}),
-            ("apply_patch", {"command": "*** Update File: ~/.spsheet-auto/settings.json"}),
+            ("read_file", {"Path": r"~\.spsheet-auto\receiver.key"}),
+            ("Read", {"file_path": r"C:\Users\x\AppData\Roaming\gspread\service_account.json"}),
+            ("apply_patch", {"command": "*** Update File: ~/.spsheet-auto/history.sqlite"}),
         ]:
             with self.subTest(name=name, args=args):
-                self.assertTrue(inspect_event({"tool_name": name, "tool_input": args}, self.home))
+                self.assertTrue(inspect_event({"tool_name": name, "tool_input": args}))
+
+    def test_requests_and_offline_commands_are_allowed(self):
+        for command in ['spsheet-read request structure abcdefghijklmnopqrstuv --project "売上 集計"',
+                        "spsheet-read request cells --project a --id x --suggest 'S'!A1:B2 --reason r",
+                        "spsheet-read request header --project a --id x --suggest 'S'!A1:D1",
+                        "spsheet-read show --project a data.json", "spsheet-read check x.json",
+                        "spsheet-write plan --changes d.json -o p.json --send --project a"]:
+            with self.subTest(command=command):
+                self.assertIsNone(inspect_event({"tool_name": "Bash", "tool_input": {"command": command}}))
 
     def test_hook_files_require_development(self):
         for path in protection.FILES:
@@ -49,16 +62,16 @@ class HookTests(unittest.TestCase):
                 ("Bash", {"command": "echo test > " + path}),
             ]:
                 request = {"tool_name": tool, "tool_input": args}
-                self.assertIn("通常利用中", inspect_event(request, self.home))
+                self.assertIn("通常利用中", inspect_event(request))
                 with patch.dict(os.environ, SPSHEET_GUARD_DEV="1"):
-                    self.assertIsNone(inspect_event(request, self.home))
+                    self.assertIsNone(inspect_event(request))
         with patch.dict(os.environ, SPSHEET_GUARD_DEV="1"):
             self.assertIn("開発用", protection.warning())
             self.test_protected_operations()
 
     def test_source_edits_require_development(self):
         source = "packages/spsheet-read/src/spsheet_get/cli.py"
-        self.assertIsNone(inspect_event({"tool_name": "Read", "tool_input": {"file_path": source}}, self.home))
+        self.assertIsNone(inspect_event({"tool_name": "Read", "tool_input": {"file_path": source}}))
         for tool, args in [
             ("Edit", {"file_path": source}),
             ("write_file", {"TargetFile": "C:\\repo\\" + source.replace("/", "\\")}),
@@ -68,11 +81,11 @@ class HookTests(unittest.TestCase):
         ]:
             with self.subTest(tool=tool):
                 request = {"tool_name": tool, "tool_input": args}
-                self.assertIn("ソースコード", inspect_event(request, self.home))
+                self.assertIn("ソースコード", inspect_event(request))
                 with patch.dict(os.environ, SPSHEET_GUARD_DEV="1"):
-                    self.assertIsNone(inspect_event(request, self.home))
+                    self.assertIsNone(inspect_event(request))
         for path in ("tests/test_guard.py", "docs/src/notes.md", "packages/spsheet-read/srcs/x.py"):
-            self.assertIsNone(inspect_event({"tool_name": "Edit", "tool_input": {"file_path": path}}, self.home))
+            self.assertIsNone(inspect_event({"tool_name": "Edit", "tool_input": {"file_path": path}}))
 
     def test_reviewed_cells_are_human_only(self):
         for tool, args in [
@@ -83,18 +96,18 @@ class HookTests(unittest.TestCase):
         ]:
             with self.subTest(tool=tool):
                 request = {"tool_name": tool, "tool_input": args}
-                self.assertIn("人だけ", inspect_event(request, self.home))
+                self.assertIn("人だけ", inspect_event(request))
                 with patch.dict(os.environ, SPSHEET_GUARD_DEV="1"):
-                    self.assertIn("人だけ", inspect_event(request, self.home))
+                    self.assertIn("人だけ", inspect_event(request))
         for tool, args in [
             ("Read", {"file_path": "projects/a/reviewed/x.json"}),
             ("Write", {"file_path": "projects/a/data/reviewed.json"}),
-            ("Bash", {"command": 'spsheet-read structure --project "a" --reviewed-cells "選択 (1).json"'}),
+            ("Bash", {"command": 'spsheet-read request structure x --project "a" --reviewed-cells "選択 (1).json"'}),
         ]:
             with self.subTest(tool=tool):
-                self.assertIsNone(inspect_event({"tool_name": tool, "tool_input": args}, self.home))
+                self.assertIsNone(inspect_event({"tool_name": tool, "tool_input": args}))
 
-    def test_check_before_receiving(self):
+    def test_check_before_management(self):
         from spsheet_auto import cli
         from contextlib import redirect_stderr
         import io
@@ -102,20 +115,20 @@ class HookTests(unittest.TestCase):
         probe = {"tool_name": "Bash", "tool_input": {"command": "echo spsheet-harness-probe"}}
         with patch.object(protection.subprocess, "run") as git:
             git.return_value.returncode = 0
-            self.assertEqual(inspect_event(probe, self.home), "spsheet の実行前フックが動作しています．")
+            self.assertEqual(inspect_event(probe), "spsheet の実行前フックが動作しています．")
             git.return_value.returncode = 1
-            self.assertIn("未コミット", inspect_event(probe, self.home))
+            self.assertIn("未コミット", inspect_event(probe))
             with patch.dict(os.environ, SPSHEET_GUARD_DEV="1"):
-                reason = inspect_event(probe, self.home)
+                reason = inspect_event(probe)
                 self.assertTrue(reason.startswith("spsheet の実行前フックが動作しています．開発用の環境です．"))
                 self.assertNotIn("直ちに停止", reason)
             err = io.StringIO()
-            with patch.object(cli, "Store") as store, redirect_stderr(err):
-                self.assertEqual(cli.main(["start"]), 1)
-                store.assert_not_called()
-                self.assertIn("受信は開始していません", err.getvalue())
+            with patch("spsheet_core.access.home") as home, redirect_stderr(err):
+                self.assertEqual(cli.main(["manage"]), 1)
+                home.assert_not_called()
+                self.assertIn("未コミット", err.getvalue())
             git.side_effect = FileNotFoundError()
-            self.assertIn("確認できません", inspect_event(probe, self.home))
+            self.assertIn("確認できません", inspect_event(probe))
 
     def test_distributed_commands(self):
         root = Path(__file__).resolve().parents[1]
@@ -134,7 +147,9 @@ class HookTests(unittest.TestCase):
             for cmd, deny in [("echo spsheet-harness-probe", True), ("spsheet-write apply", True),
                               (None, True),
                               ("spsheet-write plan --send-for-review", False),
-                              ("spsheet-write plan --send", False), ("spsheet-read structure", False)]:
+                              ("spsheet-write plan --send", False), ("spsheet-read request structure", False),
+                              ("spsheet-read request cells --project demo --id abc --suggest Tab!A1", False),
+                              ("spsheet-read request header --project demo --id abc --suggest Tab!A1", False)]:
                 with self.subTest(folder=folder, cmd=cmd):
                     event = ({"toolCall": {"name": tool, "args": {"CommandLine": cmd}}} if agy else
                              {"tool_name": tool, "tool_input": {"command": cmd}})

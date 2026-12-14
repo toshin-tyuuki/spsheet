@@ -64,7 +64,7 @@ class DispatchTest(unittest.TestCase):
 class OutputOptionTest(unittest.TestCase):
     def run_structure(self, *extra):
         client = type("Client", (), {"http_client": FakeHTTP()})()
-        with mock.patch.object(s.gspread, "service_account", return_value=client):
+        with mock.patch.object(s.google, "reader", return_value=client):
             return run_cli("structure", SID, *extra)
 
     def test_output_creates_parent_folders_and_writes_utf8_json(self):
@@ -98,7 +98,7 @@ class OutputOptionTest(unittest.TestCase):
             blocker.write_text("not a folder", encoding="utf-8")
             http = FakeHTTP()
             client = type("Client", (), {"http_client": http})()
-            with mock.patch.object(s.gspread, "service_account", return_value=client):
+            with mock.patch.object(s.google, "reader", return_value=client):
                 code, _, err = run_cli("structure", SID, "-o", str(blocker / "x.json"))
         self.assertEqual((code, http.calls), (2, []))
         self.assertIn("cannot create the output folder", err)
@@ -116,7 +116,7 @@ class OutputOptionTest(unittest.TestCase):
     def test_failed_extraction_leaves_no_file_and_exits_with_1(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "structure.json"
-            with mock.patch.object(s.gspread, "service_account", side_effect=RuntimeError("boom")):
+            with mock.patch.object(s.google, "reader", side_effect=RuntimeError("boom")):
                 code, _, err = run_cli("structure", SID, "-o", str(path))
             self.assertFalse(path.exists())
         self.assertEqual(code, 1)

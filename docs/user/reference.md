@@ -1,6 +1,6 @@
 # 読み取りリファレンス
 
-読み取りには `spsheet-read` を使う．書き込みは[手動適用](write.md)と[受信画面での確認・自動適用](auto.md)を参照．
+読み取りには `spsheet-read` を使う．書き込みは[手動適用](write.md)と[許可に従った確認・適用](auto.md)を参照．
 
 初めて使う場合は[準備と取得の手順](getting-started.md)を参照する．オプションは各コマンドの `--help` でも確認できる（Sheetsには接続しない）．
 
@@ -10,9 +10,13 @@
 
 `structure` と `review-cells` は `--project 案件名` に対応する．指定した場合，ファイル名にフォルダ名を含めない．`structure` で `-o` を省略すると `data/` に日時付きの名前で保存する．
 
+## request
+
+AIが使う取得依頼コマンド．`structure`（構造），`header`（登録範囲内の1行），`cells`（人が選ぶ任意のセル）の3種類があり，いずれも `--project` が必要．`header` と `cells` の引数は `review-cells` と同じ．禁止した依頼は拒否する．構造は有効な許可があれば自動取得し，見出しは全範囲が登録済みの場合のみ自動取得する．セル確認画面では対象IDを確認して「開く」を押す．結果未確認は終了コード3，処理中は終了コード4で返る．
+
 ## structure
 
-全シートの数式・構造を抽出する．
+全シートの数式・構造を抽出する．Googleに接続するため，人が実行する．
 
 ```text
 uv run --locked --no-sync spsheet-read structure スプレッドシートID -o output/structure.json
@@ -72,7 +76,7 @@ uv run --locked --no-sync spsheet-read show output/structure.json
 uv run --locked --no-sync spsheet-read show output/structure.json --sheet "シート名"
 ```
 
-1つ目は `overview` を表にして示す．2つ目は，指定したシートの数式（`範囲 ×件数  数式` の1行ずつ），参照先，エラー，入力規則，条件付き書式をテキストで示す．`--sheet` は繰り返し指定でき，`--json` でJSONとしても出せる（1シートは1つのオブジェクト，複数シートは配列）．`show` は既定出力だけを表示する．見出しや承認済みセルを含むファイルは，人が示したものを直接読む．
+1つ目は `overview` を表にして示す．2つ目は，指定したシートの数式（`範囲 ×件数  数式` の1行ずつ），参照先，エラー，入力規則，条件付き書式をテキストで示す．`--sheet` は繰り返し指定でき，`--json` でJSONとしても出せる（1シートは1つのオブジェクト，複数シートは配列）．`show` は既定出力だけを表示する．見出しや承認済みセルを含むファイルは，依頼が成功して保存先を返したものか，人が示したものだけを直接読む．
 
 ## check
 

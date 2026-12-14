@@ -1,16 +1,14 @@
-"""Offline planning and preview, plus an interactive, human-only writer."""
+"""Offline planning and preview, checked execution and manual application."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-import os
 from pathlib import Path
 import secrets
 import sys
-import time
 
-from spsheet_core import default_inbox, projects
+from spsheet_core import access, projects
 from .plan import FUNCTIONS, Plan
 from .changes import (ChangePlan, ReviewError, approval_groups, compile_changes, describe,
-                      destructive, load_plan, selected_plan, snapshot, LIMIT, show)
+                      destructive, load_plan, selected_plan, snapshot)
 
 FIELDS = "properties(title),sheets(properties(sheetId,title,sheetType,gridProperties(rowCount,columnCount)))"
 
@@ -242,6 +240,7 @@ def review_details(plan, http=None, *, can_return=False, session=None, project=N
                 try:
                     session.applied(gid)
                 except Exception:
+                    result = 3
                     status.configure(text="変更は適用済みです．履歴と許可の保存状態を確認してください．")
             import webbrowser
             url = f"https://docs.google.com/spreadsheets/d/{plan.spreadsheet_id}/edit"
@@ -264,17 +263,9 @@ def review_details(plan, http=None, *, can_return=False, session=None, project=N
     return result
 
 
-def writer(key=None):
-    import gspread
-
-    key = key or os.environ.get("SPSHEET_WRITE_KEY")
-    if not key or not Path(key).is_absolute():
-        raise ReviewError("このターミナルの環境変数 SPSHEET_WRITE_KEY に書き込み用の鍵の絶対パスを設定してください．")
-    http = gspread.service_account(filename=key, scopes=[
-        "https://www.googleapis.com/auth/spreadsheets"
-    ]).http_client
-    http.set_timeout((10, 60))
-    return http
+def writer():
+    from spsheet_core import google
+    return google.writer()
 
 
 def choose_plan():
@@ -290,23 +281,19 @@ def choose_plan():
         root.destroy()
 
 
-def deliver(proposal, inbox, *, require_review=False, project=None):
-    # Publish only a complete, validated proposal. Readers ignore staging files.
-    if not inbox.is_dir() or (inbox == default_inbox() and inbox.resolve() != inbox.parent.resolve() / inbox.name):
-        raise OSError("missing inbox")
-    name = secrets.token_hex(16)
-    staging = inbox / (name + ".part")
-    if project is None:
-        proposal.save(staging)
-    else:
-        data = show({"project": projects.project_name(project), "plan": vars(proposal)}).encode("utf-8")
-        if len(data) > LIMIT:
-            raise ReviewError(f"案件名を含むデータが送信上限の{LIMIT:,}バイトを超えています．"
-                              "送信していません．変更範囲を絞り，別名で作り直してください．")
-        with staging.open("xb") as stream:
-            stream.write(data)
-    suffix = ".review.spsheet" if require_review else ".spsheet"
-    staging.rename(inbox / f"{time.time_ns():020d}-{name}{suffix}")
+def send(proposal, *, require_review=False, project=None):
+    from . import engine
+
+    def execute(store):
+        outcome = engine.process(store, proposal, writer, require_review=require_review, project=project)
+        print(f"実行結果　{outcome}")
+        if outcome in {"結果未確認", "送信中・結果未確認"}:
+            return 3
+        if outcome in {"自動適用", "確認して適用", "変更なし"}:
+            return 0
+        return 1
+
+    return access.run(execute, store_class=engine.Store)
 
 
 def main(argv=None):
@@ -318,9 +305,8 @@ def main(argv=None):
     plan = commands.add_parser("plan", help="オフラインで変更案を保存")
     projects.add_project_option(plan)
     delivery = plan.add_mutually_exclusive_group()
-    delivery.add_argument("--send", action="store_true", help="既定の受信フォルダに送信（即時適用の可能性あり）")
-    delivery.add_argument("--send-for-review", action="store_true", help="既定の受信先に送り，許可済みでも今回の確認を求める")
-    delivery.add_argument("--inbox", type=Path, help="設定済みの受信フォルダに提案を届ける")
+    delivery.add_argument("--send", action="store_true", help="許可設定に従って変更案を実行する")
+    delivery.add_argument("--send-for-review", action="store_true", help="許可済みでも今回の確認を求めて実行する")
     plan.add_argument("--changes", help="汎用変更案のJSONファイル")
     pivot = plan.add_argument_group("ピボットテーブルの簡易作成（--changes を使わない場合）")
     pivot.add_argument("--id", dest="spreadsheet_id")
@@ -340,10 +326,8 @@ def main(argv=None):
     try:
         if command == "plan":
             path = args.pop("output")
-            inbox = args.pop("inbox")
             require_review = args.pop("send_for_review")
-            if args.pop("send") or require_review:
-                inbox = default_inbox()
+            sending = args.pop("send") or require_review
             source = args.pop("changes")
             project = args.pop("project")
             if project:
@@ -373,17 +357,9 @@ def main(argv=None):
                 count = sum(destructive(item) for item in proposal.changes)
                 print(f"変更案 {len(proposal.changes)} 件（削除・消去を含む操作 {count} 件）")
             print(f"提案の保存先　{path.resolve()}")
-            if inbox:
-                try:
-                    deliver(proposal, inbox, require_review=require_review,
+            if sending:
+                return send(proposal, require_review=require_review,
                             project=project.name if project else None)
-                except ValueError as exc:
-                    parser.error(f"提案は {path} に保存しました．{exc}")
-                except OSError:
-                    parser.error("提案は保存しましたが，送信を確認できません．受信フォルダと実行履歴を確認してください．")
-                print("変更案を送信しました．適用には受信画面での確認が必要です．" if require_review else
-                      "受信フォルダに届けました．適用結果は受信画面の履歴で確認してください．")
-                return 0
             print("シートには未接続・未適用です．")
             print("人がターミナルで次のコマンドを実行し，提案ファイルを選んでください．")
             print("uv run --locked --no-sync spsheet-write apply")
@@ -404,11 +380,14 @@ def main(argv=None):
         parser.error("提案ファイルを読み書きできません．")
     except ValueError as exc:
         parser.error(str(exc))
+    if command == "apply":
+        return send(proposal, require_review=True, project=projects.proposal_project(path))
     try:
-        return review(proposal, writer() if command == "apply" else None,
-                      project=projects.proposal_project(path))
+        return review(proposal, None, project=projects.proposal_project(path))
     except ReviewError as exc:
         print(exc, file=sys.stderr)
+    except FileNotFoundError:
+        print("サービスアカウントの鍵が見つかりません．初期設定の手順で鍵を置いてください．", file=sys.stderr)
     except Exception:
         print("確認画面を開けません．画面を表示できる環境で実行してください．適用時は認証設定と共有権限も確認してください．", file=sys.stderr)
     return 1

@@ -5,13 +5,13 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import Mock, patch
 
-from spsheet_auto import engine
-from spsheet_auto.cli import Inbox, validate
+from spsheet_write import engine
+from spsheet_core import access
 from spsheet_write import cli
-from spsheet_write.changes import ChangePlan, ReviewError, approval_groups, parse_plan, selected_plan
+from spsheet_write.changes import ChangePlan, ReviewError, approval_groups, selected_plan
 from test_changes import ADD, op, plan, existing
 from test_write import PLAN, SID, metadata
 
@@ -33,15 +33,10 @@ class AutoTest(unittest.TestCase):
     def process(self, proposal):
         return engine.process(self.store, proposal, self.connect)
 
-    def test_delivery_label_is_only_used_for_display(self):
-        folder = self.home.resolve()
-        cli.deliver(PLAN, folder, project="売上（12月）", require_review=True)
-        proposal, required, filename, name = Inbox(folder, set()).receive()
-        self.assertEqual(proposal, PLAN)
+    def test_project_label_is_only_used_for_display(self):
         with patch.object(cli, "review", return_value=1) as review:
-            engine.process(self.store, proposal, self.connect, require_review=required,
-                           filename=filename, project=name)
-            self.assertEqual(review.call_args.kwargs["project"], "売上（12月）")
+            engine.process(self.store, PLAN, self.connect, require_review=True, project="売上（12月）")
+        self.assertEqual(review.call_args.kwargs["project"], "売上（12月）")
         self.http.batch_update.assert_not_called()
 
     def test_default_manual_and_no_grant_on_cancel(self):
@@ -87,6 +82,7 @@ class AutoTest(unittest.TestCase):
 
     def test_append_only(self):
         self.allow("append")
+        self.store.update(SID, {}, append_ids={0})
         p = plan(op("append", values=[["=literal", 45, True]]))
         self.assertEqual(self.process(p), "自動適用")
         payload = self.http.batch_update.call_args.args[1]["requests"][0]["appendCells"]
@@ -96,8 +92,18 @@ class AutoTest(unittest.TestCase):
         with self.assertRaises(ReviewError):
             plan(op("append", values=[[{"formula": "=1"}]]))
 
+    def test_managed_tab_grant_does_not_authorize_overwriting_data(self):
+        with self.store.db:
+            self.store.db.execute("INSERT INTO managed VALUES(?,?,?)", (SID, 0, "明細"))
+        self.allow("managed")
+        self.http.fetch_sheet_metadata.side_effect = [metadata(), existing(3)]
+        with patch.object(cli, "review", return_value=1) as review:
+            self.assertEqual(self.process(plan(op("write", range="B2:C2", values=[[4, 5]]))), "見送り")
+            review.assert_called_once()
+        self.http.batch_update.assert_not_called()
+
     def test_rich_text_requires_review(self):
-        self.allow("edit")
+        self.store.update(SID, {"edit": ("確認", 0)})
         data = existing(3)
         data["sheets"][0]["data"][0]["rowData"][0]["values"][0]["textFormatRuns"] = [{"startIndex": 0}]
         self.http.fetch_sheet_metadata.side_effect = [metadata(), data]
@@ -122,6 +128,34 @@ class AutoTest(unittest.TestCase):
         self.assertEqual(self.process(PLAN), "受付済み")
         self.http.batch_update.assert_called_once()
         self.assertEqual(self.store.history()[0][2], "結果未確認")
+
+    def test_history_failure_after_remote_apply_is_reported_as_unknown(self):
+        import sqlite3
+
+        self.allow("create")
+        with patch.object(self.store, "sent", side_effect=sqlite3.OperationalError("disk full")):
+            self.assertEqual(self.process(PLAN), "結果未確認")
+        self.http.batch_update.assert_called_once()
+        self.assertEqual(self.process(PLAN), "受付済み")
+        self.http.batch_update.assert_called_once()
+
+    def test_global_pause_turns_grants_into_confirmation(self):
+        self.allow("create")
+        self.assertEqual(self.store.decide(PLAN), "許可")
+        self.store.set_paused(True)
+        self.assertEqual(self.store.decide(PLAN), "確認")
+        self.store.update(SID, {"delete": ("禁止", 0)})
+        self.assertEqual(self.store.decide(plan(ADD, op("delete"))), "禁止")
+
+    def test_no_op_change_is_reported_without_opening_confirmation(self):
+        proposal = plan(op("append", values=[[1]]))
+        self.store.update(SID, {"append": ("確認", 0)})
+        empty = type("EmptyBatch", (), {"requests": []})()
+        with patch.object(cli, "target", return_value=("file", {}, {}, empty)), \
+                patch.object(cli, "review") as review:
+            self.assertEqual(self.process(proposal), "変更なし")
+        review.assert_not_called()
+        self.assertEqual(self.store.history()[0][2], "変更なし")
 
     def test_selected_append_is_reserved_before_network_call(self):
         self.allow("append")
@@ -155,82 +189,52 @@ class AutoTest(unittest.TestCase):
             other.start_send(second, selected)
         self.assertIsNone(self.store.claim(selected))
 
-    def test_delivery_order_and_review_flag(self):
-        folder = self.home.resolve()
-        first, second = plan(ADD), plan(op("append", values=[[2]]))
-        with patch.object(cli.secrets, "token_hex", side_effect=["f"*32, "0"*32]), \
-                patch.object(cli.time, "time_ns", side_effect=[100, 101]):
-            cli.deliver(first, folder, require_review=True)
-            cli.deliver(second, folder)
-        queue = Inbox(folder, set())
-        self.assertEqual(queue.receive()[:2], (first, True))
-        self.assertEqual(queue.receive()[:2], (second, False))
+    def test_send_runs_the_write_engine_without_a_broker(self):
+        draft = self.home / "draft.json"
+        proposal = plan(ADD)
+        draft.write_text(json.dumps(vars(proposal)))
+        def run(callback, *, store_class):
+            self.assertIs(store_class, engine.Store)
+            with patch.object(cli, "review", return_value=1):
+                return callback(self.store)
 
-    def test_legacy_order_and_restart(self):
-        folder = self.home.resolve()
-        for name, stamp in [("f", 100), ("0", 200)]:
-            path = folder / (name*32 + ".spsheet")
-            plan(op("append", values=[[stamp]])).save(path)
-            os.utime(path, (stamp, stamp))
-        queue = Inbox(folder, set())
-        first, _, name, project = queue.receive()
-        self.assertIsNone(project)
-        self.assertEqual(first.changes[0]["values"], [[100]])
-        self.store.claim(first, name)
-        # A fresh instance skips the processed file without parsing it again.
-        reopened = engine.Store(self.home / "history.sqlite")
-        self.addCleanup(reopened.db.close)
-        with patch("spsheet_auto.cli.parse_plan", wraps=parse_plan) as parse:
-            restarted = Inbox(folder, reopened.received())
-            self.assertEqual(restarted.receive()[0].changes[0]["values"], [[200]])
-            parse.assert_called_once()
+        with patch.object(access, "run", side_effect=run) as run_access, \
+                patch.object(cli, "writer", self.connect), redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["plan", "--changes", str(draft), "-o", str(self.home / "a.json"),
+                                       "--send-for-review"]), 1)
+        run_access.assert_called_once()
 
-    def test_restart_skips_thousand_processed_files(self):
-        folder = self.home.resolve()
-        names = [f"{i:032x}.spsheet" for i in range(1000)]
-        for name in names:
-            (folder / name).touch()
-        with self.store.db:
-            self.store.db.executemany("INSERT INTO received VALUES(?)", [(name,) for name in names])
-        cli.deliver(PLAN, folder)
-        reopened = engine.Store(folder / "history.sqlite")
-        self.addCleanup(reopened.db.close)
-        queue = Inbox(folder, reopened.received())
-        with patch("spsheet_auto.cli.parse_plan", wraps=parse_plan) as parse:
-            self.assertEqual(queue.receive()[0], PLAN)
-            self.assertFalse(queue.pending)
-            parse.assert_called_once()
+    def test_human_apply_uses_the_same_permission_and_history_path(self):
+        draft = self.home / "pivot.json"
+        PLAN.save(draft)
+
+        def run(callback, *, store_class):
+            self.assertIs(store_class, engine.Store)
+            with patch.object(cli, "writer", self.connect), patch.object(cli, "review", return_value=1):
+                return callback(self.store)
+
+        with patch.object(access, "run", side_effect=run) as run_access, redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["apply", str(draft)]), 1)
+        run_access.assert_called_once()
+        self.assertEqual(self.store.history()[0][2], "見送り")
+        self.http.batch_update.assert_not_called()
+
+    def test_removed_wait_option_fails_before_any_online_execution(self):
+        draft, saved = self.home / "draft.json", self.home / "saved.json"
+        draft.write_text(json.dumps(vars(plan(ADD))))
+        with patch.object(access, "run") as run, redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            cli.main(["plan", "--changes", str(draft), "-o", str(saved), "--send", "--wait", "1"])
+        run.assert_not_called()
+        self.assertFalse(saved.exists())
 
     def test_old_history_still_blocks_replay(self):
         proposal = plan(ADD)  # Includes an unused tab, counted in the old digest.
         old = engine.fingerprint(proposal, legacy=True)
         with self.store.db:
             self.store.db.execute("INSERT INTO jobs VALUES(?,?,?,?,?)", (old, SID, 0, "自動適用", "作成"))
-        self.assertIsNone(self.store.claim(proposal, "old.spsheet"))
+        self.assertIsNone(self.store.claim(proposal))
         self.assertIsNone(self.store.claim(ChangePlan(SID, "再送", {}, [ADD])))
         self.assertEqual(len(self.store.history()), 1)
-
-    def test_default_delivery(self):
-        from spsheet_auto import cli as auto
-        key = self.home / "synthetic.json"
-        key.write_text("{}")
-        inbox = self.home / ".spsheet-inbox"
-        draft = self.home / "draft.json"
-        proposal = plan(ADD)
-        draft.write_text(json.dumps(vars(proposal)))
-        with patch.object(auto.protection, "warning", return_value=None), \
-                patch.object(Path, "home", return_value=self.home), patch.object(auto, "dashboard"), \
-                patch("spsheet_auto.gui.setup_dialog", return_value=[str(inbox), str(key)]), \
-                patch.object(cli, "writer") as auth, redirect_stdout(io.StringIO()):
-            with self.assertRaises(OSError):
-                cli.deliver(proposal, inbox)
-            self.assertFalse(inbox.exists())
-            self.assertEqual(auto.main(["setup"]), 0)
-            queue = Inbox(inbox, set())
-            for flag in ("--send", "--send-for-review"):
-                cli.main(["plan", "--changes", str(draft), "-o", str(self.home / (flag + ".json")), flag])
-                self.assertEqual(queue.receive()[:2], (proposal, flag == "--send-for-review"))
-            auth.assert_not_called()
 
     def test_force_review_even_with_grant(self):
         self.allow("create")
@@ -239,21 +243,6 @@ class AutoTest(unittest.TestCase):
             review.assert_called_once()
         self.http.batch_update.assert_not_called()
         self.assertEqual(self.store.decide(PLAN), "許可")
-
-    def test_offline_delivery(self):
-        inbox = self.home / "shared"
-        inbox.mkdir()
-        draft = self.home / "draft.json"
-        proposal = plan(ADD)
-        draft.write_text(json.dumps(vars(proposal)))
-        with patch.object(cli, "writer") as auth, redirect_stdout(io.StringIO()):
-            cli.main(["plan", "--changes", str(draft), "-o", str(self.home / "out.json"), "--inbox", str(inbox)])
-            auth.assert_not_called()
-        queue = Inbox(inbox, set())
-        self.assertEqual(queue.receive()[:2], (proposal, False))
-        self.assertIsNone(queue.receive())
-        with self.assertRaises(ReviewError):
-            validate(inbox, next(inbox.iterdir()), self.home / "private")
 
     @unittest.skipIf(os.environ.get("SPSHEET_SKIP_GUI_TESTS"), "GUI disabled")
     def test_first_approval_and_persistent_rule(self):
@@ -292,59 +281,3 @@ class AutoTest(unittest.TestCase):
         self.assertEqual(self.store.decide(PLAN), "許可")
         self.assertEqual(self.process(plan(ADD)), "自動適用")
         self.assertEqual(self.http.batch_update.call_count, 2)
-
-    @unittest.skipIf(os.environ.get("SPSHEET_SKIP_GUI_TESTS"), "GUI disabled")
-    def test_setup_dashboard_and_revoke(self):
-        import tkinter as tk
-        from tkinter import ttk
-        from spsheet_auto import gui, cli as auto
-
-        try:
-            tk.Tk().destroy()
-        except tk.TclError:
-            self.skipTest("no display")
-
-        def widgets(parent):
-            for child in parent.winfo_children():
-                yield child
-                yield from widgets(child)
-
-        def press(parent, text):
-            button = next(w for w in widgets(parent) if isinstance(w, ttk.Button) and w.cget("text") == text)
-            self.assertFalse(button.instate(["disabled"]))
-            button.invoke()
-
-        def setup(root):
-            press(root, "受信フォルダを選ぶ")
-            press(root, "専用の鍵を選ぶ")
-            press(root, "保存して開始")
-
-        with patch.object(tk.Tk, "mainloop", setup), patch.object(gui.messagebox, "askokcancel", return_value=True), \
-                patch.object(gui.filedialog, "askdirectory", return_value="folder"), \
-                patch.object(gui.filedialog, "askopenfilename", return_value="synthetic"):
-            self.assertEqual(gui.setup_dialog(), ["folder", "synthetic"])
-
-        self.allow("append")
-        self.store.update(SID, {"delete": ("禁止", 0)})
-        self.store.claim(PLAN)
-
-        callbacks = []
-
-        def manage(root):
-            # A replay must leave a final status, not the in-progress message.
-            with patch.object(Inbox, "receive", return_value=(PLAN, False, "duplicate.spsheet", None)):
-                callbacks.pop()()
-            self.assertTrue(any(isinstance(w, ttk.Label) and "再実行しません" in w.cget("text")
-                                for w in widgets(root)))
-            press(root, "許可を管理")
-            press(root, "受信を停止して閉じる")
-
-        def revoke(root, dialog):
-            press(dialog, "許可をすべて取り消す")
-
-        with patch.object(tk.Tk, "after", side_effect=lambda ms, callback: callbacks.append(callback)), \
-                patch.object(tk.Tk, "mainloop", manage), patch.object(tk.Tk, "wait_window", revoke), \
-                patch.object(gui.messagebox, "askyesno", return_value=True):
-            auto.dashboard(self.store, self.home, self.connect)
-        self.assertEqual(self.store.rules(SID), {"append": ("確認", 0), "delete": ("禁止", 0)})
-        self.connect.assert_not_called()

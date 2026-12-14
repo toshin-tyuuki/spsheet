@@ -3,8 +3,6 @@
 Never print tool inputs or file contents.
 """
 import json
-import os
-from pathlib import Path
 import re
 import sys
 
@@ -29,15 +27,18 @@ HOOK_PATH = re.compile(
     + r"|guard\.py|protection\.py)(?![\w.-])"
 )
 SHELL = {"bash", "powershell", "run_command", "exec_command"}
+# Allow the checked request and plan entry points, never direct clients or management.
 COMMAND = re.compile(
-    r"(?<![\w-])spsheet-auto(?:\.exe)?(?=\s|$|[;&|])"
+    r"(?<![\w-])spsheet-auto(?:\.exe|\.cmd|\.command)?(?=\s|$|[;&|])"
     r"|(?<![\w-])spsheet-write(?:\.exe)?\s+(?:review|apply)\b"
-    r"|(?:\bfrom|\bimport|-m)\s+spsheet_auto\b|\breview-output\b|--(?:header|follow-id)\b"
-    r"|\bspsheet_write\.cli\.(?:writer|review|apply_once)\b"
-    r"|\b(?:import|from)\s+(?:gspread|spsheet_write\.cli)\b|(?:sheets|www)\.googleapis\.com\b"
+    r"|(?<![\w-])spsheet-(?:read|get)(?:\.exe)?\s+(?:structure|review-cells)\b"
+    r"|(?:\bfrom|\bimport|-m)\s+spsheet_(?:auto|get)\b|\breview-output\b|--(?:header|follow-id)\b"
+    r"|\bspsheet_write\.(?:cli|engine|gui)\b|\bspsheet_core\.(?:google|access|permissions)\b"
+    r"|\bfrom\s+spsheet_core\s+import\b[^\n;]*\b(?:google|access|permissions)\b"
+    r"|\b(?:import|from)\s+(?:gspread|spsheet_write)\b|(?:sheets|www)\.googleapis\.com\b"
 )
 PRIVATE = re.compile(
-    r"(?<![\w.-])\.spsheet-(?:auto|inbox)(?:/|\b)|\bspsheet_write_key\b"
+    r"(?<![\w.-])\.spsheet-auto(?:/|\b)"
     r"|(?:^|[/\s])(?:service_account|credentials|authorized_user|token)[^/\s]*\.json\b"
     r"|(?:^|[/\s])(?:appdata/roaming|\.config)/gspread/"
 )
@@ -47,7 +48,7 @@ def normalize(text):
     return text.replace("\\", "/").casefold()
 
 
-def inspect_event(event, home):
+def inspect_event(event):
     if "toolCall" in event:
         name, args = event["toolCall"]["name"], event["toolCall"]["args"]
     else:
@@ -93,16 +94,7 @@ def inspect_event(event, home):
         # Shell arguments do not reliably distinguish reads from writes; read sources with read tools.
         if (name in SHELL or name in EDIT) and (SOURCE.search(text) or SOURCE.search(joined)):
             return SOURCE_LOCKED
-    if PRIVATE.search(text) or PRIVATE.search(normalize(event.get("cwd") or "")):
-        return HUMAN
-
-    # Check the registered filename without opening the key or reading the history.
-    config = home / ".spsheet-auto" / "settings.json"
-    keys = [os.environ.get("SPSHEET_WRITE_KEY")]
-    if config.is_file():
-        _, key = json.loads(config.read_text(encoding="utf-8"))
-        keys.append(key)
-    if any(k and normalize(k).rsplit("/", 1)[-1] in text for k in keys):
+    if PRIVATE.search(text) or PRIVATE.search(cwd):
         return HUMAN
     return None
 
@@ -112,7 +104,7 @@ def main():
     try:
         event = json.loads(sys.stdin.buffer.read())
         agy = agy or "toolCall" in event
-        reason = inspect_event(event, Path.home())
+        reason = inspect_event(event)
     except (ValueError, TypeError, AttributeError, KeyError, OSError):
         reason = UNDETERMINED
     if agy:

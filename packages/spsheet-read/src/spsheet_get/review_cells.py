@@ -21,9 +21,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-import gspread
-
-from spsheet_core import projects, review_style as ui
+from spsheet_core import google, projects, review_style as ui
 from . import structure
 
 MAX_CELLS = 200  # the largest range the AI may suggest
@@ -33,11 +31,11 @@ PREFETCH_ROWS = 20  # rows read beyond the window, so scrolling rarely shows an 
 DEFAULT_ROWS, DEFAULT_COLS = 1000, 26  # when the sheet size is unknown
 MAX_COLUMN = 18_278
 FIELDS = (
-    "sheets(properties(title),data(startRow,startColumn,rowData(values("
+    "sheets(properties(sheetId,title),data(startRow,startColumn,rowData(values("
     "userEnteredValue(stringValue,numberValue,boolValue,formulaValue),"
     "effectiveValue(stringValue,numberValue,boolValue,errorValue(type)),formattedValue))))"
 )
-SHEET_FIELDS = "sheets(properties(title,hidden,sheetType,gridProperties(rowCount,columnCount)))"
+SHEET_FIELDS = "sheets(properties(sheetId,title,hidden,sheetType,gridProperties(rowCount,columnCount)))"
 CELL = re.compile(r"^\$?([A-Z]{1,3})\$?([1-9][0-9]*)$")
 MASK_LABEL = "〈仮名{}〉"
 TYPE_LABELS = {"string": "文字列", "number": "数値", "boolean": "真偽値"}
@@ -98,6 +96,7 @@ class SheetInfo:
     cols: int = 0
     hidden: bool = False
     has_grid: bool = True
+    id: int = -1
 
 
 def column_number(label: str) -> int:
@@ -174,12 +173,17 @@ def typed_value(value: dict) -> tuple[str, str | float | bool | None]:
     return "blank", None
 
 
-def candidates_from_response(response: dict, requested: CellRange) -> list[Candidate]:
+def candidates_from_response(response: dict, requested: CellRange, expected_gid: int | None = None) -> list[Candidate]:
     candidates = []
+    matched = False
     for sheet in response.get("sheets", []):
-        title = sheet.get("properties", {}).get("title")
+        properties = sheet.get("properties", {})
+        title = properties.get("title")
         if title != requested.sheet:
             continue
+        if expected_gid is not None and properties.get("sheetId") != expected_gid:
+            continue
+        matched = True
         for block in sheet.get("data", []):
             row0, col0 = block.get("startRow", 0), block.get("startColumn", 0)
             for row_offset, row_data in enumerate(block.get("rowData", [])):
@@ -212,15 +216,17 @@ def candidates_from_response(response: dict, requested: CellRange) -> list[Candi
                     candidates.append(
                         Candidate(title, cell(row, col), source, value_type, value, display, error_type)
                     )
+    if expected_gid is not None and not matched:
+        raise ValueError("取得対象のタブが変わりました．許可範囲とタブを確認してください．")
     return candidates
 
 
-def fetch_candidates(client, spreadsheet_id: str, requested: CellRange) -> list[Candidate]:
+def fetch_candidates(client, spreadsheet_id: str, requested: CellRange, *, expected_gid: int | None = None) -> list[Candidate]:
     response = client.http_client.fetch_sheet_metadata(
         spreadsheet_id,
         params={"ranges": requested.a1, "includeGridData": True, "fields": FIELDS},
     )
-    return candidates_from_response(response, requested)
+    return candidates_from_response(response, requested, expected_gid)
 
 
 def approved_payload(spreadsheet_id: str, candidates: list[Candidate], selected: list[bool]) -> dict:
@@ -266,6 +272,7 @@ def fetch_sheets(client, spreadsheet_id: str) -> list[SheetInfo]:
             cols=int(grid.get("columnCount", 0)),
             hidden=bool(props.get("hidden", False)),
             has_grid=props.get("sheetType", "GRID") == "GRID" and bool(grid),
+            id=int(props.get("sheetId", -1)),
         ))
     return sheets
 
@@ -678,7 +685,12 @@ class ThreadWorker:
         self.root = root
         self.results: queue.Queue = queue.Queue()
         self.lock = threading.Lock()
-        self.root.after(40, self._poll)
+        self.timer = self.root.after(40, self._poll)
+        self.root.bind("<Destroy>", self._stop, add="+")
+
+    def _stop(self, event):
+        if event.widget is self.root:
+            self.root.after_cancel(self.timer)
 
     def submit(self, work, done) -> None:
         def run():
@@ -702,7 +714,7 @@ class ThreadWorker:
         except tk.TclError:
             return
         try:
-            self.root.after(40, self._poll)
+            self.timer = self.root.after(40, self._poll)
         except tk.TclError:
             pass
 
@@ -748,7 +760,7 @@ class GridView(ttk.Frame):
         self.anchor: tuple[int, int] | None = None
         self.paint_state: bool | None = None
         self.drag_prev: dict[tuple[str, int, int], tuple[bool, str | None]] = {}
-        self._refresh_pending = False
+        self._refresh_pending = None
 
         self.corner = tk.Canvas(self, height=self.head_h, highlightthickness=0, bg=HEAD_BG)
         self.cols = tk.Canvas(self, height=self.head_h, highlightthickness=0, bg=HEAD_BG)
@@ -801,9 +813,17 @@ class GridView(ttk.Frame):
 
     def _schedule(self) -> None:
         """Redraw once when the event loop is idle, however many scroll events arrived."""
-        if not self._refresh_pending:
-            self._refresh_pending = True
-            self.after_idle(self.refresh)
+        if self._refresh_pending is None:
+            self._refresh_pending = self.after_idle(self.refresh)
+
+    def _cancel_refresh(self):
+        if self._refresh_pending is not None:
+            self.after_cancel(self._refresh_pending)
+            self._refresh_pending = None
+
+    def destroy(self):
+        self._cancel_refresh()
+        super().destroy()
 
     def window(self) -> tuple[int, int, int, int] | None:
         """(first_row, last_row, first_col, last_col) of the cells in view, partly visible ones included."""
@@ -887,7 +907,7 @@ class GridView(ttk.Frame):
         return text[:low] + "…"
 
     def refresh(self) -> None:
-        self._refresh_pending = False
+        self._cancel_refresh()
         if not self.winfo_exists():
             return
         window = self.window()
@@ -1222,7 +1242,7 @@ class ConfirmDialog(tk.Toplevel):
 class CommandDialog(tk.Toplevel):
     """After saving: where the file is and the command that merges it into the structure output."""
 
-    def __init__(self, parent, saved: Path, count: int, command: str):
+    def __init__(self, parent, saved: Path, count: int, command: str, *, share_callback=None):
         super().__init__(parent)
         self.title("保存しました")
         self.transient(parent)
@@ -1232,7 +1252,10 @@ class CommandDialog(tk.Toplevel):
         frame.pack(fill="both", expand=True)
         ui.steps(frame, 3)
         ttk.Label(frame, text=f"{count} 件のセルを保存しました", style="Title.TLabel").pack(anchor="w", pady=(12, 5))
-        ttk.Label(frame, text="AIにはまだ送信されていません．保存先をコピーして，依頼中のチャットに貼り付けてください．",
+        message = ("AIにはまだ共有していません．共有するには「この内容をAIに共有」を押してください．"
+                   if share_callback is not None else
+                   "AIにはまだ送信されていません．保存先をコピーして，依頼中のチャットに貼り付けてください．")
+        ttk.Label(frame, text=message,
                   wraplength=490).pack(anchor="w")
         path = ttk.Entry(frame)
         path.insert(0, str(saved))
@@ -1240,14 +1263,18 @@ class CommandDialog(tk.Toplevel):
         path.pack(fill="x", pady=(16, 10))
         actions = ttk.Frame(frame)
         actions.pack(fill="x")
-        ttk.Button(actions, text="AIに伝える保存先をコピー", style="Primary.TButton",
+        ttk.Button(actions, text="保存先をコピー" if share_callback is not None else "AIに伝える保存先をコピー",
+                   style="Primary.TButton",
                    command=lambda: self._copy(str(saved))).pack(side="left")
         self.feedback = ttk.Label(actions, style="Status.TLabel", wraplength=260)
         self.feedback.pack(side="left", padx=10)
         ui.divider(frame, pady=(18, 8))
         buttons = ttk.Frame(frame)
         buttons.pack(side="bottom", fill="x")
-        ttk.Button(buttons, text="閉じる", command=self.destroy).pack(side="right")
+        ttk.Button(buttons, text="保存のみ" if share_callback else "閉じる", command=self.destroy).pack(side="right")
+        if share_callback is not None:
+            ttk.Button(buttons, text="この内容をAIに共有", style="Primary.TButton",
+                       command=lambda: self.share(share_callback, saved, count)).pack(side="right", padx=8)
         self.more = ttk.Button(frame, text="＋  自分で構造と統合する場合", style="Plain.TButton",
                                command=self.toggle_commands)
         self.more.pack(anchor="w")
@@ -1265,6 +1292,13 @@ class CommandDialog(tk.Toplevel):
             entry.pack(side="left", fill="x", expand=True, padx=(6, 0))
         self.bind("<Escape>", lambda _e: self.destroy())
         self.grab_set()
+
+    def share(self, callback, saved, count):
+        if callback(saved, count):
+            try:
+                self.destroy()
+            except tk.TclError:
+                pass
 
     def toggle_commands(self):
         if self.commands.winfo_manager():
@@ -1291,12 +1325,14 @@ class CommandDialog(tk.Toplevel):
 class CellReview:
     fetch_delay = 120  # ms to wait after the last scroll before reading the cells now in view
 
-    def __init__(self, root: tk.Tk, client_factory=None, worker=None, suggestion: Suggestion | None = None):
+    def __init__(self, root: tk.Tk | tk.Toplevel, client_factory=None, worker=None, suggestion: Suggestion | None = None,
+                 share: bool = False):
         self.root = root
         self.suggestion = suggestion or Suggestion()
         self.fetching = False
         self.view_timer = None
-        self.client_factory = client_factory or (lambda: gspread.service_account(scopes=[structure.READONLY]))
+        self.submit_timer = None
+        self.client_factory = client_factory or google.reader
         self.client = None
         self.worker = worker or ThreadWorker(root)
         self.store = SelectionStore()
@@ -1305,6 +1341,9 @@ class CellReview:
         self.request_id = 0
         self.saved_keys: frozenset = frozenset()
         self.saves: list[tuple[str, frozenset]] = []  # (spreadsheet ID, cells) of every file written
+        self.share = share
+        self.shared_path: Path | None = None
+        self.shared_cells = 0
         self.unsaved_at_close = 0
         self._badges: tuple = ()
         self.id_text = tk.StringVar()
@@ -1422,12 +1461,17 @@ class CellReview:
 
         self.id_entry.bind("<Escape>", self.cancel_source)
         self.id_entry.bind("<Return>", lambda _e: self.on_id_submit())
-        self.id_entry.bind("<<Paste>>", lambda _e: self.root.after(60, self.on_id_submit))
+        self.id_entry.bind("<<Paste>>", self._schedule_submit)
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         if self.suggestion.spreadsheet_id:
-            # the AI's ID is read as soon as the window is up: the person only has to look and choose cells
             self.id_text.set(self.suggestion.spreadsheet_id)
-            self.root.after_idle(self.on_id_submit)
+            if self.share:
+                self.id_entry.configure(state="readonly")
+                self.source_label.configure(text="対象ID")
+                self.status.set("案件と対象IDを確認し，「開く」でシートを読み込んでください．")
+                self.source_button.focus_set()
+            else:
+                self.submit_timer = self.root.after_idle(self.on_id_submit)
         else:
             self.id_entry.focus_set()
 
@@ -1444,7 +1488,10 @@ class CellReview:
     def show_source(self):
         self.source_label.configure(text="スプレッドシート", style="Hint.TLabel")
         self.id_entry.configure(state="readonly", style="Loaded.TEntry")
-        self.source_button.configure(text="切り替え", command=self.edit_source, style="Plain.TButton")
+        if self.share:
+            self.source_button.configure(text="対象固定", state="disabled", style="Plain.TButton")
+        else:
+            self.source_button.configure(text="切り替え", command=self.edit_source, style="Plain.TButton")
 
     def edit_source(self):
         self.id_entry.configure(state="normal", style="TEntry")
@@ -1561,7 +1608,15 @@ class CellReview:
         self.status.set(message)
         self.root.configure(cursor="")
 
+    def _schedule_submit(self, event):
+        if self.submit_timer is not None:
+            self.root.after_cancel(self.submit_timer)
+        self.submit_timer = self.root.after(60, self.on_id_submit)
+
     def on_id_submit(self) -> None:
+        if self.submit_timer is not None:
+            self.root.after_cancel(self.submit_timer)
+            self.submit_timer = None
         # Every submission supersedes any pending sheet list, even a return
         # to the currently loaded spreadsheet or a cancelled switch.
         token = self._next_request()
@@ -1569,6 +1624,9 @@ class CellReview:
         self.set_retry(bool(self.failed_box))
         text = self.id_text.get()
         spreadsheet_id = extract_spreadsheet_id(text)
+        if self.share and self.suggestion.spreadsheet_id and spreadsheet_id != self.suggestion.spreadsheet_id:
+            self._idle("依頼された対象IDを変更できません．")
+            return
         if spreadsheet_id is None:
             self._idle("IDまたはURLの形式が正しくありません．URLは /spreadsheets/d/ を含むものを指定してください")
             return
@@ -2005,7 +2063,23 @@ class CellReview:
         self.saves.append((spreadsheet_id, frozenset(key for key, _masked in selected_keys)))
         saved = Path(destination)
         self.status.set(f"{len(candidates)} 件を保存しました　{saved.name}")
-        CommandDialog(self.root, saved, len(payload["cells"]), follow_up_command(spreadsheet_id, saved, self.project))
+        share_callback = self.share_saved if self.share else None
+        CommandDialog(self.root, saved, len(payload["cells"]), follow_up_command(spreadsheet_id, saved, self.project),
+                      share_callback=share_callback)
+
+    def share_saved(self, saved: Path, count: int) -> bool:
+        if self.suggestion.spreadsheet_id and self.store.spreadsheet_id != self.suggestion.spreadsheet_id:
+            return False
+        if not messagebox.askyesno(
+            "AIに共有", f"確認した {count} 件のセルを依頼中のAIに共有しますか？\n\n"
+            f"案件　{self.project.name if self.project else '指定なし'}\nファイル　{saved.name}",
+            parent=self.root, default="no",
+        ):
+            return False
+        self.shared_path = saved
+        self.shared_cells = count
+        self.root.destroy()
+        return True
 
     def on_close(self) -> None:
         if self.store.count and self.store.selected_keys() != self.saved_keys and not messagebox.askokcancel(
@@ -2013,6 +2087,10 @@ class CellReview:
         ):
             return
         self.unsaved_at_close = len(self.store.selected_keys() - self.saved_keys)  # a cell chosen again with another masking counts
+        if self.view_timer is not None:
+            self.root.after_cancel(self.view_timer)
+        if self.submit_timer is not None:
+            self.root.after_cancel(self.submit_timer)
         self.root.destroy()
 
 

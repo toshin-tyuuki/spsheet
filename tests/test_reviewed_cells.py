@@ -69,7 +69,7 @@ class ReviewedCellsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = self.write_document(directory, [record("A1", "input", "boolean", 1)])
             err = io.StringIO()
-            with mock.patch.object(s.gspread, "service_account") as account, \
+            with mock.patch.object(s.google, "reader") as account, \
                  mock.patch.object(s.sys, "stderr", err), self.assertRaises(SystemExit) as raised:
                 s.main([SPREADSHEET_ID, "--reviewed-cells", str(path)])
         self.assertEqual(raised.exception.code, 2)
@@ -86,7 +86,7 @@ class ReviewedCellsTest(unittest.TestCase):
             text_output = io.TextIOWrapper(output, encoding="utf-8", write_through=True)
             with mock.patch.object(s.sys, "stdout", text_output), mock.patch.object(
                 s.sys, "argv", ["structure", SPREADSHEET_ID, "--reviewed-cells", str(path), "--header", "'明細'!A2:A2"]
-            ), mock.patch.object(s.gspread, "service_account", return_value=client):
+            ), mock.patch.object(s.google, "reader", return_value=client):
                 s.main()
             result = json.loads(output.getvalue().decode("utf-8"))
         self.assertEqual(result["reviewed_cells"], reviewed)

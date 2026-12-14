@@ -11,7 +11,7 @@
 
 - [AIで開く](user/agent-installation.md) · [案件を分ける](user/projects.md)
 - [共有するセルを選ぶ](user/getting-started.md#cells) · [読み取りコマンドを調べる](user/reference.md)
-- [受信画面で確認・自動適用する](user/auto.md) · [提案ファイルを手動で適用する](user/write.md) · [ピボットテーブルの例](user/analysis-sheet.md)
+- [許可と履歴を管理する](user/auto.md) · [提案ファイルを手動で適用する](user/write.md) · [ピボットテーブルの例](user/analysis-sheet.md)
 
 ## 実行AI向け
 

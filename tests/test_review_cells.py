@@ -86,6 +86,16 @@ class CellReviewTest(unittest.TestCase):
         self.assertNotIn("秘密文字列", str(candidates))
         self.assertNotIn("sensitive", str(candidates))
 
+    def test_candidates_can_be_bound_to_the_approved_tab_id(self):
+        requested = parse_range("'名簿'!A1")
+        response = {"sheets": [{"properties": {"sheetId": 12, "title": "名簿"},
+                                "data": [{"rowData": [{"values": [{
+                                    "effectiveValue": {"stringValue": "合成値"}
+                                }]}]}]}]}
+        self.assertEqual(candidates_from_response(response, requested, expected_gid=12)[0].value, "合成値")
+        with self.assertRaisesRegex(ValueError, "タブが変わりました"):
+            candidates_from_response(response, requested, expected_gid=13)
+
     def test_payload_keeps_types_and_contains_only_selected_values(self):
         candidates = [
             Candidate("明細", "A1", "formula", "string", "承認", "承認"),
@@ -431,8 +441,10 @@ def fake_client(sheets, log):
 class SheetSwitchTest(unittest.TestCase):
     def setUp(self):
         self.app = object.__new__(rc.CellReview)
+        self.app.share = False
         self.app.project = None
         self.app.request_id = 0
+        self.app.submit_timer = None
         self.app.store = SimpleNamespace(spreadsheet_id=SID, count=0, reset=mock.Mock())
         self.app.sheets = [object()]
         self.app.id_text = mock.Mock()
@@ -922,7 +934,7 @@ class ScreenTest(unittest.TestCase):
             from test_structure import FakeHTTP
             from spsheet_get import structure
 
-            with mock.patch.object(structure.gspread, "service_account") as auth:
+            with mock.patch.object(structure.google, "reader") as auth:
                 auth.return_value.http_client = FakeHTTP()
                 code, _, err = run_cli("structure", SID, "--project", name, "--reviewed-cells", "選択 (1).json",
                                        "-o", "structure-選択 (1).json")
@@ -984,6 +996,44 @@ class ScreenTest(unittest.TestCase):
         self.settle()
         self.assertFalse(result.commands.winfo_ismapped())
         result.destroy()
+
+    def test_sharing_requires_a_separate_action_and_returns_only_metadata(self):
+        from tkinter import ttk
+
+        def widgets(parent):
+            for child in parent.winfo_children():
+                yield child
+                yield from widgets(child)
+
+        saved = Path("projects/demo/reviewed/selected.json")
+        shared = []
+        result = rc.CommandDialog(self.root, saved, 2, "follow-up", share_callback=
+                                 lambda path, count: shared.append((path, count)) or True)
+        share = next(w for w in widgets(result) if isinstance(w, ttk.Button) and w.cget("text") == "この内容をAIに共有")
+        share.invoke()
+        self.settle()
+        self.assertEqual(shared, [(saved, 2)])
+        self.assertFalse(result.winfo_exists())
+
+    def test_share_confirmation_is_explicit_and_locks_the_suggested_book(self):
+        for child in self.root.winfo_children():
+            child.destroy()
+        self.app = CellReview(self.root, client_factory=lambda: fake_client(self.sheets, self.log),
+                              worker=ImmediateWorker(), share=True)
+        self.settle()
+        self.load()
+        self.assertTrue(self.app.source_button.instate(["disabled"]))
+        path = Path("projects/demo/reviewed/selected.json")
+        with mock.patch.object(rc.messagebox, "askyesno", return_value=False), \
+                mock.patch.object(self.root, "destroy") as close:
+            self.assertFalse(self.app.share_saved(path, 2))
+            close.assert_not_called()
+        with mock.patch.object(rc.messagebox, "askyesno", return_value=True), \
+                mock.patch.object(self.root, "destroy") as close:
+            self.assertTrue(self.app.share_saved(path, 2))
+            close.assert_called_once()
+        self.assertEqual(self.app.shared_path, path)
+        self.assertEqual(self.app.shared_cells, 2)
 
     def test_footer_with_the_save_button_stays_visible_at_the_minimum_window_size(self):
         self.load()

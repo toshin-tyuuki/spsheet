@@ -127,7 +127,7 @@ class StructureTest(unittest.TestCase):
         raw = io.BytesIO()
         output = io.TextIOWrapper(raw, encoding="cp932", write_through=True)
         client = type("Client", (), {"http_client": FakeHTTP()})()
-        with mock.patch.object(sys, "stdout", output), mock.patch.object(sys, "argv", ["structure", "abcdefghijklmnopqrstuv"]), mock.patch.object(s.gspread, "service_account", return_value=client):
+        with mock.patch.object(sys, "stdout", output), mock.patch.object(sys, "argv", ["structure", "abcdefghijklmnopqrstuv"]), mock.patch.object(s.google, "reader", return_value=client):
             s.main()
         self.assertEqual(json.loads(raw.getvalue().decode("utf-8"))["spreadsheets"][0]["title"], "対象")
 
@@ -140,7 +140,7 @@ class StructureTest(unittest.TestCase):
             return {"spreadsheet_id": root, "title": "対象", "sheets": []}, {child}
 
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch.object(s, "inspect_one", side_effect=inspect), mock.patch.object(s.gspread, "service_account"), \
+        with mock.patch.object(s, "inspect_one", side_effect=inspect), mock.patch.object(s.google, "reader"), \
                 mock.patch.object(sys, "stdout", out), mock.patch.object(sys, "stderr", err):
             s.main([root, "--follow-id", child])  # exit code stays 0, so the warning is the signal
         self.assertEqual(json.loads(out.getvalue())["failed_imports"], [{"spreadsheet_id": child, "error": "RuntimeError"}])

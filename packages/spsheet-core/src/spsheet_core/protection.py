@@ -10,6 +10,7 @@ FILES = (
     ".agents/hooks.json",
     ".claude/settings.json",
 )
+ROOT = Path(__file__).resolve().parents[4]
 
 
 def developing():
@@ -19,7 +20,7 @@ def developing():
 def warning():
     if developing():
         return "開発用の環境です．通常利用には開発設定のない端末を開いてください．"
-    root = Path(__file__).resolve().parents[4]
+    root = ROOT
     try:
         result = subprocess.run(
             ["git", "diff", "--quiet", "--no-ext-diff", "HEAD", "--", *FILES],

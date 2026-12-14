@@ -1,12 +1,13 @@
-"""Single entry point: ``spsheet-read structure | review-cells | review-output | show | check``."""
+"""Single entry point: ``spsheet-read project | request | structure | review-cells | review-output | show | check``."""
 
 import sys
 
 USAGE = """使い方　spsheet-read <コマンド> [オプション]
 
   project        案件の一覧表示，新規作成，メモの作成
-  structure      通常のセル値を除き，数式と構造を取得
-  review-cells   人が共有するセルを選んで保存
+  request        許可設定に従って取得（AIはこちらを使う）
+  structure      通常のセル値を除き，数式と構造を取得（人が実行）
+  review-cells   人が共有するセルを選んで保存（人が実行）
   review-output  人が共有前にファイルの内容を確認
   show           既定出力の概要やシートごとの内容を表示
   check          値を表示せずに既定出力の形式か判定
@@ -33,6 +34,9 @@ def main(argv=None, *, name="spsheet-get") -> int:
     if command == "project":
         from spsheet_core import projects
         return projects.run(rest, prog)
+    if command == "request":
+        from . import request
+        return request.main(rest, prog)
     if command == "structure":
         from . import structure
         return structure.run(rest, prog)

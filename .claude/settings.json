@@ -13,6 +13,10 @@
       "PowerShell(*review-output*)",
       "Bash(*spsheet-auto *)",
       "PowerShell(*spsheet-auto *)",
+      "Bash(*spsheet-read structure*)",
+      "PowerShell(*spsheet-read structure*)",
+      "Bash(*spsheet-read review-cells*)",
+      "PowerShell(*spsheet-read review-cells*)",
       "Read(~/.spsheet-auto/**)",
       "Bash(*spsheet-write review*)",
       "Bash(*spsheet-write apply*)",
@@ -30,9 +34,7 @@
       "Write(/projects/*/reviewed/**)",
       "Edit(/output/reviewed-cells*.json)",
       "Write(/output/reviewed-cells*.json)",
-      "Edit(~/.spsheet-auto/**)",
-      "Read(~/.spsheet-inbox/**)",
-      "Edit(~/.spsheet-inbox/**)"
+      "Edit(~/.spsheet-auto/**)"
     ]
   },
   "hooks": {

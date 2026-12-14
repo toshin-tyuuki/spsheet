@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from contextlib import chdir, redirect_stderr, redirect_stdout
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from spsheet_core import projects
 from spsheet_get import review_cells, structure
@@ -57,22 +57,18 @@ class ProjectTest(unittest.TestCase):
             self.assertFalse(Path("projects").exists())
 
     def test_project_on_manual_preview_and_delivery(self):
-        from spsheet_auto.cli import Inbox
-
         folder = self.root / "changes"
         proposal = plan(ADD)
         proposal.save(folder / "draft.json")
-        inbox = Path("inbox").absolute()
-        inbox.mkdir()
-        with patch.object(cli, "default_inbox", return_value=inbox), redirect_stdout(io.StringIO()):
-            cli.main(["plan", "--project", self.name, "--changes", "draft.json",
-                      "-o", "変更 (1).json", "--send-for-review"])
+        with patch.object(cli, "send", return_value=1) as send, \
+                redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["plan", "--project", self.name, "--changes", "draft.json",
+                                       "-o", "変更 (1).json", "--send-for-review"]), 1)
         saved = folder / "変更 (1).json"
         with patch.object(cli, "review") as review:
             cli.main(["review", str(saved.absolute())])
             review.assert_called_once_with(proposal, None, project=self.name)
-        received, required, _, name = Inbox(inbox, set()).receive()
-        self.assertEqual((received, required, name), (proposal, True, self.name))
+        send.assert_called_once_with(proposal, require_review=True, project=self.name)
 
     def test_project_label_requires_valid_local_project(self):
         folder = self.root / "changes"
@@ -105,37 +101,30 @@ class ProjectTest(unittest.TestCase):
         self.assertIn(f"{self.name}\t不明", out)
         self.assertIn("other\t未調査", out)
 
-    def test_name_limit_only_for_projects_and_delivery(self):
-        from spsheet_write.changes import ReviewError, parse_plan, show
+    def test_name_limit_and_no_project_label_inside_draft(self):
+        from spsheet_write.changes import parse_plan, show
 
         name = "A" * 100
         self.assertEqual(projects.project_name(name), name)
         self.assertEqual(run_cli("project", "init", name + "B")[0], 2)
         self.assertEqual(projects.json_path(self.root, "changes", name + ".json").name, name + ".json")
         for invalid in [name + "B", "../bad", None]:
-            with self.assertRaises(ReviewError):
-                parse_plan(show({"project": invalid, "plan": vars(plan(ADD))}).encode(), delivery=True)
+            with self.assertRaises(ValueError):
+                parse_plan(show({"project": invalid, "plan": vars(plan(ADD))}).encode())
 
-    def test_oversized_delivery_preserves_proposal_and_reports_no_send(self):
-        from spsheet_write.changes import show
+    def test_oversized_draft_is_rejected_before_execution(self):
         folder = self.root / "changes"
-        proposal = plan(ADD)
-        proposal.save(folder / "draft.json")
-        inbox = Path("inbox")
-        inbox.mkdir()
-        err = io.StringIO()
-        with patch.object(cli, "LIMIT", len(show(vars(proposal)).encode())), \
-                redirect_stdout(io.StringIO()), redirect_stderr(err), self.assertRaises(SystemExit):
+        plan(ADD).save(folder / "draft.json")
+        with patch("spsheet_write.changes.LIMIT", 8), patch.object(cli, "send") as send, \
+                redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             cli.main(["plan", "--project", self.name, "--changes", "draft.json",
-                      "-o", "saved.json", "--inbox", str(inbox)])
-        self.assertTrue((folder / "saved.json").is_file())
-        self.assertEqual(list(inbox.iterdir()), [])
-        self.assertIn("送信上限", err.getvalue())
-        self.assertIn("送信していません", err.getvalue())
+                      "-o", "saved.json", "--send"])
+        send.assert_not_called()
+        self.assertFalse((folder / "saved.json").exists())
 
     def test_structure_in_independent_projects(self):
         run_cli("project", "init", "other")
-        with patch.object(structure.gspread, "service_account") as auth:
+        with patch.object(structure.google, "reader") as auth:
             for name in [self.name, "other"]:
                 auth.return_value.http_client = FakeHTTP()
                 code, out, err = run_cli("structure", SID, "--project", name, "-o", "source.json")
@@ -151,6 +140,50 @@ class ProjectTest(unittest.TestCase):
                 self.assertEqual(run_cli("structure", SID, "--project", self.name, *args)[0], 2)
             self.assertEqual(run_cli("structure", SID, "--project", "missing")[0], 2)
             auth.assert_not_called()
+
+    def test_read_request_arguments_are_validated_locally(self):
+        from spsheet_get import execution
+
+        sid, args = execution.read_request("structure", ["--project", self.name, SID])
+        self.assertEqual((sid, args.output.parent), (SID, self.root / "data"))
+        header = ["--project", self.name, "--id", SID, "--suggest", "'明細'!A1:D1"]
+        self.assertEqual(execution.read_request("header", header)[1].ranges[0].last_col, 4)
+        for kind, argv in [
+            ("structure", [SID]),
+            ("structure", ["--project", self.name, SID, "--chunk-rows", "0"]),
+            ("structure", ["--project", self.name, SID, "--chunk-rows", "-1"]),
+            ("structure", ["--project", self.name, SID, "--header", "'明細'!A1:B1"]),
+            ("structure", ["--project", self.name, SID, "--follow-id", SID]),
+            ("structure", ["--project", self.name, SID, "-o", "x.json"]),
+            ("structure", ["--project", self.name, "short"]),
+            ("structure", ["--project", "missing", SID]),
+            ("structure", ["--project", self.name, SID, "--reviewed-cells", "../x.json"]),
+            ("header", ["--project", self.name, "--id", SID, "--suggest", "'明細'!A1:D2"]),
+            ("cells", ["--project", self.name, "--id", SID]),
+            ("cells", ["--id", SID, "--suggest", "'明細'!A1:B2"]),
+            ("cells", "--id x"),
+        ]:
+            with self.subTest(kind=kind, argv=argv), self.assertRaises(execution.Rejected):
+                execution.read_request(kind, argv)
+
+    def test_request_executes_with_local_store_and_never_uses_receiver(self):
+        from spsheet_core import access
+        from spsheet_get import execution
+
+        store = access.Store(":memory:")
+        self.addCleanup(store.db.close)
+        store.update(SID, {"structure": ("許可", 0)})
+        with (patch.object(access, "run", side_effect=lambda callback: callback(store)),
+              patch.object(execution, "fetch_structure", return_value={"ok": True, "status": "構造を保存しました"}) as fetch):
+            code, out, err = run_cli("request", "structure", SID, "--project", self.name)
+        self.assertEqual((code, out.strip()), (0, "構造を保存しました"), err)
+        fetch.assert_called_once()
+        self.assertEqual(store.history()[0][2:], ("取得", "構造と数式の取得"))
+        with patch.object(access, "run") as run:
+            code, _out, err = run_cli("request", "structure", SID, "--project", self.name, "--wait", "9")
+        self.assertEqual(code, 2)
+        self.assertIn("--wait", err)
+        run.assert_not_called()
 
     def test_review_destination_and_merged_output(self):
         parser = review_cells.build_parser()
