@@ -32,7 +32,7 @@
 | 許可・承認・履歴・個人保存（`~/.spsheet-auto`）と受信方式の通信設定（`.spsheet-receiver`） | 拒否 | 拒否 |
 | 旧 `reviewed/`・`output/reviewed-cells*.json` | 拒否 | 拒否 |
 | `shared/`・`sources/` への書き込み（読み取りは許可） | 拒否 | 拒否 |
-| `SPSHEET_RECEIVER`・`SPSHEET_WRITE_KEY` を含むシェル操作 | 拒否 | 拒否 |
+| シェルでの `SPSHEET_RECEIVER`・`SPSHEET_WRITE_KEY` の変数参照・設定 | 拒否 | 拒否 |
 | `SPSHEET_GUARD_DEV` の設定（参照 `$env:SPSHEET_GUARD_DEV` は許可） | 拒否 | 拒否 |
 | エージェント設定（リポジトリのフック設定以外の `.claude/settings*.json`，`.codex/config.toml` など）の変更．フック設定への `disableAllHooks` と開発用の変数の書き込み | 拒否 | 拒否 |
 | ホームフォルダとその上位，`AppData`，`.config` を範囲にした検索 | 拒否 | 拒否 |
@@ -44,7 +44,7 @@
 ## 判定の仕組み
 
 1. **イベントの解釈**　`read_event` が各エージェントの形式（`tool_name`/`tool_input`，Antigravityの `toolCall`）を `Operation`（種類，対象パス，コマンド行または書き込む内容）にする．Codex，Claude Code，Antigravity の既知の組込みツールは `TOOL_SCHEMAS` に定義した実際の引数スキーマに従ってパス引数・グロブ引数・本文／検索語引数を区別し，本文中のパス言及（`edit_file` の `Target` や `Edit` の `old_string` 等）をパスと誤認しない．未知のツールや既知ツールの想定外引数・MCPツールは保守的に扱い，パスらしいキー名や1行の値を場所の候補として検査する．パスは作業フォルダを基準に絶対パスにし，`~`，`$HOME`，`%APPDATA%` などを展開して `./` と `name/../` を畳む．形式が読めない，コマンドが文字列でない，必須のパス引数がない場合は拒否する．
-2. **シェルの解析**　`commands` がコマンド行を `;`，`&&`，`|`，括弧で区切り，各コマンドの実行プログラムを取り出す．`uv run`，`&`，`Start-Process`，`cmd /c`，`bash -c "…"`，`pwsh -Command`，`python -m` の内側も見る．`python -m X`，`python -Im X`，`python -mX`，`uv run -m X`，`uv run --module X` は同じモジュール実行として扱い，人専用コマンドと直接接続モジュールの判定を共通にする．`git grep 'spsheet-auto manage'` のような引数中の文字列は実行とみなさない．読み取りだけのコマンド（`cat`，`rg`，`Get-Content`，`git diff` など）で，ファイルへのリダイレクトがなければ読み取りとして扱う．
+2. **構文と対象**　[guard_syntax.py](../../packages/spsheet-core/src/spsheet_core/guard_syntax.py) が Bash の構文木と [PowerShell の構文木](../../packages/spsheet-core/src/spsheet_core/guard_parser.ps1) からコマンド，引数，リダイレクト，変数操作を取り出す．引数配列は結合しない．`commands` は `uv run` や入れ子のシェルを展開し，`python -m` と `uv run -m` を同じモジュール実行にする．個々のコマンドの読み書きと出力先を別々に判定する．Pythonの `-c`，直接渡されたヒアドキュメント，PowerShellの単一引用符の文字列からのパイプは `ast.parse` で解析する．編集では新しい本文だけを，パッチではファイルごとの追加行だけを調べる．コメントや文字列に書かれたimportは実行と扱わない．
 3. **方針**　`decide` が両モード共通の保護を先に判定し，通常モードだけの制限を後に判定する．
 4. **応答**　Claude CodeとCodexには `permissionDecision: deny`，Antigravityには `decision` を返す．想定外の例外も拒否として返す．入力の内容は応答に含めない．拒否理由は保護の種類を示し，人専用コマンドではコマンド名を示す．
 
@@ -68,7 +68,7 @@ Codex CLI 0.177.4 の [設定スキーマ](https://github.com/openai/codex/blob/
 - Codex：プロジェクトの `.codex/hooks.json` はプロジェクトが信頼済みで，フック定義自体も信頼済み（内容のハッシュで記録）の場合だけ読み込まれる．定義を変えると再承認が必要．シェルと `exec_command` は `Bash`，`apply_patch` は `Edit`・`Write` の別名でも一致し，入力の `tool_name` は正規名のまま渡る．`write_stdin` とホスト側のツール（Web検索）は対象外．`onFailure` の既定は `continue`．
 - Antigravity：`.agents/hooks.json` はフック名から設定への対応（`{"spsheet": {"PreToolUse": [...]}}`）．入力は `toolCall.name`・`toolCall.args`，拒否は終了コード0で `{"decision": "deny", "reason": …}`．ワークスペースのフックは起動失敗・非0終了・不正な出力のいずれでも無視され，操作は続く（組織が必須にしたフックだけが失敗時に拒否）．現行の組込みツールは `read_file`（`Path`），`write_file`（`Path`，`Content`），`edit_file`（`Path`，`Target`，`Replacement`），`run_command`（`CommandLine`），`call_mcp_tool`（`ServerName`，`ToolName`，`Arguments`），`read_resource`，`mcp_<server>_<tool>` で，`view_file`・`write_to_file`・`replace_file_content` は廃止名である（`guard.py` には旧版向けのスキーマが残る）．`list_dir`・`grep_search`・`find_by_name` は資料に記載がないが，旧版との互換のためマッチャーとスキーマに残す．
 
-実ハーネスでの確認は，同日のClaude Code（開発モード，Windows，PowerShellツール）で `spsheet-harness-probe` が確認用メッセージで拒否されることだけを行った．CodexとAntigravityの実機確認と，通常モードでの確認は未実施で，[動作確認](../user/agent-installation.md#hooks)を各環境で人が行う．`tests/test_guard.py` の検査は合成イベントによる．
+旧版ではClaude Codeの開発モードで確認した．再設計後はWindowsのCodex開発セッションで `echo spsheet-harness-probe` が専用メッセージで拒否され，設定と別ファイルの閲覧を含む複合コマンドが通ることを確認した．通常モードと，再設計後のClaude Code・Antigravityの実機確認は未実施．[動作確認](../user/agent-installation.md#hooks)を各環境で人が行う．`tests/test_guard.py` の検査は配布コマンドを起動するものも含め合成イベントによる．
 
 ## MCPツール
 
@@ -77,9 +77,19 @@ CodexとClaude Codeは `mcp__.*`，Antigravityは `call_mcp_tool`（`ToolName` �
 - 引数を再帰的にたどり，パスらしいキーの文字列と，その他の4096文字以内の1行の値を場所の候補とする．本文に保護対象の名前があるだけで拒否する場合もある．[拒否時の手順](../../AGENTS.md#実行前フックが操作を拒否したとき)に従う．
 - 書き込みはツール名から推定する．`shared/` と `sources/` への書き込みを拒否するが，独自の操作名，サーバー内部で選ぶ保存先，ディレクトリ列挙の範囲までは判定できない．
 
-## 文字列での判定の限界
+## 設計判断と検証範囲
 
-- 鍵の名前，`.spsheet-auto`，`SPSHEET_RECEIVER` などの保護対象の名前は，シェルのコマンド行に現れるだけで拒否する．文書やコードの中でこれらを探すときは，シェルではなく検索用のツール（Grep など）を使う．検索用のツールの検索語は判定に使わない．
+0.1.0のシェル判定は引用符の解釈前に分割し，コマンド列全体に同じ書き込み判定を適用していた．そのため，設定の閲覧と無関係な変更を組み合わせると設定変更になり，解析器の本文に含まれるURLと別の実行名が通信と判定された．テストではこの2例に加え，実際に設定を書き換える場合やURLを通信関数に渡す場合を区別する．
+
+取り消された `7dc8f30` のリンク数検査は明示パスに限られ，無関係なハードリンクやUNCパスも拒否する．`4c038c3` は特定の動的importを検出するが，文字列やテストデータにも一致する．どちらも復活させない．別名の追跡や動的コードの評価は行わず，秘密情報の隔離はOSの権限で担う．
+
+- [tree-sitter-bash 0.25.1](https://pypi.org/project/tree-sitter-bash/0.25.1/)（MIT）は既存のTree-sitter基盤を共用する．Windows，Linux，macOS向けのwheelがある．PowerShellは `pwsh` をプロファイルなしで起動し，標準入力を [Parser.ParseInput](https://learn.microsoft.com/dotnet/api/system.management.automation.language.parser.parseinput) に渡す．対象コードは実行しない．Windowsでの `python -m spsheet_core.guard` 相当の一時コピー起動は5回の中央値でRead 83 ms，Bash 100 ms，PowerShell 507 ms（uv・ハーネスを除く）．常駐プロセスは使わない．
+- 公式文書の例と配布設定を照合し，Codexの `turn_id` と `tool_input.command`，Claude Codeの `old_string` と `new_string`，Antigravityの `toolCall.args.CommandLine` を合成イベントで検査する．WindowsのCodex（`turn_id` 付きBash）とネイティブシェルはPowerShellと推定する．実際の既定シェルが異なる場合や，別のシェル方言では誤判定し得る．
+- 構文エラー，対象不明・パーサー起動失敗，明確な違反は理由を分けて拒否する．いずれも拒否時の停止規則に従い，人が入力，依存関係，方針のいずれを確認すべきか判断する．編集断片が単独でPythonとして成立しない場合はパスの保護を適用し，断片からimportを推定しない．
+
+## 静的判定の限界
+
+- 変数の値，別名，実行中の作業ディレクトリ変更，任意のコマンドのオプション体系やデータの流れは復元しない．未知のコマンドでは引数を変更対象の候補として扱う．パスはイベントの作業フォルダ基準で，対象のファイルは開かない．
 - 書き込んだスクリプトを後から実行する場合，通常モードでは `.py` ファイルの内容にある直接importを検査するが，それ以外の手段は検査できない．
 - 開発モードでは任意のコードを実行できる．鍵と許可・承認データは，[開発用の環境](README.md#開発用の環境)の運用条件で隔離する．
 - シンボリックリンクやジャンクションの先は解決しない．

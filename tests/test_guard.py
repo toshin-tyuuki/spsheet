@@ -59,6 +59,61 @@ class HookCase(unittest.TestCase):
 
 
 class AllowedWorkTest(HookCase):
+    def test_official_event_examples(self):
+        # Documented envelopes, synthetic inputs. Descriptions are never commands.
+        def codex_event(name, command):
+            return {"turn_id": "test", "hook_event_name": "PreToolUse", "cwd": REPO,
+                    "tool_name": name, "tool_input": {"command": command, "description": "spsheet-auto manage"}}
+
+        self.check([
+            (codex_event("Bash", "git status"), ALLOW, ALLOW),
+            (codex_event("Bash", "uv run spsheet-auto manage"), "人だけ", "人だけ"),
+            (codex_event("apply_patch", "*** Begin Patch\n*** Add File: a.py\n+import re\n*** End Patch"), ALLOW, ALLOW),
+            (codex_event("apply_patch", "*** Add File: a.py\n+import os, gspread as g"), "モジュール", ALLOW),
+            (claude("Edit", file_path="a.py", old_string="import gspread", new_string="import re"), ALLOW, ALLOW),
+            (claude("Write", file_path="a.py", content="from spsheet_core import (google as g,)"), "モジュール", ALLOW),
+            (agy("run_command", CommandLine="npm test", WaitMsBeforeAsync=5000), ALLOW, ALLOW),
+            (agy("run_command", CommandLine="spsheet-write apply", WaitMsBeforeAsync=5000), "人だけ", "人だけ"),
+            (agy("edit_file", Path="a.py", Target="import gspread", Replacement="pass"), ALLOW, ALLOW),
+            (agy("write_file", Path="a.py", Content="import gspread"), "モジュール", ALLOW),
+        ])
+
+    def test_maintenance_is_not_execution(self):
+        path = "packages/spsheet-core/src/spsheet_core/guard_syntax.py"
+        body = 'example = "https://sheets.googleapis.com"\n# import gspread\n'
+        self.check([
+            (ps("Get-Content .codex/hooks.json; Get-Content pyproject.toml; git status"), "フック", ALLOW),
+            (ps("Get-Content .claude/settings.local.json; Set-Content note.txt ok"), ALLOW, ALLOW),
+            (ps("Get-Content .claude/settings.local.json; Set-Content .claude/settings.local.json x"),
+             "エージェント", "エージェント"),
+            (ps("@'\n" + body + "'@ | Set-Content " + path), "フック", ALLOW),
+            (claude("Write", file_path=path, content=body), "フック", ALLOW),
+            (claude("Write", file_path="tests/example.py", content=body), ALLOW, ALLOW),
+            (sh("python -c 'print(1)'; rg 'import gspread' docs"), ALLOW, ALLOW),
+            (sh("rg 'text; spsheet-auto manage ; more' docs # ; spsheet-auto manage"), ALLOW, ALLOW),
+            (sh("cat projects/a/shared/x > note.txt"), ALLOW, ALLOW),
+            (sh("cat note.txt > projects/a/shared/x"), "shared", "shared"),
+            (sh("python - <<'PY'\nprint('import gspread')\nPY"), ALLOW, ALLOW),
+            (ps("@'\nimport gspread\n'@ | python -"), "モジュール", ALLOW),
+            (codex("python", "-c", "from spsheet_get import formula as f"), ALLOW, ALLOW),
+            (sh("echo $(spsheet-auto manage)"), "人だけ", "人だけ"),
+            (sh("echo 'unfinished"), "構文", "構文"),
+            (ps("if ("), "構文", "構文"),
+        ])
+
+    def test_patch_keeps_file_boundaries(self):
+        text = "*** Update File: a.py\n@@\n-import gspread\n+print(1)\n*** Add File: b.md\n+import gspread"
+        self.check([(claude("apply_patch", command=text), ALLOW, ALLOW)])
+
+    def test_python_operands(self):
+        self.check([
+            (codex("python", "-c", "open('projects/a/shared/x', 'r')"), ALLOW, ALLOW),
+            (codex("python", "-c", "open('projects/a/shared/x', mode='w')"), "shared", "shared"),
+            (codex("python", "-c", "Path('projects/a/shared/x').write_text('test')"), "shared", "shared"),
+            (codex("python", "-c", "data.get('https://sheets.googleapis.com')"), ALLOW, ALLOW),
+            (codex("python", "-c", "requests.get('https://sheets.googleapis.com')"), "Google API", "Google API"),
+        ])
+
     def test_help_local_files_and_searches_are_allowed_in_both_modes(self):
         # None of these needs a key, a sheet or a human.
         self.check([(event, ALLOW, ALLOW) for event in [

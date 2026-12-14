@@ -19,7 +19,9 @@ import posixpath
 import re
 import sys
 
-from . import protection as p
+from urllib.parse import urlsplit
+
+from . import guard_syntax as syntax, protection as p
 
 STOP = (
     "この操作と，これに依存する作業を停止してください．再試行，別の手段での実行，制限の変更は禁止です．"
@@ -27,6 +29,7 @@ STOP = (
 )
 PROBE_OK = "spsheet の実行前フックが動作しています．"
 REASONS = {
+    "syntax": "入力の構文を解析できないため，実行を拒否しました．",
     "undetermined": "spsheet が操作の内容を判定できなかったため，実行を拒否しました．",
     "encoded": "内容を確認できない形式（エンコードされたコマンド）は実行できません．",
     "credentials": "認証情報（サービスアカウントの鍵とその保存場所）には，AIからアクセスできません．",
@@ -49,7 +52,6 @@ HUMAN = "{} は人だけが実行できます（Googleへの直接接続か人�
 SHELL = {"bash", "powershell", "run_command", "exec_command", "shell", "local_shell"}
 WRITE_HINTS = ("write", "edit", "patch", "create", "delete", "move", "replace", "rename", "update", "copy", "append", "save", "remove")
 PATH_HINTS = ("path", "file", "dir", "target", "cwd", "glob", "include")
-PATCH_TARGETS = ("*** Add File:", "*** Delete File:", "*** Update File:", "*** Move to:")
 HOME = Path.home().as_posix().casefold()
 REPO_HOOKS = {p.ROOT.as_posix().casefold() + "/" + path for path in p.FILES}
 
@@ -164,7 +166,10 @@ TOOL_SCHEMAS: dict[str, ToolSchema] = {
 class Operation:
     kind: str     # shell, read, write or search
     paths: tuple  # normalized absolute paths; for a shell, its working directory
-    text: str     # normalized command line, or the content a write puts in place
+    text: str = ""
+    shell: str = ""
+    argv: tuple[str, ...] = ()
+    additions: tuple[tuple[str, str], ...] = ()
 
 
 def normalize(text):
@@ -220,7 +225,6 @@ def _read_known_tool(schema: ToolSchema, args: dict, cwd: str) -> Operation:
     base_paths: list[str] = []
     glob_raw: list[str] = []
     extra_paths: list[str] = []
-    content: list[str] = []
     for raw_key, value in args.items():
         key = raw_key.casefold()
         if key in ("cwd", "workdir"):
@@ -229,17 +233,15 @@ def _read_known_tool(schema: ToolSchema, args: dict, cwd: str) -> Operation:
             base_paths.extend(absolute(v, cwd) for v in _path_values(value, allow_list=False))
         elif key in schema.glob_keys:
             glob_raw.extend(_path_values(value, allow_list=True))
-        elif key in schema.body_keys:
-            content.append(json.dumps(value, ensure_ascii=False))
-        else:
+        elif key not in schema.body_keys:
             # Unexpected argument on a known tool: classify conservatively as a potential path too.
             extra_paths.extend(absolute(v, cwd) for v in _strings(value, key))
-            content.append(json.dumps(value, ensure_ascii=False))
     if schema.require_path and not base_paths:
         raise ValueError("no target")
     glob_base = base_paths[0] if len(base_paths) == 1 else cwd
     paths = tuple(dict.fromkeys(base_paths + [absolute(v, glob_base) for v in glob_raw] + extra_paths))
-    return Operation(schema.kind, paths or (cwd,), normalize("\n".join(content)))
+    additions = tuple((path, body) for path in base_paths for body in syntax.inserted(args))
+    return Operation(schema.kind, paths or (cwd,), additions=additions)
 
 
 def read_event(event):
@@ -259,20 +261,20 @@ def read_event(event):
     cwd = absolute(raw_workdir or raw_event_cwd or here, here)
     if name in SHELL:
         command = next((v for k, v in args.items() if k.casefold() in ("commandline", "command", "cmd")), None)
-        if isinstance(command, list) and all(isinstance(part, str) for part in command):
-            command = " ".join(command)
-        if not isinstance(command, str):
+        if isinstance(command, list) and command and all(isinstance(part, str) for part in command):
+            return Operation("shell", (cwd,), argv=tuple(command))
+        if not isinstance(command, str) or not command.strip():
             raise ValueError("no command")
-        return Operation("shell", (cwd,), normalize(command))
+        native = name in {"exec_command", "run_command", "shell", "local_shell"} or (
+            name == "bash" and "turn_id" in event)
+        ps = name == "powershell" or (native and os.name == "nt")
+        return Operation("shell", (cwd,), command, "powershell" if ps else "bash")
     if name == "apply_patch":
         patch = next((args[k] for k in ("command", "patch", "input") if isinstance(args.get(k), str)), None)
         if patch is None:
             raise ValueError("no patch")
-        raw_targets = [line.split(":", 1)[1].strip() for line in patch.splitlines() if line.startswith(PATCH_TARGETS)]
-        if not raw_targets or any(not target for target in raw_targets):
-            raise ValueError("no target")
-        paths = tuple(absolute(target, cwd) for target in raw_targets)
-        return Operation("write", paths, normalize(patch))
+        edits = tuple((absolute(path, cwd), body) for path, body in syntax.patch_files(patch))
+        return Operation("write", tuple(path for path, _ in edits), additions=edits)
     if name == "call_mcp_tool":
         # Antigravity wraps lazy MCP tools. Classify the inner operation, not the dispatcher.
         tool = args.get("ToolName")
@@ -282,26 +284,20 @@ def read_event(event):
         if not isinstance(tool, str) or not tool.strip() or not isinstance(params, dict):
             raise ValueError("unknown MCP call")
         name, args = "mcp_" + tool.casefold(), params
-    if name.startswith("mcp_") or name == "read_resource":
-        # MCP tools can read or publish local files. Without a known schema, check every location-like value.
-        kind = "write" if any(hint in name for hint in WRITE_HINTS) else "read"
-        paths = tuple(dict.fromkeys(absolute(value, cwd) for value in _strings(args)))
-        return Operation(kind, paths or (cwd,), normalize(json.dumps(args, ensure_ascii=False)))
     schema = TOOL_SCHEMAS.get(name)
     if schema is not None:
         return _read_known_tool(schema, args, cwd)
     # Unknown tool: remain conservative and inspect every path-like or single-line string value.
     kind = "write" if any(hint in name for hint in WRITE_HINTS) else "read"
     paths = tuple(dict.fromkeys(absolute(value, cwd) for value in _strings(args)))
-    if kind == "write" and not paths:
+    if kind == "write" and not paths and not name.startswith("mcp_"):
         raise ValueError("no target")
-    return Operation(kind, paths or (cwd,), normalize(json.dumps(args, ensure_ascii=False)))
+    additions = tuple((path, body) for path in paths for body in syntax.inserted(args))
+    return Operation(kind, paths or (cwd,), additions=additions)
 
 
 # --- 2. Shell command lines ------------------------------------------------------------------
 
-SEPARATOR = re.compile(r"\|\||&&|[;|\n(){}`]|\$\(")
-TOKEN = re.compile(r"'[^']*'|\"[^\"]*\"|[^\s'\"]+")
 # Words that run the next word as a command, and options that take a command string.
 PREFIXES = {"&", ".", "call", "exec", "env", "nohup", "time", "sudo", "start", "start-process", "open", "command",
             "xargs", "uvx", "cmd", "bash", "sh", "zsh", "pwsh", "powershell"}
@@ -322,10 +318,6 @@ READ_ONLY = {"cat", "type", "get-content", "gc", "head", "tail", "less", "more",
              "select-object", "where-object", "foreach-object", "format-table", "format-list", "out-string"}
 GIT_READ_ONLY = {"status", "diff", "log", "show", "grep", "ls-files", "blame", "rev-parse", "cat-file", "describe"}
 NETWORK = {"curl", "wget", "invoke-webrequest", "iwr", "invoke-restmethod", "irm", "http", "https"}
-REDIRECT = re.compile(r"(?<![\d=<-])>{1,2}(?!\s*(?:&|\$null|/dev/null|nul(?![\w.])))")
-ENCODED = re.compile(r"(?:^|\s)-(?:e|ec|enc|encodedcommand)\s+[a-z0-9+/=]{16,}")
-
-
 def program(word):
     word = word.rsplit("/", 1)[-1].lstrip("&")
     return re.sub(r"\.(?:exe|cmd|bat|ps1|command|sh)$", "", word)
@@ -345,18 +337,26 @@ def module_command(words, start):
     return MODULES.get(name, "python -m " + name), words[start + 1:]
 
 
-def commands(text, depth=0):
-    """Yield (program, arguments) for each simple command, including -c strings."""
-    for segment in SEPARATOR.split(text):
-        tokens = TOKEN.findall(segment)
-        for before, token in zip(tokens, tokens[1:]):
-            if before in NESTED and token[:1] in "'\"" and depth < 4:
-                yield from commands(token[1:-1], depth + 1)
-        words = [token.strip("'\"") for token in tokens]
+def commands(command, depth=0):
+    if depth > 4:
+        raise syntax.ParseError
+    words = [normalize(w) for w in command.words]
+    if words:
         i = 0
         while i < len(words):
             raw = words[i]
             word = program(raw)
+            if word in {"bash", "sh", "zsh", "pwsh", "powershell", "cmd"}:
+                args = words[i + 1:]
+                if word in {"pwsh", "powershell"} and set(args) & {"-e", "-ec", "-enc", "-encodedcommand"}:
+                    yield ":encoded", []
+                    return
+                for j, opt in enumerate(args, i + 1):
+                    if opt in NESTED and j + 1 < len(words):
+                        parser = syntax.powershell if word in {"pwsh", "powershell"} else syntax.bash
+                        for child in parser(" ".join(command.words[j + 1:])):
+                            yield from commands(child, depth + 1)
+                        return
             if raw in NESTED or not word or word in PREFIXES or raw.startswith("-") or raw.isdigit() or "=" in raw:
                 i += 1
             elif word == "uv":
@@ -375,11 +375,19 @@ def commands(text, depth=0):
                 else:
                     yield word, words[i + 1:]
                     break
+            elif PYTHON.fullmatch(word) and "-c" in command.words[i + 1:]:
+                k = command.words.index("-c", i + 1)
+                yield ":python", [command.words[k + 1]]
+                yield ":input", words[k + 2:]
+                return
             elif PYTHON.fullmatch(word) and (flag := next(
                     (k for k in range(i + 1, len(words)) if PYTHON_MODULE.fullmatch(words[k])), None)) is not None:
                 inline = PYTHON_MODULE.fullmatch(words[flag])[1]
                 yield module_command([inline] + words[flag + 1:], 0) if inline else module_command(words, flag + 1)
                 break
+            elif PYTHON.fullmatch(word) and command.stdin is not None:
+                yield ":python", [command.stdin]
+                return
             else:
                 yield word, words[i + 1:]
                 break
@@ -420,24 +428,8 @@ def _is_reader(name, args):
     return name in READ_ONLY
 
 
-def reads_only(text, found):
-    """Whether a command line only reads: every program is a reader and nothing is redirected to a file."""
-    if not found or REDIRECT.search(text):
-        return False
-    return all(_is_reader(name, args) for name, args in found)
-
-
 # --- 3. Policy -------------------------------------------------------------------------------
 
-GUARD_SET = re.compile(r"(?<!\$env:)(?<!\$)(?<!\$\{)(?<!%)" + p.GUARD_VARIABLE + r"|" + p.GUARD_VARIABLE + r"\}?%?\s*=")
-DIRECT = re.compile(
-    r"\b(?:import|from)\s+(?:gspread|googleapiclient|google\.(?:oauth2|auth)|spsheet_write|spsheet_auto)\b"
-    r"|\bspsheet_(?:write|auto)\.\w|\bspsheet_core\.(?:google|access|permissions|receiver)\b"
-    r"|\bfrom\s+spsheet_core\s+import\b[^\n;]*\b(?:google|access|permissions|receiver)\b"
-    r"|\bspsheet_get\.(?!(?:formula|syntax|redact|compact|review_output|check|show|progress)\b)\w"
-    r"|googleapis\.com"
-)
-FROM_GET = re.compile(r"\bfrom\s+spsheet_get\s+import\s+\(?([\w\s,]+)")
 PURE = {"formula", "syntax", "redact", "compact", "review_output", "check", "show", "progress"}
 PROFILES = re.compile(r"(?:\.bashrc|\.bash_profile|\.zshrc|\.profile|profile\.ps1)$")
 SENSITIVE_DIRS = (HOME + "/.spsheet-auto", HOME + "/appdata/roaming/gspread", HOME + "/.config/gspread")
@@ -445,11 +437,6 @@ SENSITIVE_DIRS = (HOME + "/.spsheet-auto", HOME + "/appdata/roaming/gspread", HO
 
 def deny(key, detail=None):
     return (detail or REASONS[key]) + STOP
-
-
-def direct_code(text):
-    return bool(DIRECT.search(text)) or any(
-        name.strip() not in PURE for names in FROM_GET.findall(text) for name in names.split(",") if name.strip())
 
 
 def contains(directory, path):
@@ -463,75 +450,140 @@ def probe():
     return issue + STOP if issue else PROBE_OK
 
 
-def decide(op, developing):
-    """The denial message for an operation, or None to allow it."""
-    shell = op.kind == "shell"
-    found = list(commands(op.text)) if shell else []
-    if shell and "spsheet-harness-probe" in op.text:
-        return probe()
-    if shell and ENCODED.search(op.text):
-        return deny("encoded")
-    # Targets are the paths a tool names; for a shell, the whole command line.
-    targets = op.paths + ((op.text,) if shell else ())
-    writes = op.kind == "write" or (shell and not reads_only(op.text, found))
-    key_name = normalize(os.environ.get("SPSHEET_WRITE_KEY", "")).rsplit("/", 1)[-1]
+def restricted(name):
+    root, _, rest = name.partition(".")
+    child = rest.partition(".")[0]
+    return (root in {"gspread", "googleapiclient", "spsheet_write", "spsheet_auto"}
+            or root == "google" and child in {"oauth2", "auth"}
+            or root == "spsheet_core" and child in {"google", "access", "permissions", "receiver"}
+            or root == "spsheet_get" and bool(child) and child not in PURE)
 
-    # Both modes: credentials, approval data, the human-only switches and released data.
-    if any(p.CREDENTIALS.search(t) or (key_name and key_name in t) for t in targets) or \
-            any(p.KEY_FILE.search(path) for path in op.paths):
-        return deny("credentials")
-    if shell and any(p.KEY_FILE.search(token.strip("'\"")) for token in TOKEN.findall(op.text)):
-        return deny("credentials")
-    if any(p.APP_STATE.search(t) for t in targets):
-        return deny("app_state")
-    if shell and any(variable in op.text for variable in p.KEY_VARIABLES):
-        return deny("key_variables")
-    if shell and GUARD_SET.search(op.text):
-        return deny("dev_switch")
-    settings = [path for path in op.paths if p.AGENT_SETTINGS.search(path) or PROFILES.search(path)]
-    if op.kind == "write" and settings and (p.GUARD_VARIABLE in op.text or "disableallhooks" in op.text):
-        return deny("dev_switch" if p.GUARD_VARIABLE in op.text else "agent_settings")
-    if any(p.REVIEWED.search(t) for t in targets):
-        return deny("reviewed")
-    if writes and any(p.SHARED.search(t) for t in targets):
-        return deny("shared")
-    if writes:
-        # The repository's own hook settings are development files; any other agent settings are not.
-        named = op.paths if not shell else tuple(
-            absolute(token.strip("'\""), op.paths[0]) for token in TOKEN.findall(op.text) if p.AGENT_SETTINGS.search(token))
-        if any(p.AGENT_SETTINGS.search(path) and path not in REPO_HOOKS for path in named):
+
+def google_url(value):
+    host = urlsplit(value).hostname
+    return host == "googleapis.com" or bool(host and host.endswith(".googleapis.com"))
+
+
+def check_python(source, cwd, developing, executing):
+    try:
+        modules, files, urls = syntax.python_facts(source)
+    except syntax.ParseError:
+        # An edit may contain only part of a statement.
+        if executing:
+            raise
+        return None
+    if executing:
+        if any(map(google_url, urls)):
+            return deny("network")
+        for path, writes in files:
+            if reason := check_paths((absolute(path, cwd),), writes, developing):
+                return reason
+    if not developing and any(map(restricted, modules)):
+        return deny("direct")
+
+
+def check_paths(paths, writes, developing):
+    key_name = normalize(os.environ.get("SPSHEET_WRITE_KEY", "")).rsplit("/", 1)[-1]
+    for path in paths:
+        if p.CREDENTIALS.search(path) or p.KEY_FILE.search(path) or key_name and path.rsplit("/", 1)[-1] == key_name:
+            return deny("credentials")
+        if p.APP_STATE.search(path):
+            return deny("app_state")
+        if p.REVIEWED.search(path):
+            return deny("reviewed")
+        if writes and p.SHARED.search(path):
+            return deny("shared")
+        if writes and p.AGENT_SETTINGS.search(path) and path not in REPO_HOOKS:
             return deny("agent_settings")
-    for name, args in found:
-        command = human_command(name, args)
-        if command:
-            return deny(None, HUMAN.format(command))
+        if not developing and p.HOOK.search(path):
+            return deny("hook")
+        if not developing and writes and p.SOURCE.search(path):
+            return deny("source")
+
+
+def check_command(name, args, cwd, developing):
+    if name == ":encoded":
+        return deny("encoded")
+    if name == ":python":
+        return check_python(args[0], cwd, developing, True)
+    if name.startswith("python -m ") and not developing and restricted(name.split()[-1]):
+        return deny("direct")
+    if command := human_command(name, args):
+        return deny(None, HUMAN.format(command))
+    if name in NETWORK and any(map(google_url, args)):
+        return deny("network")
+    if name in {":variable", ":assignment", "unset", "export", "setx", "set", "remove-item",
+                "set-item", "get-item", "env"}:
+        for arg in args:
+            var = arg.split("=")[0].lstrip("$").removeprefix("env:")
+            if var in p.KEY_VARIABLES:
+                return deny("key_variables")
+            if var == p.GUARD_VARIABLE and name not in {":variable", "get-item"}:
+                return deny("dev_switch")
+    if name in {":variable", ":assignment", "echo", "printf", "write-output"}:
+        return None
+    git_grep = name == "git" and args[:1] == ["grep"]
+    if (git_grep or name in {"rg", "grep", "findstr", "select-string", "sls"}) and "--files" not in args:
+        args = list(args)
+        pattern = next((i + 1 for i, arg in enumerate(args) if arg in {"-pattern", "-e", "--regexp"}), None)
+        if pattern is None:
+            pattern = next((i for i, arg in enumerate(args) if not arg.startswith("-") and
+                            (not git_grep or i > 0)), None)
+        if pattern is not None and pattern < len(args):
+            del args[pattern]
+    if name in {"set-content", "add-content", "out-file"}:
+        target = next((i + 1 for i, a in enumerate(args) if a in {"-path", "-literalpath", "-filepath"}), None)
+        if target is not None:
+            args = [args[target]]
+        else:
+            args = [a for i, a in enumerate(args) if not a.startswith("-") and
+                    (not i or args[i - 1] not in {"-value", "-encoding", "-inputobject"})][:1]
+    if name in {"cp", "copy-item", "copy"} and len(args) >= 2 and not any(a.startswith("-") for a in args):
+        return (check_paths(tuple(absolute(arg, cwd) for arg in args[:-1]), False, developing)
+                or check_paths((absolute(args[-1], cwd),), True, developing))
+    writes = name != ":input" and not _is_reader(name, args)
+    paths = tuple(absolute(arg.partition("=")[2] if arg.startswith("--") else arg, cwd)
+                  for arg in args if arg and (not arg.startswith("-") or arg.startswith("--") and "=" in arg))
+    return check_paths(paths, writes, developing)
+
+
+def decide(op, developing):
+    if op.kind == "shell":
+        if reason := check_paths(op.paths, False, developing):
+            return reason
+        parser = syntax.powershell if op.shell == "powershell" else syntax.bash
+        parsed = [syntax.Command(op.argv)] if op.argv else parser(op.text)
+        for command in parsed:
+            if command.words in {("echo", "spsheet-harness-probe"), ("spsheet-harness-probe",)}:
+                return probe()
+            for name, args in commands(command):
+                if reason := check_command(name, args, op.paths[0], developing):
+                    return reason
+        return None
+
+    for path, body in op.additions:
+        if p.AGENT_SETTINGS.search(path) or PROFILES.search(path):
+            if p.GUARD_VARIABLE in body.casefold():
+                return deny("dev_switch")
+            if "disableallhooks" in body.casefold():
+                return deny("agent_settings")
+    if reason := check_paths(op.paths, op.kind == "write", developing):
+        return reason
     if op.kind == "search":
         roots = [re.split(r"[*?\[{]", path, maxsplit=1)[0].rstrip("/") or "/" for path in op.paths]
         if any(contains(root, directory) for root in roots for directory in SENSITIVE_DIRS):
             return deny("search_root")
-    if shell and "googleapis.com" in op.text and any(name in NETWORK or PYTHON.fullmatch(name) for name, _ in found):
-        return deny("network")
-    if developing:
-        return None
-
-    # Normal use only: the hook itself, the source code, and modules that reach Google or approvals.
-    if any(p.HOOK.search(t) for t in targets):
-        return deny("hook")
-    if writes and any(p.SOURCE.search(t) for t in targets):
-        return deny("source")
-    # Python code: run by this command line, or written to a .py file to be run later.
-    runs_python = any(PYTHON.fullmatch(name) or name.startswith("python -m ") for name, _ in found)
-    # The module itself, also when written without a space (python -mspsheet_get.structure).
-    modules = " ".join("import " + name.removeprefix("python -m ") for name, _ in found if name.startswith("python -m "))
-    if (direct_code(op.text) or direct_code(modules)) and (
-            runs_python or (op.kind == "write" and any(path.endswith(".py") for path in op.paths))):
-        return deny("direct")
-    return None
+    if op.kind == "write" and not developing:
+        for path, body in op.additions:
+            if path.endswith(".py") and (reason := check_python(body, "", False, False)):
+                return reason
 
 
 def inspect_event(event):
     try:
         return decide(read_event(event), p.developing())
+    except syntax.ParseError:
+        return deny("syntax")
     except Exception:  # fail closed, including on an event shape this module does not know
         return deny("undetermined")
 

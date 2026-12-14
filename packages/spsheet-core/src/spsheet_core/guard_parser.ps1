@@ -1,0 +1,38 @@
+# The input is data. Never invoke the script block or evaluate expressions.
+$ErrorActionPreference = 'Stop'
+[Console]::InputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$tokens = $errorsFound = $null
+$tree = [System.Management.Automation.Language.Parser]::ParseInput(
+    [Console]::In.ReadToEnd(), [ref]$tokens, [ref]$errorsFound)
+if ($errorsFound.Count) { exit 2 }
+function LiteralText($node) {
+    if ($node -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
+        return $node.Value
+    }
+    return $node.Extent.Text
+}
+$items = foreach ($node in $tree.FindAll({param($n) $true}, $true)) {
+    switch ($node.GetType().Name) {
+        CommandAst {
+            $words = @(foreach ($part in $node.CommandElements) { LiteralText $part })
+            $record = @{words=$words}
+            $pipeline = $node.Parent.PipelineElements
+            if ($pipeline.Count -eq 2 -and $pipeline[1] -eq $node -and
+                $pipeline[0].Expression -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
+                $record.stdin = $pipeline[0].Expression.Value
+            }
+            $record
+        }
+        FileRedirectionAst { @{output=(LiteralText $node.Location)} }
+        AssignmentStatementAst { @{assignment=$node.Left.Extent.Text} }
+        InvokeMemberExpressionAst {
+            if ($node.Member.Value -eq 'SetEnvironmentVariable' -and $node.Arguments.Count) {
+                @{assignment=(LiteralText $node.Arguments[0])}
+            }
+        }
+        VariableExpressionAst {
+            if ($node.VariablePath.IsDriveQualified) { @{variable=$node.VariablePath.UserPath} }
+        }
+    }
+}
+ConvertTo-Json -InputObject @($items) -Compress -Depth 5

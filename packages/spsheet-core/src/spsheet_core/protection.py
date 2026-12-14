@@ -8,6 +8,8 @@ import re
 import subprocess
 
 FILES = (
+    "packages/spsheet-core/src/spsheet_core/guard_syntax.py",
+    "packages/spsheet-core/src/spsheet_core/guard_parser.ps1",
     "packages/spsheet-core/src/spsheet_core/guard.py",
     "packages/spsheet-core/src/spsheet_core/protection.py",
     ".codex/hooks.json",

@@ -1,5 +1,9 @@
 # 変更履歴と移行手順
 
+## 未リリース
+
+- 実行前フックがシェルの各コマンド，Pythonコード，パッチの追加内容を分けて判定する．更新後は `uv sync --locked` を実行し，PowerShellを使う環境では `pwsh` を用意して，[各AIで動作を確認する](docs/user/agent-installation.md#hooks)．
+
 ## 0.1.0（2026-12-15）
 
 最初の基準版．実際のAIハーネスと業務用スプレッドシートでの確認は，利用者側で[フックの動作確認](docs/user/agent-installation.md#hooks)と[既知の制約](docs/spec/SPEC.md#既知の制約と未実施の検証)に沿って行う．
