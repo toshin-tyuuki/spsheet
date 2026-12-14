@@ -178,12 +178,6 @@ def normalize(text):
                         ("%appdata%", HOME + "/appdata/roaming"), ("$env:appdata", HOME + "/appdata/roaming")):
         text = text.replace(token, path)
     text = re.sub(r"(?<![\w~.-])~(?=/|$|\s)", HOME, text)
-    # Collapse ./ and name/../ so that a/../a/reviewed still reads as a/reviewed.
-    previous = None
-    while previous != text:
-        previous = text
-        text = re.sub(r"(?<![^/\s'\"])\./", "", text)
-        text = re.sub(r"(?<![^/\s'\"])(?!\.\./)[^/\s'\"]+/\.\./", "", text)
     return text
 
 
@@ -328,7 +322,8 @@ PREFIXES = {"&", ".", "call", "exec", "env", "nohup", "time", "sudo", "start", "
             "xargs", "uvx", "command"}
 UV_VALUES = {"--project", "--directory", "--with", "--python", "-p", "--package", "--env-file", "--extra",
              "--group", "--index", "--with-requirements", "--from", "--config-file", "--cache-dir",
-             "--python-preference", "--python-fetch", "--color"}
+             "--python-preference", "--python-fetch", "--color", "-w", "--with-editable", "-i",
+             "--index-url", "-f", "--find-links", "-P", "--upgrade-package", "-C", "--config-setting"}
 PYTHON = re.compile(r"(?:python(?:3(?:\.\d+)?)?w?|py)")
 MODULES = {"spsheet_get": "spsheet-read", "spsheet_get.cli": "spsheet-read", "spsheet_write": "spsheet-write",
            "spsheet_write.cli": "spsheet-write", "spsheet_auto": "spsheet-auto", "spsheet_auto.cli": "spsheet-auto"}
@@ -351,7 +346,7 @@ def program(word):
 
 # Python's flags that take no value may share a word with -m (-Im x), and the module may follow it (-mx).
 PYTHON_ENTRY = re.compile(r"-[bBdEhiIOPqsSuvVx]*(c|m)(.*)", re.S)
-UV_MODULE = re.compile(r"-[a-z]*m|--module")
+UV_MODULE = re.compile(r"-[qvnU]*m[qvnU]*|--module")
 
 
 def module_command(words, start):
@@ -400,21 +395,31 @@ def commands(command, depth=0):
                 for child in children:
                     yield from commands(child, depth + 1)
                 return
+        if i == 1 and word in PS_FILES and command.ps_args is not None:
+            yield word, command.ps_args
+            return
         if word in PREFIXES or raw.startswith("-") or "=" in raw:
             continue
         if word == "uv":
-            module = running = False
+            module = running = script = False
             while i < len(words):
                 opt = words[i]
                 if opt == "run" and not running:
                     running = True
+                elif opt in {"--", "-"}:
+                    if opt == "--":
+                        i += 1
+                    break
                 elif opt.startswith("-"):
+                    script |= running and opt in {"-s", "--script"}
                     module |= running and bool(UV_MODULE.fullmatch(opt))
                     key, sep, value = opt.partition("=")
                     if key in UV_VALUES and not sep:
                         i += 1
                         value = words[i]
-                    if key in {"--project", "--directory", "--env-file", "--with-requirements", "--config-file"}:
+                    if key == "--directory":
+                        yield ":cwd", [value]
+                    elif key in {"--project", "--env-file", "--with-requirements", "--with-editable", "--config-file"}:
                         yield ":input", [value]
                 else:
                     break
@@ -423,7 +428,13 @@ def commands(command, depth=0):
                 yield module_command(words, i)
                 return
             if running:
-                continue
+                if i == len(words) or not (script or words[i].endswith((".py", ".pyw")) or words[i] == "-"):
+                    continue
+                if words[i] != "-":
+                    yield ":input", [words[i]]
+                elif command.stdin is not None:
+                    yield ":python", [command.stdin]
+                return
         if PYTHON.fullmatch(word):
             while i < len(words) and words[i].startswith("-") and words[i] != "-":
                 opt = words[i]
@@ -467,10 +478,71 @@ def human_command(name, args):
 
 # Option values are data unless the command gives them a filesystem role.
 GIT_VALUES = {"-c", "--config-env", "--namespace", "--super-prefix"}
-SEARCH = {"rg", "grep", "findstr", "select-string", "sls"}
-PS_OPTIONS = {"copy-item", "move-item", "new-item", "set-content", "add-content", "out-file", "get-content", "gc",
-              "get-childitem", "gci", "get-item", "test-path", "select-string", "sls", "invoke-webrequest",
-              "invoke-restmethod"}
+SEARCH = {"rg", "grep", "findstr"}
+PS_FILES = {"copy-item", "move-item", "new-item", "set-content", "add-content", "out-file",
+            "get-content", "gc", "get-childitem", "gci", "get-item", "test-path", "select-string", "sls"}
+
+
+def ps_operands(name, args):
+    """Bind only file-related slots. A quoted string starting with '-' is a value tuple."""
+    slots = ["path"]
+    parameters = "path literalpath filter include exclude encoding credential stream"
+    if name in {"copy-item", "move-item"}:
+        slots.append("destination")
+        parameters += " destination"
+    elif name == "new-item":
+        parameters = "path name itemtype value"
+    elif name in {"set-content", "add-content"}:
+        parameters += " value"
+    elif name == "out-file":
+        parameters = "filepath literalpath encoding width inputobject"
+    elif name in {"select-string", "sls"}:
+        slots.insert(0, "pattern")
+        parameters += " pattern inputobject context culture"
+    elif name in {"get-content", "gc"}:
+        parameters += " totalcount tail readcount delimiter"
+    elif name in {"get-childitem", "gci"}:
+        parameters += " depth attributes"
+    elif name == "test-path":
+        parameters += " pathtype olderthan newerthan"
+    parameters += " erroraction warningaction informationaction errorvariable outvariable outbuffer pipelinevariable"
+    parameters = parameters.split()
+    aliases = {"ea": "erroraction", "wa": "warningaction", "ev": "errorvariable", "ov": "outvariable",
+               "lp": "literalpath", "pspath": "literalpath", "type": "itemtype", "target": "value",
+               "first": "totalcount", "last": "tail", "path": "filepath" if name == "out-file" else "path"}
+    bound, positional = {}, []
+    it = iter(args)
+    for arg in it:
+        if isinstance(arg, str) and arg.startswith("-"):
+            key = arg[1:].casefold()
+            key = aliases.get(key, key)
+            matches = [p for p in parameters if p.startswith(key)]
+            if key not in matches:
+                if len(matches) != 1:
+                    continue  # switch or unsupported parameter
+                key = matches[0]
+            key = "path" if key in {"literalpath", "filepath"} else key
+            if key in bound:
+                raise ValueError("duplicate parameter")
+            value = next(it, None)
+            if value is None or isinstance(value, str) and value.startswith("-"):
+                raise ValueError("missing parameter value")
+            bound[key] = (value,) if isinstance(value, str) else value
+        else:
+            positional.append((arg,) if isinstance(arg, str) else arg)
+    bound.update(zip((k for k in slots if k not in bound), positional))
+    paths = bound.get("path", ())
+    if name == "new-item":
+        if "name" in bound:
+            leaf, = bound["name"]
+            paths = [base.rstrip("/\\") + "/" + leaf for base in paths] or [leaf]
+        if bound.get("itemtype", ("",))[0].casefold() in {"symboliclink", "hardlink", "junction"}:
+            for value in bound.get("value", ()):
+                yield value, False
+    for path in paths:
+        yield path, name not in READ_ONLY and name != "copy-item"
+    for dest in bound.get("destination", ()):
+        yield dest, True
 
 
 # Only syntax and file roles are needed here. Tests compare these signatures with
@@ -535,11 +607,15 @@ def operands(name, args):
         return
     flags = ""
     paths = True
+    base = ""
     if name == "gh" and args:
         if args[0] in {"-R", "--repo"}:
             args = args[2:]
         elif args[0].startswith(("-R", "--repo=")):
             args = args[1:]
+    if name in PS_FILES:
+        yield from ps_operands(name, args)
+        return
     if name in HUMAN_ONLY:
         yield from cli_operands(name, args)
         return
@@ -547,14 +623,15 @@ def operands(name, args):
         i = 0
         while i < len(args) and args[i].startswith("-"):
             key, sep, _ = args[i].partition("=")
-            if key == "-C":
-                yield args[i + 1], False
-                i += 2
-            elif key.startswith("-C"):
-                yield args[i][2:], False
-                i += 1
+            if key.startswith("-C"):
+                folder = args[i + 1] if key == "-C" else args[i][2:]
+                if folder:
+                    base = os.path.join(base, folder)
+                    yield base, False
+                i += 2 if key == "-C" else 1
             elif key in {"--git-dir", "--work-tree"}:
-                yield args[i].partition("=")[2] if sep else args[i + 1], False
+                folder = args[i].partition("=")[2] if sep else args[i + 1]
+                yield os.path.join(base, folder), False
                 i += 1 if sep else 2
             elif key in GIT_VALUES and not sep:
                 i += 2
@@ -568,59 +645,53 @@ def operands(name, args):
         if sub in {"add", "commit", "restore", "reset", "checkout", "rm"}:
             reads.add("--pathspec-from-file")
         if sub == "commit":
-            flags = "asvqnpeiob"
+            flags = "asvqnpeiobz"
             reads |= {"-F", "--file", "-t", "--template"}
             data = {"-m", "--message", "--author", "--date", "--trailer", "-C", "-c",
-                    "--reuse-message", "--reedit-message", "--fixup", "--squash"}
+                    "--reuse-message", "--reedit-message", "--fixup", "--squash", "-U", "--unified", "--inter-hunk-context"}
         elif sub in {"tag", "merge", "notes", "stash"}:
             action = ""
+            if sub == "notes" and args and args[0].partition("=")[0] == "--ref":
+                args = args[1 if "=" in args[0] else 2:]
             if sub in {"notes", "stash"} and args and not args[0].startswith("-"):
                 action, args = args[0], args[1:]
             paths = sub == "stash" and action in {"", "push"}
             if paths:
                 reads.add("--pathspec-from-file")
+                data.update({"-U", "--unified", "--inter-hunk-context"})
             if sub in {"tag", "merge"} or (sub, action) in {
                     ("notes", "add"), ("notes", "append"), ("stash", ""), ("stash", "push"), ("stash", "store")}:
-                data = {"-m", "--message"}
+                data.update({"-m", "--message"})
             if sub in {"tag", "merge", "notes"}:
                 reads = {"-F", "--file"}
-            flags = {"tag": "asfe", "stash": "pSkuaq", "merge": "qv", "notes": "f"}[sub]
+            flags = {"tag": "asfe", "stash": "pSkuaq", "merge": "qven", "notes": "fe"}[sub]
         elif sub in {"diff", "log", "show"}:
             outputs = {"--output"}
             data = {"-S", "-G", "--diff-filter", "--word-diff-regex"}
             if sub in {"log", "show"}:
                 data |= {"--format", "--grep", "--author", "--committer", "-n", "--max-count"}
         elif sub == "config":
-            if any(arg in {"get", "list", "--get", "--list", "-l"} for arg in args):
+            paths = False  # config keys and values are data
+            if args[:1] in (["get"], ["list"]) or any(
+                    arg in {"--get", "--list", "-l", "--get-all", "--get-regexp"} for arg in args):
                 reads = {"-f", "--file"}
             else:
                 outputs = {"-f", "--file"}
     elif name == "gh" and len(args) >= 2 and (
             args[0] in {"pr", "issue"} and args[1] in {"create", "edit", "comment"}
             or args[0] == "pr" and args[1] in {"review", "merge"}):
+        action = args[1]
+        flags = {"review": "acr", "merge": "dmrs"}.get(action, "")
         args = args[2:]
         reads = {"-F", "--body-file", "--attach", "--recover"}
         data = {"-b", "--body", "-t", "--title", "-R", "--repo", "--subject"}
         paths = False  # PR and issue selectors are not local paths
-    elif name == "new-item":
-        outputs = {"-path", "-name"}
-        data = {"-itemtype", "-type"}
-        if any(a.casefold() in {"-type", "-itemtype"} and v.casefold() in {"symboliclink", "hardlink", "junction"}
-               for a, v in zip(args, args[1:])):
-            reads = {"-value", "-target"}
-        else:
-            data.add("-value")
-    elif name in {"cp", "copy", "copy-item", "mv", "move-item"}:
-        outputs = {"-t", "--target-directory", "-destination"}
-        reads = {"-path", "-literalpath"} if name == "copy-item" else set()
-        write = name in {"mv", "move-item"}
-    elif name in {"set-content", "add-content", "out-file"}:
-        outputs = {"-path", "-literalpath", "-filepath"}
-        data = {"-value", "-encoding", "-inputobject"}
-    elif name in {"get-content", "gc", "get-childitem", "gci", "get-item", "test-path"}:
-        reads = {"-path", "-literalpath"}
-        data = {"-first", "-last", "-totalcount", "-encoding", "-filter", "-include", "-exclude"}
+    elif name in {"cp", "copy", "mv"}:
+        flags = "finv" + ("aHLPRrpu" if name == "cp" else "")
+        outputs = {"-t", "--target-directory"}
+        write = name == "mv"
     elif name == "sort":
+        flags = "bdfghinrRuV"
         outputs = {"-o", "--output"}
     elif name == "find":
         write = any(a in {"-delete", "-exec", "-execdir", "-ok", "-okdir"} for a in args)
@@ -629,7 +700,7 @@ def operands(name, args):
     elif name == "uv":
         reads = {"-r", "--requirements", "--project", "--directory", "--env-file", "--config-file"}
         outputs = {"-o", "--output"}
-        data = {"--package", "--group", "--extra", "--python", "--index"}
+        data = UV_VALUES - reads
         write = False
     elif name.startswith("python -m "):
         module = name.removeprefix("python -m ")
@@ -637,7 +708,11 @@ def operands(name, args):
             yield from cli_operands("spsheet-read", [module.split(".")[-1].replace("_", "-"), *args])
             return
         if module == "unittest":
+            flags = "vqfb"
             data = {"-k", "-p", "--pattern"}
+            reads = {"-s", "--start-directory", "-t", "--top-level-directory"}
+            if args[:1] == ["discover"]:
+                args = args[1:]
         elif module == "cProfile":
             outputs = {"-o", "--outfile"}
             data = {"-s", "--sort"}
@@ -648,9 +723,18 @@ def operands(name, args):
         data = {"-e", "-A", "-B", "-C", "--after-context", "--before-context", "--context",
                 "--max-depth", "--threads", "-m", "--max-count"}
         reads = {"-f"}
-    elif search:
-        data |= {"-g", "--glob", "-t", "--type", "-A", "-B", "-C", "--context", "--color", "-e", "--regexp", "-pattern"}
-        reads |= {"-f", "--file", "-path", "-literalpath"}
+        flags = "ivwarEGFPnlLzocpWqI"
+    elif name in {"rg", "grep"}:
+        flags = "ivwaxrEGFPnlLzocqIhHs" if name == "grep" else "ivwaxFPlLncoqHsSuU"
+        data = {"-A", "-B", "-C", "--context", "--after-context", "--before-context",
+                "-e", "--regexp", "-m", "--max-count"}
+        reads = {"-f", "--file"}
+        if name == "rg":
+            data |= {"-g", "--glob", "-t", "--type", "-T", "--type-not", "--color", "-r", "--replace"}
+            reads.add("--ignore-file")
+        else:
+            data |= {"--include", "--exclude", "--exclude-dir"}
+            reads.add("--exclude-from")
     if name in NETWORK:
         outputs = {"-o", "--output", "-outfile"}
         reads = {"-infile", "--upload-file"}
@@ -659,7 +743,7 @@ def operands(name, args):
     positional = []
     options = True
     explicit_output = False
-    pattern = name == "rg" and "--files" in args
+    pattern = False
     it = iter(args)
     for arg in it:
         if options and arg == "--":
@@ -669,18 +753,22 @@ def operands(name, args):
             options = False
         elif options and arg.startswith("-"):
             key, sep, value = arg.partition("=")
-            if name in {"git", "gh"} and not arg.startswith("--"):
+            if not arg.startswith("--") and (flags or name in {"git", "gh", "uv", "python -m cProfile"}):
                 # A value-taking option consumes the rest of its cluster or the next word.
                 for i, letter in enumerate(arg[1:], 1):
                     if letter in flags:
                         continue
                     if "-" + letter in reads | data | outputs:
                         key, value = "-" + letter, arg[i + 1:]
+                        if name == "gh" and value.startswith("="):
+                            value = value[1:]
                         sep = bool(value)
                     break
-            if name in PS_OPTIONS:
+            if name in {"invoke-webrequest", "invoke-restmethod", "iwr", "irm"}:
                 key = key.casefold()
-            if name in NETWORK and key in {"--url", "-uri"}:
+            if name == "rg" and key == "--files":
+                pattern = True
+            elif name in NETWORK and key in {"--url", "-uri"}:
                 yield value if sep else next(it), None
             elif key in reads or key in outputs or key in data:
                 if not sep:
@@ -688,12 +776,12 @@ def operands(name, args):
                     if value is None:
                         raise ValueError("missing option value")
                 if key in reads or key in outputs:
-                    yield value, key in outputs
+                    if name == "gh" and key == "--attach":
+                        value = value.partition("#")[0]
+                    yield os.path.join(base, value) if base else value, key in outputs
                     explicit_output |= key in outputs
-                pattern |= key in {"-e", "--regexp", "-pattern", "-f", "--file"}
-            elif name == "sort" and arg.startswith("-o"):
-                yield arg[2:], True
-            elif sep and (write or name in {":input", ":output"}):
+                pattern |= key in {"-e", "--regexp", "-f", "--file"}
+            elif sep and paths and write:
                 yield value, write
         else:
             positional.append(arg)
@@ -701,12 +789,10 @@ def operands(name, args):
         return
     if search and not pattern:
         positional = positional[1:]
-    if name in {"set-content", "add-content", "out-file"}:
-        positional = [] if explicit_output else positional[:1]
-    if name in {"cp", "copy", "copy-item", "mv", "move-item"} and positional and not explicit_output:
+    if name in {"cp", "copy", "mv"} and positional and not explicit_output:
         yield positional.pop(), True
     for arg in positional:
-        yield arg, None if name in NETWORK else write
+        yield os.path.join(base, arg) if base else arg, None if name in NETWORK else write
 
 
 # --- 3. Policy -------------------------------------------------------------------------------
@@ -795,7 +881,7 @@ def check_command(name, args, cwd, developing):
         return deny(None, HUMAN.format(command))
     if name in {":variable", ":assignment", "unset", "export", "setx", "set", "remove-item",
                 "set-item", "get-item", "env"}:
-        for arg in args:
+        for arg in (v for a in args for v in (a if isinstance(a, tuple) else (a,))):
             var = arg.casefold().split("=")[0].lstrip("$").removeprefix("env:")
             if var in p.KEY_VARIABLES:
                 return deny("key_variables")
@@ -820,8 +906,13 @@ def decide(op, developing):
         for command in parsed:
             if command.words in {("echo", "spsheet-harness-probe"), ("spsheet-harness-probe",)}:
                 return probe()
+            cwd = op.paths[0]
             for name, args in commands(command):
-                if reason := check_command(name, args, op.paths[0], developing):
+                if name == ":cwd":
+                    cwd = absolute(args[0], cwd)
+                    if reason := check_paths((cwd,), False, developing):
+                        return reason
+                elif reason := check_command(name, args, cwd, developing):
                     return reason
         return None
 

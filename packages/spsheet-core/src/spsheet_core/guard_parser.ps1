@@ -14,7 +14,15 @@ function LiteralText($node) {
 $items = foreach ($node in $tree.FindAll({param($n) $true}, $true)) {
     switch ($node.GetType().Name) {
         CommandAst {
-            $words = @(foreach ($part in $node.CommandElements) { LiteralText $part })
+            $words = @(foreach ($part in $node.CommandElements) {
+                if ($part -is [System.Management.Automation.Language.CommandParameterAst]) {
+                    $param = @{text=$part.Extent.Text; parameter=$part.ParameterName}
+                    if ($part.Argument) { $param.argument = LiteralText $part.Argument }
+                    $param
+                } elseif ($part -is [System.Management.Automation.Language.ArrayLiteralAst]) {
+                    @{text=$part.Extent.Text; values=@(foreach ($element in $part.Elements) { LiteralText $element })}
+                } else { LiteralText $part }
+            })
             $record = @{words=$words}
             $pipeline = $node.Parent.PipelineElements
             if ($pipeline.Count -eq 2 -and $pipeline[1] -eq $node -and

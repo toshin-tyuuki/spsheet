@@ -13,6 +13,8 @@ class ParseError(ValueError):
 class Command:
     words: tuple[str, ...]
     stdin: str | None = None
+    # Parameter names are strings. Each value group occupies one positional slot.
+    ps_args: tuple[str | tuple[str, ...], ...] | None = None
 
 
 def powershell(source):
@@ -25,7 +27,19 @@ def powershell(source):
     result.check_returncode()
     for entry in json.loads(result.stdout):
         if "words" in entry:
-            yield Command(tuple(entry["words"]), entry.get("stdin"))
+            parts = entry["words"]
+            words = tuple(p if isinstance(p, str) else p["text"] for p in parts)
+            args = []
+            for part in parts[1:]:
+                if isinstance(part, str):
+                    args.append((part,))
+                elif "values" in part:
+                    args.append(tuple(part["values"]))
+                else:
+                    args.append("-" + part["parameter"])
+                    if "argument" in part:
+                        args.append((part["argument"],))
+            yield Command(words, entry.get("stdin"), tuple(args))
         else:
             key, value = next(iter(entry.items()))
             yield Command((":" + key, value))
@@ -121,7 +135,11 @@ def python_facts(source):
 
     def literal_path(node):
         if isinstance(node, ast.Call):
-            if dotted(node.func) in {"Path", "pathlib.Path", "os.path.expanduser"} and len(node.args) == 1:
+            if dotted(node.func) in {"Path", "pathlib.Path"} and node.args:
+                parts = [string(arg) for arg in node.args]
+                if None not in parts:
+                    return str(Path(*parts))
+            if dotted(node.func) == "os.path.expanduser" and len(node.args) == 1:
                 return string(node.args[0])
             return None
         return string(node)
@@ -160,7 +178,7 @@ def python_facts(source):
                     files.append((path, False))
                 elif method in {"write_text", "write_bytes", "unlink", "touch", "mkdir", "rename", "replace"}:
                     files.append((path, True))
-                    if method in {"rename", "replace"} and (dest := literal_path(first)):
+                    if method in {"rename", "replace"} and (dest := literal_path(first or keywords.get("target"))):
                         files.append((dest, True))
             if name in {"urlopen", "urllib.request.urlopen", "urllib.request.Request"} or (
                     dotted(owner) in {"requests", "httpx", "session", "client"}

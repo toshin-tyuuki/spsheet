@@ -59,6 +59,77 @@ class HookCase(unittest.TestCase):
 
 
 class ArgumentTest(HookCase):
+    def test_cmdlet_arguments_and_roles(self):
+        cases = [
+            ("New-Item -Path a,b -Name x -Value note", [("a/x", True), ("b/x", True)]),
+            ("New-Item -Na x -Pa 'a,b'", [("a,b/x", True)]),
+            ("New-Item -Name x", [("x", True)]),
+            ("New-Item a -Name x -Type HardLink -Target y", [("y", False), ("a/x", True)]),
+            ("Copy-Item a,b c", [("a", False), ("b", False), ("c", True)]),
+            ("Copy-Item -ErrorAction Stop a b", [("a", False), ("b", True)]),
+            ("Copy-Item -Dest c -LP a,b", [("a", False), ("b", False), ("c", True)]),
+            ("Copy-Item -Path a", [("a", False)]),
+            ("Move-Item -LiteralPath a b", [("a", True), ("b", True)]),
+            ("Set-Content a,b 'one,two'", [("a", True), ("b", True)]),
+            ("Add-Content -Value note -PSPath a,b", [("a", True), ("b", True)]),
+            ("Out-File -FilePath:x -InputObject y", [("x", True)]),
+            ("Out-File x utf8", [("x", True)]),
+            ("Get-Content '-First' -TotalCount 2", [("-First", False)]),
+            ("Get-ChildItem docs '*.md'", [("docs", False)]),
+            ("Select-String -Pattern text a,b", [("a", False), ("b", False)]),
+            ("Select-String text -InputObject note", []),
+        ]
+        parsed = list(guard.syntax.powershell("; ".join(line for line, _ in cases)))
+        self.assertEqual(parsed[0].ps_args, ("-Path", ("a", "b"), "-Name", ("x",), "-Value", ("note",)))
+        self.assertEqual(parsed[1].ps_args[-1], ("a,b",))
+        for cmd, (line, expected) in zip(parsed, cases, strict=True):
+            with self.subTest(line=line):
+                [(name, args)] = guard.commands(cmd)
+                self.assertEqual(list(guard.operands(name, args)), expected)
+
+    def test_composed_targets(self):
+        self.check([
+            (ps("New-Item -Path projects/a -Name shared -Type Directory"), "shared", "shared"),
+            (ps("New-Item packages/demo -Name src -Type Directory"), "本体", ALLOW),
+            (ps("New-Item -Name note -Path docs -Value 'guard.py'"), ALLOW, ALLOW),
+            (ps("Set-Content -LP a,projects/a/shared/x -Value y"), "shared", "shared"),
+            (ps("Copy-Item -LP projects/a/shared/x -Dest note"), ALLOW, ALLOW),
+            (ps("Move-Item -LP projects/a/shared/x -Dest note"), "shared", "shared"),
+            (ps("Out-File -FilePath:projects/a/shared/x"), "shared", "shared"),
+            (sh("git -C projects/a diff --output shared/result"), "shared", "shared"),
+            (sh("uv run --directory projects/a python -c \"open('shared/x','w')\""), "shared", "shared"),
+            (sh("uv run --directory projects/a python -c pass; echo ok > shared/x"), ALLOW, ALLOW),
+            (ps("New-Item -Path '" + REPO + "/projects/a/tmp/..' -Name shared"), "shared", "shared"),
+            (codex("python", "-c", "Path('x').rename(target=Path('projects','a','shared','y'))"), "shared", "shared"),
+        ])
+
+    def test_option_roles_across_spellings(self):
+        for name, forms, expected in [
+            ("git", ["merge -em note topic", "merge -e -mnote topic"], []),
+            ("git", ["merge -eF msg topic", "merge --file=msg topic", "notes --ref=x add -efFmsg"], [("msg", False)]),
+            ("git", ["grep -nefoo docs", "grep -n -e foo docs"], [("docs", False)]),
+            ("git", ["config get key", "config set key text"], []),
+            ("gh", ["pr review -cF msg", "pr merge -sF=msg", "issue create --attach msg#label"], [("msg", False)]),
+            ("rg", ["-nefoo docs", "--regexp=foo docs", "-g*.py foo docs"], [("docs", False)]),
+            ("grep", ["-infmsg docs", "--file msg docs"], [("msg", False), ("docs", False)]),
+            ("cp", ["-vtout a b", "--target-directory=out a b"], [("out", True), ("a", False), ("b", False)]),
+            ("sort", ["-roout a", "--output=out a"], [("out", True), ("a", False)]),
+            ("python -m unittest", ["discover -stests -pfoo", "discover --start-directory=tests -p foo"], [("tests", False)]),
+        ]:
+            for form in forms:
+                with self.subTest(name=name, form=form):
+                    self.assertEqual(list(guard.operands(name, form.split())), expected)
+
+    def test_uv_execution_boundary(self):
+        for line, expected in [
+            ("uv run -w pkg -- python -c pass", [(":python", ["pass"])]),
+            ("uv run --script demo other", [(":input", ["demo"])]),
+            ("uv run demo.py other", [(":input", ["demo.py"])]),
+            ("uv run - extra", [(":python", ["pass"])]),
+            ("uv run -qm unittest -v", [("python -m unittest", ["-v"])]),
+        ]:
+            self.assertEqual(list(guard.commands(guard.syntax.Command(tuple(line.split()), "pass"))), expected)
+
     def test_messages_and_file_options(self):
         message = "see token.json"
         for args in [
@@ -115,7 +186,7 @@ class ArgumentTest(HookCase):
             (["commit", "-Fmessage.txt"], [("message.txt", False)]),
             (["commit", "-C", "HEAD", "--", "-F"], [("-F", False)]),
             (["-C", "repo", "-c", "color.ui=false", "diff", "--output=out", "--", "a"],
-             [("repo", False), ("out", True), ("a", False)]),
+             [("repo", False), (os.path.join("repo", "out"), True), (os.path.join("repo", "a"), False)]),
         ]:
             with self.subTest(args=args):
                 self.assertEqual(list(guard.operands("git", args)), expected)

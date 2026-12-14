@@ -132,7 +132,30 @@ Windows，PowerShell 7.7.1で `Get-Content README.md -First 3; git diff --stat; 
 
 別に初回を除く5回で測った変更後のプロセス全体はPython起動込み377 ms，配布時のuv起動込み436 ms．PowerShellイベントが直列に10回続けば約4.4秒，50回で約22秒に相当する．実利用の頻度分布は未計測．ファイルツールとBashはpwshを必要としない．入力を保持するキャッシュや常駐プロセスは，効果を裏付ける再利用率が不明で，入力の保持やプロセス管理も必要になるため導入しない．
 
+## 引数の構造を保つための選択（f5f7d0bからの変更）
+
+PowerShellの `CommandAst` から，外部コマンド用の引数列と，cmdlet用のパラメーター名・値の組を取り出す．後者では `a,b` は位置を1つ占める2要素，`'a,b'` は単一の値，`'-First'` は文字列になる．`ps_operands` は名前付き引数を先に対応付けてから，空いている位置に値を割り当てる．
+
+| 操作 | 取り出す対象 |
+| --- | --- |
+| New-Item | 各PathとNameを組み合わせた作成先．Nameだけなら作業フォルダ内．リンクの明示的な参照先は別に検査 |
+| Copy-Item / Move-Item | Path・LiteralPathをコピーでは入力，移動では変更対象とし，明示されたDestinationを出力とする |
+| Set-Content / Add-Content / Out-File | ファイル名が出力．Value・InputObject・Encodingはデータ |
+| Get-Content / Get-ChildItem / Get-Item / Test-Path / Select-String | 指定されたパスが入力．フィルター・検索語・入力文字列はパスに含めない |
+
+[StaticParameterBinder.BindCommand](https://learn.microsoft.com/dotnet/api/system.management.automation.language.staticparameterbinder.bindcommand?view=powershellsdk-7.6.0) は採用しなかった．PowerShell 7.7.1でコマンドを実行せずに合成した構文木を渡すと，解決ありでは位置，短縮名，別名，排他的なPathとLiteralPathを識別できた．変数と式はASTのまま残る．新規プロセスでManagement，Utilityモジュールが読み込まれ，最初のバインドにそれぞれ約150 ms，40 msを要した（単回観測）．解決なしでは位置は番号，別名は入力どおりで対応付けが残る．フック内でコマンド解決やモジュールの自動読込みを行わない．Windows PowerShell 5.1ではAPIの存在とNew-Itemの構文を確認した．実行ポリシーにより計測用スクリプトは実行できず，バインド結果や速度の同等性は未確認．解析プロセスには従来どおりpwshを使う．
+
+上記と同じ入力を新旧交互に各11回，毎回新しいpwshで解析した．最初の各1回を除いたプロセス所要時間の中央値は変更前281.4 ms，変更後約283 msだった．この差から速度の優劣は判断しない．
+
+BashはTree-sitterの引数境界，Pythonは標準ASTの呼び出しとキーワード引数，spsheetはargparseと実CLIの定義照合を維持する．直接の `Path('dir', 'file')` は文字列定数だけを結合する．MCPは既知のツールと引数名の組で本文を区別する．いずれも入力の式を評価しない．パスの `.` と `..` は基準ディレクトリを決めてから `posixpath.normpath` で処理する．
+
+Gitのグローバル `-C` は後続の相対パスの基準になる．[merge](https://git-scm.com/docs/git-merge) の `-e`，notesの `-e` はフラグ，grepの `-e` は検索語を取る．[gh](https://cli.github.com/manual/gh_pr_review) の本文ファイル，grep・rgのパターンファイル，cp・mvの宛先，sortの出力などは，対応する短縮形でも同じ役割で検査する．[uv run](https://docs.astral.sh/uv/reference/cli/#uv-run) は `--directory`，モジュール，スクリプト，標準入力と後続の引数を区別する．
+
+WindowsのCodex開発セッションでは専用プローブの拒否と，一時フォルダでの複数作成・コピー・移動・上書き・追記・出力・検索を確認した．フック40試験を含む全424試験が成功した．両モードの拒否と許可の組合せは合成イベントによる．この変更後の通常モード，Claude Code，Antigravityは実機未確認．
+
 ## 静的判定の限界
+
+- cmdletの短縮名は対応する値付きパラメーターの範囲で解釈する．全パラメーターセットの妥当性，プロバイダー固有の動作，暗黙のコピー先，既存ディレクトリ内の最終ファイル名は判定しない．変数や式は記述された範囲だけを検査する．実行時の展開結果やパイプラインから渡る対象は確定できない．重複や値の欠落を検出した場合は判定不能として拒否する．
 
 - 変数の値，別名，実行中の作業ディレクトリ変更，Gitの設定から呼ばれる外部プログラム，任意のオプション体系やデータの流れは復元しない．未知のコマンドは位置引数と `--名前=値` の値を変更対象の候補とし，保護対象に一致した場合に拒否する．パスはイベントの作業フォルダ基準で，対象のファイルは開かない．
 - 通常モードではファイル編集イベントから取り出せた `.py` の新しい本文・置換部分・パッチ追加行を**書き込み時**に解析する．シェルの出力で作るファイルの内容や，後でスクリプトを実行するときのファイル内容は読まない．
