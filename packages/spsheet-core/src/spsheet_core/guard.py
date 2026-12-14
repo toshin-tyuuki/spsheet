@@ -437,8 +437,14 @@ def reads_only(text, found):
 # --- 3. Policy -------------------------------------------------------------------------------
 
 GUARD_SET = re.compile(r"(?<!\$env:)(?<!\$)(?<!\$\{)(?<!%)" + p.GUARD_VARIABLE + r"|" + p.GUARD_VARIABLE + r"\}?%?\s*=")
+# normalize() turns the backslash in JSON-escaped quotes into a slash.
+DYNAMIC_IMPORT = r"""\b(?:import_module|__import__)\s*\(\s*/?['"]"""
+GSPREAD_LOGIN = re.compile(
+    r"""(?:\bgspread|""" + DYNAMIC_IMPORT + r"""gspread/?['"]\s*\))\s*\.\s*service_account\s*\("""
+)
 DIRECT = re.compile(
-    r"\b(?:import|from)\s+(?:gspread|googleapiclient|google\.(?:oauth2|auth)|spsheet_write|spsheet_auto)\b"
+    r"(?:\b(?:import|from)\s+|" + DYNAMIC_IMPORT + r")"
+    r"(?:gspread|googleapiclient|google\.(?:oauth2|auth)|spsheet_write|spsheet_auto)\b"
     r"|\bspsheet_(?:write|auto)\.\w|\bspsheet_core\.(?:google|access|permissions|receiver)\b"
     r"|\bfrom\s+spsheet_core\s+import\b[^\n;]*\b(?:google|access|permissions|receiver)\b"
     r"|\bspsheet_get\.(?!(?:formula|syntax|redact|compact|review_output|check|show|progress)\b)\w"
@@ -541,10 +547,12 @@ def decide(op, developing):
         return deny("source")
     # Python code: run by this command line, or written to a .py file to be run later.
     runs_python = any(PYTHON.fullmatch(name) or name.startswith("python -m ") for name, _ in found)
+    python_input = runs_python or (op.kind == "write" and any(path.endswith(".py") for path in op.paths))
+    if python_input and GSPREAD_LOGIN.search(op.text):
+        return deny("credentials")
     # The module itself, also when written without a space (python -mspsheet_get.structure).
     modules = " ".join("import " + name.removeprefix("python -m ") for name, _ in found if name.startswith("python -m "))
-    if (direct_code(op.text) or direct_code(modules)) and (
-            runs_python or (op.kind == "write" and any(path.endswith(".py") for path in op.paths))):
+    if python_input and (direct_code(op.text) or direct_code(modules)):
         return deny("direct")
     return None
 

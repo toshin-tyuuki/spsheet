@@ -96,7 +96,13 @@ class AllowedWorkTest(HookCase):
 
     def test_development_work_is_allowed_only_in_development(self):
         source = "packages/spsheet-read/src/spsheet_get/cli.py"
+        login = 'importlib.import_module("gspread").service_account()'
         self.check([
+            (sh(f"uv run python -c '{login}'"), "認証情報", ALLOW),
+            (claude("Write", file_path="tests/example.py", content=login), "認証情報", ALLOW),
+            (ps("python -c 'gspread.service_account()'"), "認証情報", ALLOW),
+            (sh("python -c \"__import__('gspread')\""), "モジュール", ALLOW),
+            (sh("python -c \"importlib.import_module('re')\""), ALLOW, ALLOW),
             (sh('uv run python -c "from spsheet_get import structure; print(structure.ranges([(1, 1)]))"'), "モジュール", ALLOW),
             (sh("python -c 'from spsheet_core import google'"), "モジュール", ALLOW),
             (sh("python - <<'EOF'\nfrom spsheet_core import access\nEOF"), "モジュール", ALLOW),
