@@ -88,6 +88,7 @@ class Plan:
     @classmethod
     def from_dict(cls, data):
         try:
+            data = dict(data)
             if (not isinstance(data["groups"], list) or not isinstance(data["metrics"], list)
                     or not all(isinstance(m, list) for m in data["metrics"])):
                 raise TypeError

@@ -187,11 +187,16 @@ def _perform(store, kind, args, mode):
         check()
         if all(included(gid, area) for gid, area in ranges):
             candidates = []
+            seen = set()
             for gid, area in ranges:
                 check()
                 if not included(gid, area):
                     raise Rejected("見出しの許可範囲が変更されました．")
-                candidates.extend(review_cells.fetch_candidates(client, sid, area, expected_gid=gid))
+                for candidate in review_cells.fetch_candidates(client, sid, area, expected_gid=gid):
+                    key = (candidate.sheet, candidate.cell)
+                    if key not in seen:
+                        seen.add(key)
+                        candidates.append(candidate)
             payload = review_cells.approved_payload(sid, candidates, [True] * len(candidates))
             check()
             if not all(included(gid, area) for gid, area in ranges):

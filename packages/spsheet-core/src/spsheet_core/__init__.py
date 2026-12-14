@@ -4,6 +4,8 @@ ID = re.compile(r"^[a-zA-Z0-9_-]{20,}$")
 
 
 def column(index: int) -> str:
+    if index < 1:
+        raise ValueError("column index must be >= 1")
     result = ""
     while index:
         index, digit = divmod(index - 1, 26)

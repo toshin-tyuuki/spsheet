@@ -103,6 +103,8 @@ def permissions(parent, book, rules, *, future=False, store=None):
                 scope.after(100, finish_tab_fetch)
 
             def finish_tab_fetch():
+                if not scope.winfo_exists():
+                    return
                 try:
                     loaded, error = fetched_tabs.get_nowait()
                 except queue.Empty:

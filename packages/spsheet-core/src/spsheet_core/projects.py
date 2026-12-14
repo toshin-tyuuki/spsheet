@@ -94,19 +94,11 @@ def json_path(root, folder, name):
 def last_investigation(index):
     # Inspect the last nonblank line within a bounded footer.
     with index.open("rb") as stream:
-        pos = stream.seek(0, 2)
-        tail = bytearray()
-        for _ in range(min(pos, 96)):
-            pos -= 1
-            stream.seek(pos)
-            char = stream.read(1)
-            if char in (b"\n", b"\r"):
-                if tail[::-1].decode("utf-8-sig", errors="replace").strip():
-                    break
-                tail.clear()
-            else:
-                tail.extend(char)
-    line = tail[::-1].decode("utf-8-sig", errors="replace").strip()
+        size = stream.seek(0, 2)
+        stream.seek(max(0, size - 96))
+        chunk = stream.read(96)
+    lines = chunk.decode("utf-8-sig", errors="replace").splitlines()
+    line = next((item.strip() for item in reversed(lines) if item.strip()), "")
     match = re.fullmatch(r"最終調査日[\s：:]+(未調査|\d{4}-\d\d-\d\d)", line)
     if not match:
         return "不明"

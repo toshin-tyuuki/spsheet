@@ -174,7 +174,11 @@ def run(callback, *, store_class=Store, manage=False, report=print):
         with nullcontext() if manage else exclusive(folder):
             store = store_class(folder / "history.sqlite")
             with closing(store.db):
-                return callback(store)
+                try:
+                    return callback(store)
+                except (ConnectionError, TimeoutError):
+                    report("処理を完了できません．認証設定，共有権限，画面を表示できる環境かを確認してください．", file=sys.stderr)
+                    return 1
     except Busy:
         report("別の依頼を処理中です．今回の依頼は実行していません．", file=sys.stderr)
         return 4

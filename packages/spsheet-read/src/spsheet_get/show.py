@@ -72,7 +72,7 @@ def render_sheet(sheet: dict) -> str:
 
     formulas = [item for item in sheet.get("formulas", []) if isinstance(item, dict)]
     if formulas:
-        lines += ["", f"## 数式（{len(formulas)} 種類，{sum(item.get('count', 0) for item in formulas)} セル）"]
+        lines += ["", f"## 数式（{len(formulas)} 種類，{sum(item.get('count', 0) for item in formulas if isinstance(item.get('count', 0), int))} セル）"]
         for item in formulas:
             times = f" ×{item['count']}" if item.get("count", 1) > 1 else ""
             lines.append(f"{_ranges(item.get('ranges'))}{times}  {_one_line(item.get('formula'))}")
@@ -87,6 +87,8 @@ def render_sheet(sheet: dict) -> str:
     if sheet.get("errors"):
         lines += ["", "## エラー"]
         for item in sheet["errors"]:
+            if not isinstance(item, dict):
+                continue
             line = f"{item.get('type')} {item.get('count')} セル: {_ranges(item.get('ranges'))}"
             if item.get("ranges_omitted"):
                 line += f"（範囲 {item['ranges_omitted']} 個を省略．列ごとの件数 {_flat(item.get('by_column', {}))}）"

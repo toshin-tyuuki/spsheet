@@ -7,7 +7,7 @@ import tkinter.font as tkfont
 from tkinter import ttk
 
 from spsheet_core import review_style as ui
-from .cell_selection import CellRange, SheetInfo, DEFAULT_COLS, DEFAULT_ROWS, column_label
+from .cell_selection import CellRange, SheetInfo, DEFAULT_COLS, DEFAULT_ROWS, TILE_COLS, TILE_ROWS, column_label
 
 HEAD_BG, BORDER = ui.SUBTLE, ui.LINE
 SELECTED_BG, SELECTED_FG = "#e2efff", "#15467a"
@@ -45,6 +45,8 @@ class GridView(ttk.Frame):
         self.proposals = ()
         self.aliases = {}
         self.on_header = None
+        self.on_restore_batch = None
+        self._last_view: tuple[str, int, int, int, int] | None = None
         self.last_range = None
         self.focus_pos: tuple[int, int] | None = None
         self.anchor: tuple[int, int] | None = None
@@ -149,6 +151,10 @@ class GridView(ttk.Frame):
     def show_message(self, text: str) -> None:
         self.sheet = None
         self.focus_pos = None
+        self.anchor = None
+        self.paint_state = None
+        self.drag_prev = {}
+        self._last_view = None
         for canvas in (self.corner, self.cols, self.rows, self.body):
             canvas.delete("all")
         self.corner.configure(width=self.head_w)
@@ -157,6 +163,10 @@ class GridView(ttk.Frame):
 
     def set_sheet(self, sheet: SheetInfo, start: tuple[int, int] = (1, 1), highlight: CellRange | None = None) -> None:
         self.sheet = sheet
+        self.anchor = None
+        self.paint_state = None
+        self.drag_prev = {}
+        self._last_view = None
         self.n_rows, self.n_cols = max(1, sheet.rows or DEFAULT_ROWS), max(1, sheet.cols or DEFAULT_COLS)
         self.highlight = highlight
         self.last_range = None
@@ -249,8 +259,10 @@ class GridView(ttk.Frame):
             self.body.create_rectangle(x + 1, y + 1, x + self.cell_w - 1, y + self.cell_h - 1,
                                        outline=FOCUS, width=2, tags="cell")
         self._draw_headers(first_row, last_row, first_col, last_col)
-        if self.on_view is not None:
-            self.on_view(CellRange(title, first_row, first_col, last_row, last_col))
+        view_key = (title, first_row, first_col, last_row, last_col)
+        if self.on_view is not None and view_key != self._last_view:
+            self._last_view = view_key
+            self.on_view(CellRange(*view_key))
 
     def _draw_headers(self, first_row: int, last_row: int, first_col: int, last_col: int) -> None:
         self.cols.delete("all")
@@ -272,7 +284,25 @@ class GridView(ttk.Frame):
         return (self.sheet.title, row, col) if candidate is not None and candidate.selectable else None
 
     def _keys(self, rows, cols):
+        title = self.sheet.title
         keys = []
+        if isinstance(rows, range) and isinstance(cols, range) and len(rows) * len(cols) > TILE_ROWS * TILE_COLS:
+            first_row, last_row = rows.start, rows.stop - 1
+            first_col, last_col = cols.start, cols.stop - 1
+            for rt in range((first_row - 1) // TILE_ROWS, (last_row - 1) // TILE_ROWS + 1):
+                r_start = max(first_row, rt * TILE_ROWS + 1)
+                r_end = min(last_row, (rt + 1) * TILE_ROWS)
+                for ct in range((first_col - 1) // TILE_COLS, (last_col - 1) // TILE_COLS + 1):
+                    c_start = max(first_col, ct * TILE_COLS + 1)
+                    if not self.is_loaded(title, r_start, c_start):
+                        continue
+                    c_end = min(last_col, (ct + 1) * TILE_COLS)
+                    for row in range(r_start, r_end + 1):
+                        for col in range(c_start, c_end + 1):
+                            key = self._selectable(row, col)
+                            if key is not None:
+                                keys.append(key)
+            return keys
         for row in rows:
             for col in cols:
                 key = self._selectable(row, col)
@@ -345,10 +375,14 @@ class GridView(ttk.Frame):
             self.anchor, self.paint_state = self.focus_pos, True
             self._paint(self.anchor, pos)
             self._set_focus(pos)
-            skipped = sum(1 for row in range(min(self.anchor[0], pos[0]), max(self.anchor[0], pos[0]) + 1)
-                          for col in range(min(self.anchor[1], pos[1]), max(self.anchor[1], pos[1]) + 1)
-                          if not self.is_loaded(self.sheet.title, row, col))
-            if skipped and self.on_notice is not None:
+            first_row, last_row = min(self.anchor[0], pos[0]), max(self.anchor[0], pos[0])
+            first_col, last_col = min(self.anchor[1], pos[1]), max(self.anchor[1], pos[1])
+            has_unloaded = any(
+                not self.is_loaded(self.sheet.title, rt * TILE_ROWS + 1, ct * TILE_COLS + 1)
+                for rt in range((first_row - 1) // TILE_ROWS, (last_row - 1) // TILE_ROWS + 1)
+                for ct in range((first_col - 1) // TILE_COLS, (last_col - 1) // TILE_COLS + 1)
+            )
+            if has_unloaded and self.on_notice is not None:
                 self.on_notice("まだ読み込んでいないセルは選択されません．範囲を表示して読み込んでから選んでください")
             return
         self.anchor = pos
@@ -386,10 +420,17 @@ class GridView(ttk.Frame):
         cols = range(min(first[1], last[1]), max(first[1], last[1]) + 1)
         keys = self._keys(rows, cols)
         inside = set(keys)
+        restored = []
         for key, (was_selected, was_masked) in list(self.drag_prev.items()):
             if key not in inside:
-                self.on_restore(key, was_selected, was_masked)
+                restored.append((key, was_selected, was_masked))
                 del self.drag_prev[key]
+        if restored:
+            if self.on_restore_batch is not None:
+                self.on_restore_batch(restored)
+            else:
+                for key, was_selected, was_masked in restored:
+                    self.on_restore(key, was_selected, was_masked)
         for key in keys:
             self.drag_prev.setdefault(key, (self.is_selected(key), self.group_for(key)))
         self.on_toggle(keys, bool(self.paint_state))

@@ -179,3 +179,28 @@ class OnDemandTest(unittest.TestCase):
             self.assertIn(saved.name, self.out.getvalue())
             self.assertNotIn("synthetic-heading", self.out.getvalue() + self.err.getvalue())
             confirm.assert_called_once()
+
+    def test_overlapping_header_ranges_are_deduplicated_for_merge(self):
+        import json
+
+        self.store.update(SID, {"header": ("許可", 0)}, headers=[(0, 1, 1, 3)])
+        props = {"title": "Tab", "sheetId": 0, "gridProperties": {"rowCount": 1, "columnCount": 3}}
+        metadata = {"sheets": [{"properties": props}]}
+        ab = {"sheets": [{"properties": props, "data": [{"rowData": [{"values": [
+            {"userEnteredValue": {"stringValue": "h1"}},
+            {"userEnteredValue": {"stringValue": "h2"}},
+        ]}]}]}]}
+        bc = {"sheets": [{"properties": props, "data": [{"startColumn": 1, "rowData": [{"values": [
+            {"userEnteredValue": {"stringValue": "h2"}},
+            {"userEnteredValue": {"stringValue": "h3"}},
+        ]}]}]}]}
+        fetch = self.reader.return_value.http_client.fetch_sheet_metadata
+        fetch.side_effect = [metadata, ab, bc]
+        output = Path("projects/demo/shared")
+        output.mkdir()
+        code = read.main(["request", "header", "--project", "demo", "--id", SID,
+                          "--suggest", "Tab!A1:B1", "--suggest", "Tab!B1:C1"])
+        self.assertEqual(code, 0)
+        saved, = output.iterdir()
+        data = json.loads(saved.read_text(encoding="utf-8"))
+        self.assertEqual([c["cell"] for c in data["cells"]], ["A1", "B1", "C1"])

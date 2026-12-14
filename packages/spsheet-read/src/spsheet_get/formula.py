@@ -45,7 +45,9 @@ def roles(analysis):
     bound = dict(analysis.bindings)
     for token in analysis.tokens:
         kind, pos = token.type, token.start_pos
-        if kind in SYNTAX:
+        if pos in bound:
+            yield token, "variable", bound[pos]
+        elif kind in SYNTAX:
             yield token, "syntax", None
         elif kind == "STRING":
             yield token, "literal", None
@@ -55,8 +57,6 @@ def roles(analysis):
             yield token, "attribute" if pos in analysis.attributes else "column", str(token)
         elif kind != "NAME":
             yield token, "unknown", None
-        elif pos in bound:
-            yield token, "variable", bound[pos]
         elif pos in analysis.tables:
             yield token, "table", token.casefold()
         elif pos in calls:
@@ -115,18 +115,18 @@ def _import_candidate(value: str | None) -> str | None:
     return None
 
 
-def normalize_formula(formula, row, col, decimal_comma=False):
+def _normalize_analysis(formula, analysis, row, col):
     if row < 1 or col < 1:
         raise ValueError("row and col must be positive 1-based coordinates")
-    analysis = analyze(formula, decimal_comma)
     if analysis.warnings:
         return f"UNPARSED@R{row}C{col}:"
+    bound = {pos for pos, _ in analysis.bindings}
     out = []
     cursor = 0
     for token in analysis.tokens:
         if token.type == "CELL":
             replacement = _normalize_cell(_CELL_RE.fullmatch(token), row, col)
-        elif token.type in {"COL", "COL_START", "ROW", "ROW_START"}:
+        elif token.type in {"COL", "COL_START", "ROW", "ROW_START"} and token.start_pos not in bound:
             label = token.lstrip("$")
             if token.type.startswith("COL"):
                 axis, value, origin = "C", _column_number(label), col
@@ -140,6 +140,12 @@ def normalize_formula(formula, row, col, decimal_comma=False):
     return "".join(out) + formula[cursor:]
 
 
+def normalize_formula(formula, row, col, decimal_comma=False, *, _analysis=None):
+    if row < 1 or col < 1:
+        raise ValueError("row and col must be positive 1-based coordinates")
+    return _normalize_analysis(formula, _analysis if _analysis is not None else analyze(formula, decimal_comma), row, col)
+
+
 def uses_decimal_comma(locale):
     """The locale's preferred notation, or None when the locale is unknown.
 
@@ -151,7 +157,7 @@ def uses_decimal_comma(locale):
     country = country.partition("_")[0]
     if country.upper() in {"MX", "PE", "CH", "DO", "GT", "PA"}:
         return False
-    return language in {
+    return language.lower() in {
         "bg", "ca", "cs", "da", "de", "el", "es", "et", "fi", "fr", "hr", "hu",
         "id", "it", "lt", "lv", "nb", "nl", "no", "pl", "pt", "ro", "ru", "sk",
         "sl", "sr", "sv", "tr", "uk", "vi",
@@ -160,17 +166,17 @@ def uses_decimal_comma(locale):
 
 def workbook_names(meta):
     """Resolve to tabs only. No values or table rows are needed."""
-    tabs = {s["properties"]["sheetId"]: s["properties"]["title"] for s in meta.get("sheets", [])
-            if "sheetId" in s["properties"]}
-    ranges = {n["name"].casefold(): tabs[n["range"]["sheetId"]]
-              for n in meta.get("namedRanges", []) if n.get("range", {}).get("sheetId") in tabs}
+    tabs = {s["properties"].get("sheetId", 0): s["properties"]["title"] for s in meta.get("sheets", [])
+            if isinstance(s.get("properties"), dict) and "title" in s["properties"]}
+    ranges = {n["name"].casefold(): tabs[n["range"].get("sheetId", 0)]
+              for n in meta.get("namedRanges", [])
+              if isinstance(n.get("range"), dict) and n["range"].get("sheetId", 0) in tabs}
     tables = {t["name"].casefold(): s["properties"]["title"]
               for s in meta.get("sheets", []) for t in s.get("tables", [])}
     return ranges, tables
 
 
-def dependencies(formula, names=None, decimal_comma=False):
-    analysis = analyze(formula, decimal_comma)
+def _dependencies_analysis(analysis, names=None):
     ranges, tables = names or ({}, {})
     calls = {token.start_pos: args for token, args in analysis.calls}
     sheets, dynamic, imports = set(), set(), []
@@ -186,8 +192,13 @@ def dependencies(formula, names=None, decimal_comma=False):
                 sheets.add(target)
         elif role == "function":
             dynamic.add("UNRESOLVED_FUNCTION")
-        elif role == "syntax" and token.start_pos in calls:
-            _builtin_call(token.upper(), calls[token.start_pos], sheets, dynamic, imports)
+        elif role == "syntax":
+            if token.start_pos in calls:
+                _builtin_call(token.upper(), calls[token.start_pos], sheets, dynamic, imports)
+            elif token.type in {"COL", "COL_START"} and not token.startswith("$"):
+                target = ranges.get(token.casefold())
+                if target is not None:
+                    sheets.add(target)
     return {
         "sheets": sorted(sheets),
         "imports": imports,
@@ -197,6 +208,10 @@ def dependencies(formula, names=None, decimal_comma=False):
         "unparsed": bool(analysis.warnings),
         "parse_warnings": list(analysis.warnings),
     }
+
+
+def dependencies(formula, names=None, decimal_comma=False, *, _analysis=None):
+    return _dependencies_analysis(_analysis if _analysis is not None else analyze(formula, decimal_comma), names)
 
 
 def _builtin_call(name, args, sheets, dynamic, imports):

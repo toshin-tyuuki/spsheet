@@ -4,6 +4,7 @@ import json
 import math
 import re
 import secrets
+from typing import Any, NamedTuple
 
 from spsheet_core import ID, cell, column_number
 from .plan import Plan, label
@@ -379,12 +380,19 @@ def load_plan(path):
     return parse_plan(raw)
 
 
+def plan_from_obj(obj):
+    check(isinstance(obj, dict))
+    try:
+        return ChangePlan(**obj) if "changes" in obj else Plan.from_dict(obj)
+    except (TypeError, RecursionError):
+        raise ReviewError("提案ファイルの形式を確認してください．") from None
+
+
 def parse_plan(raw):
     check(len(raw) <= LIMIT, "提案ファイルが大きすぎます．")
     try:
         obj = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique)
-        check(isinstance(obj, dict))
-        return ChangePlan(**obj) if "changes" in obj else Plan.from_dict(obj)
+        return plan_from_obj(obj)
     except (TypeError, UnicodeError, RecursionError, json.JSONDecodeError):
         raise ReviewError("提案ファイルの形式を確認してください．") from None
 
@@ -422,11 +430,17 @@ def describe(plan, batch, previous=None):
     for number, name, _, _ in batch.removals:
         gid = plan.tabs[name]
         notes = []
+        omitted = 0
         for (sheet_id, y, x), data in sorted(previous.items()):
             if sheet_id == gid:
-                value = display(data.get("userEnteredValue"))
-                note = "　メモ " + show(data["note"]) if "note" in data else ""
-                notes.append(f"    {cell(y+1, x+1)}　{value}{note}")
+                if len(notes) < 200:
+                    value = display(data.get("userEnteredValue"))
+                    note = "　メモ " + show(data["note"]) if "note" in data else ""
+                    notes.append(f"    {cell(y+1, x+1)}　{value}{note}")
+                else:
+                    omitted += 1
+        if omitted:
+            notes.append(f"    ほか {omitted} セル")
         details[number] = notes or ["    入力値・数式・メモなし"]
     if overwritten:
         lines.append(f"既存の値・数式を変更　{overwritten} セル")
@@ -438,6 +452,18 @@ def describe(plan, batch, previous=None):
         lines.append(line)
         lines.extend(details.get(i, []))
     return "\n".join(lines)
+
+
+class Reviewed(NamedTuple):
+    """Snapshot of the spreadsheet at review time, for both ChangePlan and Plan."""
+    title: str
+    meta: Any
+    previous: dict | None = None
+    batch: Any = None
+
+    @classmethod
+    def from_value(cls, value):
+        return value if isinstance(value, cls) else cls(*value)
 
 
 def snapshot(http, plan, fields):
@@ -479,7 +505,7 @@ def snapshot(http, plan, fields):
                         if value:
                             previous[gid, y, x] = value
     omit_unchanged(plan, batch, previous)
-    return meta["properties"]["title"], meta, previous, batch
+    return Reviewed(meta["properties"]["title"], meta, previous, batch)
 
 
 def changed_runs(update, previous, name, batch):

@@ -203,12 +203,21 @@ class SelectionStore:
 
     def update(self, requested: CellRange, candidates: list[Candidate]) -> int:
         """Replace what is known about a range; return how many chosen cells no longer match."""
-        inside = [
-            key for key in self._cells
-            if key[0] == requested.sheet
-            and requested.first_row <= key[1] <= requested.last_row
-            and requested.first_col <= key[2] <= requested.last_col
-        ]
+        if requested.size < len(self._cells):
+            sheet = requested.sheet
+            inside = [
+                (sheet, row, col)
+                for row in range(requested.first_row, requested.last_row + 1)
+                for col in range(requested.first_col, requested.last_col + 1)
+                if (sheet, row, col) in self._cells
+            ]
+        else:
+            inside = [
+                key for key in self._cells
+                if key[0] == requested.sheet
+                and requested.first_row <= key[1] <= requested.last_row
+                and requested.first_col <= key[2] <= requested.last_col
+            ]
         for key in inside:
             del self._cells[key]
         for candidate in candidates:
@@ -255,8 +264,12 @@ class SelectionStore:
         self.set_selected([key], False)
         if selected:
             self.set_selected([key], True)
-            if masked and key in self._selected:
+            if masked and key in self._selected and self._selected[key].value_type in ("number", "string"):
                 self._masked[key] = masked if isinstance(masked, str) else DEFAULT_GROUP
+
+    def restore_many(self, items) -> None:
+        for key, selected, masked in items:
+            self.restore(key, selected, masked)
 
     def group_for(self, key):
         return self._masked.get(key)
@@ -308,6 +321,13 @@ class SelectionStore:
     def count_for(self, sheet: str) -> int:
         return sum(1 for key in self._selected if key[0] == sheet)
 
+    def counts_by_sheet(self) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for key in self._selected:
+            sheet = key[0]
+            counts[sheet] = counts.get(sheet, 0) + 1
+        return counts
+
     @property
     def sheet_count(self) -> int:
         return len({key[0] for key in self._selected})
@@ -317,10 +337,11 @@ class SelectionStore:
 
     def selected_candidates(self) -> list[Candidate]:
         """Exactly what would be saved: sheet order, then row, then column, with masking applied."""
+        sheet_rank = {title: idx for idx, title in enumerate(self.sheet_order)}
+        fallback = len(self.sheet_order)
+
         def order(key):
-            sheet = key[0]
-            index = self.sheet_order.index(sheet) if sheet in self.sheet_order else len(self.sheet_order)
-            return index, key[1], key[2]
+            return sheet_rank.get(key[0], fallback), key[1], key[2]
 
         pseudonyms: dict[tuple, str] = {}
         reserved = {item.value for item in self._selected.values() if item.value_type == "string"}

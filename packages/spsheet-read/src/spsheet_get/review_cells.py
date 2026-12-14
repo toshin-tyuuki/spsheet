@@ -341,13 +341,17 @@ class ThreadWorker:
         try:
             while True:
                 done, result, exc = self.results.get_nowait()
-                done(result, exc)
+                try:
+                    done(result, exc)
+                except tk.TclError:
+                    return
+                except Exception:
+                    self.root.report_callback_exception(*sys.exc_info())
         except queue.Empty:
             pass
-        except tk.TclError:
-            return
         try:
-            self.timer = self.root.after(40, self._poll)
+            if self.root.winfo_exists():
+                self.timer = self.root.after(40, self._poll)
         except tk.TclError:
             pass
 
@@ -641,6 +645,7 @@ class CellReview:
         self.grid = GridView(right, self.store.get, self.store.is_loaded, self.store.is_selected, self.store.group_for,
                              self.on_toggle, self.on_restore, self.on_focus_cell, self.on_view, self.status.set)
         self.grid.on_header = self.scope.set
+        self.grid.on_restore_batch = self.on_restore_batch
         self.grid.show_message("URL または ID を貼り付けると，ここにシートが表示されます．")
         self.grid.pack(side="top", fill="both", expand=True)
         body.add(right, weight=1)
@@ -967,8 +972,10 @@ class CellReview:
         self.refresh_detail()
         self.set_retry(False)
         self._busy(f"{box.sheet} の {box.cells_a1} を読み込み中…")
+        current = getattr(self, "current", None)
+        expected_gid = current.id if current and current.title == box.sheet and current.id >= 0 else None
         self.worker.submit(
-            lambda: fetch_candidates(self._client(), spreadsheet_id, box),
+            lambda: fetch_candidates(self._client(), spreadsheet_id, box, expected_gid=expected_gid),
             lambda result, exc: self._box_loaded(spreadsheet_id, box, result, exc),
         )
 
@@ -1011,6 +1018,9 @@ class CellReview:
     def on_restore(self, key, selected: bool, masked: bool | str) -> None:
         self.store.restore(key, selected, masked)
         self.refresh_selection()
+
+    def on_restore_batch(self, items) -> None:
+        self.store.restore_many(items)
 
     def mask_scope(self):
         """Resolve the requested scope without loading any additional cells."""
@@ -1138,7 +1148,8 @@ class CellReview:
         self.grid.refresh()
 
     def refresh_sheet_list(self, force: bool = False) -> None:
-        badges = tuple(self.store.count_for(sheet.title) for sheet in self.sheets)
+        counts = self.store.counts_by_sheet()
+        badges = tuple(counts.get(sheet.title, 0) for sheet in self.sheets)
         if not force and badges == self._badges:
             return
         self._badges = badges
@@ -1235,6 +1246,7 @@ class CellReview:
                 self.saved_keys = selected_keys
                 self.saves.append((spreadsheet_id, frozenset(key for key, _ in selected_keys)))
                 messagebox.showinfo("保存のみ", f"AIには共有していません．個人用の保存先\n{saved}", parent=self.root)
+                self._cancel_timers()
                 self.root.destroy()
             return
         while True:
@@ -1273,6 +1285,14 @@ class CellReview:
             return
         suggested = self.suggestion.save_as
         name = suggested.name if suggested else None
+        if suggested and suggested.exists():
+            if not messagebox.askyesno(
+                "同名の共有ファイルがあります",
+                f"shared/{name} はすでに存在します．自動採番の名前でAIに共有しますか？",
+                parent=self.root, default="no",
+            ):
+                return
+            name = None
         if not messagebox.askyesno(
             "AIに共有", f"案件　{self.project.name}\n対象ID　{sid}\n保存先　shared/{name or '自動採番'}\n\n"
             f"確認した {len(payload['cells'])} 件のセルをAIに共有しますか？",
@@ -1281,7 +1301,16 @@ class CellReview:
             return
         # Execution checks grants again before publishing this exact snapshot.
         self.release = payload, name
+        self._cancel_timers()
         self.root.destroy()
+
+    def _cancel_timers(self) -> None:
+        if self.view_timer is not None:
+            self.root.after_cancel(self.view_timer)
+            self.view_timer = None
+        if self.submit_timer is not None:
+            self.root.after_cancel(self.submit_timer)
+            self.submit_timer = None
 
     def on_close(self) -> None:
         if self.store.count and self.store.selected_keys() != self.saved_keys and not messagebox.askokcancel(
@@ -1289,10 +1318,7 @@ class CellReview:
         ):
             return
         self.unsaved_at_close = len(self.store.selected_keys() - self.saved_keys)  # a cell chosen again with another masking counts
-        if self.view_timer is not None:
-            self.root.after_cancel(self.view_timer)
-        if self.submit_timer is not None:
-            self.root.after_cancel(self.submit_timer)
+        self._cancel_timers()
         self.root.destroy()
 
 

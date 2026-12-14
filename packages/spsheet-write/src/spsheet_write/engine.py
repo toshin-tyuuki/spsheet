@@ -8,7 +8,7 @@ import time
 
 from spsheet_core import access
 from spsheet_write import cli
-from spsheet_write.changes import ChangePlan, OPERATIONS, ReviewError, destructive
+from spsheet_write.changes import ChangePlan, OPERATIONS, ReviewError, Reviewed, destructive
 
 ACTIONS = access.ACTIONS
 
@@ -155,7 +155,7 @@ class Store(access.Store):
 
     def sent(self, digest, plan, reviewed, gid, status):
         book = plan.spreadsheet_id
-        requests = reviewed[3].requests if isinstance(plan, ChangePlan) else plan.batch(gid)["requests"]
+        requests = reviewed.batch.requests if reviewed.batch is not None else plan.batch(gid)["requests"]
         with self.db:
             for req in requests:
                 if "addSheet" in req:
@@ -181,6 +181,10 @@ class Session:
         self.digest = digest
         self.pending = {}
         self.submitted = None
+        self.recorded = False
+        self.error = None
+        self.reviewed = None
+        self.reviewed_plan = None
         self.automatic = False
         self.retry_of = retry_of
 
@@ -194,6 +198,7 @@ class Session:
     def applied(self, gid):
         chosen, reviewed = self.submitted
         self.store.sent(self.digest, chosen, reviewed, gid, "確認して適用")
+        self.recorded = True
         if self.pending:
             self.store.update(chosen.spreadsheet_id, self.pending)
 
@@ -215,19 +220,26 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
             store.record(digest, "禁止")
             return "禁止"
         http = connect()
-        reviewed = cli.target(http, plan)
-        if isinstance(plan, ChangePlan) and not reviewed[3].requests:
+        reviewed = Reviewed.from_value(cli.target(http, plan))
+        if reviewed.batch is not None and not reviewed.batch.requests:
             store.record(digest, "変更なし")
             return "変更なし"
         if decision == "許可" and not require_review:
-            batch = reviewed[3] if isinstance(plan, ChangePlan) else None
+            batch = reviewed.batch
             if not batch or not (batch.rich or batch.formulas or batch.overwrites):
                 session.automatic = True
                 gid = cli.apply_once(http, plan, reviewed, before_send=session.before_send)
                 store.sent(digest, plan, reviewed, gid, "自動適用")
                 return "自動適用"
+        session.reviewed = reviewed
+        session.reviewed_plan = plan
         if cli.review(plan, http, session=session, project=project) == 0 and session.submitted:
             return "確認して適用"
+        if session.recorded:
+            return "確認して適用"
+        if not session.submitted and session.error:
+            store.record(digest, "適用前に停止")
+            return f"適用前に停止　{session.error}"
         result = "結果未確認" if session.submitted else "見送り"
     except ReviewError as exc:
         result = "結果未確認" if session.submitted else "適用前に停止"

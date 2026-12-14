@@ -290,12 +290,45 @@ def _flat(value) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(", ", ": "))
 
 
+def _min_flat_len(value, limit: int) -> int:
+    """Lower bound on len(_flat(value)), stopping once it exceeds limit."""
+    if isinstance(value, str):
+        return len(value) + 2
+    if isinstance(value, list):
+        if not value:
+            return 2
+        total = 2 + (len(value) - 1) * 2
+        if total > limit:
+            return total
+        for item in value:
+            total += _min_flat_len(item, limit - total)
+            if total > limit:
+                return total
+        return total
+    if isinstance(value, dict):
+        if not value:
+            return 2
+        total = 2 + (len(value) - 1) * 2
+        if total > limit:
+            return total
+        for key, item in value.items():
+            total += len(str(key)) + 4
+            if total > limit:
+                return total
+            total += _min_flat_len(item, limit - total)
+            if total > limit:
+                return total
+        return total
+    return 1
+
+
 def _dump(value, depth: int) -> str:
-    if not isinstance(value, (dict, list)) or not value:
+    if not isinstance(value, (dict, list)) or not value or depth >= INLINE_DEPTH:
         return _flat(value)
-    flat = _flat(value)
-    if depth >= INLINE_DEPTH or len(flat) <= INLINE_WIDTH:
-        return flat
+    if _min_flat_len(value, INLINE_WIDTH) <= INLINE_WIDTH:
+        flat = _flat(value)
+        if len(flat) <= INLINE_WIDTH:
+            return flat
     pad, close = "  " * (depth + 1), "  " * depth
     if isinstance(value, dict):
         body = ",\n".join(f"{pad}{json.dumps(key, ensure_ascii=False)}: {_dump(item, depth + 1)}" for key, item in value.items())

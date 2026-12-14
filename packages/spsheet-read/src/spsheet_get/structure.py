@@ -148,11 +148,12 @@ def formula_groups(sheet, rows, names=None, decimal_comma=False):
     dynamic = []
     issues = []
     for row, col, formula in rows:
-        key = normalize_formula(formula, row, col, decimal_comma)
-        shape = tuple(t.type for t in analyze(formula, decimal_comma).tokens)
+        analysis = analyze(formula, decimal_comma)
+        key = normalize_formula(formula, row, col, decimal_comma, _analysis=analysis)
+        shape = tuple(t.type for t in analysis.tokens)
         group = grouped.setdefault((key, shape), {"formula": formula, "normalized": key, "cells": []})
         group["cells"].append((row, col))
-        dep = dependencies(formula, names, decimal_comma)
+        dep = dependencies(formula, names, decimal_comma, _analysis=analysis)
         for ref in dep.get("sheets", []):
             links.append((ref, row, col))
         for item in dep.get("imports", []):
@@ -220,20 +221,24 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
                                 error = data["effectiveValue"]["errorValue"]
                                 errors[error.get("type", "ERROR_TYPE_UNSPECIFIED")].append((y, x))
                             if "dataValidation" in data:
-                                key = json.dumps(data["dataValidation"], ensure_ascii=False, sort_keys=True)
-                                rule = mask_settings(data["dataValidation"], args.include_setting_values)
-                                validations.setdefault(key, {"rule": rule, "cells": []})["cells"].append((y, x))
+                                raw_dv = data["dataValidation"]
+                                key = json.dumps(raw_dv, ensure_ascii=False, sort_keys=True)
+                                entry = validations.get(key)
+                                if entry is None:
+                                    entry = {"raw": raw_dv, "rule": mask_settings(raw_dv, args.include_setting_values), "cells": []}
+                                    validations[key] = entry
+                                entry["cells"].append((y, x))
         if not grid:
             sheet["grid_extraction"] = "not available for this sheet type"
         links, dynamic = formula_groups(sheet, rows, names, decimal_comma)
         sheet["errors"] = [{"type": typ, "count": len(cells), "ranges": ranges(cells)} for typ, cells in sorted(errors.items())]
         sheet["data_validations"] = [{"rule": x["rule"], "ranges": ranges(x["cells"])} for x in validations.values()]
-        for key, item in validations.items():
-            record_setting_deps(json.loads(key), {"validation_ranges": ranges(item["cells"])})
+        for item in validations.values():
+            record_setting_deps(item["raw"], {"validation_ranges": ranges(item["cells"])})
         sheet["setting_dependencies"] = setting_deps
         references = {}
         for ref, row, col in links:
-            key = json.dumps(ref, sort_keys=True, ensure_ascii=False)
+            key = ("s", ref) if isinstance(ref, str) else ("j", json.dumps(ref, sort_keys=True, ensure_ascii=False))
             references.setdefault(key, {"reference": ref, "cells": []})["cells"].append((row, col))
         sheet["dependencies"] = [{"reference": item["reference"], "ranges": ranges(item["cells"])} for item in references.values()]
         sheet["dynamic_references"] = dynamic
@@ -413,6 +418,7 @@ def extract(client, args, reviewed_cells=None):
     visited = set()
     result = {"extracted_at_utc": datetime.now(timezone.utc).isoformat(), "spreadsheets": [], "unfollowed_import_ids": []}
     dialects = []
+    headers = list(args.header)
     progress, finished = Progress(), False
     try:
         while pending:
@@ -421,7 +427,8 @@ def extract(client, args, reviewed_cells=None):
                 continue
             visited.add(spreadsheet_id)
             try:
-                data, imports = inspect_one(client, spreadsheet_id, args, progress)
+                inspect_args = argparse.Namespace(**{**vars(args), "header": headers})
+                data, imports = inspect_one(client, spreadsheet_id, inspect_args, progress)
             except Exception as exc:
                 if spreadsheet_id == args.spreadsheet_id:
                     raise
@@ -431,7 +438,7 @@ def extract(client, args, reviewed_cells=None):
             result["spreadsheets"].append(data)
             pending.extend(sorted((imports & allowed) - visited))
             result["unfollowed_import_ids"].extend(sorted(imports - allowed - visited))
-            args.header = []
+            headers = []
         finished = True
     finally:
         progress.close(finished)

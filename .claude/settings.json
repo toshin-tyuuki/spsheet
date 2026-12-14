@@ -13,6 +13,7 @@
       "Read(**/token.json)",
       "Read(**/*.pem)",
       "Read(**/*.key)",
+      "Read(**/*.p12)",
       "Read(/projects/*/reviewed/**)",
       "Read(/output/reviewed-cells*.json)",
       "Edit(/projects/*/shared/**)",

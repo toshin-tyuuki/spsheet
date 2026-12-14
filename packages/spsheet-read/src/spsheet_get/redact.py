@@ -45,7 +45,10 @@ def _formula(value, sheets, names, decimal_comma=False, aliases=None):
             return HIDDEN
         out.append(gap)
         if role == "syntax":
-            replacement = token.upper() if token.type == "NAME" else token
+            if token.type in {"COL", "COL_START"} and not token.startswith("$") and token.casefold() in names:
+                replacement = names[token.casefold()]
+            else:
+                replacement = token.upper() if token.type == "NAME" else token
         elif role == "literal":
             replacement = '"〈伏せ字〉"'
         elif role == "sheet":
@@ -101,7 +104,7 @@ def _settings(values, sheets, names, decimal_comma, aliases):
             elif key == "values" and isinstance(value, list):
                 safe[key] = [
                     {"relative_date": v["relative_date"]} if isinstance(v, dict) and "relative_date" in v
-                    else _formula(v, sheets, names, decimal_comma, aliases) if item.get("type") == "CUSTOM_FORMULA" and isinstance(v, str) and v.startswith("=")
+                    else _formula(v, sheets, names, decimal_comma, aliases) if item.get("type") != "ONE_OF_LIST" and isinstance(v, str) and v.startswith("=")
                     else "〈伏せ字〉"
                     for v in value
                 ]
@@ -161,7 +164,7 @@ def limited(document: dict, dialects=()) -> dict:
                 if not isinstance(item, dict):
                     continue
                 row = {k: item[k] for k in ("rows", "cols", "formula_groups", "formula_cells", "error_cells", "imports", "dynamic_cells", "unparsed_cells") if k in item}
-                row["sheet"] = f"シート{i}"
+                row["sheet"] = f"シート{sheet_names[item['sheet']]}" if item.get("sheet") in sheet_names else f"シート{i}"
                 if isinstance(item.get("refers_to"), list):
                     row["refers_to"] = [f"シート{sheet_names[x]}" if x in sheet_names else "sheet_ref" for x in item["refers_to"]]
                 overview.append(row)
@@ -223,7 +226,8 @@ def limited(document: dict, dialects=()) -> dict:
                                    for k, val in x.get("location", {}).items()
                                    if k in {"conditional_format_index", "validation_ranges"}},
                      "dependencies": {
-                         "sheets": ["sheet_ref" for _ in x.get("dependencies", {}).get("sheets", [])],
+                         "sheets": [f"シート{sheet_names[s]}" if s in sheet_names else "sheet_ref"
+                                    for s in x.get("dependencies", {}).get("sheets", [])],
                          "imports": [_import_ref(ref) for ref in x["dependencies"].get("imports", [])
                                      if isinstance(ref, dict)],
                          "dynamic": bool(x.get("dependencies", {}).get("dynamic")),

@@ -5,7 +5,7 @@ import sys
 
 from spsheet_core import protection
 
-ROOT = Path(__file__).resolve().parents[4]
+ROOT = protection.ROOT
 
 
 def checks(*, root=ROOT, python_version=None, find_spec=None, tk=None):

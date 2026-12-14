@@ -7,7 +7,8 @@ import time
 
 def managed_books(store):
     return sorted({row[0] for row in store.db.execute(
-        "SELECT book FROM jobs UNION SELECT book FROM rules UNION SELECT book FROM headers UNION SELECT book FROM appends"
+        "SELECT book FROM jobs UNION SELECT book FROM rules UNION SELECT book FROM headers "
+        "UNION SELECT book FROM appends UNION SELECT book FROM disclosures UNION SELECT book FROM managed"
     )})
 
 
@@ -51,18 +52,23 @@ def dashboard(store):
     actions.pack(fill="x", pady=(10, 0))
 
     def refresh():
-        rows = store.history()
+        try:
+            rows = store.history()
+            ids = managed_books(store)
+            is_paused = store.paused()
+        except sqlite3.Error:
+            messagebox.showerror("読み込めません", "履歴と許可の保存先を確認してください．", parent=root)
+            return
         table.delete(*table.get_children())
         for created, book, result, ops in rows:
             stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(created))
             table.insert("", "end", values=(stamp, result, ops, book))
-        ids = managed_books(store)
         books.configure(values=ids)
         if ids and book_var.get() not in ids:
             book_var.set(ids[0])
         configure_button.configure(state="normal" if ids else "disabled")
-        update_pause_button()
-        pause_var.set("自動実行は一時停止中です" if store.paused() else "自動実行を許可した操作は，確認画面を開かずに実行します．")
+        pause_button.configure(text="自動実行を再開" if is_paused else "自動実行を一時停止")
+        pause_var.set("自動実行は一時停止中です" if is_paused else "自動実行を許可した操作は，確認画面を開かずに実行します．")
 
     def on_select(_event=None):
         if table.selection():
@@ -87,13 +93,21 @@ def dashboard(store):
         refresh()
 
     def toggle_pause():
-        pause = not store.paused()
+        try:
+            pause = not store.paused()
+        except sqlite3.Error:
+            messagebox.showerror("読み込めません", "履歴と許可の保存先を確認してください．", parent=root)
+            return
         action = "停止" if pause else "再開"
         if messagebox.askyesno("自動実行の確認",
                                f"許可済みの自動実行を{action}しますか？\n"
                                "人の確認が必要な依頼は引き続き確認画面に表示します．",
                                parent=root, default="no"):
-            store.set_paused(pause)
+            try:
+                store.set_paused(pause)
+            except sqlite3.Error:
+                messagebox.showerror("保存できません", "設定値と履歴の保存先を確認してください．", parent=root)
+                return
             refresh()
 
     configure_button = ttk.Button(controls, text="許可と範囲を設定", command=configure)
@@ -104,9 +118,6 @@ def dashboard(store):
     pause_button.pack(side="left", padx=5)
     ttk.Button(actions, text="更新", command=refresh).pack(side="left", padx=5)
     ttk.Button(actions, text="閉じる", command=root.destroy).pack(side="right")
-
-    def update_pause_button():
-        pause_button.configure(text="自動実行を再開" if store.paused() else "自動実行を一時停止")
 
     refresh()
     root.mainloop()

@@ -235,6 +235,21 @@ class SheetsSyntaxTest(unittest.TestCase):
         self.assertEqual(redact._formula("=単価+単価(1)", {}, {"単価": "名前付き範囲1"}),
                          "=名前付き範囲1+関数1(1)")
 
+    def test_short_identifiers_adjacent_to_range_colon_are_redacted_and_resolved(self):
+        self.assertEqual(redact._formula("=LET(src,A1,dst,B1,SUM(src:dst))", {}, {}),
+                         "=LET(変数1,A1,変数2,B1,SUM(変数1:変数2))")
+        self.assertEqual(redact._formula("=SUM(A1:tax)", {}, {"tax": "名前付き範囲1"}),
+                         "=SUM(A1:名前付き範囲1)")
+        meta = {
+            "sheets": [{"properties": {"title": "集計"}}],  # sheetId 0 omitted by Sheets API
+            "namedRanges": [{"name": "tax", "range": {}}],
+        }
+        names = formula.workbook_names(meta)
+        self.assertEqual(names[0], {"tax": "集計"})
+        dep = formula.dependencies("=SUM(A1:tax)", names=names)
+        self.assertEqual(dep["sheets"], ["集計"])
+        self.assertTrue(formula.uses_decimal_comma("DE_DE"))
+
     def test_generated_inputs_do_not_expose_labels(self):
         rng = random.Random(593)
         tokens = ["A1", "SECRET", "LAMBDA(", "LET(", '"', "[]", ".", ",", ";", ":", "(", ")",

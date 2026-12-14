@@ -108,6 +108,8 @@ def read_event(event):
             raise ValueError("no patch")
         paths = tuple(absolute(line.split(":", 1)[1].strip(), cwd)
                       for line in patch.splitlines() if line.startswith(PATCH_TARGETS))
+        if not paths:
+            raise ValueError("no target")
         return Operation("write", paths, normalize(patch))
     kind = ("search" if name in SEARCH else "read" if name in READ
             else "write" if any(hint in name for hint in WRITE_HINTS) else "read")
@@ -133,7 +135,8 @@ PREFIXES = {"&", ".", "call", "exec", "env", "nohup", "time", "sudo", "start", "
             "xargs", "uvx", "cmd", "bash", "sh", "zsh", "pwsh", "powershell"}
 NESTED = {"-c", "/c", "/k", "-command", "-argumentlist", "iex", "invoke-expression", "eval"}
 UV_VALUES = {"--project", "--directory", "--with", "--python", "-p", "--package", "--env-file", "--extra",
-             "--group", "--index", "--with-requirements", "--from"}
+             "--group", "--index", "--with-requirements", "--from", "--config-file", "--cache-dir",
+             "--python-preference", "--python-fetch", "--color"}
 PYTHON = re.compile(r"(?:python(?:3(?:\.\d+)?)?w?|py)")
 MODULES = {"spsheet_get": "spsheet-read", "spsheet_get.cli": "spsheet-read", "spsheet_write": "spsheet-write",
            "spsheet_write.cli": "spsheet-write", "spsheet_auto": "spsheet-auto", "spsheet_auto.cli": "spsheet-auto"}
@@ -170,10 +173,17 @@ def commands(text, depth=0):
             word = program(raw)
             if raw in NESTED or not word or word in PREFIXES or raw.startswith("-") or raw.isdigit() or "=" in raw:
                 i += 1
-            elif word == "uv" and words[i + 1:i + 2] == ["run"]:
-                i += 2
-                while i < len(words) and words[i].startswith("-"):
-                    i += 2 if words[i] in UV_VALUES else 1
+            elif word == "uv":
+                j = i + 1
+                while j < len(words) and words[j].startswith("-"):
+                    j += 2 if words[j] in UV_VALUES and "=" not in words[j] else 1
+                if j < len(words) and words[j] == "run":
+                    i = j + 1
+                    while i < len(words) and words[i].startswith("-"):
+                        i += 2 if words[i] in UV_VALUES and "=" not in words[i] else 1
+                else:
+                    yield word, words[i + 1:]
+                    break
             elif PYTHON.fullmatch(word) and "-m" in words[i + 1:]:
                 module = words.index("-m", i + 1) + 1
                 name = words[module] if module < len(words) else ""
@@ -192,12 +202,38 @@ def human_command(name, args):
     return f"{name} {sub}" if sub in subcommands else None
 
 
+GIT_VALUES = {"-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix"}
+
+
+def _is_reader(name, args):
+    if name == "git":
+        idx = 0
+        while idx < len(args):
+            arg = args[idx]
+            if arg == "--config-env" or arg.startswith("--config-env="):
+                return False
+            if arg == "-c" and idx + 1 < len(args) and "=" in args[idx + 1]:
+                return False
+            if arg.startswith("-c") and "=" in arg:
+                return False
+            if arg.startswith("-"):
+                idx += 2 if arg in GIT_VALUES and "=" not in arg else 1
+                continue
+            return arg in GIT_READ_ONLY
+        return False
+    if name == "sort":
+        return not any(a in ("-o", "--output") or a.startswith(("-o", "--output=")) for a in args)
+    if name == "find":
+        return not any(a in ("-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls")
+                       for a in args)
+    return name in READ_ONLY
+
+
 def reads_only(text, found):
     """Whether a command line only reads: every program is a reader and nothing is redirected to a file."""
-    if REDIRECT.search(text):
+    if not found or REDIRECT.search(text):
         return False
-    return all(name in READ_ONLY or (name == "git" and next((a for a in args if not a.startswith("-")), "") in GIT_READ_ONLY)
-               for name, args in found)
+    return all(_is_reader(name, args) for name, args in found)
 
 
 # --- 3. Policy -------------------------------------------------------------------------------

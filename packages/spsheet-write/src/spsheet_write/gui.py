@@ -2,8 +2,8 @@
 import tkinter as tk
 from tkinter import ttk
 
+from spsheet_core.access import ACTIONS
 from spsheet_core.permissions import permissions as edit_permissions
-from .engine import ACTIONS
 
 
 def permission_options(frame, plan, reviewed, store):
@@ -17,7 +17,7 @@ def permission_options(frame, plan, reviewed, store):
     ttk.Label(panel, text="今後の許可", style="Strong.TLabel").pack(anchor="w")
     ttk.Radiobutton(panel, variable=option, value="once", text="今回のみ（設定を変更しない）").pack(anchor="w")
     if len(actions) == 1 and not manual and actions <= {"create", "managed"} and not (
-            len(reviewed) == 4 and (reviewed[3].rich or reviewed[3].overwrites or reviewed[3].formulas)):
+            reviewed.batch is not None and (reviewed.batch.rich or reviewed.batch.overwrites or reviewed.batch.formulas)):
         action = next(iter(actions))
         ttk.Radiobutton(panel, variable=option, value="always",
                         text=f"このファイル全体で「{ACTIONS[action]}」を常に許可する（無期限）").pack(anchor="w")

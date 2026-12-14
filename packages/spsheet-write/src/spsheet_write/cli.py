@@ -8,7 +8,7 @@ import sys
 
 from spsheet_core import access, projects
 from .plan import FUNCTIONS, Plan
-from .changes import (ChangePlan, ReviewError, approval_groups, compile_changes, describe,
+from .changes import (ChangePlan, ReviewError, Reviewed, approval_groups, compile_changes, describe,
                       destructive, load_plan, selected_plan, snapshot)
 
 FIELDS = "properties(title),sheets(properties(sheetId,title,sheetType,gridProperties(rowCount,columnCount)))"
@@ -28,21 +28,22 @@ def target(http, plan):
     _, top, right, bottom = plan.bounds
     if (bottom or top + 1) > grid["rowCount"] or right > grid["columnCount"]:
         raise ReviewError("元タブの大きさを超えています．参照範囲を確認してください．")
-    return meta["properties"]["title"], source
+    return Reviewed(meta["properties"]["title"], source)
 
 
 def apply_once(http, plan, reviewed, *, before_send=None):
+    reviewed = Reviewed.from_value(reviewed)
     if isinstance(plan, ChangePlan):
-        if not reviewed[3].requests:
+        if not reviewed.batch.requests:
             return None
-        if target(http, plan)[:3] != reviewed[:3]:
+        if Reviewed.from_value(target(http, plan))[:3] != reviewed[:3]:
             raise ReviewError("確認後にファイルの構造か対象セルが変わったため，適用を中止しました．提案を開き直してください．")
-        batch = reviewed[3]
+        batch = reviewed.batch
         if before_send:
             before_send(plan, reviewed)
         http.batch_update(plan.spreadsheet_id, {"requests": batch.requests})
         return batch.gid
-    if target(http, plan) != reviewed:
+    if Reviewed.from_value(target(http, plan)) != reviewed:
         raise ReviewError("確認中にファイル名または元タブの構造が変わりました．")
     # Sheets rejects a colliding ID in addSheet, invalidating the entire batch.
     new_id = secrets.randbelow(2**31 - 1) + 1
@@ -142,8 +143,13 @@ def review_details(plan, http=None, *, can_return=False, session=None, project=N
     from tkinter import ttk
     from spsheet_core import review_style as ui
 
-    reviewed = target(http, plan) if http is not None else None
-    batch = reviewed[3] if reviewed and isinstance(plan, ChangePlan) else None
+    if http is None:
+        reviewed = None
+    elif session and session.reviewed is not None and session.reviewed_plan is plan:
+        reviewed = session.reviewed
+    else:
+        reviewed = target(http, plan)
+    batch = reviewed.batch if reviewed else None
     root = tk.Tk()
     root.title("変更内容の確認  |  spsheet")
     ui.configure(root)
@@ -162,8 +168,8 @@ def review_details(plan, http=None, *, can_return=False, session=None, project=N
     scroll.pack(side="right", fill="y")
     details.pack(fill="both", expand=True)
     if reviewed:
-        details.insert("end", f"接続先　{reviewed[0]}\n")
-    details.insert("end", describe(plan, batch, reviewed[2]) if batch else plan.summary())
+        details.insert("end", f"接続先　{reviewed.title}\n")
+    details.insert("end", describe(plan, batch, reviewed.previous) if batch else plan.summary())
     details.configure(state="disabled")
     status = ttk.Label(frame, wraplength=560, text=(
         "新しいタブにピボットテーブルを作成します．既存タブは変更しません．\n"
@@ -231,6 +237,8 @@ def review_details(plan, http=None, *, can_return=False, session=None, project=N
         try:
             gid = future.result()
         except ReviewError as exc:
+            if session and not session.submitted:
+                session.error = str(exc)
             status.configure(text=str(exc))
         except Exception:
             status.configure(text="適用結果を確認できません．再実行する前に対象ファイルを確認してください．")
@@ -369,29 +377,31 @@ def main(argv=None):
                 count = sum(destructive(item) for item in proposal.changes)
                 print(f"変更案 {len(proposal.changes)} 件（削除・消去を含む操作 {count} 件）")
             print(f"提案の保存先　{path.resolve()}")
-            if sending:
-                return send(proposal, require_review=require_review,
-                            project=project.name if project else None)
-            print("シートには未接続・未適用です．")
-            print("人がターミナルで次のコマンドを実行し，提案ファイルを選んでください．")
-            print("uv run --locked --no-sync spsheet-write apply")
-            return 0
-        path = args["file"]
-        if path is None:
-            try:
-                selected = choose_plan()
-            except Exception:
-                parser.error("画面を開けません．デスクトップ環境で実行してください．")
-            if not selected:
-                return 1
-            path = Path(selected)
-        proposal = load_plan(path)
+        else:
+            path = args["file"]
+            if path is None:
+                try:
+                    selected = choose_plan()
+                except Exception:
+                    parser.error("画面を開けません．デスクトップ環境で実行してください．")
+                if not selected:
+                    return 1
+                path = Path(selected)
+            proposal = load_plan(path)
     except FileExistsError:
         parser.error("同名のファイルがあります．別の保存先を指定してください．")
     except OSError:
         parser.error("提案ファイルを読み書きできません．")
     except ValueError as exc:
         parser.error(str(exc))
+    if command == "plan":
+        if sending:
+            return send(proposal, require_review=require_review,
+                        project=project.name if project else None)
+        print("シートには未接続・未適用です．")
+        print("人がターミナルで次のコマンドを実行し，提案ファイルを選んでください．")
+        print("uv run --locked --no-sync spsheet-write apply")
+        return 0
     if command == "apply":
         return send(proposal, require_review=True, project=projects.proposal_project(path))
     if command == "retry":
@@ -400,8 +410,6 @@ def main(argv=None):
         return review(proposal, None, project=projects.proposal_project(path))
     except ReviewError as exc:
         print(exc, file=sys.stderr)
-    except FileNotFoundError:
-        print("サービスアカウントの鍵が見つかりません．初期設定の手順で鍵を置いてください．", file=sys.stderr)
     except Exception:
-        print("確認画面を開けません．画面を表示できる環境で実行してください．適用時は認証設定と共有権限も確認してください．", file=sys.stderr)
+        print("確認画面を開けません．画面を表示できる環境で実行してください．", file=sys.stderr)
     return 1

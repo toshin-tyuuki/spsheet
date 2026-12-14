@@ -35,7 +35,7 @@ def dispatch(request):
         retry = request.get("retry", False)
         if type(retry) is not bool:
             raise ValueError
-        proposal = changes.parse_plan(receiver.encode(request["write"]))
+        proposal = changes.plan_from_obj(request["write"])
         code = cli.execute_local(proposal, require_review=request["review"] or retry,
                                  project=project, report=report, retry=retry)
     else:
@@ -85,8 +85,11 @@ def listen():
             temp.replace(session)
             yield listener, key
         finally:
-            temp.unlink(missing_ok=True)
-            session.unlink(missing_ok=True)
+            for path in (temp, session):
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
 
 def serve_one(listener, key):

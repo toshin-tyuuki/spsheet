@@ -51,16 +51,29 @@ def publish(project, payload, *, name=None, prefix="cells"):
     path.parent.mkdir(exist_ok=True)
     raw = _encode(payload)
     digest = hashlib.sha256(raw).hexdigest()
-    with _registry() as db, db:
-        db.execute("CREATE TABLE IF NOT EXISTS releases (path TEXT PRIMARY KEY, book TEXT, digest TEXT)")
-        db.execute("BEGIN IMMEDIATE")
+    created = False
+    with _registry() as db:
         try:
-            db.execute("INSERT INTO releases VALUES (?,?,?)", (*_identity(path, payload["spreadsheet_id"]), digest))
-        except sqlite3.IntegrityError:
-            raise FileExistsError from None
-        # A failed exclusive create rolls back the receipt. Never replace an existing result.
-        with path.open("xb") as output:
-            output.write(raw)
+            db.execute("CREATE TABLE IF NOT EXISTS releases (path TEXT PRIMARY KEY, book TEXT, digest TEXT)")
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                db.execute("INSERT INTO releases VALUES (?,?,?)", (*_identity(path, payload["spreadsheet_id"]), digest))
+            except sqlite3.IntegrityError:
+                raise FileExistsError from None
+            # A failed exclusive create rolls back the receipt. Never replace an existing result.
+            with path.open("xb") as output:
+                created = True
+                output.write(raw)
+            db.commit()
+        except BaseException:
+            if db.in_transaction:
+                db.rollback()
+            if created:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise
     return path
 
 

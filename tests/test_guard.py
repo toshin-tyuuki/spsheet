@@ -249,6 +249,28 @@ class EventTest(HookCase):
             git.side_effect = FileNotFoundError()
             self.assertIn("確認できません", inspect_event(probe))
 
+    def test_uv_global_options_empty_patch_and_writable_readers_are_blocked(self):
+        # Global flags before `uv run` must not hide human-only commands or direct imports.
+        for cmd in (
+            "uv --offline run spsheet-auto start",
+            "uv --project . run spsheet-write apply plan.json",
+            "uv --directory=. run python -c 'import gspread'",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertIsNotNone(inspect_event(sh(cmd)))
+        # apply_patch with no recognizable target path must fail closed.
+        self.assertIsNotNone(inspect_event({"tool_name": "apply_patch", "tool_input": {"patch": "--- a/x\n+++ b/x\n"}}))
+        # Commands that can write without redirection must not be treated as read-only.
+        for cmd in (
+            "sort -o packages/spsheet-core/src/spsheet_core/access.py input.txt",
+            "find packages/spsheet-core/src -delete",
+            "git -c core.pager=evil status packages/spsheet-core/src/spsheet_core/access.py",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertIsNotNone(inspect_event(sh(cmd)))
+        # Legitimate read-only git -C remains allowed in normal mode.
+        self.assertIsNone(inspect_event(sh("git -C . diff packages/spsheet-core/src/spsheet_core/access.py")))
+
     def test_claude_permission_rules_only_protect_files(self):
         # Commands are judged by the hook, which knows the mode; static rules would also block development.
         rules = json.loads((ROOT / ".claude/settings.json").read_text(encoding="utf-8"))["permissions"]["deny"]

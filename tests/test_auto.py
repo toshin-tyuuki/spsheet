@@ -371,6 +371,35 @@ class AutoTest(unittest.TestCase):
         self.http.batch_update.assert_not_called()
         self.assertEqual(self.store.decide(PLAN), "許可")
 
+    def test_pre_send_review_error_in_gui_is_recorded_as_stopped_before_apply(self):
+        def stop_in_review(_proposal, _http, *, session=None, project=None):
+            session.error = "許可が変更されたか期限が切れました．"
+            return 1
+
+        with patch.object(cli, "review", side_effect=stop_in_review):
+            outcome = self.process(PLAN)
+        self.assertEqual(outcome, "適用前に停止　許可が変更されたか期限が切れました．")
+        self.assertEqual(self.store.history()[0][2], "適用前に停止")
+
+    def test_permission_update_failure_after_sent_keeps_applied_history(self):
+        import sqlite3
+
+        def applied_then_perm_fail(proposal, http, *, session=None, project=None):
+            reviewed = cli.target(http, proposal)
+            gid = cli.apply_once(http, proposal, reviewed, before_send=session.before_send)
+            session.pending = {"create": ("許可", 0)}
+            with patch.object(self.store, "update", side_effect=sqlite3.OperationalError("locked")):
+                try:
+                    session.applied(gid)
+                except sqlite3.OperationalError:
+                    return 3
+            return 0
+
+        with patch.object(cli, "review", side_effect=applied_then_perm_fail):
+            outcome = self.process(PLAN)
+        self.assertEqual(outcome, "確認して適用")
+        self.assertEqual(self.store.history()[0][2], "確認して適用")
+
     @unittest.skipIf(os.environ.get("SPSHEET_SKIP_GUI_TESTS"), "GUI disabled")
     def test_first_approval_and_persistent_rule(self):
         import tkinter as tk

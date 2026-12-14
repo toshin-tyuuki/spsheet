@@ -108,6 +108,16 @@ class CheckTest(unittest.TestCase):
                 self.assertEqual((code, out), (2, ""))
                 self.assertNotIn("山田", err)
 
+    def test_unmasked_validation_help_text_is_not_default(self):
+        document = copy.deepcopy(self.document)
+        document["spreadsheets"][0]["sheets"][0]["data_validations"] = [
+            {"type": "ONE_OF_LIST", "ranges": ["A1"], "input_message": "山田さんに確認"}
+        ]
+        code, out, err = run_check(document)
+        self.assertEqual((code, err), (1, ""))
+        self.assertIn("ヘルプテキスト", out)
+        self.assertNotIn("山田", out)
+
 
 if __name__ == "__main__":
     unittest.main()

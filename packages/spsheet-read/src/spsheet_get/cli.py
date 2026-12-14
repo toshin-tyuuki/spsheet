@@ -55,8 +55,7 @@ def main(argv=None, *, name="spsheet-get") -> int:
         return structure.run(rest, prog)
     if command == "review-cells":
         from . import review_cells
-        review_cells.main(rest, prog)
-        return 0
+        return review_cells.main(rest, prog) or 0
     if command == "review-output":
         from . import review_output
         return review_output.main(rest, prog)

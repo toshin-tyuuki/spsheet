@@ -84,6 +84,8 @@ class Progress:
     def _tick(self) -> None:
         while not self.stop.wait(TICK_SECONDS):
             with self.lock:
+                if self.stop.is_set():
+                    return
                 self._draw()
 
     def _draw(self) -> None:
@@ -105,6 +107,8 @@ class Progress:
     def close(self, ok: bool) -> None:
         """Clear the line; after a success, print one summary line."""
         self.stop.set()
+        if self.ticker is not None:
+            self.ticker.join(timeout=1.0)
         with self.lock:
             if self.tty and self.shown:
                 self._write("\r" + " " * self.shown + "\r")

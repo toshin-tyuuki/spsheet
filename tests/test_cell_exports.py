@@ -104,3 +104,27 @@ class PublicationTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             cell_exports.publish(self.project, self.payload)
         self.assertFalse(list(target.iterdir()))
+
+    def test_commit_failure_cleans_up_unattested_shared_file(self):
+        class FailingCommit:
+            def __init__(self, conn):
+                self._conn = conn
+
+            def __getattr__(self, name):
+                return getattr(self._conn, name)
+
+            def commit(self):
+                raise sqlite3.OperationalError("disk full")
+
+            def close(self):
+                self._conn.close()
+
+        import sqlite3
+        from contextlib import closing
+
+        real_registry = cell_exports._registry
+        with patch.object(cell_exports, "_registry",
+                          side_effect=lambda: closing(FailingCommit(real_registry().thing))):
+            with self.assertRaises(sqlite3.OperationalError):
+                cell_exports.publish(self.project, self.payload, name="orphan.json")
+        self.assertFalse((self.project / "shared" / "orphan.json").exists())

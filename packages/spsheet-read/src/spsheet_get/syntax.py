@@ -68,12 +68,20 @@ def _inspect(root):
                 warnings.add("unsupported_reference_syntax")
             if scope.get(token.casefold()):
                 bindings[token.start_pos] = scope[token.casefold()][-1]
+        elif kind == "columns":
+            for child in children:
+                if (isinstance(child, Token) and child.type in {"COL_START", "COL"}
+                        and not child.startswith("$") and scope.get(child.casefold())):
+                    bindings[child.start_pos] = scope[child.casefold()][-1]
         elif kind == "unknown_error":
             warnings.add("unsupported_error_token")
         elif kind == "interval":
             for end in children:
                 if isinstance(end, Tree) and end.data not in {"cell", "invoke", "name", "table", "grouped"}:
                     warnings.add("invalid_range")
+                elif (isinstance(end, Token) and end.type == "COL"
+                      and not end.startswith("$") and scope.get(end.casefold())):
+                    bindings[end.start_pos] = scope[end.casefold()][-1]
             # Only a cell may open a range bounded by a bare row (B2:2).
             if isinstance(children[-1], Token) and children[-1].type == "ROW" and children[0].data != "cell":
                 warnings.add("invalid_range")
@@ -156,7 +164,7 @@ def _parse(source, decimal_comma):
 
 
 # Bound retention separately for unusually large expressions.
-_short = lru_cache(maxsize=32)(_parse)
+_short = lru_cache(maxsize=256)(_parse)
 _long = lru_cache(maxsize=2)(_parse)
 
 
