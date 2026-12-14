@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import posixpath
 import re
+import stat
 import sys
 
 from . import protection as p
@@ -27,6 +28,7 @@ STOP = (
 )
 PROBE_OK = "spsheet の実行前フックが動作しています．"
 REASONS = {
+    "hardlink": "複数のハードリンクを持つファイルは，別名の保護状態を確認できないため操作できません．",
     "undetermined": "spsheet が操作の内容を判定できなかったため，実行を拒否しました．",
     "encoded": "内容を確認できない形式（エンコードされたコマンド）は実行できません．",
     "credentials": "認証情報（サービスアカウントの鍵とその保存場所）には，AIからアクセスできません．",
@@ -165,6 +167,7 @@ class Operation:
     kind: str     # shell, read, write or search
     paths: tuple  # normalized absolute paths; for a shell, its working directory
     text: str     # normalized command line, or the content a write puts in place
+    local_paths: tuple[Path, ...] = ()  # explicit targets before case folding
 
 
 def normalize(text):
@@ -216,7 +219,8 @@ def _path_values(value, *, allow_list: bool) -> list[str]:
     raise ValueError("invalid path argument")
 
 
-def _read_known_tool(schema: ToolSchema, args: dict, cwd: str) -> Operation:
+def _read_known_tool(schema: ToolSchema, args: dict, cwd: str, local_cwd: Path) -> Operation:
+    local_paths = []
     base_paths: list[str] = []
     glob_raw: list[str] = []
     extra_paths: list[str] = []
@@ -226,7 +230,9 @@ def _read_known_tool(schema: ToolSchema, args: dict, cwd: str) -> Operation:
         if key in ("cwd", "workdir"):
             continue
         if key in schema.path_keys:
-            base_paths.extend(absolute(v, cwd) for v in _path_values(value, allow_list=False))
+            for v in _path_values(value, allow_list=False):
+                base_paths.append(absolute(v, cwd))
+                local_paths.append(local_cwd / v)
         elif key in schema.glob_keys:
             glob_raw.extend(_path_values(value, allow_list=True))
         elif key in schema.body_keys:
@@ -239,7 +245,7 @@ def _read_known_tool(schema: ToolSchema, args: dict, cwd: str) -> Operation:
         raise ValueError("no target")
     glob_base = base_paths[0] if len(base_paths) == 1 else cwd
     paths = tuple(dict.fromkeys(base_paths + [absolute(v, glob_base) for v in glob_raw] + extra_paths))
-    return Operation(schema.kind, paths or (cwd,), normalize("\n".join(content)))
+    return Operation(schema.kind, paths or (cwd,), normalize("\n".join(content)), tuple(local_paths))
 
 
 def read_event(event):
@@ -257,6 +263,7 @@ def read_event(event):
     if raw_event_cwd is not None and not isinstance(raw_event_cwd, str):
         raise ValueError("invalid cwd")
     cwd = absolute(raw_workdir or raw_event_cwd or here, here)
+    local_cwd = Path.cwd() / (raw_workdir or raw_event_cwd or ".")
     if name in SHELL:
         command = next((v for k, v in args.items() if k.casefold() in ("commandline", "command", "cmd")), None)
         if isinstance(command, list) and all(isinstance(part, str) for part in command):
@@ -272,7 +279,7 @@ def read_event(event):
         if not raw_targets or any(not target for target in raw_targets):
             raise ValueError("no target")
         paths = tuple(absolute(target, cwd) for target in raw_targets)
-        return Operation("write", paths, normalize(patch))
+        return Operation("write", paths, normalize(patch), tuple(local_cwd / t for t in raw_targets))
     if name == "call_mcp_tool":
         # Antigravity wraps lazy MCP tools. Classify the inner operation, not the dispatcher.
         tool = args.get("ToolName")
@@ -289,7 +296,7 @@ def read_event(event):
         return Operation(kind, paths or (cwd,), normalize(json.dumps(args, ensure_ascii=False)))
     schema = TOOL_SCHEMAS.get(name)
     if schema is not None:
-        return _read_known_tool(schema, args, cwd)
+        return _read_known_tool(schema, args, cwd, local_cwd)
     # Unknown tool: remain conservative and inspect every path-like or single-line string value.
     kind = "write" if any(hint in name for hint in WRITE_HINTS) else "read"
     paths = tuple(dict.fromkeys(absolute(value, cwd) for value in _strings(args)))
@@ -463,6 +470,17 @@ def probe():
     return issue + STOP if issue else PROBE_OK
 
 
+def _has_hardlinks(path: Path) -> bool:
+    # Avoid probing UNC paths and device namespaces.
+    if path.drive.startswith("\\\\"):
+        raise ValueError("non-local target")
+    try:
+        info = path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_nlink > 1
+
+
 def decide(op, developing):
     """The denial message for an operation, or None to allow it."""
     shell = op.kind == "shell"
@@ -511,6 +529,8 @@ def decide(op, developing):
             return deny("search_root")
     if shell and "googleapis.com" in op.text and any(name in NETWORK or PYTHON.fullmatch(name) for name, _ in found):
         return deny("network")
+    if any(_has_hardlinks(path) for path in op.local_paths):
+        return deny("hardlink")
     if developing:
         return None
 
