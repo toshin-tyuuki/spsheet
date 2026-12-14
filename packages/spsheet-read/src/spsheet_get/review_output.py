@@ -4,8 +4,11 @@ For a person to read before handing the JSON to an AI by hand. It reads one
 local file: no network access, no credentials. Everything that came from the
 sheet as text (strings inside formulas, sheet names, rule values, headers,
 chosen cell values, IDs) is listed by where it came from, with anything that
-looks like personal data flagged. Numbers and cell references in the file are
-structure, not content, and are not listed.
+looks like personal data flagged. A formula contributes every name its author
+chose (tables, columns, chip attributes, variables, functions, named ranges)
+as well as its strings, classified as limited disclosure classifies them.
+Numbers, cell references and built-in function names are structure, not
+content, and are not listed.
 
 The summary is a reading aid, not a guarantee: a field this tool does not know
 is reported as such, and the JSON itself remains the source of truth.
@@ -30,6 +33,8 @@ CATEGORIES = (
     ("sheet", "シート名"),
     ("named_range", "名前付き範囲の名前"),
     ("literal", "数式内の文字列"),
+    ("formula_name", "数式内の名前（表・名前付き範囲・変数・関数）"),
+    ("formula_label", "数式内の列名・属性名"),
     ("unparsed", "解析できなかった数式（全文）"),
     ("validation", "入力規則の値"),
     ("format", "条件付き書式の値"),
@@ -135,13 +140,25 @@ def _text_values(node, key=None):
             yield node, False
 
 
+# Where each kind of author's text in a formula is listed; literals go to the caller's category.
+FORMULA_ROLES = {"sheet": "sheet", "table": "formula_name", "variable": "formula_name", "function": "formula_name",
+                 "name": "formula_name", "label": "formula_label"}
+
+
+def _add_formula(report: Report, text: str, where: str, count: int, literal: str, unparsed: str) -> None:
+    """List the text a formula discloses as written: the whole formula when it cannot be parsed."""
+    parts = formula_tools.authored_text(text)
+    if parts is None:
+        report.add(unparsed, text, where, count)
+        return
+    for role, value in parts:
+        report.add(FORMULA_ROLES.get(role, literal), value, where, count)
+
+
 def _add_entered(report: Report, category: str, text: str, where: str) -> None:
-    """A value a person typed into a rule: a formula contributes its string literals, anything else is listed as is."""
+    """A value a person typed into a rule: a formula contributes the text it is written with, anything else is listed as is."""
     if text.startswith("="):
-        for literal in formula_tools.string_literals(text):
-            report.add(category, literal, where)
-        if formula_tools.analyze(text).warnings:
-            report.add(category, text, where)
+        _add_formula(report, text, where, 1, category, category)
     else:
         report.add(category, text, where)
 
@@ -248,10 +265,7 @@ def collect(document) -> Report:
                 report.formulas += 1
                 where = _where(title, item.get("ranges"))
                 count = item.get("count") if isinstance(item.get("count"), int) else 1
-                for literal in formula_tools.string_literals(item["formula"]):
-                    report.add("literal", literal, where, count)
-                if formula_tools.analyze(item["formula"]).warnings:
-                    report.add("unparsed", item["formula"], where, count)
+                _add_formula(report, item["formula"], where, count, "literal", "unparsed")
 
             for item in _list(report, sheet, "dependencies"):
                 reference = item.get("reference") if isinstance(item, dict) else None

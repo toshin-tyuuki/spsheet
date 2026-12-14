@@ -65,6 +65,9 @@ def _inspect(root):
             for end in children:
                 if isinstance(end, Tree) and end.data not in {"cell", "invoke", "name", "table", "grouped"}:
                     warnings.add("invalid_range")
+            # Only a cell may open a range bounded by a bare row (B2:2).
+            if isinstance(children[-1], Token) and children[-1].type == "ROW" and children[0].data != "cell":
+                warnings.add("invalid_range")
         elif kind == "table":
             tables.append(children[0].start_pos)
         elif kind == "chip":
@@ -111,17 +114,35 @@ def _inspect(root):
                     tables=frozenset(tables), warnings=tuple(sorted(warnings)))
 
 
-def _parse(source, decimal_comma):
+def _try(source, decimal_comma):
     try:
-        return _inspect(parser(decimal_comma).parse(source, start="start"))
+        return _inspect(parser(decimal_comma).parse(source, start="start")), False
     except UnexpectedInput as error:
-        unterminated = source[error.pos_in_stream:error.pos_in_stream+1] == '"'
-    if decimal_comma or ";" in source or "\\" in source:
-        try:
-            return _inspect(parser(not decimal_comma).parse(source, start="start"))
-        except UnexpectedInput:
-            pass
-    return Analysis(warnings=("unbalanced_double_quote" if unterminated else "invalid_syntax",))
+        return None, source[error.pos_in_stream:error.pos_in_stream+1] == '"'
+
+
+def _parse(source, decimal_comma):
+    """decimal_comma: True/False is the locale's preference, None an unknown locale.
+
+    A known preference falls back to the other notation, because the API may
+    return either. With an unknown locale, a formula both notations read
+    differently (=SUM(1,5)) is rejected instead of guessed.
+    """
+    analysis, unterminated = _try(source, bool(decimal_comma))
+    if decimal_comma is not None:
+        # ; and \ only separate in the decimal-comma notation; , is an error there unless it is a decimal point.
+        if analysis is None and (decimal_comma or ";" in source or "\\" in source):
+            analysis, _ = _try(source, not decimal_comma)
+    elif any(c in source for c in ",;\\"):  # without these both notations read the same
+        other, _ = _try(source, True)
+        if analysis is None or (analysis.warnings and other is not None):
+            analysis = other
+        elif other is not None and not other.warnings and not analysis.warnings and \
+                [(t.type, t) for t in other.tokens] != [(t.type, t) for t in analysis.tokens]:
+            return Analysis(warnings=("ambiguous_locale",))
+    if analysis is None:
+        return Analysis(warnings=("unbalanced_double_quote" if unterminated else "invalid_syntax",))
+    return analysis
 
 
 # Bound retention separately for unusually large expressions.

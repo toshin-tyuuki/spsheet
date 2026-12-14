@@ -1,10 +1,11 @@
 """Independent expectations for production parsing, resolution and disclosure."""
 import argparse
+from importlib import resources
 import json
 import random
 import unittest
 
-from spsheet_get import formula, redact, structure
+from spsheet_get import formula, redact, review_output, structure
 from spsheet_get.syntax import parser
 
 
@@ -146,6 +147,68 @@ class SheetsSyntaxTest(unittest.TestCase):
         doc = json.loads(text)["spreadsheets"][0]
         self.assertEqual(set(doc["overview"][0]["refers_to"]), {"シート2", "シート3"})
         self.assertIn("1,5", doc["sheets"][0]["formulas"][0]["formula"])
+
+    def test_ranges_bounded_by_a_bare_row(self):
+        # B2:2 is row 2 from column B rightwards, a Sheets-only form.
+        self.assertEqual(formula.normalize_formula("=SUM(B2:2,B2:$2)", 2, 3), "=SUM(R[0]C[-1]:R[0],R[0]C[-1]:R2)")
+        self.assertEqual(formula.normalize_formula("=SUM(B2:2)", 2, 3), formula.normalize_formula("=SUM(B3:3)", 3, 3))
+        self.assertEqual(formula.dependencies("=SUM(Data!B2:2)")["sheets"], ["Data"])
+        self.assertEqual(redact._formula("=SUM(B2:2)", {}, {}), "=SUM(B2:2)")
+        dep = formula.dependencies('=INDIRECT("Data!B2:$2")')
+        self.assertEqual((dep["sheets"], dep["dynamic"]), (["Data"], False))
+        for source in ["=SUM(B2:2.5)", "=SUM(INDEX(A:A,1):2)", "=SUM(A1:0)"]:
+            self.assertTrue(formula.dependencies(source)["unparsed"], source)
+        self.assertEqual(formula.analyze("=A1:2*3").tokens[-1], "3")
+
+    def test_function_registry(self):
+        lines = [line for line in (resources.files("spsheet_get") / "functions.txt").read_text(encoding="utf-8").splitlines()
+                 if line and not line.startswith("#")]
+        self.assertEqual(len(lines), len(set(lines)))
+        self.assertGreaterEqual(len(lines), 516)
+        for name in lines:
+            self.assertRegex(name, r"^[A-Z][A-Z0-9_]*(\.[A-Z0-9_]+)*$")
+        for source in ["=XMATCH(1,A:A)", "=N(A1)+T(A1)", "=NORM.S.DIST(A1,TRUE)", "=ARRAY_CONSTRAIN(A:A,1,1)",
+                       "=TOCOL(A:B)", "=ERROR.TYPE(A1)"]:
+            self.assertEqual(formula.dependencies(source)["dynamic_references"], [], source)
+            self.assertEqual(redact._formula(source, {}, {}), source)
+        self.assertEqual(formula.dependencies("=MyFn(A1)")["dynamic_references"], ["UNRESOLVED_FUNCTION"])
+        self.assertEqual(redact._formula("=MyFn(A1)", {}, {}), "=関数1(A1)")
+
+    def test_locale_preference_and_unknown_locale(self):
+        self.assertIsNone(formula.uses_decimal_comma(""))
+        self.assertIsNone(formula.uses_decimal_comma(None))
+        self.assertTrue(formula.uses_decimal_comma("pt_BR"))
+        self.assertFalse(formula.uses_decimal_comma("es_MX"))
+        self.assertFalse(formula.uses_decimal_comma("ja_JP"))
+        # Read differently by the two notations: only a known locale may decide.
+        for source in ["=SUM(1,5)", "={1,5}"]:
+            self.assertEqual(formula.analyze(source, None).warnings, ("ambiguous_locale",))
+            self.assertEqual(redact._formula(source, {}, {}, None), redact.HIDDEN)
+        self.assertEqual([str(t) for t in formula.analyze("=SUM(1,5)", False).tokens], ["SUM", "1", "5"])
+        self.assertEqual([str(t) for t in formula.analyze("=SUM(1,5)", True).tokens], ["SUM", "1,5"])
+        # One notation fails: no ambiguity.
+        self.assertEqual([str(t) for t in formula.analyze("=IF(A1;1,5;0)", None).tokens], ["IF", "A1", "1,5", "0"])
+        self.assertFalse(formula.analyze("=SUM(A1,5)", None).warnings)
+
+    def test_review_lists_what_limited_disclosure_hides(self):
+        source = ("=SUM(顧客表[氏名])+LET(秘密変数,1,秘密変数)+社内関数(A1)+A1.[担当者]+A1.属性名"
+                  "+売上合計+'機密タブ'!A1+NORM.S.DIST(1,TRUE)+\"文字\"")
+        secrets = {"顧客表", "氏名", "秘密変数", "社内関数", "担当者", "属性名", "売上合計", "機密タブ", "文字"}
+        report = review_output.collect({"spreadsheets": [{"sheets": [{"name": "S", "formulas": [{"formula": source}]}]}]})
+        listed = {text for entries in report.entries.values() for text in entries}
+        self.assertEqual(listed - {"S"}, secrets)
+        self.assertEqual(set(report.entries["formula_label"]), {"氏名", "担当者", "属性名"})
+        hidden = redact._formula(source, {}, {})
+        self.assertFalse(any(secret in hidden for secret in secrets), hidden)
+        self.assertIn("NORM.S.DIST", hidden)
+
+    def test_pseudonyms_are_shared_within_a_spreadsheet(self):
+        doc = {"spreadsheets": [{"spreadsheet_id": "z"*32, "sheets": [
+            {"name": "A", "formulas": [{"formula": "=SUM(顧客表[氏名])"}]},
+            {"name": "B", "formulas": [{"formula": "=COUNT(別表[氏名])+COUNT(顧客表[住所])+LET(x,1,x)"}]}]}]}
+        sheets = redact.limited(doc)["spreadsheets"][0]["sheets"]
+        self.assertEqual(sheets[0]["formulas"][0]["formula"], "=SUM(表1[項目1])")
+        self.assertEqual(sheets[1]["formulas"][0]["formula"], "=COUNT(表2[項目1])+COUNT(表1[項目2])+LET(変数1,1,変数1)")
 
     def test_generated_inputs_do_not_expose_labels(self):
         rng = random.Random(593)

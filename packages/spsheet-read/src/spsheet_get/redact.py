@@ -8,52 +8,49 @@ from . import formula
 
 HIDDEN = "=〈数式を非開示〉"
 _PUNCTUATION = re.compile(r"[\s=():,;\\{}\[\].&^%]*")
-_VISIBLE = {"CELL", "ROW", "ROW_START", "COL", "COL_START", "NUMBER",
-            "ADD", "MUL", "CMP", "ERROR", "SPEC"}
+_PREFIX = {"table": "表", "label": "項目", "function": "関数", "name": "識別子"}
 
 
-def _formula(value, sheets, names, decimal_comma=False):
+class Aliases:
+    """Pseudonyms shared by every formula of one spreadsheet, numbered per role."""
+
+    def __init__(self):
+        self.known = {}
+        self.counts = {}
+
+    def __call__(self, role, key):
+        if (role, key) not in self.known:
+            self.counts[role] = self.counts.get(role, 0) + 1
+            self.known[role, key] = f"{_PREFIX[role]}{self.counts[role]}"
+        return self.known[role, key]
+
+
+def _formula(value, sheets, names, decimal_comma=False, aliases=None):
     if not isinstance(value, str):
         return HIDDEN
     analysis = formula.analyze(value, decimal_comma)
     if analysis.warnings:
         return HIDDEN
-    calls = {t.start_pos for t, _ in analysis.calls}
-    bound = dict(analysis.bindings)
-    aliases = {}
-
-    def alias(role, key):
-        return aliases.setdefault((role, key), f"{role}{len(aliases)+1}")
-
+    aliases = aliases if aliases is not None else Aliases()
+    variables = {}  # scoped to one formula: the key is a declaration's offset
     out, cursor = [], 0
-    for token in analysis.tokens:
+    for token, role, key in formula.roles(analysis):
         gap = value[cursor:token.start_pos]
         if not _PUNCTUATION.fullmatch(gap):
             return HIDDEN
         out.append(gap)
-        pos = token.start_pos
-        if token.type in _VISIBLE:
-            replacement = token
-        elif token.type == "STRING":
+        if role == "syntax":
+            replacement = token.upper() if token.type == "NAME" else token
+        elif role == "literal":
             replacement = '"〈伏せ字〉"'
-        elif token.type == "SHEET":
-            index = sheets.get(formula.sheet_title(token))
+        elif role == "sheet":
+            index = sheets.get(key)
             title = f"シート{index}" if index is not None else "sheet_ref"
             replacement = f"'{title}'!" if token.startswith("'") else title + "!"
-        elif token.type in {"LABEL", "FIELD"}:
-            replacement = alias("項目", token)
-        elif token.type == "NAME":
-            name = token.casefold()
-            if pos in bound:
-                replacement = alias("変数", bound[pos])
-            elif pos in analysis.tables:
-                replacement = alias("表", name)
-            elif pos in calls:
-                replacement = token.upper() if token.upper() in formula.BUILTINS else alias("関数", name)
-            elif token.upper() in {"TRUE", "FALSE"}:
-                replacement = token.upper()
-            else:
-                replacement = names.get(name) or alias("識別子", name)
+        elif role == "variable":
+            replacement = variables.setdefault(key, f"変数{len(variables)+1}")
+        elif role in _PREFIX:
+            replacement = (role == "name" and names.get(key)) or aliases(role, key)
         else:
             return HIDDEN
         out.append(replacement)
@@ -84,7 +81,7 @@ def _import_ref(ref):
     return {"spreadsheet_id": ident, "resolved": bool(ref.get("resolved") and ident)}
 
 
-def _settings(values, sheets, names, decimal_comma):
+def _settings(values, sheets, names, decimal_comma, aliases):
     """Mask compact-v2 validation/formatting constants, retaining structure."""
     if not isinstance(values, list):
         return []
@@ -99,7 +96,7 @@ def _settings(values, sheets, names, decimal_comma):
             elif key == "values" and isinstance(value, list):
                 safe[key] = [
                     {"relative_date": v["relative_date"]} if isinstance(v, dict) and "relative_date" in v
-                    else _formula(v, sheets, names, decimal_comma) if item.get("type") == "CUSTOM_FORMULA" and isinstance(v, str) and v.startswith("=")
+                    else _formula(v, sheets, names, decimal_comma, aliases) if item.get("type") == "CUSTOM_FORMULA" and isinstance(v, str) and v.startswith("=")
                     else "〈伏せ字〉"
                     for v in value
                 ]
@@ -140,7 +137,7 @@ def limited(document: dict, dialects=()) -> dict:
         safe_result["extracted_at_utc"] = result["extracted_at_utc"]
     spreadsheets = []
     for index, spreadsheet in enumerate(result.get("spreadsheets", [])):
-        decimal_comma = index < len(dialects) and dialects[index]
+        decimal_comma = dialects[index] if index < len(dialects) else None  # None: locale unknown
         if not isinstance(spreadsheet, dict):
             continue
         sheets = spreadsheet.get("sheets", [])
@@ -151,6 +148,7 @@ def limited(document: dict, dialects=()) -> dict:
         named = {n["name"].casefold(): f"名前付き範囲{i}" for i, n in enumerate(spreadsheet.get("named_ranges", []), 1)
                  if isinstance(n, dict) and isinstance(n.get("name"), str)}
 
+        aliases = Aliases()
         out = {"spreadsheet_id": spreadsheet.get("spreadsheet_id"), "title": "スプレッドシート"}
         if isinstance(spreadsheet.get("overview"), list):
             overview = []
@@ -195,7 +193,7 @@ def limited(document: dict, dialects=()) -> dict:
                             continue
                         val = entry[field]
                         if field == "formula":
-                            val = _formula(val, sheet_names, named, decimal_comma)
+                            val = _formula(val, sheet_names, named, decimal_comma, aliases)
                         elif field == "ranges" and isinstance(val, list):
                             val = [_ranges(x, sheet_names) for x in val]
                         elif field == "warnings":
@@ -212,7 +210,7 @@ def limited(document: dict, dialects=()) -> dict:
                     safe[key] = entries
             for key in ("data_validations", "conditional_formats"):
                 if key in sheet:
-                    safe[key] = _settings(sheet[key], sheet_names, named, decimal_comma)
+                    safe[key] = _settings(sheet[key], sheet_names, named, decimal_comma, aliases)
             if isinstance(sheet.get("setting_dependencies"), list):
                 safe["setting_dependencies"] = [
                     {"location": {k: [_ranges(v, sheet_names) for v in val]

@@ -21,7 +21,7 @@ class RichHTTP:
         fields = params["fields"]
         if fields == s.META_FIELDS:
             return {
-                "properties": {"title": "評価表_サンプル"},
+                "properties": {"title": "評価表_サンプル", "locale": "ja_JP"},
                 "namedRanges": [{"name": "対象者リスト", "range": {"sheetId": 1}}],
                 "sheets": [
                     {"properties": {"sheetId": 1, "title": "名簿", "gridProperties": {"rowCount": 3, "columnCount": 3}},

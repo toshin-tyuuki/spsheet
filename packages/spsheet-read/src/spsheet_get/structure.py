@@ -178,8 +178,8 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
         progress.begin([info["properties"].get("gridProperties", {}).get("rowCount", 1) for info in meta.get("sheets", [])])
     result = {"spreadsheet_id": spreadsheet_id, "title": meta.get("properties", {}).get("title"),
               "named_ranges": meta.get("namedRanges", []), "sheets": []}
-    if decimal_comma:
-        result["_decimal_comma"] = True
+    if decimal_comma is not False:
+        result["_decimal_comma"] = decimal_comma  # True, or None for an unknown locale; extract removes it
     imports = set()
     for number, info in enumerate(meta.get("sheets", [])):
         props = info["properties"]

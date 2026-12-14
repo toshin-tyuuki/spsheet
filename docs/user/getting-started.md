@@ -170,7 +170,7 @@ uv run --locked --no-sync spsheet-read review-output output/structure.json --all
 uv run --locked --no-sync spsheet-read review-output output/structure-headers.json --all
 ```
 
-文書名，シート名，数式内の文字列，入力規則・条件付き書式の値，見出し，承認済みのセル値，IDが種類別に並ぶ．
+文書名，シート名，数式内の文字列，数式内の名前（テーブル名・変数名・関数名など）と列名・属性名，入力規則・条件付き書式の値，見出し，承認済みのセル値，IDが種類別に並ぶ．
 
 - `--all` を省くと，各区分の先頭40件までしか表示されず，長い値も途中で切れる．共有前は上の例のように `--all` を付ける．
 - メールアドレス，電話番号，長い数字列，URLらしい値には `⚠` が付く．人名などには印が付かないため，一覧全体を確認する．「このツールが知らない項目」があれば，JSONで該当箇所を直接確認する．

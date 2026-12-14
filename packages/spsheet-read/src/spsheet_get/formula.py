@@ -1,4 +1,5 @@
 """Grouping and dependency analysis over a single, bounded Sheets parse."""
+from importlib.resources import files
 import re
 
 from .syntax import Analysis, indirect_sheet, parse, sheet_title
@@ -6,18 +7,15 @@ from .syntax import Analysis, indirect_sheet, parse, sheet_title
 MAX_FORMULA_CHARS = 10_000
 _CELL_RE = re.compile(r"(?P<col_abs>\$?)(?P<col>[A-Za-z]{1,3})(?P<row_abs>\$?)(?P<row>[1-9][0-9]*)")
 
-# Only these canonical spellings may survive limited disclosure as function names.
-BUILTINS = frozenset("""
-ABS AND ARRAYFORMULA AVERAGE AVERAGEIF AVERAGEIFS BYCOL BYROW CHOOSE COLUMN COLUMNS
-CONCAT CONCATENATE COUNT COUNTA COUNTBLANK COUNTIF COUNTIFS DATE DAY EDATE EOMONTH
-EXACT FALSE FILTER FIND FLATTEN HLOOKUP HSTACK IF IFERROR IFNA IFS IMPORTRANGE
-INDEX INDIRECT INT ISBLANK ISERROR ISNA ISNUMBER ISTEXT JOIN LAMBDA LEFT LEN LET
-LOG LOG10 LOOKUP LOWER MAKEARRAY MAP MATCH MAX MAXIFS MID MIN MINIFS MOD MONTH
-NA NOT NOW OFFSET OR PROPER QUERY REDUCE REGEXEXTRACT REGEXMATCH REGEXREPLACE
-RIGHT ROUND ROUNDDOWN ROUNDUP ROW ROWS SCAN SEARCH SEQUENCE SORT SORTN SPLIT
-SUBSTITUTE SUBTOTAL SUM SUMIF SUMIFS SUMPRODUCT SWITCH TEXT TEXTJOIN TODAY
-TRANSPOSE TRIM TRUE UNIQUE UPPER VALUE VLOOKUP VSTACK XLOOKUP YEAR
-""".split())
+# Google's own function names: shown as is when disclosure is limited, and resolved by dependency analysis.
+BUILTINS = frozenset(
+    line.strip() for line in files(__package__).joinpath("functions.txt").read_text(encoding="utf-8").splitlines()
+    if line.strip() and not line.startswith("#")
+)
+# Built-ins whose target is computed while the sheet runs; the rest only read their arguments.
+DYNAMIC = frozenset({"INDIRECT", "OFFSET", "IMPORTRANGE"})
+# Tokens every spreadsheet shares: references, numbers, operators, error values and table specifiers.
+SYNTAX = frozenset({"CELL", "ROW", "ROW_START", "COL", "COL_START", "NUMBER", "ADD", "MUL", "CMP", "ERROR", "SPEC"})
 
 
 def analyze(source, decimal_comma=False):
@@ -28,16 +26,65 @@ def analyze(source, decimal_comma=False):
     return parse(source, decimal_comma)
 
 
+def roles(analysis):
+    """Yield (token, role, key) for every token, saying where its text came from.
+
+    ``syntax`` is shared by every spreadsheet (including TRUE/FALSE and built-in
+    function names). The other roles are text the sheet's author chose: literal,
+    sheet, table, label (table column or chip attribute), variable (key: its
+    declaration), function, name (named range or unresolved identifier).
+    ``unknown`` is a token this module cannot place; callers must not disclose it.
+    """
+    calls = {t.start_pos for t, _ in analysis.calls}
+    bound = dict(analysis.bindings)
+    for token in analysis.tokens:
+        kind, pos = token.type, token.start_pos
+        if kind in SYNTAX:
+            yield token, "syntax", None
+        elif kind == "STRING":
+            yield token, "literal", None
+        elif kind == "SHEET":
+            yield token, "sheet", sheet_title(token)
+        elif kind in {"LABEL", "FIELD"}:
+            yield token, "label", str(token)
+        elif kind != "NAME":
+            yield token, "unknown", None
+        elif pos in bound:
+            yield token, "variable", bound[pos]
+        elif pos in analysis.tables:
+            yield token, "table", token.casefold()
+        elif pos in calls:
+            yield (token, "syntax", None) if token.upper() in BUILTINS else (token, "function", token.casefold())
+        elif token.upper() in {"TRUE", "FALSE"}:
+            yield token, "syntax", None
+        else:
+            yield token, "name", token.casefold()
+
+
 def _literal(token):
     return token[1:-1].replace('""', '"')
 
 
+def authored_text(formula):
+    """(role, text) for the author's text a full disclosure of the formula shows. None if it cannot be parsed."""
+    analysis = analyze(formula, None)
+    if analysis.warnings:
+        return None
+    out = []
+    for token, role, _ in roles(analysis):
+        if role == "unknown":
+            return None
+        if role != "syntax":
+            out.append((role, _literal(token) if role == "literal" else sheet_title(token) if role == "sheet" else str(token)))
+    return out
+
+
 def string_literals(formula):
-    return [_literal(t) for t in analyze(formula).tokens if t.type == "STRING"]
+    return [_literal(t) for t in analyze(formula, None).tokens if t.type == "STRING"]
 
 
 def has_unterminated_literal(formula):
-    return "unbalanced_double_quote" in analyze(formula).warnings
+    return "unbalanced_double_quote" in analyze(formula, None).warnings
 
 
 def _column_number(label: str) -> int:
@@ -96,8 +143,14 @@ def normalize_formula(formula, row, col, decimal_comma=False):
 
 
 def uses_decimal_comma(locale):
-    # Preference for ambiguous inputs. API responses can also use canonical separators.
+    """The locale's preferred notation, or None when the locale is unknown.
+
+    API responses can also use canonical separators, so syntax.parse falls back to the other.
+    """
+    if not isinstance(locale, str) or not re.fullmatch(r"[A-Za-z]{2,3}(?:[_-][A-Za-z0-9]+)*", locale):
+        return None
     language, _, country = locale.replace("-", "_").partition("_")
+    country = country.partition("_")[0]
     if country.upper() in {"MX", "PE", "CH", "DO", "GT", "PA"}:
         return False
     return language in {
@@ -158,7 +211,7 @@ def dependencies(formula, names=None, decimal_comma=False):
                         sheets.add(title)
                     continue
             dynamic.add(name)
-        elif name == "OFFSET":
+        elif name in DYNAMIC:  # OFFSET
             dynamic.add(name)
         elif name not in BUILTINS:
             dynamic.add("UNRESOLVED_FUNCTION")
