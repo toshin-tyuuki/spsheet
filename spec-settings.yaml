@@ -1,0 +1,16 @@
+id: spsheet
+name: spsheet
+purpose: 取得・変更の流れと権限を把握し，保守と引き継ぎに使う
+overview_audience: 利用者
+profile: system
+scope:
+  include: ["packages/**", "tests/**", ".agents/**", ".claude/**", ".codex/**", pyproject.toml, uv.lock, .python-version, AGENTS.md, CLAUDE.md]
+output_dir: docs/spec
+documents: [spec, overview]
+materials:
+  documents: [README.md, docs/user, docs/operator, docs/developer]
+external_systems:
+  - name: Google Sheets
+  - name: Codex
+  - name: Claude Code
+  - name: Antigravity
