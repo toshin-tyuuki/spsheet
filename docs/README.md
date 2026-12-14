@@ -6,9 +6,10 @@
 
 | 用途 | 資料 |
 | --- | --- |
+| Googleの認証・共有を設定する | [サービスアカウントの作成，鍵の管理，接続エラー](user/service-account.md) |
 | AI環境でspsheetを開く | [AIハーネスの導入と確認](user/agent-installation.md) |
 | 案件を分けて分析を続ける | [案件の管理](user/projects.md) |
-| セル値を共有する | [はじめての使い方](user/getting-started.md#cells) |
+| 自分で取得・確認する | [構造の取得](user/getting-started.md#get) · [セルの選択](user/getting-started.md#cells) · [共有前の確認](user/getting-started.md#check-file) |
 | GASを共有する | [GASソースの共有](user/gas.md) |
 | 変更案を確認・適用する | [変更案の確認と適用](user/write.md) |
 | 読み取りコマンドと出力を調べる | [読み取りリファレンス](user/reference.md) |

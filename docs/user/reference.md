@@ -2,7 +2,7 @@
 
 読み取りには `spsheet-read` を使う．書き込みは[手動適用](write.md)と[許可に従った確認・適用](auto.md)を参照．
 
-初めて使う場合は[準備と取得の手順](getting-started.md)を参照する．オプションは各コマンドの `--help` でも確認できる（Sheetsには接続しない）．
+初めて使う場合は[クイックスタート](quickstart.md)を参照する．オプションは各コマンドの `--help` でも確認できる（Sheetsには接続しない）．
 
 ## project
 
@@ -96,7 +96,7 @@ uv run --locked --no-sync spsheet-read check output/structure.json
 
 ## review-cells
 
-人が表でセルを確認し，AIへ渡してよい値を選んで保存する画面．操作は[はじめての使い方](getting-started.md)の「セルを画面で選んで追加する」で説明している．
+人が表でセルを確認し，AIへ渡してよい値を選んで保存する画面．操作は[セルの選択](getting-started.md#cells)で説明している．
 
 ```text
 uv run --locked --no-sync spsheet-read review-cells

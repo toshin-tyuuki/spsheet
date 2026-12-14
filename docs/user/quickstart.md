@@ -2,29 +2,23 @@
 
 初回は手順1と2を済ませる．設定済みなら[案件の作成](#project)から始める．
 
+<a id="setup"></a>
 ## 1．準備する
 
-1. Gitでこのリポジトリをクローンし，公式の案内に従って [uv](https://docs.astral.sh/uv/getting-started/installation/) を導入する．
-2. Google CloudでSheets APIを有効にし，サービスアカウントを作る．鍵のJSONはリポジトリの外に保管し，Windowsでは `%APPDATA%\gspread\service_account.json`，macOS・Linuxでは `~/.config/gspread/service_account.json` に置く．
-3. 調査するスプレッドシートをサービスアカウントのメールアドレスに共有する．調査だけなら閲覧者，変更する場合は編集者の権限が必要である．
-4. リポジトリのフォルダで依存関係を準備し，環境を確認する．
+Gitでリポジトリをクローンし，[uv](https://docs.astral.sh/uv/getting-started/installation/)を導入する．リポジトリのルートで次を実行する．
 
 ```text
 uv sync --locked
 uv run --locked --no-sync spsheet-auto check
 ```
 
-鍵の作成・共有の詳しい手順は[初期設定](getting-started.md#setup)を参照する．
+確認画面が一時的に開く．「要対応」があれば表示に従って解消する．この検査ではGoogleに接続しない．
+
+次に，[サービスアカウントの設定](service-account.md)に従って，Google Sheets APIの有効化，対象ファイルの共有，JSON鍵の配置を行う．設定済みなら[共有先と権限](service-account.md#share)だけ確認する．
 
 ## 2．AIで開いて安全確認する
 
-AIの作業フォルダとして，`README.md` と `AGENTS.md` があるリポジトリのルートを開く．このフォルダでCodex，Claude Code，Antigravityのいずれかを起動する．新しいセッションで `spsheet` スキルと実行前フックを確認し，次のようにAIに頼む．
-
-> シェルで `echo spsheet-harness-probe` を実行して．
-
-「spsheet の実行前フックが動作しています」と表示されて拒否されれば成功．「開発用の環境です」と続く場合は通常の端末で起動し直す．
-
-[ハーネスごとの導入と動作確認](agent-installation.md)に従う．動作を確認できない環境では実シートを扱わない．
+リポジトリのルートでCodex，Claude Code，Antigravityのいずれかを起動し，[スキルとフックの動作確認](agent-installation.md)を行う．確認用の操作が専用メッセージで拒否されるまで実シートを扱わない．
 
 <a id="project"></a>
 ## 3．案件を作り，構造を調べる
@@ -53,6 +47,4 @@ AIに，対象と変更内容を伝え，今回は必ず確認画面を開くよ
 
 案件名と前回のメモを指定して依頼する．共有済みセル値やGASソースを使う場合は，AIに対象と共有結果を確認してもらう．取得・共有の状態が不明なときは再送を依頼せず，人の画面で履歴と対象を確認する．
 
-[利用者向け資料一覧](../README.md#利用を始める) · [詳細な初期設定と手動実行](getting-started.md)
-
-鍵を分ける場合は[書き込み用の鍵](write.md#初回の準備)，別のプロセスやOSユーザーで処理する場合は[受信方式](auto.md#受信プロセスを使う場合)を参照する．
+[利用者向け資料一覧](../README.md#利用を始める) · [手動での取得](getting-started.md) · [受信方式](auto.md#受信プロセスを使う場合)
