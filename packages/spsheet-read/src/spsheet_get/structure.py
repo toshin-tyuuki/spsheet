@@ -17,11 +17,11 @@ from spsheet_core import google, projects, ID, cell, column, column_number
 
 from . import compact
 from . import redact
-from .formula import dependencies, normalize_formula
+from .formula import analyze, dependencies, normalize_formula, uses_decimal_comma, workbook_names
 from .progress import Progress
 
 READONLY = google.READONLY
-META_FIELDS = "properties(title),namedRanges(namedRangeId,name,range),sheets(properties(sheetId,title,index,hidden,sheetType,gridProperties(rowCount,columnCount,frozenRowCount,frozenColumnCount)),conditionalFormats)"
+META_FIELDS = "properties(title,locale),namedRanges(namedRangeId,name,range),sheets(tables(name),properties(sheetId,title,index,hidden,sheetType,gridProperties(rowCount,columnCount,frozenRowCount,frozenColumnCount)),conditionalFormats)"
 GRID_FIELDS = "sheets(data(startRow,startColumn,rowData(values(userEnteredValue(formulaValue),effectiveValue(errorValue(type)),dataValidation(condition(type,values(userEnteredValue,relativeDate)),strict,showCustomUi)))))"
 HEADER_FIELDS = "sheets(properties(title),data(startRow,startColumn,rowData(values(userEnteredValue(stringValue),effectiveValue(stringValue)))))"
 URL_ID = re.compile(r"(?<=/spreadsheets/d/)[a-zA-Z0-9_-]{20,}")
@@ -142,16 +142,17 @@ def grid_payloads(client, spreadsheet_id: str, title: str, row_count: int, chunk
         yield read(first, min(first + DEFAULT_CHUNK_ROWS - 1, row_count))
 
 
-def formula_groups(sheet, rows):
+def formula_groups(sheet, rows, names=None, decimal_comma=False):
     grouped = {}
     links = []
     dynamic = []
     issues = []
     for row, col, formula in rows:
-        key = normalize_formula(formula, row, col)
-        group = grouped.setdefault(key, {"formula": formula, "normalized": key, "cells": []})
+        key = normalize_formula(formula, row, col, decimal_comma)
+        shape = tuple(t.type for t in analyze(formula, decimal_comma).tokens)
+        group = grouped.setdefault((key, shape), {"formula": formula, "normalized": key, "cells": []})
         group["cells"].append((row, col))
-        dep = dependencies(formula)
+        dep = dependencies(formula, names, decimal_comma)
         for ref in dep.get("sheets", []):
             links.append((ref, row, col))
         for item in dep.get("imports", []):
@@ -171,10 +172,14 @@ def formula_groups(sheet, rows):
 
 def inspect_one(client, spreadsheet_id, args, progress=None):
     meta = fetch(client, spreadsheet_id, META_FIELDS)
+    names = workbook_names(meta)
+    decimal_comma = uses_decimal_comma(meta.get("properties", {}).get("locale", ""))
     if progress:
         progress.begin([info["properties"].get("gridProperties", {}).get("rowCount", 1) for info in meta.get("sheets", [])])
     result = {"spreadsheet_id": spreadsheet_id, "title": meta.get("properties", {}).get("title"),
               "named_ranges": meta.get("namedRanges", []), "sheets": []}
+    if decimal_comma:
+        result["_decimal_comma"] = True
     imports = set()
     for number, info in enumerate(meta.get("sheets", [])):
         props = info["properties"]
@@ -190,7 +195,7 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
 
         def record_setting_deps(rule, location):
             for formula in setting_formulas(rule):
-                dep = dependencies(formula)
+                dep = dependencies(formula, names, decimal_comma)
                 setting_deps.append({"location": location, "dependencies": dep})
                 for item in dep.get("imports", []):
                     if isinstance(item, dict) and item.get("spreadsheet_id"):
@@ -220,7 +225,7 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
                                 validations.setdefault(key, {"rule": rule, "cells": []})["cells"].append((y, x))
         if not grid:
             sheet["grid_extraction"] = "not available for this sheet type"
-        links, dynamic = formula_groups(sheet, rows)
+        links, dynamic = formula_groups(sheet, rows, names, decimal_comma)
         sheet["errors"] = [{"type": typ, "count": len(cells), "ranges": ranges(cells)} for typ, cells in sorted(errors.items())]
         sheet["data_validations"] = [{"rule": x["rule"], "ranges": ranges(x["cells"])} for x in validations.values()]
         for key, item in validations.items():
@@ -407,6 +412,7 @@ def extract(client, args, reviewed_cells=None):
     allowed = set(args.follow_id)
     visited = set()
     result = {"extracted_at_utc": datetime.now(timezone.utc).isoformat(), "spreadsheets": [], "unfollowed_import_ids": []}
+    dialects = []
     progress, finished = Progress(), False
     try:
         while pending:
@@ -421,6 +427,7 @@ def extract(client, args, reviewed_cells=None):
                     raise
                 result.setdefault("failed_imports", []).append({"spreadsheet_id": spreadsheet_id, "error": type(exc).__name__})
                 continue
+            dialects.append(data.pop("_decimal_comma", False))
             result["spreadsheets"].append(data)
             pending.extend(sorted((imports & allowed) - visited))
             result["unfollowed_import_ids"].extend(sorted(imports - allowed - visited))
@@ -435,7 +442,7 @@ def extract(client, args, reviewed_cells=None):
         result = mask_ids(result)
     document = compact.to_v2(result)
     if getattr(args, "disclosure", "full") == "limited":
-        document = redact.limited(document)
+        document = redact.limited(document, dialects)
     return compact.dumps(document), len(result.get("failed_imports", []))
 
 

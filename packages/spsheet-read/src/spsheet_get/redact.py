@@ -6,37 +6,60 @@ import re
 from . import formula
 
 
-def _sheet_ref(match, sheets):
-    name = match.group("quoted") or match.group("plain")
-    if match.group("quoted"):
-        name = name.replace("''", "'")
-    index = sheets.get(name)
-    return f"シート{index}!" if index is not None else "sheet_ref!"
+HIDDEN = "=〈数式を非開示〉"
+_PUNCTUATION = re.compile(r"[\s=():,;\\{}\[\].&^%]*")
+_VISIBLE = {"CELL", "ROW", "ROW_START", "COL", "COL_START", "NUMBER",
+            "ADD", "MUL", "CMP", "ERROR", "SPEC"}
 
 
-def _code(value, sheets, names):
-    value = formula._SHEET_PREFIX_SCAN_RE.sub(lambda m: _sheet_ref(m, sheets), value)
-    return re.sub(r"[\w.]+", lambda m: names.get(m[0].casefold(), m[0]), value) if names else value
+def _formula(value, sheets, names, decimal_comma=False):
+    if not isinstance(value, str):
+        return HIDDEN
+    analysis = formula.analyze(value, decimal_comma)
+    if analysis.warnings:
+        return HIDDEN
+    calls = {t.start_pos for t, _ in analysis.calls}
+    bound = dict(analysis.bindings)
+    aliases = {}
 
+    def alias(role, key):
+        return aliases.setdefault((role, key), f"{role}{len(aliases)+1}")
 
-def _formula(value, sheets, names):
-    """Mask string literals and labels while preserving formula syntax."""
-    if len(value) > formula.MAX_FORMULA_CHARS:
-        return "=〈長い数式を省略〉"
     out, cursor = [], 0
-    for match in formula._TOKEN_RE.finditer(value):
-        out.append(_code(value[cursor:match.start()], sheets, names))
-        if match["name"] is not None:
-            title = match["name"][1:-2].replace("''", "'")
-            index = sheets.get(title)
-            out.append(f"'シート{index}'!" if index is not None else "'sheet_ref'!")
-        elif match["unfinished"] is not None:
-            out.append('"〈未終了〉"')
+    for token in analysis.tokens:
+        gap = value[cursor:token.start_pos]
+        if not _PUNCTUATION.fullmatch(gap):
+            return HIDDEN
+        out.append(gap)
+        pos = token.start_pos
+        if token.type in _VISIBLE:
+            replacement = token
+        elif token.type == "STRING":
+            replacement = '"〈伏せ字〉"'
+        elif token.type == "SHEET":
+            index = sheets.get(formula.sheet_title(token))
+            title = f"シート{index}" if index is not None else "sheet_ref"
+            replacement = f"'{title}'!" if token.startswith("'") else title + "!"
+        elif token.type in {"LABEL", "FIELD"}:
+            replacement = alias("項目", token)
+        elif token.type == "NAME":
+            name = token.casefold()
+            if pos in bound:
+                replacement = alias("変数", bound[pos])
+            elif pos in analysis.tables:
+                replacement = alias("表", name)
+            elif pos in calls:
+                replacement = token.upper() if token.upper() in formula.BUILTINS else alias("関数", name)
+            elif token.upper() in {"TRUE", "FALSE"}:
+                replacement = token.upper()
+            else:
+                replacement = names.get(name) or alias("識別子", name)
         else:
-            out.append('"〈伏せ字〉"')
-        cursor = match.end()
-    out.append(_code(value[cursor:], sheets, names))
-    return "".join(out)
+            return HIDDEN
+        out.append(replacement)
+        cursor = token.end_pos
+    tail = value[cursor:]
+    return "".join(out) + tail if _PUNCTUATION.fullmatch(tail) else HIDDEN
 
 
 def _ranges(value, sheets):
@@ -44,10 +67,13 @@ def _ranges(value, sheets):
         index = sheets.get(value[1:-1].replace("''", "'"))
         return f"シート{index}" if index is not None else "sheet_ref"
     if isinstance(value, str):
-        prefix = formula._SHEET_PREFIX_SCAN_RE.match(value)
-        coord = value[prefix.end():] if prefix else value
+        coord = value.rsplit("!", 1)[-1]
         if re.fullmatch(r"[A-Z0-9]+(?::[A-Z0-9]+)?", coord):
-            return (_sheet_ref(prefix, sheets) if prefix else "") + coord
+            if coord == value:
+                return coord
+            title = formula.sheet_title(value[:-len(coord)])
+            index = sheets.get(title)
+            return (f"シート{index}!" if index is not None else "sheet_ref!") + coord
     return "range_ref"
 
 
@@ -58,7 +84,7 @@ def _import_ref(ref):
     return {"spreadsheet_id": ident, "resolved": bool(ref.get("resolved") and ident)}
 
 
-def _settings(values, sheets, names):
+def _settings(values, sheets, names, decimal_comma):
     """Mask compact-v2 validation/formatting constants, retaining structure."""
     if not isinstance(values, list):
         return []
@@ -73,7 +99,7 @@ def _settings(values, sheets, names):
             elif key == "values" and isinstance(value, list):
                 safe[key] = [
                     {"relative_date": v["relative_date"]} if isinstance(v, dict) and "relative_date" in v
-                    else _formula(v, sheets, names) if item.get("type") == "CUSTOM_FORMULA" and isinstance(v, str) and v.startswith("=")
+                    else _formula(v, sheets, names, decimal_comma) if item.get("type") == "CUSTOM_FORMULA" and isinstance(v, str) and v.startswith("=")
                     else "〈伏せ字〉"
                     for v in value
                 ]
@@ -101,7 +127,7 @@ def _settings(values, sheets, names):
     return out
 
 
-def limited(document: dict) -> dict:
+def limited(document: dict, dialects=()) -> dict:
     """Return a compact structure with authored labels and constants masked.
 
     This is deliberately schema-aware: unexpected fields are dropped instead of
@@ -113,7 +139,8 @@ def limited(document: dict) -> dict:
     if "extracted_at_utc" in result:
         safe_result["extracted_at_utc"] = result["extracted_at_utc"]
     spreadsheets = []
-    for spreadsheet in result.get("spreadsheets", []):
+    for index, spreadsheet in enumerate(result.get("spreadsheets", [])):
+        decimal_comma = index < len(dialects) and dialects[index]
         if not isinstance(spreadsheet, dict):
             continue
         sheets = spreadsheet.get("sheets", [])
@@ -167,8 +194,8 @@ def limited(document: dict) -> dict:
                         if field not in entry:
                             continue
                         val = entry[field]
-                        if field == "formula" and isinstance(val, str):
-                            val = _formula(val, sheet_names, named)
+                        if field == "formula":
+                            val = _formula(val, sheet_names, named, decimal_comma)
                         elif field == "ranges" and isinstance(val, list):
                             val = [_ranges(x, sheet_names) for x in val]
                         elif field == "warnings":
@@ -185,7 +212,7 @@ def limited(document: dict) -> dict:
                     safe[key] = entries
             for key in ("data_validations", "conditional_formats"):
                 if key in sheet:
-                    safe[key] = _settings(sheet[key], sheet_names, named)
+                    safe[key] = _settings(sheet[key], sheet_names, named, decimal_comma)
             if isinstance(sheet.get("setting_dependencies"), list):
                 safe["setting_dependencies"] = [
                     {"location": {k: [_ranges(v, sheet_names) for v in val]

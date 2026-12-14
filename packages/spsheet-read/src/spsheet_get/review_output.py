@@ -140,7 +140,7 @@ def _add_entered(report: Report, category: str, text: str, where: str) -> None:
     if text.startswith("="):
         for literal in formula_tools.string_literals(text):
             report.add(category, literal, where)
-        if formula_tools.has_unterminated_literal(text):
+        if formula_tools.analyze(text).warnings:
             report.add(category, text, where)
     else:
         report.add(category, text, where)
@@ -250,7 +250,7 @@ def collect(document) -> Report:
                 count = item.get("count") if isinstance(item.get("count"), int) else 1
                 for literal in formula_tools.string_literals(item["formula"]):
                     report.add("literal", literal, where, count)
-                if formula_tools.has_unterminated_literal(item["formula"]):
+                if formula_tools.analyze(item["formula"]).warnings:
                     report.add("unparsed", item["formula"], where, count)
 
             for item in _list(report, sheet, "dependencies"):

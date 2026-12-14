@@ -58,7 +58,7 @@ class RedactStructureTest(unittest.TestCase):
         result = limited(document)
         formulas = result["spreadsheets"][0]["sheets"][0]["formulas"]
         self.assertEqual(formulas[0]["formula"], '=IF(A1="〈伏せ字〉",\'sheet_ref\'!B1,1)')
-        self.assertEqual(formulas[1]["formula"], '=IF(A1="〈未終了〉"')
+        self.assertEqual(formulas[1]["formula"], '=〈数式を非開示〉')
         self.assertNotIn("秘密", str(result))
 
     def test_imports_whole_sheet_ranges_and_gradient_constants(self):

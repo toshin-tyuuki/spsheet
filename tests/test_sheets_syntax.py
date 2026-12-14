@@ -1,0 +1,161 @@
+"""Independent expectations for production parsing, resolution and disclosure."""
+import argparse
+import json
+import random
+import unittest
+
+from spsheet_get import formula, redact, structure
+from spsheet_get.syntax import parser
+
+
+class SheetsSyntaxTest(unittest.TestCase):
+    def test_mixed_and_computed_endpoints(self):
+        for source, expected in [
+            ("=SUM(B2:C$3)", "=SUM(R[0]C[-1]:R3C[0])"),
+            ("=SUM(B6:INDEX(A:A,4))", "=SUM(R[4]C[-1]:INDEX(C[-2]:C[-2],4))"),
+            ("=INDEX($B:$B,1):C$4", "=INDEX(C2:C2,1):R4C[0]"),
+            ("='私''用!'!$C2:$F", "='私''用!'!R[0]C3:C6"),
+            ("=$3:6", "=R3:R[4]"),
+        ]:
+            self.assertEqual(formula.normalize_formula(source, 2, 3), expected)
+
+    def test_translation_and_non_equivalent_groups(self):
+        rows = [(i, 3, f'=IF(B{i}:C$3,, "A1")') for i in range(1, 85)]
+        rows.extend([(85, 3, '=IF(B85:C$3,"", "A1")'),
+                     (86, 3, '=IF(B86:C$4,, "A1")'),
+                     (87, 3, '=IF(B87:C$3,, "A2")')])
+        rows.extend((i, 3, "=SECRET(") for i in (88, 89))
+        sheet = {}
+        structure.formula_groups(sheet, rows)
+        self.assertEqual([g["count"] for g in sheet["formulas"]], [84, 1, 1, 1, 1, 1])
+        self.assertEqual(len(sheet["formula_analysis_issues"]), 2)
+        self.assertNotIn("SECRET", str(sheet["formula_analysis_issues"]))
+
+    def test_token_roles_and_positions(self):
+        source = '=IF(名簿[受講者]="氏名",,#N/A)&"#N/A"'
+        analysis = formula.analyze(source)
+        self.assertFalse(analysis.warnings)
+        self.assertEqual([t.type for t in analysis.tokens],
+                         ["NAME", "NAME", "LABEL", "CMP", "STRING", "ERROR", "STRING"])
+        for token in analysis.tokens:
+            self.assertEqual(source[token.start_pos:token.end_pos], token)
+        self.assertEqual(analysis.calls[0][1][1].data, "omitted")
+        self.assertEqual(formula.string_literals(source), ["氏名", "#N/A"])
+        self.assertEqual(formula.analyze('=IF(A1,"",0)').calls[0][1][1].data, "string")
+
+    def test_precedence_and_locale(self):
+        root = parser().parse("=1+2*3^4&5=6", start="start").children[0]
+        self.assertEqual(root.data, "expr")
+        concat = root.children[0]
+        self.assertEqual(concat.data, "concat")
+        self.assertEqual(concat.children[0].children[2].data, "product")
+        self.assertEqual(concat.children[0].children[2].children[2].data, "power")
+        for source in ["={A1,B1;C1,D1}", r"={1,5\2,5;3,5\4,5}", "=IF(A1;1,5;0)"]:
+            self.assertFalse(formula.analyze(source).warnings, source)
+        self.assertEqual(len(formula.analyze("=SUM(1,5)", True).calls[0][1]), 1)
+        self.assertEqual(len(formula.analyze("=SUM(1,5)", False).calls[0][1]), 2)
+
+    def test_scoped_names_and_tables(self):
+        names = formula.workbook_names({
+            "sheets": [{"properties": {"title": "Rates", "sheetId": 0}},
+                       {"properties": {"title": "Sales", "sheetId": 3},
+                        "tables": [{"name": "orders"}]}],
+            "namedRanges": [{"name": "Rate", "range": {"sheetId": 0}}],
+        })
+        cases = [
+            ("=LET(rate,1,RATE*Orders[金額])", ["Sales"]),
+            ("=LET(rate,Rate+1,rate)", ["Rates"]),
+            ("=LAMBDA(rate,rate*2)(1)+rate", ["Rates"]),
+            ("=LET(rate,1,tax,rate+1,LAMBDA(rate,rate+tax)(2))", []),
+            ("=SUM(Orders[[#HEADERS],[#DATA]])", ["Sales"]),
+            ("=SUM(orders)", ["Sales"]),
+        ]
+        for source, titles in cases:
+            dep = formula.dependencies(source, names)
+            self.assertFalse(dep["unparsed"] or dep["dynamic"], source)
+            self.assertEqual(dep["sheets"], titles)
+        self.assertEqual(redact._formula("=LET(x,1,LET(x,x+1,x)+x)", {}, {}),
+                         "=LET(変数1,1,LET(変数2,変数1+1,変数2)+変数1)")
+
+    def test_uncertain_targets_and_embedded_languages(self):
+        dep = formula.dependencies('=CUSTOM_FN(UnknownName,QUERY(Data!A2:B,"select Secret!X1",1))')
+        self.assertEqual(dep["sheets"], ["Data"])
+        self.assertEqual(dep["dynamic_references"], ["UNRESOLVED_FUNCTION", "UNRESOLVED_NAME"])
+        for source in ['=INDIRECT("Tab!A1"&A1)', '=INDIRECT("Tab!A1",B1)', '=INDIRECT("Bad!")']:
+            self.assertEqual(formula.dependencies(source)["dynamic_references"], ["INDIRECT"])
+        self.assertEqual(formula.dependencies('=INDIRECT("Tab!A1")')["sheets"], ["Tab"])
+
+    def test_fail_closed(self):
+        for source in ["=LET(1)", "=LET(A1,1,A1)", "=LAMBDA(1)", "=LAMBDA(x,x)(1,2)", "=LAMBDA(x,)",
+                       "=Private[#DATA].[name]", "=Private[[#DATA],[氏名]].[name]",
+                       "=Private[氏名].name", "=Private!A1+", "=Private[氏名",
+                       "=Private+#SPILL!", "={}", "SUM(1,2)", "="+("1"*10000)]:
+            dep = formula.dependencies(source)
+            self.assertTrue(dep["unparsed"], source)
+            self.assertNotIn("Private", str(dep["parse_warnings"]))
+            self.assertEqual(redact._formula(source, {}, {}), redact.HIDDEN)
+            self.assertNotIn("Private", formula.normalize_formula(source, 1, 1))
+
+    def test_canaries_in_cells_and_settings(self):
+        sources = ["=SUM(PrivateTable[点数])", "=PrivateTable[資料].[Private Field]",
+                   "=A2:A4.PrivateTitle", "=PrivateTable[[#HEADERS],[氏名]:[点数]]",
+                   '=LET(PrivateVar,PrivateName,PrivateFn(PrivateVar,"Private""X"))',
+                   "='Private''Tab'!A1", '=QUERY(A1:B,"select Private")',
+                   '=IF(PrivateName,"Private",', '=IMPORTRANGE("Private","Private")']
+        for source in sources:
+            rule = {"type": "CUSTOM_FORMULA", "values": [source]}
+            doc = {"spreadsheets": [{"spreadsheet_id": "z"*32, "sheets": [{
+                "name": "Private", "formulas": [{"formula": source}],
+                "data_validations": [rule], "conditional_formats": [rule]}]}]}
+            result = redact.limited(doc)
+            output = json.dumps(result, ensure_ascii=False)
+            for secret in ("Private", "点数", "資料", "氏名"):
+                self.assertNotIn(secret, output)
+            if not formula.analyze(source).warnings:
+                self.assertNotIn(redact.HIDDEN, output)
+
+    def test_metadata_to_limited_structure(self):
+        class Client:
+            def __init__(self):
+                self.http_client = self
+
+            def fetch_sheet_metadata(self, spreadsheet_id, params):
+                if params["fields"] == structure.META_FIELDS:
+                    return {
+                        "properties": {"locale": "de_DE", "title": "PrivateBook"},
+                        "namedRanges": [{"name": "PrivateRange", "range": {"sheetId": 1}}],
+                        "sheets": [
+                            {"properties": {"sheetId": 0, "title": "PrivateReport", "gridProperties": {"rowCount": 1, "columnCount": 2}}},
+                            {"properties": {"sheetId": 1, "title": "PrivatePrices"}},
+                            {"properties": {"sheetId": 2, "title": "PrivateTab"},
+                             "tables": [{"name": "PrivateTable"}]},
+                        ],
+                    }
+                if "PrivateReport" not in params["ranges"]:
+                    return {"sheets": []}
+                return {"sheets": [{"data": [{"rowData": [{"values": [{"userEnteredValue": {
+                    "formulaValue": "=IF(A2;1,5;PrivateRange+SUM(PrivateTable[PrivateLabel]))"
+                }}]}]}]}]}
+
+        args = argparse.Namespace(spreadsheet_id="z"*32, header=[], follow_id=[], mask_ids=True,
+                                  chunk_rows=None, disclosure="limited", include_setting_values=False)
+        text, failed = structure.extract(Client(), args)
+        self.assertEqual(failed, 0)
+        self.assertNotIn("Private", text)
+        self.assertNotIn("_decimal_comma", text)
+        doc = json.loads(text)["spreadsheets"][0]
+        self.assertEqual(set(doc["overview"][0]["refers_to"]), {"シート2", "シート3"})
+        self.assertIn("1,5", doc["sheets"][0]["formulas"][0]["formula"])
+
+    def test_generated_inputs_do_not_expose_labels(self):
+        rng = random.Random(593)
+        tokens = ["A1", "SECRET", "LAMBDA(", "LET(", '"', "[]", ".", ",", ";", ":", "(", ")",
+                  "1", "!", "+", "{", "}", "/", "[SECRET]", "@", '"SECRET"']
+        for _ in range(4000):
+            source = "=" + "".join(rng.choices(tokens, k=rng.randrange(1, 20)))
+            formula.normalize_formula(source, 1, 1)
+            formula.dependencies(source)
+            self.assertNotIn("SECRET", redact._formula(source, {}, {}))
+        for source in ["="+"("*4900+"A1"+")"*4900, "="+"F("*3200+"A1"+")"*3200, "="+"+"*9990+"A1"]:
+            self.assertFalse(formula.analyze(source).warnings)
+            self.assertNotEqual(redact._formula(source, {}, {}), redact.HIDDEN)

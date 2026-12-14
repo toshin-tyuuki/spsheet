@@ -1,0 +1,50 @@
+// Separators and decimal point are selected together by syntax.py.
+start: "=" expr
+?expr: concat (CMP concat)*
+?concat: sum ("&" sum)*
+?sum: product (ADD product)*
+?product: power (MUL power)*
+?power: unary ("^" unary)*
+?unary: ADD unary -> signed | postfix
+?postfix: span | postfix "%" -> percent
+        | span "." ("[" LABEL "]" | FIELD) -> chip
+?span: target | target ":" endpoint -> interval
+     | SHEET? COL_START ":" COL -> columns
+     | SHEET? ROW_START ":" ROW -> rows
+?endpoint: target | COL
+?target: atom | target arguments -> invoke
+?atom: SHEET? CELL -> cell
+     | NAME "[" (column | SPEC | compound) "]" -> table
+     | NAME -> name
+     | STRING -> string | NUMBER -> number | ERROR -> error
+     | UNKNOWN_ERROR -> unknown_error
+     | "(" expr ")" -> grouped | array
+compound: part ("," part)* [":" "[" column "]"]
+part: "[" (SPEC | column) "]"
+column: LABEL
+arguments: "(" ")" | "(" expr (_ARG slot)* ")" | "(" omitted _ARG slot (_ARG slot)* ")"
+?slot: expr | omitted
+omitted:
+array: "{" array_row (";" array_row)* "}"
+array_row: expr (_ARRAY_SEP expr)*
+CMP: "<>" | "<=" | ">=" | "=" | "<" | ">"
+ADD: "+" | "-"
+MUL: "*" | "/"
+SHEET.6: /(?:'(?:[^']|''){1,100}'|[\w.]{1,100})!/
+CELL.4: /\$?[a-zA-Z]{1,3}\$?[1-9][0-9]{0,8}(?![\w(])/
+COL_START.3: /\$?[a-zA-Z]{1,3}(?=\s*:)/
+ROW_START.3: /\$?[1-9][0-9]{0,8}(?=\s*:)/
+COL.2: /\$?[a-zA-Z]{1,3}(?![\w.(])/
+ROW: /\$?[1-9][0-9]{0,8}/
+NAME: /[^\W\d]\w*(?:\.\w+)*/
+STRING: /"(?:""|[^"])*"/
+NUMBER: /(?:[0-9]+(?:DECIMAL[0-9]*)?|DECIMAL[0-9]+)(?:[Ee][+-]?[0-9]+)?/
+ERROR.2: /#(?:ERROR!|NULL!|DIV\/0!|VALUE!|REF!|NAME\?|NUM!|N\/A|LOADING\.\.\.)/i
+UNKNOWN_ERROR: /#[A-Za-z]+[!?]/
+SPEC.2: /#(?:ALL|DATA|HEADERS|TOTALS)/i
+FIELD: /[^\W\d]\w*/
+LABEL: /[^\[\]#\r\n]+/
+%import common.WS
+%ignore WS
+address: SHEET? (CELL [":" (CELL | COL)] | COL_START ":" COL | ROW_START ":" ROW | R1C1 [":" R1C1])
+R1C1.5: /R(?:[0-9]+|\[-?[0-9]+\])?C(?:[0-9]+|\[-?[0-9]+\])?/i

@@ -2,7 +2,11 @@
 name = "spsheet-read"
 version = "0.1.0"
 requires-python = ">=3.14"
-dependencies = ["spsheet-core", "gspread>=6.2.1"]
+dependencies = [
+    "spsheet-core",
+    "gspread>=6.2.1",
+    "lark>=1.3.1,<2",
+]
 
 [build-system]
 requires = ["uv_build>=0.13.10,<0.14.0"]

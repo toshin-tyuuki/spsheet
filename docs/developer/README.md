@@ -2,6 +2,8 @@
 
 [構造抽出・数式集約の測定とライブラリ比較](formula.md)
 
+[Google Sheets数式の公開仕様と未確認事項](sheets-syntax.md)
+
 [実行方式と通信の設計](on-demand.md)を参照．直接実行が既定で，受信プロセスへの転送も選べる．
 
 [環境診断と受信方式の疎通確認](receiver-check.md)は，鍵やGoogleへのアクセスなしで接続経路を確かめる手順である．
