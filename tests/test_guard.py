@@ -307,6 +307,71 @@ class EventTest(HookCase):
             (claude("apply_patch", command="*** Update File: " + path), "共有済み", "共有済み"),
         ])
 
+    def test_known_tool_schemas_separate_paths_from_document_body(self):
+        doc = "docs/user/getting-started.md"
+        # Mentioning protected paths in document bodies or search queries of known tools is allowed.
+        self.check([(event, ALLOW, ALLOW) for event in [
+            agy("edit_file", Path=doc, Target="~/.spsheet-auto/private/", Replacement="個人保存先"),
+            agy("edit_file", Path=doc, Target="service_account.json / projects/demo/reviewed/x.json", Replacement="案内"),
+            agy("edit_file", Path=doc, Edits=[{"Target": "~/.spsheet-auto/private/", "Replacement": "個人保存先"}]),
+            agy("replace_file_content", TargetFile=doc, TargetContent="~/.spsheet-auto/private/", ReplacementContent="個人保存先"),
+            agy("write_file", Path=doc, Content="~/.spsheet-auto/private/"),
+            agy("grep_search", SearchPath=REPO + "/docs", Query="~/.spsheet-auto", Includes=["*.md"]),
+            agy("find_by_name", SearchDirectory=REPO, Pattern="*.md", Excludes=["**/.spsheet-auto/**"]),
+            claude("Edit", file_path=doc, old_string="~/.spsheet-auto/private/", new_string="個人保存先"),
+            claude("MultiEdit", file_path=doc, edits=[{"old_string": "~/.spsheet-auto/private/", "new_string": "個人保存先"}]),
+            claude("Write", file_path=doc, content="~/.spsheet-auto/private/"),
+            claude("NotebookEdit", notebook_path="docs/demo.ipynb", new_source="~/.spsheet-auto/private/"),
+            claude("Grep", path=REPO + "/docs", pattern="~/.spsheet-auto", glob="*.md"),
+            claude("apply_patch", command="*** Begin Patch\n*** Update File: " + doc
+                   + "\n@@\n-~/.spsheet-auto/private/\n+~/.spsheet-auto/private/ (説明)\n*** End Patch"),
+        ]])
+        # Actual protected paths, missing/invalid path args, unexpected path args, and unknown tools stay denied.
+        self.check([
+            (agy("edit_file", Path="~/.spsheet-auto/history.sqlite", Target="a", Replacement="b"), "許可・承認", "許可・承認"),
+            (agy("edit_file", Path="projects/demo/shared/x.json", Target="a", Replacement="b"), "共有済み", "共有済み"),
+            (agy("edit_file", Path=".claude/settings.local.json", Target="a", Replacement='{"disableAllHooks": true}'),
+             "エージェントの設定", "エージェントの設定"),
+            (agy("edit_file", Path="tests/probe.py", Target="a", Replacement="import gspread"), "モジュール", ALLOW),
+            (agy("edit_file", Target="a", Replacement="b"), "判定できなかった", "判定できなかった"),
+            (agy("edit_file", Path=5, Target="a", Replacement="b"), "判定できなかった", "判定できなかった"),
+            (agy("edit_file", Path=doc, Target="a", Replacement="b", BackupPath="~/.spsheet-auto/x"),
+             "許可・承認", "許可・承認"),
+            (agy("replace_file_content", TargetFile="~/.spsheet-auto/history.sqlite", TargetContent="a", ReplacementContent="b"),
+             "許可・承認", "許可・承認"),
+            (agy("multi_replace_file_content", TargetFile="projects/demo/shared/x.json", ReplacementChunks=[]),
+             "共有済み", "共有済み"),
+            (agy("read_file", Path=5), "判定できなかった", "判定できなかった"),
+            (agy("read_file"), "判定できなかった", "判定できなかった"),
+            (agy("grep_search", SearchPath=REPO, Query="x", Includes=["**/.spsheet-auto/**"]), "許可・承認", "許可・承認"),
+            (agy("find_by_name", SearchDirectory=REPO, Pattern="**/.spsheet-auto/**"), "許可・承認", "許可・承認"),
+            (claude("Read", file_path=5), "判定できなかった", "判定できなかった"),
+            (claude("Read"), "判定できなかった", "判定できなかった"),
+            (claude("MultiEdit", file_path=".claude/settings.local.json",
+                    edits=[{"old_string": "a", "new_string": '{"disableAllHooks": true}'}]),
+             "エージェントの設定", "エージェントの設定"),
+            (claude("NotebookRead", notebook_path="~/.spsheet-auto/x.ipynb"), "許可・承認", "許可・承認"),
+            (claude("NotebookEdit", notebook_path="~/.spsheet-auto/x.ipynb", new_source="1"), "許可・承認", "許可・承認"),
+            (claude("Glob", path=REPO + "/docs", pattern="../../*/.spsheet-auto/*"), "許可・承認", "許可・承認"),
+            (claude("view_image"), "判定できなかった", "判定できなかった"),
+            (claude("apply_patch", command="*** Update File:   \n@@"), "判定できなかった", "判定できなかった"),
+            ({"tool_name": "exec_command", "tool_input": {"cmd": ["ls"], "workdir": 5}}, "判定できなかった", "判定できなかった"),
+            # Unknown tools remain conservatively checked.
+            (claude("custom_edit", target="~/.spsheet-auto/history.sqlite", body="line1\nline2"), "許可・承認", "許可・承認"),
+            (claude("custom_read", nested={"loc": "C:/keys/service_account.json"}), "認証情報", "認証情報"),
+            (claude("custom_write", body="line1\nline2"), "判定できなかった", "判定できなかった"),
+        ])
+
+    def test_every_configured_builtin_tool_has_an_explicit_schema(self):
+        known = guard.SHELL | set(guard.TOOL_SCHEMAS) | {"apply_patch", "call_mcp_tool", "read_resource"}
+        for folder, filename in [(".agents", "hooks.json"), (".claude", "settings.json"), (".codex", "hooks.json")]:
+            config = json.loads((ROOT / folder / filename).read_text(encoding="utf-8"))
+            rule, = config["spsheet" if folder == ".agents" else "hooks"]["PreToolUse"]
+            for token in rule["matcher"].split("|"):
+                if token.startswith("mcp"):
+                    continue
+                self.assertIn(token.casefold(), known, f"{folder}/{filename}: {token}")
+
     def test_claude_permission_rules_only_protect_files(self):
         # Commands are judged by the hook, which knows the mode; static rules would also block development.
         rules = json.loads((ROOT / ".claude/settings.json").read_text(encoding="utf-8"))["permissions"]["deny"]

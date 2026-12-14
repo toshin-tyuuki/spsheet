@@ -43,7 +43,7 @@
 
 ## 判定の仕組み
 
-1. **イベントの解釈**　`read_event` が各エージェントの形式（`tool_name`/`tool_input`，Antigravityの `toolCall`）を `Operation`（種類，対象パス，コマンド行または書き込む内容）にする．ツール名から，シェル・読み取り・書き込み・検索を区別する．引数名に `path`・`file`・`dir` などを含む値をパスとし，作業フォルダを基準に絶対パスにする．`~`，`$HOME`，`%APPDATA%` などを展開し，`./` と `name/../` を畳む．形式が読めない，コマンドが文字列でない，書き込み先がない場合は拒否する．
+1. **イベントの解釈**　`read_event` が各エージェントの形式（`tool_name`/`tool_input`，Antigravityの `toolCall`）を `Operation`（種類，対象パス，コマンド行または書き込む内容）にする．Codex，Claude Code，Antigravity の既知の組込みツールは `TOOL_SCHEMAS` に定義した実際の引数スキーマに従ってパス引数・グロブ引数・本文／検索語引数を区別し，本文中のパス言及（`edit_file` の `Target` や `Edit` の `old_string` 等）をパスと誤認しない．未知のツールや既知ツールの想定外引数・MCPツールは保守的に扱い，パスらしいキー名や1行の値を場所の候補として検査する．パスは作業フォルダを基準に絶対パスにし，`~`，`$HOME`，`%APPDATA%` などを展開して `./` と `name/../` を畳む．形式が読めない，コマンドが文字列でない，必須のパス引数がない場合は拒否する．
 2. **シェルの解析**　`commands` がコマンド行を `;`，`&&`，`|`，括弧で区切り，各コマンドの実行プログラムを取り出す．`uv run`，`&`，`Start-Process`，`cmd /c`，`bash -c "…"`，`pwsh -Command`，`python -m` の内側も見る．`git grep 'spsheet-auto manage'` のような引数中の文字列は実行とみなさない．読み取りだけのコマンド（`cat`，`rg`，`Get-Content`，`git diff` など）で，ファイルへのリダイレクトがなければ読み取りとして扱う．
 3. **方針**　`decide` が両モード共通の保護を先に判定し，通常モードだけの制限を後に判定する．
 4. **応答**　Claude CodeとCodexには `permissionDecision: deny`，Antigravityには `decision` を返す．想定外の例外も拒否として返す．入力の内容は応答に含めない．拒否理由は保護の種類を示し，人専用コマンドではコマンド名を示す．

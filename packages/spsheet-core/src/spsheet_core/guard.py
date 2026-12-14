@@ -47,13 +47,117 @@ HUMAN = "{} は人だけが実行できます（Googleへの直接接続か人�
 # --- 1. Agent events -------------------------------------------------------------------------
 
 SHELL = {"bash", "powershell", "run_command", "exec_command", "shell", "local_shell"}
-SEARCH = {"glob", "grep", "list_dir", "grep_search", "find_by_name", "ls"}
-READ = {"read", "read_file", "view_file", "notebookread"}
 WRITE_HINTS = ("write", "edit", "patch", "create", "delete", "move", "replace", "rename", "update", "copy", "append", "save", "remove")
 PATH_HINTS = ("path", "file", "dir", "target", "cwd", "glob", "include")
 PATCH_TARGETS = ("*** Add File:", "*** Delete File:", "*** Update File:", "*** Move to:")
 HOME = Path.home().as_posix().casefold()
 REPO_HOOKS = {p.ROOT.as_posix().casefold() + "/" + path for path in p.FILES}
+
+
+@dataclass(frozen=True)
+class ToolSchema:
+    """Argument classification for a known built-in tool across supported harnesses."""
+    kind: str                                 # read, write, or search
+    path_keys: frozenset[str]                 # file or directory path arguments
+    glob_keys: frozenset[str] = frozenset()   # path glob/pattern arguments relative to search dir
+    body_keys: frozenset[str] = frozenset()   # non-path content, query, or option arguments
+    require_path: bool = False                # whether a valid call must name at least one path
+
+
+# Actual argument schemas of built-in tools in Claude Code, Codex and Antigravity.
+# Unknown tools (and unexpected arguments on known tools) still fall back conservatively.
+TOOL_SCHEMAS: dict[str, ToolSchema] = {
+    # Claude Code & Codex
+    "read": ToolSchema(
+        "read", frozenset({"file_path"}),
+        body_keys=frozenset({"offset", "limit", "pages"}), require_path=True,
+    ),
+    "write": ToolSchema(
+        "write", frozenset({"file_path"}),
+        body_keys=frozenset({"content"}), require_path=True,
+    ),
+    "edit": ToolSchema(
+        "write", frozenset({"file_path"}),
+        body_keys=frozenset({"old_string", "new_string", "replace_all"}), require_path=True,
+    ),
+    "multiedit": ToolSchema(
+        "write", frozenset({"file_path"}),
+        body_keys=frozenset({"edits"}), require_path=True,
+    ),
+    "notebookread": ToolSchema(
+        "read", frozenset({"notebook_path"}), require_path=True,
+    ),
+    "notebookedit": ToolSchema(
+        "write", frozenset({"notebook_path"}),
+        body_keys=frozenset({"new_source", "cell_id", "cell_type", "edit_mode"}), require_path=True,
+    ),
+    "glob": ToolSchema(
+        "search", frozenset({"path"}), glob_keys=frozenset({"pattern"}),
+    ),
+    "grep": ToolSchema(
+        "search", frozenset({"path"}), glob_keys=frozenset({"glob"}),
+        body_keys=frozenset({
+            "pattern", "type", "output_mode", "head_limit", "offset",
+            "multiline", "context", "-a", "-b", "-c", "-n", "-i",
+        }),
+    ),
+    "ls": ToolSchema(
+        "search", frozenset({"path"}), body_keys=frozenset({"ignore"}),
+    ),
+    "view_image": ToolSchema(
+        "read", frozenset({"path"}), require_path=True,
+    ),
+    # Antigravity (ACP/CLI & IDE)
+    "read_file": ToolSchema(
+        "read", frozenset({"path", "absolutepath"}),
+        body_keys=frozenset({"startline", "endline", "byteoffset"}), require_path=True,
+    ),
+    "view_file": ToolSchema(
+        "read", frozenset({"absolutepath", "path"}),
+        body_keys=frozenset({"startline", "endline"}), require_path=True,
+    ),
+    "write_file": ToolSchema(
+        "write", frozenset({"path", "targetfile"}),
+        body_keys=frozenset({"content", "codecontent", "append", "overwrite", "artifactmetadata"}),
+        require_path=True,
+    ),
+    "write_to_file": ToolSchema(
+        "write", frozenset({"targetfile", "path"}),
+        body_keys=frozenset({"codecontent", "content", "overwrite", "emptyfile", "description", "complexity"}),
+        require_path=True,
+    ),
+    "edit_file": ToolSchema(
+        "write", frozenset({"path"}),
+        body_keys=frozenset({"target", "replacement", "edits", "artifactmetadata"}),
+        require_path=True,
+    ),
+    "replace_file_content": ToolSchema(
+        "write", frozenset({"targetfile"}),
+        body_keys=frozenset({
+            "targetcontent", "replacementcontent", "startline", "endline",
+            "allowmultiple", "instruction", "targetlines",
+        }),
+        require_path=True,
+    ),
+    "multi_replace_file_content": ToolSchema(
+        "write", frozenset({"targetfile"}),
+        body_keys=frozenset({"replacementchunks", "instruction"}),
+        require_path=True,
+    ),
+    "list_dir": ToolSchema(
+        "search", frozenset({"directorypath", "path"}), require_path=True,
+    ),
+    "grep_search": ToolSchema(
+        "search", frozenset({"searchpath"}), glob_keys=frozenset({"includes"}),
+        body_keys=frozenset({
+            "query", "matchperline", "caseinsensitive", "fixedstrings", "isregex", "allowgitignore",
+        }),
+    ),
+    "find_by_name": ToolSchema(
+        "search", frozenset({"searchdirectory"}), glob_keys=frozenset({"pattern", "includes"}),
+        body_keys=frozenset({"excludes", "extensions", "type", "maxdepth", "fullpath"}),
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -102,6 +206,42 @@ def _strings(value, key=""):
             yield from _strings(item, key)
 
 
+def _path_values(value, *, allow_list: bool) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value] if value.strip() else []
+    if allow_list and isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return [item for item in value if item.strip()]
+    raise ValueError("invalid path argument")
+
+
+def _read_known_tool(schema: ToolSchema, args: dict, cwd: str) -> Operation:
+    base_paths: list[str] = []
+    glob_raw: list[str] = []
+    extra_paths: list[str] = []
+    content: list[str] = []
+    for raw_key, value in args.items():
+        key = raw_key.casefold()
+        if key in ("cwd", "workdir"):
+            continue
+        if key in schema.path_keys:
+            base_paths.extend(absolute(v, cwd) for v in _path_values(value, allow_list=False))
+        elif key in schema.glob_keys:
+            glob_raw.extend(_path_values(value, allow_list=True))
+        elif key in schema.body_keys:
+            content.append(json.dumps(value, ensure_ascii=False))
+        else:
+            # Unexpected argument on a known tool: classify conservatively as a potential path too.
+            extra_paths.extend(absolute(v, cwd) for v in _strings(value, key))
+            content.append(json.dumps(value, ensure_ascii=False))
+    if schema.require_path and not base_paths:
+        raise ValueError("no target")
+    glob_base = base_paths[0] if len(base_paths) == 1 else cwd
+    paths = tuple(dict.fromkeys(base_paths + [absolute(v, glob_base) for v in glob_raw] + extra_paths))
+    return Operation(schema.kind, paths or (cwd,), normalize("\n".join(content)))
+
+
 def read_event(event):
     """One Operation for a Codex, Claude Code or Antigravity PreToolUse event. ValueError if unreadable."""
     call = event.get("toolCall") if isinstance(event, dict) else None
@@ -110,8 +250,13 @@ def read_event(event):
         raise ValueError("unknown event")
     name = name.casefold()
     here = normalize(os.getcwd())
-    workdir = next((v for k, v in args.items() if k.casefold() in ("cwd", "workdir") and isinstance(v, str)), None)
-    cwd = absolute(workdir or event.get("cwd") or here, here)
+    raw_workdir = next((v for k, v in args.items() if k.casefold() in ("cwd", "workdir") and v is not None), None)
+    if raw_workdir is not None and not isinstance(raw_workdir, str):
+        raise ValueError("invalid workdir")
+    raw_event_cwd = event.get("cwd")
+    if raw_event_cwd is not None and not isinstance(raw_event_cwd, str):
+        raise ValueError("invalid cwd")
+    cwd = absolute(raw_workdir or raw_event_cwd or here, here)
     if name in SHELL:
         command = next((v for k, v in args.items() if k.casefold() in ("commandline", "command", "cmd")), None)
         if isinstance(command, list) and all(isinstance(part, str) for part in command):
@@ -123,10 +268,10 @@ def read_event(event):
         patch = next((args[k] for k in ("command", "patch", "input") if isinstance(args.get(k), str)), None)
         if patch is None:
             raise ValueError("no patch")
-        paths = tuple(absolute(line.split(":", 1)[1].strip(), cwd)
-                      for line in patch.splitlines() if line.startswith(PATCH_TARGETS))
-        if not paths:
+        raw_targets = [line.split(":", 1)[1].strip() for line in patch.splitlines() if line.startswith(PATCH_TARGETS)]
+        if not raw_targets or any(not target for target in raw_targets):
             raise ValueError("no target")
+        paths = tuple(absolute(target, cwd) for target in raw_targets)
         return Operation("write", paths, normalize(patch))
     if name == "call_mcp_tool":
         # Antigravity wraps lazy MCP tools. Classify the inner operation, not the dispatcher.
@@ -142,19 +287,15 @@ def read_event(event):
         kind = "write" if any(hint in name for hint in WRITE_HINTS) else "read"
         paths = tuple(dict.fromkeys(absolute(value, cwd) for value in _strings(args)))
         return Operation(kind, paths or (cwd,), normalize(json.dumps(args, ensure_ascii=False)))
-    kind = ("search" if name in SEARCH else "read" if name in READ
-            else "write" if any(hint in name for hint in WRITE_HINTS) else "read")
-    paths, content = [], []
-    for key, value in args.items():
-        key = key.casefold()
-        strings = [v for v in (value if isinstance(value, list) else [value]) if isinstance(v, str)]
-        if any(hint in key for hint in PATH_HINTS) or (key == "pattern" and name in ("glob", "find_by_name")):
-            paths += [absolute(v, cwd) for v in strings]
-        else:
-            content.append(json.dumps(value, ensure_ascii=False))
+    schema = TOOL_SCHEMAS.get(name)
+    if schema is not None:
+        return _read_known_tool(schema, args, cwd)
+    # Unknown tool: remain conservative and inspect every path-like or single-line string value.
+    kind = "write" if any(hint in name for hint in WRITE_HINTS) else "read"
+    paths = tuple(dict.fromkeys(absolute(value, cwd) for value in _strings(args)))
     if kind == "write" and not paths:
         raise ValueError("no target")
-    return Operation(kind, tuple(paths) or (cwd,), normalize("\n".join(content)))
+    return Operation(kind, paths or (cwd,), normalize(json.dumps(args, ensure_ascii=False)))
 
 
 # --- 2. Shell command lines ------------------------------------------------------------------
