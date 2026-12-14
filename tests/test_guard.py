@@ -59,6 +59,47 @@ class HookCase(unittest.TestCase):
 
 
 class ArgumentTest(HookCase):
+    def test_messages_and_file_options(self):
+        message = "see token.json"
+        for args in [
+            ["commit", "-am", message], ["commit", "-sm", message], ["commit", "-vm", message],
+            ["commit", "-asm" + message], ["tag", "-am", message, "v1"],
+            ["merge", "-m", message, "topic"], ["notes", "add", "-m", message],
+            ["stash", "push", "--message", message],
+        ]:
+            with self.subTest(args=args):
+                self.assertEqual(list(guard.operands("git", args)), [])
+                self.check([(codex("git", *args), ALLOW, ALLOW)])
+        self.assertEqual(list(guard.operands("git", ["commit", "-sF", "msg", "--", "-am"])),
+                         [("msg", False), ("-am", False)])
+        self.assertEqual(list(guard.operands("git", ["stash", "push", "-um", message, "--", "doc"])),
+                         [("doc", True)])
+        self.assertEqual(list(guard.operands("git", ["stash", "push", "--pathspec-from-file=list"])),
+                         [("list", False)])
+        self.assertEqual(list(guard.operands("gh", ["-R", "org/repo", "pr", "create", "-b", message])), [])
+        for group, action in [("pr", "create"), ("issue", "edit"), ("pr", "review"), ("issue", "comment")]:
+            args = [group, action, "--body", message, "-F", "report.md"]
+            self.assertEqual(list(guard.operands("gh", args)), [("report.md", False)])
+        self.check([
+            (sh("git commit --dry-run -am 'docs: token.json'"), ALLOW, ALLOW),
+            (sh("git commit -aF token.json"), "認証情報", "認証情報"),
+            (sh("gh pr create -t 'guard.py' -b 'see token.json'"), ALLOW, ALLOW),
+            (sh("gh issue create --body-file=token.json"), "認証情報", "認証情報"),
+        ])
+
+    def test_powershell_output_and_files(self):
+        for name in ("write-host", "write-warning", "write-error", "write-verbose", "write-debug"):
+            self.assertEqual(list(guard.operands(name, ["see token.json"])), [])
+        self.assertEqual(list(guard.operands("new-item", ["-Path", "x", "-Value", "see token.json"])),
+                         [("x", True)])
+        self.check([
+            (ps("Write-Host 'see token.json'; Write-Warning 'guard.py'; Write-Error 'see token.json'"), ALLOW, ALLOW),
+            (ps("Write-Host 'ok' > projects/a/shared/x"), "shared", "shared"),
+            (ps("New-Item -ItemType File -Path note -Value 'see token.json'"), ALLOW, ALLOW),
+            (ps("New-Item -Path token.json -Value ok"), "認証情報", "認証情報"),
+            (ps("New-Item -ItemType SymbolicLink -Path link -Value token.json"), "認証情報", "認証情報"),
+        ])
+
     def test_git_operands(self):
         for args, expected in [
             (["grep", "-F", "test", "docs"], [("docs", False)]),
@@ -471,6 +512,34 @@ class ProtectionTest(HookCase):
 
 
 class EventTest(HookCase):
+    def test_t3_text_fields_and_unknown_inputs(self):
+        text = "see token.json and guard.py"
+        for event in [
+            claude("mcp__t3-code__send_to_user", message=text),
+            claude("mcp__t3_code__pull_request_create", title=text, body=text),
+            agy("mcp_t3-code_delegate_task", title=text, task=text),
+            agy("mcp_t3-code_tool_search", query="~/.spsheet-auto/synthetic"),
+            agy("call_mcp_tool", ServerName="t3-code", ToolName="create_issue", Arguments={"body": text}),
+        ]:
+            self.assertEqual(guard.read_event(event).paths, (REPO.casefold(),))
+            self.check([(event, ALLOW, ALLOW)])
+        self.check([(event, "認証情報", "認証情報") for event in [
+            claude("mcp__other__send_to_user", message=text),
+            agy("mcp_t3-code_other", query=text),
+            claude("mcp__t3-code__send_to_user", message=text, path="token.json"),
+            agy("mcp_t3-code_delegate_task", task={"path": "token.json"}),
+            agy("read_resource", Uri="file:///tmp/token.json"),
+        ]])
+
+    def test_antigravity_cwd(self):
+        with patch.object(protection, "ROOT", ROOT), patch("os.getcwd", return_value=REPO + "/.agents"):
+            event = agy("write_file", Path=".agents/hooks.json", Content="{}")
+            self.check([(event, "フック", ALLOW)])
+            event["cwd"] = REPO + "/elsewhere"
+            self.check([(event, "エージェントの設定", "エージェントの設定")])
+            self.assertEqual(guard.read_event(agy("run_command", CommandLine="ls", Cwd="child") |
+                                              {"cwd": REPO}).paths, (REPO.casefold() + "/child",))
+
     def test_unreadable_events_are_refused(self):
         for event in [None, {}, [], {"tool_name": "Bash"}, {"tool_name": "Bash", "tool_input": []},
                       {"tool_name": "Bash", "tool_input": {"command": 5}},

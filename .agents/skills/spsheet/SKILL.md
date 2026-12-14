@@ -50,7 +50,7 @@ description: Analyze Google Sheets, maintain analysis notes, and prepare or subm
 | --- | --- |
 | Claude Code | `run_in_background: true` で実行し，完了通知を待つ．前景で実行する場合は `timeout: 600000`（上限の10分）を指定する．既定の2分では，画面の操作中に打ち切られやすい．待機のための `sleep` や，出力ファイルの繰り返しの確認はしない |
 | Codex | `exec_command` が応答待ちの時間を過ぎて，セッションIDを付けて戻った場合，コマンドは動き続けている．同じセッションに空の入力の `write_stdin` を送って待ち，終了コードが返るまで続ける．別の `exec_command` で同じ依頼を出し直さない |
-| Antigravity | `run_command` がバックグラウンドに移った場合は，`command_status` で終了と出力を確認する．終了を確かめられないときは同じ依頼を出し直さず，画面の状態を人に確認する |
+| Antigravity | `run_command` がバックグラウンドに移ったら完了通知を待つ．状態や出力の確認には `manage_task`（`Action=status`，返された `TaskId`）を使う．旧版で `command_status` だけが提供される場合はそちらを使う．終了が不明なら再送せず人に確認する |
 
 - 待っている間に，同じ依頼を出し直したり，別の依頼を追加したりしない．後から来た依頼は終了コード4で止まる．
 - 画面を閉じるのは人である．AIは画面を操作せず，閉じることも促さない．

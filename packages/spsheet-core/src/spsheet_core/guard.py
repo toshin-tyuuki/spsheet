@@ -244,6 +244,16 @@ def _read_known_tool(schema: ToolSchema, args: dict, cwd: str) -> Operation:
     return Operation(schema.kind, paths or (cwd,), additions=additions)
 
 
+T3_TEXT = {
+    "send_to_user": {"message"}, "t3_thread_send": {"message"},
+    "tool_search": {"query"}, "t3_thread_search": {"query"},
+    "delegate_task": {"title", "task"},
+    "create_issue": {"title", "body"}, "comment_on_issue": {"body"},
+    "pull_request_create": {"title", "body"}, "pull_request_update": {"title", "body"},
+    "pull_request_respond": {"body"}, "pull_request_review": {"body"},
+}
+
+
 def read_event(event):
     """One Operation for a Codex, Claude Code or Antigravity PreToolUse event. ValueError if unreadable."""
     call = event.get("toolCall") if isinstance(event, dict) else None
@@ -258,7 +268,11 @@ def read_event(event):
     raw_event_cwd = event.get("cwd")
     if raw_event_cwd is not None and not isinstance(raw_event_cwd, str):
         raise ValueError("invalid cwd")
-    cwd = absolute(raw_workdir or raw_event_cwd or here, here)
+    if call and not raw_event_cwd and here == normalize(str(p.ROOT / ".agents")):
+        here = normalize(str(p.ROOT))
+    cwd = absolute(raw_event_cwd or here, here)
+    if raw_workdir:
+        cwd = absolute(raw_workdir, cwd)
     if name in SHELL:
         command = next((v for k, v in args.items() if k.casefold() in ("commandline", "command", "cmd")), None)
         if isinstance(command, list) and command and all(isinstance(part, str) for part in command):
@@ -288,7 +302,13 @@ def read_event(event):
             params = json.loads(params)
         if not isinstance(tool, str) or not tool.strip() or not isinstance(params, dict):
             raise ValueError("unknown MCP call")
-        name, args = "mcp_" + tool.casefold(), params
+        server = args.get("ServerName", "")
+        name, args = f"mcp_{server}_{tool}".casefold(), params
+    for prefix in ("mcp__t3-code__", "mcp__t3_code__", "mcp_t3-code_"):
+        if name.startswith(prefix):
+            fields = T3_TEXT.get(name[len(prefix):], ())
+            args = {k: v for k, v in args.items() if k not in fields or not isinstance(v, str)}
+            break
     schema = TOOL_SCHEMAS.get(name)
     if schema is not None:
         return _read_known_tool(schema, args, cwd)
@@ -448,7 +468,7 @@ def human_command(name, args):
 # Option values are data unless the command gives them a filesystem role.
 GIT_VALUES = {"-c", "--config-env", "--namespace", "--super-prefix"}
 SEARCH = {"rg", "grep", "findstr", "select-string", "sls"}
-PS_OPTIONS = {"copy-item", "move-item", "set-content", "add-content", "out-file", "get-content", "gc",
+PS_OPTIONS = {"copy-item", "move-item", "new-item", "set-content", "add-content", "out-file", "get-content", "gc",
               "get-childitem", "gci", "get-item", "test-path", "select-string", "sls", "invoke-webrequest",
               "invoke-restmethod"}
 
@@ -510,6 +530,16 @@ def operands(name, args):
     reads, outputs, data = set(), set(), set()
     search = name in SEARCH
     write = name not in READ_ONLY and name != ":input"
+    if name in {"echo", "printf", "write-output", "write-host", "write-warning", "write-error",
+                "write-verbose", "write-debug", "write-information", "write-progress"}:
+        return
+    flags = ""
+    paths = True
+    if name == "gh" and args:
+        if args[0] in {"-R", "--repo"}:
+            args = args[2:]
+        elif args[0].startswith(("-R", "--repo=")):
+            args = args[1:]
     if name in HUMAN_ONLY:
         yield from cli_operands(name, args)
         return
@@ -538,9 +568,23 @@ def operands(name, args):
         if sub in {"add", "commit", "restore", "reset", "checkout", "rm"}:
             reads.add("--pathspec-from-file")
         if sub == "commit":
+            flags = "asvqnpeiob"
             reads |= {"-F", "--file", "-t", "--template"}
             data = {"-m", "--message", "--author", "--date", "--trailer", "-C", "-c",
                     "--reuse-message", "--reedit-message", "--fixup", "--squash"}
+        elif sub in {"tag", "merge", "notes", "stash"}:
+            action = ""
+            if sub in {"notes", "stash"} and args and not args[0].startswith("-"):
+                action, args = args[0], args[1:]
+            paths = sub == "stash" and action in {"", "push"}
+            if paths:
+                reads.add("--pathspec-from-file")
+            if sub in {"tag", "merge"} or (sub, action) in {
+                    ("notes", "add"), ("notes", "append"), ("stash", ""), ("stash", "push"), ("stash", "store")}:
+                data = {"-m", "--message"}
+            if sub in {"tag", "merge", "notes"}:
+                reads = {"-F", "--file"}
+            flags = {"tag": "asfe", "stash": "pSkuaq", "merge": "qv", "notes": "f"}[sub]
         elif sub in {"diff", "log", "show"}:
             outputs = {"--output"}
             data = {"-S", "-G", "--diff-filter", "--word-diff-regex"}
@@ -551,6 +595,21 @@ def operands(name, args):
                 reads = {"-f", "--file"}
             else:
                 outputs = {"-f", "--file"}
+    elif name == "gh" and len(args) >= 2 and (
+            args[0] in {"pr", "issue"} and args[1] in {"create", "edit", "comment"}
+            or args[0] == "pr" and args[1] in {"review", "merge"}):
+        args = args[2:]
+        reads = {"-F", "--body-file", "--attach", "--recover"}
+        data = {"-b", "--body", "-t", "--title", "-R", "--repo", "--subject"}
+        paths = False  # PR and issue selectors are not local paths
+    elif name == "new-item":
+        outputs = {"-path", "-name"}
+        data = {"-itemtype", "-type"}
+        if any(a.casefold() in {"-type", "-itemtype"} and v.casefold() in {"symboliclink", "hardlink", "junction"}
+               for a, v in zip(args, args[1:])):
+            reads = {"-value", "-target"}
+        else:
+            data.add("-value")
     elif name in {"cp", "copy", "copy-item", "mv", "move-item"}:
         outputs = {"-t", "--target-directory", "-destination"}
         reads = {"-path", "-literalpath"} if name == "copy-item" else set()
@@ -610,8 +669,15 @@ def operands(name, args):
             options = False
         elif options and arg.startswith("-"):
             key, sep, value = arg.partition("=")
-            if name == "git" and len(arg) > 2 and arg[:2] in reads | data:
-                key, sep, value = arg[:2], True, arg[2:]
+            if name in {"git", "gh"} and not arg.startswith("--"):
+                # A value-taking option consumes the rest of its cluster or the next word.
+                for i, letter in enumerate(arg[1:], 1):
+                    if letter in flags:
+                        continue
+                    if "-" + letter in reads | data | outputs:
+                        key, value = "-" + letter, arg[i + 1:]
+                        sep = bool(value)
+                    break
             if name in PS_OPTIONS:
                 key = key.casefold()
             if name in NETWORK and key in {"--url", "-uri"}:
@@ -631,6 +697,8 @@ def operands(name, args):
                 yield value, write
         else:
             positional.append(arg)
+    if not paths:
+        return
     if search and not pattern:
         positional = positional[1:]
     if name in {"set-content", "add-content", "out-file"}:
@@ -733,7 +801,7 @@ def check_command(name, args, cwd, developing):
                 return deny("key_variables")
             if var == p.GUARD_VARIABLE and name not in {":variable", "get-item"}:
                 return deny("dev_switch")
-    if name in {":variable", ":assignment", "echo", "printf", "write-output"}:
+    if name in {":variable", ":assignment"}:
         return None
     for value, writes in operands(name, args):
         if writes is None:

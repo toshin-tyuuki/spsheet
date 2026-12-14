@@ -27,6 +27,17 @@ def run_cli(*argv):
 
 
 class DispatchTest(unittest.TestCase):
+    def test_request_kind_help_stops_before_validation_or_submission(self):
+        from spsheet_get import execution
+        with mock.patch.object(execution, "read_request", side_effect=AssertionError):
+            for kind in execution.KINDS:
+                for flag in ("-h", "--help"):
+                    with self.subTest(kind=kind, flag=flag):
+                        code, out, err = run_cli("request", kind, flag)
+                        self.assertEqual((code, err), (0, ""))
+                        self.assertIn(f"spsheet-get request {kind}", out)
+                        self.assertIn("--project", out)
+
     def test_read_help_uses_invoked_name(self):
         for entry, name in ((cli.read_main, "spsheet-read"), (cli.main, "spsheet-get")):
             with redirect_stdout(io.StringIO()) as out:

@@ -15,6 +15,10 @@ def main(argv, prog):
                      ).print_help(sys.stdout if asked else sys.stderr)
         return 0 if asked else 2
     kind, rest = argv[0], argv[1:]
+    options = rest[:rest.index("--")] if "--" in rest else rest
+    if {"-h", "--help"}.intersection(options):
+        execution.request_parser(kind, prog).print_help()
+        return 0
     try:
         _sid, args = execution.read_request(kind, rest)
     except execution.Rejected as exc:

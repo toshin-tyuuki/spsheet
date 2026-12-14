@@ -68,13 +68,24 @@ Codex CLI 0.177.4 の [設定スキーマ](https://github.com/openai/codex/blob/
 - Codex：プロジェクトの `.codex/hooks.json` はプロジェクトが信頼済みで，フック定義自体も信頼済み（内容のハッシュで記録）の場合だけ読み込まれる．定義を変えると再承認が必要．シェルと `exec_command` は `Bash`，`apply_patch` は `Edit`・`Write` の別名でも一致し，入力の `tool_name` は正規名のまま渡る．`write_stdin` とホスト側のツール（Web検索）は対象外．`onFailure` の既定は `continue`．
 - Antigravity：`.agents/hooks.json` はフック名から設定への対応（`{"spsheet": {"PreToolUse": [...]}}`）．入力は `toolCall.name`・`toolCall.args`，拒否は終了コード0で `{"decision": "deny", "reason": …}`．ワークスペースのフックは起動失敗・非0終了・不正な出力のいずれでも無視され，操作は続く（組織が必須にしたフックだけが失敗時に拒否）．現行の組込みツールは `read_file`（`Path`），`write_file`（`Path`，`Content`），`edit_file`（`Path`，`Target`，`Replacement`），`run_command`（`CommandLine`），`call_mcp_tool`（`ServerName`，`ToolName`，`Arguments`），`read_resource`，`mcp_<server>_<tool>` で，`view_file`・`write_to_file`・`replace_file_content` は廃止名である（`guard.py` には旧版向けのスキーマが残る）．`list_dir`・`grep_search`・`find_by_name` は資料に記載がないが，旧版との互換のためマッチャーとスキーマに残す．
 
-旧版ではClaude Codeの開発モードで確認した．再設計後はWindowsのCodex開発セッションで `echo spsheet-harness-probe` が専用メッセージで拒否され，設定と別ファイルの閲覧を含む複合コマンドが通ることを確認した．通常モードと，再設計後のClaude Code・Antigravityの実機確認は未実施．[動作確認](../user/agent-installation.md#hooks)を各環境で人が行う．`tests/test_guard.py` の検査は配布コマンドを起動するものも含め合成イベントによる．
+配布設定ではCodexとClaude Codeの起動失敗・異常終了・タイムアウトに `onFailure: block` を指定する．未登録や未信頼で呼ばれない場合には効かない．[Antigravity](https://antigravity.google/docs/hooks/)のワークスペースフックはタイムアウトでも操作を続ける．フック内で例外を拒否応答に変換できるのは起動後に応答を返せる場合に限る．
+
+相対パスはイベントの `cwd` を基準とし，ツールの `Cwd`・`workdir` があればそこから解決する．イベントに指定がなければフックの起動先を使う．Antigravityがこのリポジトリの `.agents` から起動した場合だけ，省略時の基準をリポジトリルートと仮定する．
+
+[Claude CodeのMonitor](https://code.claude.com/docs/en/hooks#match-monitor-commands)のシェル実行は対応版で既存のBashマッチャーに届く．WebSocket監視や作業ツリーの切替は個別のファイル操作として扱わない．Antigravityの実機一覧には `run_workflow` と `manage_task` があった．前者は実行内容がフックに渡る保証がなく，後者の `send_input` は受け手の状態に依存する．状態照会まで拒否する一括登録はせず，どちらも検査対象外とする．対話入力やワークフローの内部操作が検査されると仮定しない．
+
+### Windows開発モードでの実機確認
+
+Codexでは専用プローブの拒否と設定を含む複合閲覧を確認した．2026-12-15の独立検証（`1fde630`）ではClaude Codeで閲覧・編集・検索・PowerShell・並列操作と全415試験，Antigravityでファイル操作・コマンド・リソース参照・合成JSONの表示と検査・オフラインの変更案作成を確認した．Claude Codeでは `commit -am`，`Write-Host`，T3の通知，AntigravityではT3のツール検索で誤拒否があった．後者の環境では完了通知と `manage_task` が使え，`command_status` はなかった．
+
+修正後はCodex開発モードで専用プローブの拒否，保護名を説明する `Write-Host` と `git commit --dry-run -am` の許可，`request` 全4種類のヘルプ表示，全420試験の成功を確認した．修正後のClaude Code・Antigravityと全ハーネスの通常モードは[実機確認](../user/agent-installation.md#hooks)が必要．`tests/test_guard.py` は配布コマンドを含め合成イベントで検査する．
 
 ## MCPツール
 
 CodexとClaude Codeは `mcp__.*`，Antigravityは `call_mcp_tool`（`ToolName` と `Arguments`），`mcp_.*` と `read_resource` を検査する．組込み用のファイル権限だけでは外部ツールを制限できない．
 
-- 引数を再帰的にたどり，パスらしいキーの文字列と，その他の4096文字以内の1行の値を場所の候補とする．本文に保護対象の名前があるだけで拒否する場合もある．[拒否時の手順](../../AGENTS.md#実行前フックが操作を拒否したとき)に従う．
+- T3のサーバー名とツール名が一致するときだけ，`T3_TEXT` に列挙した通知・スレッド送信の `message`，検索の `query`，委譲の `task`・`title`，Issue・PRの `title`・`body` などの文字列を本文として扱う．
+- 未知のツール，追加の引数，想定外の型は再帰的にたどり，パスらしいキーの文字列と，その他の4096文字以内の1行の値を場所の候補とする．本文で誤拒否された場合も[拒否時の手順](../../AGENTS.md#実行前フックが操作を拒否したとき)に従う．
 - 書き込みはツール名から推定する．`shared/` と `sources/` への書き込みを拒否するが，独自の操作名，サーバー内部で選ぶ保存先，ディレクトリ列挙の範囲までは判定できない．
 
 ## 設計判断と検証範囲
@@ -100,6 +111,8 @@ CodexとClaude Codeは `mcp__.*`，Antigravityは `call_mcp_tool`（`ToolName` �
 
 Gitはグローバルオプションを先に消費し，サブコマンドごとに値の有無と用途を決める．`grep` は検索語または `-e`・`-f` の後の `--` からパス指定を取り出す．区切りのないリビジョンとパスの曖昧さはGitに問い合わせて解決しない．
 
+`commit -am` などは既知のフラグを順に読み，値を取るオプションで残りの文字か次の引数を消費する．tag・stash push・merge・notes add/appendのメッセージや[ghのPR作成](https://cli.github.com/manual/gh_pr_create)・Issue編集などの本文はデータ，メッセージファイルや `--body-file` は入力として扱う．PowerShellの表示コマンドでもリダイレクト先は独立に検査する．[New-Item](https://learn.microsoft.com/powershell/module/microsoft.powershell.management/new-item)の `-Value` は通常は内容，リンク種別が明示されていれば参照先とする．
+
 spsheetの引数は，コマンドごとに `CLI_ARGS` に定義し，標準の `argparse` で解析する．`-o` と `--output` は同じオプションの別名で，併用した場合は最後の指定だけを出力先として検査する（`store`）．`CLI_APPEND` にあるオプションは指定順に値を蓄積する（`append`）．1回の指定で `--sheet` は1個，`--range-note`・`--mask-group` は2個，`--metric` は3個の値を取る．`--send` などのフラグは値を取らない（`store_true`）．
 
 `CLI_INPUTS` と `CLI_OUTPUTS` には解析後の引数名を登録する．フックは実CLIのモジュールを読み込まない．値の検証や案件内の保存先の決定は実CLIが行う．CLI変更時は [ArgumentTest](../../tests/test_guard.py) で，別名の組み合わせ，引数の個数，値の処理方式が実CLIと一致することを確認する．パスを取る引数を追加したら，抽出結果と許可・拒否の両方を試験する．
@@ -122,7 +135,7 @@ Windows，PowerShell 7.7.1で `Get-Content README.md -First 3; git diff --stat; 
 ## 静的判定の限界
 
 - 変数の値，別名，実行中の作業ディレクトリ変更，Gitの設定から呼ばれる外部プログラム，任意のオプション体系やデータの流れは復元しない．未知のコマンドは位置引数と `--名前=値` の値を変更対象の候補とし，保護対象に一致した場合に拒否する．パスはイベントの作業フォルダ基準で，対象のファイルは開かない．
-- 書き込んだスクリプトを後から実行する場合，通常モードでは `.py` ファイルの内容にある直接importを検査するが，それ以外の手段は検査できない．
+- 通常モードではファイル編集イベントから取り出せた `.py` の新しい本文・置換部分・パッチ追加行を**書き込み時**に解析する．シェルの出力で作るファイルの内容や，後でスクリプトを実行するときのファイル内容は読まない．
 - 開発モードでは任意のコードを実行できる．鍵と許可・承認データは，[開発用の環境](README.md#開発用の環境)の運用条件で隔離する．
 - シンボリックリンクやジャンクションの先は解決しない．
 - パスを指定しない検索（Grep の既定範囲など）は，通常モードでもリポジトリ内のフックのファイルを読む．

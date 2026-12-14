@@ -31,26 +31,29 @@ def parse(parser, argv):
         raise Rejected("依頼の引数が不正です．" + (lines[-1] if lines else "")) from None
 
 
+def request_parser(kind, prog="spsheet-read request"):
+    build = {"structure": structure.build_parser, "gas": gas_parser}.get(kind, review_cells.build_parser)
+    return build(f"{prog} {kind}")
+
+
 def read_request(kind, argv):
     """Return (spreadsheet ID, parsed request) for a read request."""
     if kind not in KINDS:
         raise Rejected("不明な依頼です．")
+    parser = request_parser(kind)
+    args = parse(parser, argv)
     if kind == "structure":
-        args = parse(structure.build_parser("spsheet-read request structure"), argv)
         if args.header or args.follow_id or args.output or args.include_setting_values:
             raise Rejected("構造の依頼には案件名，ID，--reviewed-cells，--chunk-rows，--mask-ids だけを指定できます．")
         structure_paths(args)
         sid = args.spreadsheet_id
     elif kind == "gas":
-        args = parse(gas_parser("spsheet-read request gas"), argv)
         if args.spreadsheet_id is not None:
             args.spreadsheet_id = review_cells.extract_spreadsheet_id(args.spreadsheet_id)
             if args.spreadsheet_id is None:
                 raise Rejected("スプレッドシートのIDを確認してください．")
         sid = args.spreadsheet_id
     else:
-        parser = review_cells.build_parser(f"spsheet-read request {kind}")
-        args = parse(parser, argv)
         try:
             with contextlib.redirect_stderr(io.StringIO()):
                 args = review_cells.suggestion_from_args(parser, args, share=True)
