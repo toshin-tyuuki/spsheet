@@ -1,4 +1,4 @@
-"""Sheet coordinates, selection state and per-export pseudonyms. No GUI or network."""
+"""Sheet coordinates, selection state, user range parsing and per-export pseudonyms. No GUI or network."""
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
@@ -12,6 +12,8 @@ MAX_FETCH_CELLS = 4000  # one request never asks for more
 DEFAULT_ROWS, DEFAULT_COLS = 1000, 26  # when the sheet size is unknown
 MAX_COLUMN = 18_278
 CELL = re.compile(r"^\$?([A-Z]{1,3})\$?([1-9][0-9]*)$")
+COL_ONLY = re.compile(r"^\$?([A-Z]{1,3})$")
+ROW_ONLY = re.compile(r"^\$?([1-9][0-9]*)$")
 MASK_LABEL = "〈仮名{}〉"
 
 
@@ -75,7 +77,7 @@ def split_cell(a1: str) -> tuple[int, int]:
 
 
 def parse_range(value: str) -> CellRange:
-    """Parse one explicit sheet-qualified A1 cell or rectangular range."""
+    """Parse one explicit sheet-qualified A1 cell or rectangular range (strict, for AI args)."""
     if "!" not in value:
         raise ValueError("範囲にはシート名と ! を含めてください（例: 'シート名'!A1:D10）")
     sheet_part, cells_part = value.rsplit("!", 1)
@@ -106,6 +108,108 @@ def parse_range(value: str) -> CellRange:
     if result.size > MAX_CELLS:
         raise ValueError(f"範囲は{MAX_CELLS}セル以下にしてください")
     return result
+
+
+def _split_user_range_tokens(text: str) -> list[str]:
+    """Split comma/Japanese-comma separated ranges while ignoring commas inside quoted sheet names."""
+    tokens, buf, in_quote = [], [], False
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "'":
+            in_quote = not in_quote
+            buf.append(ch)
+        elif not in_quote and ch in ",、，":
+            part = "".join(buf).strip()
+            if part:
+                tokens.append(part)
+            buf = []
+        else:
+            buf.append(ch)
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        tokens.append(tail)
+    return tokens
+
+
+def _parse_one_user_range(token: str, current_sheet: str,
+                          sheet_bounds: dict[str, tuple[int, int]]) -> tuple[CellRange, bool]:
+    """Parse one human-typed A1 selector (cell, rect, columns, rows, open-ended, optional sheet)."""
+    raw = token.strip()
+    if not raw:
+        raise ValueError("A1形式でセルまたは範囲を入力してください（例: A1:D20，B:D，1:5）")
+    sheet = current_sheet
+    coord = raw
+    if "!" in raw:
+        sheet_part, coord = raw.rsplit("!", 1)
+        sheet_part = sheet_part.strip()
+        if sheet_part.startswith("'") and sheet_part.endswith("'") and len(sheet_part) >= 2:
+            inner = sheet_part[1:-1]
+            if not inner or "'" in inner.replace("''", ""):
+                raise ValueError("シート名の引用符が正しくありません")
+            sheet = inner.replace("''", "'")
+        elif sheet_part:
+            sheet = sheet_part
+        else:
+            raise ValueError("シート名を指定してください")
+    if sheet not in sheet_bounds:
+        raise ValueError(f"シート「{sheet}」が見つかりません")
+    max_rows, max_cols = sheet_bounds[sheet]
+    max_rows = max(1, max_rows or DEFAULT_ROWS)
+    max_cols = max(1, max_cols or DEFAULT_COLS)
+
+    coord = coord.strip().upper().replace("：", ":")
+    parts = [p.strip() for p in coord.split(":")]
+    if len(parts) not in (1, 2) or any(not p for p in parts):
+        raise ValueError("A1形式でセルまたは範囲を入力してください（例: D25，A1:D20，B:D，1:5）")
+
+    single = len(parts) == 1
+    p1, p2 = parts[0], parts[-1]
+    c1_cell, c2_cell = CELL.fullmatch(p1), CELL.fullmatch(p2)
+    c1_col, c2_col = COL_ONLY.fullmatch(p1), COL_ONLY.fullmatch(p2)
+    c1_row, c2_row = ROW_ONLY.fullmatch(p1), ROW_ONLY.fullmatch(p2)
+
+    is_single_cell = False
+    if c1_cell and c2_cell:
+        r1, col1 = int(c1_cell.group(2)), column_number(c1_cell.group(1))
+        r2, col2 = int(c2_cell.group(2)), column_number(c2_cell.group(1))
+        is_single_cell = single
+    elif c1_col and c2_col:
+        r1, r2 = 1, max_rows
+        col1, col2 = column_number(c1_col.group(1)), column_number(c2_col.group(1))
+    elif c1_row and c2_row:
+        r1, r2 = int(c1_row.group(1)), int(c2_row.group(1))
+        col1, col2 = 1, max_cols
+    elif c1_cell and c2_col:
+        # Open-ended down: e.g. A2:D
+        r1, col1 = int(c1_cell.group(2)), column_number(c1_cell.group(1))
+        r2, col2 = max_rows, column_number(c2_col.group(1))
+    elif c1_cell and c2_row:
+        # Open-ended right: e.g. B2:10
+        r1, col1 = int(c1_cell.group(2)), column_number(c1_cell.group(1))
+        r2, col2 = int(c2_row.group(1)), max_cols
+    else:
+        raise ValueError("A1形式でセルまたは範囲を入力してください（例: D25，A1:D20，B:D，1:5）")
+
+    first_row, last_row = min(r1, r2), max(r1, r2)
+    first_col, last_col = min(col1, col2), max(col1, col2)
+    if max(first_col, last_col) > MAX_COLUMN:
+        raise ValueError("列番号がGoogle Sheetsの上限を超えています")
+    if last_row > max_rows or last_col > max_cols:
+        raise ValueError(
+            f"指定範囲がシート「{sheet}」の大きさ（{max_rows}行 × {max_cols}列）を超えています"
+        )
+    return CellRange(sheet, first_row, first_col, last_row, last_col), is_single_cell
+
+
+def parse_user_ranges(text: str, current_sheet: str,
+                      sheet_bounds: dict[str, tuple[int, int]]) -> list[tuple[CellRange, bool]]:
+    """Parse one or more comma-separated human-typed A1 selectors."""
+    tokens = _split_user_range_tokens(text)
+    if not tokens:
+        raise ValueError("A1形式でセルまたは範囲を入力してください（例: D25，A1:D20，B:D，1:5）")
+    return [_parse_one_user_range(tok, current_sheet, sheet_bounds) for tok in tokens]
 
 
 def approved_payload(spreadsheet_id: str, candidates: list[Candidate], selected: list[bool]) -> dict:
@@ -143,6 +247,7 @@ class SelectionStore:
         self._selected: dict[tuple[str, int, int], Candidate] = {}
         self._masked: dict[tuple[str, int, int], str] = {}
         self._tiles: set[tuple[str, int, int]] = set()
+        self._pending_undo: dict[tuple[str, int, int], tuple[bool, str | None, tuple | None]] | None = None
 
     def reset(self, spreadsheet_id: str, sheet_titles: list[str]) -> None:
         self.spreadsheet_id = spreadsheet_id
@@ -151,6 +256,52 @@ class SelectionStore:
         self._selected.clear()
         self._masked.clear()
         self._tiles.clear()
+        self._pending_undo = None
+
+    def _cell_state(self, key: tuple[str, int, int]) -> tuple[bool, str | None, tuple | None]:
+        cand = self._selected.get(key)
+        if cand is None:
+            return False, None, None
+        return True, self._masked.get(key), (cand.value_type, cand.value)
+
+    def _touch(self, key: tuple[str, int, int]) -> None:
+        if self._pending_undo is not None and key not in self._pending_undo:
+            self._pending_undo[key] = self._cell_state(key)
+
+    def begin_change(self) -> None:
+        """Start recording per-key before-states for O(changed) delta undo."""
+        if self._pending_undo is None:
+            self._pending_undo = {}
+
+    def end_change(self) -> dict[tuple[str, int, int], tuple[bool, str | None, tuple | None]] | None:
+        """Finish recording and return only keys whose selection/mask state actually changed."""
+        pending = self._pending_undo
+        self._pending_undo = None
+        if not pending:
+            return None
+        delta = {key: before for key, before in pending.items() if self._cell_state(key) != before}
+        return delta or None
+
+    def apply_delta(self, delta: dict[tuple[str, int, int], tuple[bool, str | None, tuple | None]]):
+        """Apply an undo/redo delta while verifying current cell values; return the inverse delta."""
+        inverse: dict[tuple[str, int, int], tuple[bool, str | None, tuple | None]] = {}
+        for key, (want_selected, want_group, want_sig) in delta.items():
+            before = self._cell_state(key)
+            if want_selected:
+                cand = self._cells.get(key)
+                if cand is None or not cand.selectable or (cand.value_type, cand.value) != want_sig:
+                    continue
+                self._selected[key] = cand
+                if want_group and cand.value_type in ("number", "string"):
+                    self._masked[key] = want_group
+                else:
+                    self._masked.pop(key, None)
+            else:
+                self._selected.pop(key, None)
+                self._masked.pop(key, None)
+            if self._cell_state(key) != before:
+                inverse[key] = before
+        return inverse or None
 
     def is_loaded(self, sheet: str, row: int, col: int) -> bool:
         """Has the block holding this cell been read? (A read cell that is empty has no entry in `get`.)"""
@@ -160,6 +311,17 @@ class SelectionStore:
         for block_row in range((requested.first_row - 1) // TILE_ROWS, (requested.last_row - 1) // TILE_ROWS + 1):
             for block_col in range((requested.first_col - 1) // TILE_COLS, (requested.last_col - 1) // TILE_COLS + 1):
                 self._tiles.add((requested.sheet, block_row, block_col))
+
+    def missing_tile_count(self, window: CellRange, rows: int, cols: int) -> int:
+        last_row, last_col = min(window.last_row, rows), min(window.last_col, cols)
+        if last_row < window.first_row or last_col < window.first_col:
+            return 0
+        return sum(
+            1
+            for block_row in range((window.first_row - 1) // TILE_ROWS, (last_row - 1) // TILE_ROWS + 1)
+            for block_col in range((window.first_col - 1) // TILE_COLS, (last_col - 1) // TILE_COLS + 1)
+            if (window.sheet, block_row, block_col) not in self._tiles
+        )
 
     def plan(self, window: CellRange, rows: int, cols: int) -> CellRange | None:
         """One block-aligned range that covers the unread blocks under `window`, or None when all are read."""
@@ -203,10 +365,15 @@ class SelectionStore:
             ]
         for key in inside:
             del self._cells[key]
+        non_blank_keys = []
         for candidate in candidates:
-            self._cells[self.key(candidate)] = candidate
+            if candidate.value_type == "blank" and not candidate.display_value:
+                continue
+            k = self.key(candidate)
+            self._cells[k] = candidate
+            non_blank_keys.append(k)
         dropped = 0
-        touched = set(inside) | set(map(self.key, candidates))
+        touched = set(inside) | set(non_blank_keys)
         for key in [k for k in self._selected if k in touched]:
             old, new = self._selected[key], self._cells.get(key)
             if new is None or not new.selectable or (new.value_type, new.value) != (old.value_type, old.value):
@@ -214,6 +381,28 @@ class SelectionStore:
                 self._masked.pop(key, None)
                 dropped += 1
         return dropped
+
+    def selectable_keys_in(self, area: CellRange) -> list[tuple[str, int, int]]:
+        """Return loaded selectable keys inside `area` in row-major order."""
+        sheet = area.sheet
+        if area.size <= len(self._cells):
+            keys = []
+            for row in range(area.first_row, area.last_row + 1):
+                for col in range(area.first_col, area.last_col + 1):
+                    cand = self._cells.get((sheet, row, col))
+                    if cand is not None and cand.selectable:
+                        keys.append((sheet, row, col))
+            return keys
+        return sorted(
+            (
+                key for key, cand in self._cells.items()
+                if key[0] == sheet
+                and area.first_row <= key[1] <= area.last_row
+                and area.first_col <= key[2] <= area.last_col
+                and cand.selectable
+            ),
+            key=lambda k: (k[1], k[2]),
+        )
 
     def get(self, sheet: str, row: int, col: int) -> Candidate | None:
         return self._cells.get((sheet, row, col))
@@ -232,18 +421,29 @@ class SelectionStore:
             if candidate is None or not candidate.selectable:
                 continue
             if state and key not in self._selected:
+                self._touch(key)
                 self._selected[key] = candidate
                 if masked and candidate.value_type == "string":
                     self._masked[key] = DEFAULT_GROUP
                 changed += 1
             elif not state and key in self._selected:
+                self._touch(key)
                 del self._selected[key]
                 self._masked.pop(key, None)
                 changed += 1
         return changed
 
+    def deselect_sheet(self, sheet: str) -> int:
+        keys = [k for k in self._selected if k[0] == sheet]
+        for k in keys:
+            self._touch(k)
+            del self._selected[k]
+            self._masked.pop(k, None)
+        return len(keys)
+
     def restore(self, key: tuple[str, int, int], selected: bool, masked: bool | str) -> None:
         """Put one cell back to an earlier (chosen, masked) state, e.g. when a drag shrinks."""
+        self._touch(key)
         self.set_selected([key], False)
         if selected:
             self.set_selected([key], True)
@@ -265,9 +465,13 @@ class SelectionStore:
     def apply_groups(self, targets):
         for key, name in targets.items():
             if name is None:
-                self._masked.pop(key, None)
+                if key in self._masked:
+                    self._touch(key)
+                    self._masked.pop(key, None)
             elif key in self._selected and self._selected[key].value_type in ("number", "string"):
-                self._masked[key] = name
+                if self._masked.get(key) != name:
+                    self._touch(key)
+                    self._masked[key] = name
 
     def warnings(self, targets=None):
         groups = {**self._masked, **(targets or {})}
@@ -279,6 +483,8 @@ class SelectionStore:
                 for name, types in kinds.items() if len(types) > 1]
 
     def clear(self) -> None:
+        for k in list(self._selected):
+            self._touch(k)
         self._selected.clear()
         self._masked.clear()
 
@@ -303,6 +509,15 @@ class SelectionStore:
 
     def selected_keys(self) -> frozenset:
         return frozenset((key, self.group_for(key)) for key in self._selected)
+
+    def selected_originals(self) -> list[Candidate]:
+        """Unmasked selected snapshots in the exact order of `selected_candidates()`."""
+        sheet_rank = {title: idx for idx, title in enumerate(self.sheet_order)}
+        fallback = len(self.sheet_order)
+        return [
+            self._selected[key]
+            for key in sorted(self._selected, key=lambda k: (sheet_rank.get(k[0], fallback), k[1], k[2]))
+        ]
 
     def selected_candidates(self) -> list[Candidate]:
         """Exactly what would be saved: sheet order, then row, then column, with masking applied."""

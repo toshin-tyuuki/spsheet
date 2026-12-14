@@ -612,6 +612,20 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
         self.assertEqual(str(app.share_button.cget("state")), "disabled")
         self.assertNotIn(SLACK, stderr.getvalue() + (self.home / "errors.log").read_text(encoding="utf-8"))
         app.reload()
+        # Highlight tags mark redacted secrets and business text.
+        self.assertTrue(app.preview.tag_ranges("secret"))
+        self.assertTrue(app.preview.tag_ranges("redacted"))
+        # Can raise to full disclosure in place via callback and lower back to limited.
+        updated = []
+        app.on_update_disclosure = lambda level: (updated.append(level), True)[1]
+        app.choice.set("full")
+        with patch("tkinter.messagebox.askyesno", return_value=True):
+            app._on_level_change()
+        self.assertEqual(updated, ["full"])
+        self.assertEqual(app.bundle.disclosure, "full")
+        app._lower_limit()
+        self.assertEqual(updated, ["full", "limited"])
+        self.assertEqual(app.bundle.disclosure, "limited")
         with patch("tkinter.messagebox.askyesno", return_value=True):
             app.share()
         self.assertEqual([r.name for r in app.result.shared], ["Code.gs"])

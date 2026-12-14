@@ -20,7 +20,12 @@ class ManageTest(unittest.TestCase):
     def test_store_lists_books_from_history_and_rules(self):
         self.store.log("book-from-history", "取得", "構造")
         self.store.update("book-from-rules", {"structure": ("禁止", 0)})
-        self.assertEqual(cli.managed_books(self.store), ["book-from-history", "book-from-rules"])
+        self.store.register_book("book-registered", "合成台帳")
+        self.assertEqual(
+            cli.managed_books(self.store),
+            ["book-from-history", "book-from-rules", "book-registered"],
+        )
+        self.assertEqual(self.store.book_title("book-registered"), "合成台帳")
 
     def test_manage_uses_the_shared_store_without_starting_a_receiver(self):
         with patch.object(access, "run", return_value=0) as run, \
@@ -77,25 +82,21 @@ class ManageTest(unittest.TestCase):
                 yield from widgets(child)
 
         def wait_window(_parent, window):
-            # A transient child may stay hidden if opened before its parent is mapped.
             window.update()
             if not window.winfo_viewable():
                 window.wait_visibility()
             if window.title() == "範囲ごとの許可":
-                with patch.object(access_scopes, "fetch_tabs", return_value=[
-                        {"id": 21, "name": "受付", "rows": 10, "columns": 8}]), \
-                     patch("spsheet_core.permissions.threading.Thread") as thread:
-                    thread.return_value.start.side_effect = lambda: thread.call_args.kwargs["target"]()
-                    load = next(w for w in widgets(window)
-                                if isinstance(w, ttk.Button) and w.cget("text") == "タブ名を取得")
-                    load.invoke()
-                    import time
-                    deadline = time.monotonic() + 3
-                    while load.instate(["disabled"]) and time.monotonic() < deadline:
-                        window.update()
-                        time.sleep(0.01)
-                    self.assertFalse(load.instate(["disabled"]))
-                    window.update_idletasks()
+                # Auto-load fetches tab names on open without requiring a manual button click.
+                import time
+                load = next(w for w in widgets(window)
+                            if isinstance(w, ttk.Button) and w.cget("text") == "タブ名を取得")
+                deadline = time.monotonic() + 3
+                while (load.instate(["disabled"]) or not next(
+                        w for w in widgets(window) if isinstance(w, ttk.Combobox)).get()) and time.monotonic() < deadline:
+                    window.update()
+                    time.sleep(0.01)
+                self.assertFalse(load.instate(["disabled"]))
+                window.update_idletasks()
                 self.assertLessEqual(window.winfo_width(), 700)
                 self.assertLessEqual(window.winfo_height(), 560)
                 for control in widgets(window):
@@ -112,12 +113,10 @@ class ManageTest(unittest.TestCase):
                      if isinstance(w, ttk.Button) and w.cget("text") == "このタブへの追記を許可").invoke()
                 tree = next(w for w in widgets(window) if isinstance(w, ttk.Treeview))
                 self.assertIn("受付", tree.item(tree.get_children()[0], "values")[1])
-                # Delete multiple selected rows in one redraw-safe operation.
                 tree.selection_set(*tree.get_children())
                 next(w for w in widgets(window)
                      if isinstance(w, ttk.Button) and w.cget("text") == "選択した許可を削除").invoke()
                 self.assertEqual(tree.get_children(), ())
-                # Re-add so the saved draft exercises both scope types.
                 next(w for w in widgets(window)
                      if isinstance(w, ttk.Button) and w.cget("text") == "見出し範囲を追加").invoke()
                 next(w for w in widgets(window)
@@ -132,7 +131,9 @@ class ManageTest(unittest.TestCase):
                 next(w for w in widgets(window)
                      if isinstance(w, ttk.Button) and w.cget("text") == "キャンセル").invoke()
 
-        with patch.object(tk.Misc, "wait_window", wait_window), \
+        with patch.object(access_scopes, "fetch_tabs", return_value=[
+                {"id": 21, "name": "受付", "rows": 10, "columns": 8}]), \
+             patch.object(tk.Misc, "wait_window", wait_window), \
              patch("tkinter.messagebox.askyesno", return_value=False) as confirm:
             result = permissions.permissions(root, "synthetic-id", {}, store=self.store)
         self.assertEqual(result, {})
@@ -186,10 +187,27 @@ class ManageTest(unittest.TestCase):
         def mainloop(root):
             root.geometry("680x440")
             root.update()
-            for control in widgets(root):
-                if isinstance(control, ttk.Button):
-                    self.assertTrue(control.winfo_ismapped(), control.cget("text"))
-                    self.assertGreaterEqual(control.winfo_width(), control.winfo_reqwidth())
+            notebook = next(w for w in widgets(root) if isinstance(w, ttk.Notebook))
+            # Footer and active tab buttons must be mapped and wide enough at minimum size.
+            for label in ("自動実行を一時停止", "最新の状態に更新", "閉じる", "追加して開く", "変更を保存"):
+                btn = next(w for w in widgets(root) if isinstance(w, ttk.Button) and w.cget("text") == label)
+                self.assertTrue(btn.winfo_ismapped(), label)
+                self.assertGreaterEqual(btn.winfo_width(), btn.winfo_reqwidth(), label)
+            # Register a new spreadsheet by URL and edit its disclosure limit & auto default inline.
+            new_id = "1NewSyntheticBookId0123456789abcdefgh"
+            add_entry = next(w for w in widgets(root) if isinstance(w, ttk.Entry) and not isinstance(w, ttk.Combobox))
+            add_entry.insert(0, f"https://docs.google.com/spreadsheets/d/{new_id}/edit")
+            next(w for w in widgets(root) if isinstance(w, ttk.Button) and w.cget("text") == "追加して開く").invoke()
+            root.update()
+            self.assertIn(new_id, cli.managed_books(self.store))
+            # Switch to independent History tab and verify its button is mapped.
+            notebook.select(1)
+            root.update()
+            hist_btn = next(w for w in widgets(root)
+                            if isinstance(w, ttk.Button) and w.cget("text") == "選択したファイルの権限を開く")
+            self.assertTrue(hist_btn.winfo_ismapped())
+            notebook.select(0)
+            root.update()
             button = next(w for w in widgets(root)
                           if isinstance(w, ttk.Button) and w.cget("text") == "自動実行を一時停止")
             button.invoke()
@@ -201,10 +219,43 @@ class ManageTest(unittest.TestCase):
                           if isinstance(w, ttk.Button) and w.cget("text") == "閉じる")
             button.invoke()
 
-        with patch.object(tk.Tk, "mainloop", mainloop), \
+        with patch.object(access_scopes, "fetch_book_info", return_value=("合成ブック", [
+                {"id": 0, "name": "明細", "rows": 50, "columns": 10}])), \
+             patch.object(tk.Tk, "mainloop", mainloop), \
              patch("tkinter.messagebox.askyesno", return_value=True):
             cli.dashboard(self.store)
         self.assertTrue(self.store.paused())
+
+    @unittest.skipIf(__import__("os").environ.get("SPSHEET_SKIP_GUI_TESTS"), "GUI disabled")
+    def test_scrollable_frame_wheel_dispatch_and_destroy_are_safe(self):
+        from spsheet_core import review_style as ui
+
+        try:
+            root = tk.Tk()
+        except tk.TclError:
+            self.skipTest("no display")
+        try:
+            root.withdraw()
+            s1 = ui.ScrollableFrame(root)
+            s1.pack(fill="both", expand=True)
+            combo = ttk.Combobox(s1.inner, values=("a", "b"))
+            combo.pack()
+            dlg = tk.Toplevel(root)
+            s2 = ui.ScrollableFrame(dlg)
+            s2.pack(fill="both", expand=True)
+            root.update()
+            self.assertIn(s1, ui.ScrollableFrame._instances)
+            self.assertIn(s2, ui.ScrollableFrame._instances)
+            # Pointer over combobox should not error or scroll the parent canvas.
+            ev = type("E", (), {"widget": combo, "delta": -120, "num": 0})()
+            self.assertIsNone(ui.ScrollableFrame._dispatch_wheel(ev))
+            dlg.destroy()
+            root.update()
+            self.assertNotIn(s2, ui.ScrollableFrame._instances)
+            self.assertIn(s1, ui.ScrollableFrame._instances)
+        finally:
+            root.destroy()
+        self.assertEqual(len(ui.ScrollableFrame._instances), 0)
 
 
 if __name__ == "__main__":

@@ -90,11 +90,24 @@ class AccessTest(unittest.TestCase):
             db.execute("DROP TABLE disclosures")
         store = self.store()
         self.assertEqual(store.disclosure("a"), "limited")
+        self.assertEqual(store.auto_disclosure("a"), "limited")
         self.assertEqual(store.mode("a", "structure"), "許可")
         self.assertEqual(store.mode("a", "delete"), "禁止")
-        self.assertEqual(store.db.execute("PRAGMA user_version").fetchone(), (2,))
+        self.assertEqual(store.db.execute("PRAGMA user_version").fetchone(), (3,))
         store.update("a", {}, disclosure="full")
         self.assertEqual(store.disclosure("a"), "full")
+        self.assertEqual(store.auto_disclosure("a"), "full")
+        # Auto default can stay limited while management limit remains full.
+        store.update("a", {}, auto_disclosure="limited")
+        self.assertEqual(store.disclosure("a"), "full")
+        self.assertEqual(store.auto_disclosure("a"), "limited")
+        # Lowering management limit to limited also clamps auto default to limited.
+        store.update("a", {}, disclosure="limited")
+        self.assertEqual(store.disclosure("a"), "limited")
+        self.assertEqual(store.auto_disclosure("a"), "limited")
+        # Book title cache survives reopen.
+        store.set_book_title("a", "合成の売上台帳")
+        self.assertEqual(self.store().book_title("a"), "合成の売上台帳")
         with self.assertRaises(ValueError):
             store.update("a", {}, disclosure="unmasked")
 
@@ -154,3 +167,45 @@ with exclusive(Path(sys.argv[1])):
             self.warning.return_value = None
             self.assertEqual(access.run(callback), 1)
         self.assertNotIn("synthetic-private-data", err.getvalue())
+
+    def test_v2_to_v3_migration_preserves_disclosures_scopes_and_auto_fallback(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            db.executescript("""
+                PRAGMA user_version = 2;
+                CREATE TABLE rules (book TEXT, action TEXT, mode TEXT, expires INTEGER, PRIMARY KEY(book, action));
+                CREATE TABLE disclosures (book TEXT PRIMARY KEY, level TEXT);
+                CREATE TABLE headers (book TEXT, gid INTEGER, row INTEGER, first_col INTEGER, last_col INTEGER,
+                                      PRIMARY KEY(book, gid, row, first_col, last_col));
+                CREATE TABLE appends (book TEXT, gid INTEGER, PRIMARY KEY(book, gid));
+                CREATE TABLE jobs (digest TEXT PRIMARY KEY, book TEXT, created INTEGER, status TEXT, operations TEXT);
+                CREATE TABLE reservations (digest TEXT PRIMARY KEY);
+                CREATE TABLE managed (book TEXT, gid INTEGER, name TEXT, PRIMARY KEY(book, gid));
+                CREATE TABLE settings (name TEXT PRIMARY KEY, value TEXT);
+                INSERT INTO rules VALUES('book_full','structure','許可',0),('book_lim','delete','禁止',0);
+                INSERT INTO disclosures VALUES('book_full','full'),('book_lim','limited');
+                INSERT INTO headers VALUES('book_full',0,1,1,4);
+                INSERT INTO appends VALUES('book_full',0);
+                INSERT INTO jobs VALUES('d1','book_full',100,'取得','構造');
+                INSERT INTO reservations VALUES('r1');
+                INSERT INTO managed VALUES('book_full',0,'Tab1');
+                INSERT INTO settings VALUES('paused','0');
+            """)
+        store = self.store()
+        self.assertEqual(store.db.execute("PRAGMA user_version").fetchone(), (3,))
+        self.assertEqual(store.mode("book_full", "structure"), "許可")
+        self.assertEqual(store.mode("book_lim", "delete"), "禁止")
+        self.assertEqual(store.disclosure("book_full"), "full")
+        self.assertEqual(store.auto_disclosure("book_full"), "full")
+        self.assertEqual(store.disclosure("book_lim"), "limited")
+        self.assertEqual(store.auto_disclosure("book_lim"), "limited")
+        self.assertEqual(store.headers("book_full"), {(0, 1, 1, 4)})
+        self.assertEqual(store.append_ids("book_full"), {0})
+        self.assertEqual(store.history(), [(100, "book_full", "取得", "構造")])
+        self.assertEqual(store.db.execute("SELECT * FROM reservations").fetchall(), [("r1",)])
+        self.assertEqual(store.db.execute("SELECT * FROM managed").fetchall(), [("book_full", 0, "Tab1")])
+        # Lowering limit to limited records auto_disclosure=limited; raising back keeps auto safe at limited.
+        store.update("book_full", {}, disclosure="limited")
+        self.assertEqual(store.auto_disclosure("book_full"), "limited")
+        store.update("book_full", {}, disclosure="full")
+        self.assertEqual(store.disclosure("book_full"), "full")
+        self.assertEqual(store.auto_disclosure("book_full"), "limited")

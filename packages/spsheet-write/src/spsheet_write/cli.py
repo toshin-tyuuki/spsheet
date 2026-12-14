@@ -80,26 +80,55 @@ def choose_changes(plan, groups, defaults, *, session=None, project=None):
     root = tk.Tk()
     root.title("変更を選択  |  spsheet")
     ui.configure(root)
-    frame = ttk.Frame(root, padding=22)
+    ui.fit_window(root, 880, 640, min_width=640, min_height=460)
+    frame = ttk.Frame(root, padding=(20, 14))
     frame.pack(fill="both", expand=True)
+
+    # Pack footer first so buttons stay reachable at minimum size.
+    footer = ttk.Frame(frame)
+    footer.pack(side="bottom", fill="x", pady=(10, 0))
+    ui.divider(frame, side="bottom", pady=(8, 0))
+
     ttk.Label(frame, text="適用する変更を選択", style="Title.TLabel").pack(anchor="w")
     target_label(frame, plan, project)
-    ttk.Label(frame, text=plan.purpose, wraplength=600).pack(anchor="w", pady=6)
-    ttk.Label(frame, text="関連する操作はまとめて選べます．削除・消去を含む項目は必要な場合だけ選んでください．",
-              style="Hint.TLabel", wraplength=600).pack(anchor="w")
-    body = ttk.Frame(frame)
-    body.pack(fill="both", expand=True, pady=14)
-    view = tk.Text(body, width=84, height=18, wrap="char", font="TkTextFont",
-                   background=ui.PAPER, foreground=ui.INK, relief="flat", spacing3=4)
-    scroll = ttk.Scrollbar(body, command=view.yview)
-    view.configure(yscrollcommand=scroll.set)
-    scroll.pack(side="right", fill="y")
-    view.pack(fill="both", expand=True)
+    ttk.Label(frame, text=plan.purpose, wraplength=780).pack(anchor="w", pady=(6, 2))
+    ttk.Label(frame, text="関連する操作はまとめて選べます．赤枠の削除・消去を含む項目は必要な場合だけ選んでください．",
+              style="Hint.TLabel", wraplength=780).pack(anchor="w")
+
     choices = []
+    dangers = []
     result = None
+
+    def set_all(mode):
+        for var, is_danger in zip(choices, dangers):
+            if mode == "all":
+                var.set(True)
+            elif mode == "safe":
+                var.set(not is_danger)
+            else:
+                var.set(False)
+        refresh()
+
+    # Bulk selection toolbar
+    bulk = ttk.Frame(frame)
+    bulk.pack(fill="x", pady=(10, 6))
+    ttk.Button(bulk, text="すべて選択", command=lambda: set_all("all")).pack(side="left")
+    ttk.Button(bulk, text="安全な変更のみ選択", style="Soft.TButton",
+               command=lambda: set_all("safe")).pack(side="left", padx=6)
+    ttk.Button(bulk, text="すべて解除", style="Plain.TButton",
+               command=lambda: set_all("none")).pack(side="left")
+    summary_var = tk.StringVar(root)
+    ttk.Label(bulk, textvariable=summary_var, style="Strong.TLabel").pack(side="right")
+
+    scroller = ui.ScrollableFrame(frame)
+    scroller.pack(fill="both", expand=True, pady=(4, 4))
+    body = scroller.inner
 
     def refresh():
         count = sum(len(g) for g, checked in zip(groups, choices) if checked.get())
+        danger_sel = sum(1 for d, checked in zip(dangers, choices) if d and checked.get())
+        summary = f"選択中：{count} 操作" + (f"（うち削除・消去あり {danger_sel} グループ）" if danger_sel else "")
+        summary_var.set(summary)
         next_button.configure(state="normal" if count else "disabled", text=f"選択内容を確認（{count} 件）")
 
     def proceed():
@@ -113,18 +142,30 @@ def choose_changes(plan, groups, defaults, *, session=None, project=None):
         choices.append(var)
         names = list(dict.fromkeys(plan.changes[i]["sheet"] for i in indices))
         danger = any(destructive(plan.changes[i]) for i in indices)
+        dangers.append(danger)
         labels = list(dict.fromkeys(plan.changes[i]["group"] for i in indices if "group" in plan.changes[i]))
         title = "・".join(labels + names)
-        if len(title) > 36:
-            title = title[:35] + "…"
-        caption = ("削除・消去あり　" if danger else "") + title
-        view.window_create("end", window=ttk.Checkbutton(view, text=caption, variable=var, command=refresh))
-        view.insert("end", "\n" + "\n".join("    " + lines[i] for i in indices) + "\n\n")
-    view.configure(state="disabled")
-    ttk.Button(frame, text="今回は見送る" if session else "閉じる", command=root.destroy).pack(side="left")
-    next_button = ttk.Button(frame, style="Primary.TButton", command=proceed)
+        if len(title) > 48:
+            title = title[:47] + "…"
+        caption = ("【削除・消去あり】 " if danger else "") + title
+        card = ttk.Frame(body, style="Danger.TFrame" if danger else "Card.TFrame", padding=(12, 8))
+        card.pack(fill="x", pady=(0, 8))
+        ttk.Checkbutton(
+            card, text=caption, variable=var, command=refresh,
+            style="Danger.TCheckbutton" if danger else "Card.TCheckbutton",
+        ).pack(anchor="w")
+        detail_lines = "\n".join("・" + lines[i] for i in indices)
+        ttk.Label(
+            card, text=detail_lines,
+            style="Danger.TLabel" if danger else "CardHint.TLabel",
+            wraplength=760, justify="left",
+        ).pack(anchor="w", padx=(22, 0), pady=(4, 0))
+
+    ttk.Button(footer, text="今回は見送る" if session else "閉じる", command=root.destroy).pack(side="left")
+    next_button = ttk.Button(footer, style="Primary.TButton", command=proceed)
     next_button.pack(side="right")
     refresh()
+    root.bind("<Escape>", lambda _e: root.destroy())
     if session:
         root.wait_window(root)
     else:
@@ -164,25 +205,21 @@ def review_details(plan, http=None, *, can_return=False, session=None, project=N
     root = tk.Tk()
     root.title("変更内容の確認  |  spsheet")
     ui.configure(root)
-    frame = ttk.Frame(root, padding=22)
+    ui.fit_window(root, 900, 700, min_width=660, min_height=480)
+    frame = ttk.Frame(root, padding=(20, 14))
     frame.pack(fill="both", expand=True)
-    heading = "変更内容を確認" if reviewed else "提案のプレビュー（未接続）"
-    ttk.Label(frame, text=heading, style="Title.TLabel").pack(anchor="w")
-    target_label(frame, plan, project)
-    body = ttk.Frame(frame)
-    body.pack(fill="both", expand=True, pady=14)
-    details = tk.Text(body, width=84, height=20, font="TkTextFont", wrap="char",
-                      relief="flat", background=ui.SUBTLE, foreground=ui.INK,
-                      padx=12, pady=10, spacing3=5)
-    scroll = ttk.Scrollbar(body, command=details.yview)
-    details.configure(yscrollcommand=scroll.set)
-    scroll.pack(side="right", fill="y")
-    details.pack(fill="both", expand=True)
-    if reviewed:
-        details.insert("end", f"接続先　{reviewed.title}\n")
-    details.insert("end", describe(plan, batch, reviewed.previous, reviewed.removed) if batch else plan.summary())
-    details.configure(state="disabled")
-    status = ttk.Label(frame, wraplength=560, text=(
+
+    # Pack footer and permission options from bottom so buttons are always visible.
+    footer = ttk.Frame(frame)
+    footer.pack(side="bottom", fill="x", pady=(10, 0))
+    ui.divider(frame, side="bottom", pady=(8, 0))
+
+    if session and (not batch or batch.requests):
+        perm_host = ttk.Frame(frame)
+        perm_host.pack(side="bottom", fill="x")
+        session.options(perm_host, plan, reviewed)
+
+    status = ttk.Label(frame, wraplength=820, text=(
         "新しいタブにピボットテーブルを作成します．既存タブは変更しません．\n"
         "分類に使う列の値と集計結果は，このファイルの閲覧者にも表示されます．"))
     if isinstance(plan, ChangePlan):
@@ -194,14 +231,65 @@ def review_details(plan, http=None, *, can_return=False, session=None, project=N
             if batch.deletions:
                 notice += " 削除を含みます．"
         status.configure(text=notice)
-    status.pack(anchor="w", pady=(0, 16))
-    if session and (not batch or batch.requests):
-        session.options(frame, plan, reviewed)
-    footer = ttk.Frame(frame)
-    footer.pack(fill="x")
+    status.pack(side="bottom", anchor="w", pady=(6, 8))
+
+    heading = "変更内容を確認" if reviewed else "提案のプレビュー（未接続）"
+    ttk.Label(frame, text=heading, style="Title.TLabel").pack(anchor="w")
+    target_label(frame, plan, project)
+
+    # Risk highlight banner when destructive / formula / rich-text / overwrite changes exist
+    if batch and (batch.deletions or batch.formulas or batch.rich or batch.overwrites):
+        risks = []
+        if batch.deletions:
+            risks.append(f"削除・消去 {len(batch.deletions)} 件")
+        if batch.overwrites:
+            risks.append(f"既存値の上書き {len(batch.overwrites)} セル")
+        if batch.formulas:
+            risks.append("数式の入力あり")
+        if batch.rich:
+            risks.append(f"部分書式喪失の可能性 {len(batch.rich)} セル")
+        is_danger = bool(batch.deletions)
+        warn_banner = ttk.Frame(frame, style="Danger.TFrame" if is_danger else "Warn.TFrame", padding=(10, 6))
+        warn_banner.pack(fill="x", pady=(8, 0))
+        ttk.Label(
+            warn_banner,
+            text="注意が必要な変更を含みます：" + "　／　".join(risks),
+            style="DangerStrong.TLabel" if is_danger else "WarnStrong.TLabel",
+            wraplength=820,
+        ).pack(anchor="w")
+
+    body = ttk.Frame(frame)
+    body.pack(side="top", fill="both", expand=True, pady=(10, 4))
+    details = tk.Text(body, width=84, height=16, font="TkTextFont", wrap="none",
+                      relief="flat", background=ui.SUBTLE, foreground=ui.INK,
+                      padx=12, pady=10, spacing3=4,
+                      highlightthickness=1, highlightbackground=ui.LINE)
+    ui.scroll_when_needed(details)
+    ui.scroll_when_needed(details, "x")
+    details.pack(side="left", fill="both", expand=True)
+    details.tag_configure("heading", font=("TkDefaultFont", 10, "bold"), foreground=ui.BLUE)
+    details.tag_configure("danger", background=ui.DANGER_BG, foreground=ui.DANGER_FG)
+    details.tag_configure("warn", background=ui.WARN_BG, foreground=ui.WARN_FG)
+
+    content = ""
+    if reviewed:
+        content += f"接続先　{reviewed.title}\n"
+    content += describe(plan, batch, reviewed.previous, reviewed.removed) if batch else plan.summary()
+    for line_no, line in enumerate(content.splitlines(), 1):
+        start = f"{line_no}.0"
+        details.insert("end", line + "\n")
+        if line.startswith(("接続先", "対象", "目的")):
+            details.tag_add("heading", start, f"{line_no}.end")
+        elif any(k in line for k in ("削除", "消去", "除去", "解除")):
+            details.tag_add("danger", start, f"{line_no}.end")
+        elif any(k in line for k in ("上書き", "変更前", "数式", "部分書式")):
+            details.tag_add("warn", start, f"{line_no}.end")
+    details.configure(state="disabled")
+
     close = ttk.Button(footer, text="今回は見送る" if session else "閉じる", command=root.destroy)
     close.pack(side="left")
     result = 1 if reviewed else 0
+    submitting = [False]
 
     def back():
         nonlocal result
@@ -228,6 +316,7 @@ def review_details(plan, http=None, *, can_return=False, session=None, project=N
             if not messagebox.askyesno("変更の最終確認", "\n".join(warning + ["確認した変更を適用しますか？"]),
                                        parent=root, default="no", icon="warning"):
                 return
+        submitting[0] = True
         create.destroy()
         if can_return:
             previous.destroy()
@@ -245,6 +334,7 @@ def review_details(plan, http=None, *, can_return=False, session=None, project=N
         if not future.done():
             root.after(50, finish, future)
             return
+        submitting[0] = False
         try:
             gid = future.result()
         except ReviewError as exc:
@@ -278,8 +368,10 @@ def review_details(plan, http=None, *, can_return=False, session=None, project=N
             close.configure(state="normal", text="閉じる")
 
     if reviewed and (not batch or batch.requests):
-        create = ttk.Button(footer, text="確認して適用" if batch else "確認してタブを追加", style="Primary.TButton", command=submit)
+        create = ttk.Button(footer, text="確認して適用" if batch else "確認してタブを追加",
+                            style="Primary.TButton", command=submit)
         create.pack(side="right")
+    root.bind("<Escape>", lambda _e: None if submitting[0] else root.destroy())
     with ThreadPoolExecutor(max_workers=1) as pool:
         if session:
             root.wait_window(root)

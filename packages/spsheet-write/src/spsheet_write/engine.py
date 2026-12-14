@@ -236,6 +236,11 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
             return "禁止"
         http = connect()
         reviewed = Reviewed.from_value(cli.target(http, plan))
+        if reviewed.title:
+            try:
+                store.set_book_title(plan.spreadsheet_id, reviewed.title)
+            except sqlite3.Error:
+                pass
         if reviewed.batch is not None and not reviewed.batch.requests:
             store.record(digest, "変更なし")
             return "変更なし"

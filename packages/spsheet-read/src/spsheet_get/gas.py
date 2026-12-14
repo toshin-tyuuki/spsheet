@@ -320,61 +320,216 @@ def open_folder(folder):
         subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(folder)])
 
 
+_PREVIEW_PATTERNS = (
+    ("secret", re.compile(r"〈秘密〉")),
+    ("warn", re.compile(r"〈(?:未解決[^〉]*|不明)〉")),
+    ("pseudonym", re.compile(r"<spreadsheet-[0-9a-f]+>|(?<!未解決)(?:シート|名前付き範囲)_[0-9a-f]+")),
+    ("redacted", re.compile(r"〈(?:文字列|テキスト|正規表現|ファイルID|スクリプトID|コメント|パス|クエリ|伏せ字)[^〉]*〉")),
+)
+
+
 class GasReview:
     """The person checks what will be shared and confirms it. Closing the window shares nothing."""
 
-    def __init__(self, root, project, spreadsheet_id, maximum, pseudonyms, full_books=None):
+    def __init__(self, root, project, spreadsheet_id, maximum, pseudonyms, full_books=None, *,
+                 on_update_disclosure=None):
         import tkinter as tk
         from tkinter import ttk
         from spsheet_core import review_style as ui
 
         self.root, self.project, self.spreadsheet_id = root, project, spreadsheet_id
+        self.maximum = maximum
         self.pseudonyms = pseudonyms
         self.full_books = full_books
+        self.on_update_disclosure = on_update_disclosure
         self.result = None
         self.bundle = None
+        self._last_signature = None
+
         root.title("GASソースの共有  |  spsheet")
         ui.configure(root)
-        root.geometry("980x640")
-        frame = ttk.Frame(root, padding=20)
+        ui.fit_window(root, 1060, 680, min_width=760, min_height=500)
+
+        frame = ttk.Frame(root, padding=(18, 14))
         frame.pack(fill="both", expand=True)
-        ttk.Label(frame, text="AIに渡すGASソースを確認", style="Title.TLabel").pack(anchor="w")
-        self.target = ttk.Label(frame, style="Strong.TLabel", wraplength=900)
-        self.target.pack(anchor="w", pady=(8, 4))
-        folder_row = ttk.Frame(frame)
-        folder_row.pack(fill="x", pady=(0, 8))
-        self.folder = ttk.Label(folder_row, style="Hint.TLabel", wraplength=640)
-        self.folder.pack(side="left", fill="x", expand=True)
-        ttk.Button(folder_row, text="再読み込み", command=self.reload).pack(side="right", padx=(6, 0))
-        ttk.Button(folder_row, text="フォルダを開く", command=self.open).pack(side="right")
-        self.choice = tk.StringVar(root, value="limited")
-        levels = ttk.Frame(frame)
-        levels.pack(fill="x")
-        ttk.Radiobutton(levels, text="限定　文字列・コメント・タブ名などを伏せる（認証情報は常に伏せる）",
-                        variable=self.choice, value="limited", command=self.reload).pack(anchor="w")
-        if maximum == "full" and spreadsheet_id:
-            ttk.Radiobutton(levels, text="詳細　認証情報以外の文字列とコメントを含める（他のファイルのタブ名やIDは，そのファイルの上限に従う）",
-                            variable=self.choice, value="full", command=self.reload).pack(anchor="w")
-        body = ttk.PanedWindow(frame, orient="horizontal")
-        body.pack(fill="both", expand=True, pady=10)
-        self.files = tk.Listbox(body, width=34, activestyle="none", exportselection=False,
-                                background=ui.PAPER, foreground=ui.INK, borderwidth=0)
-        self.files.bind("<<ListboxSelect>>", lambda _e: self.show())
-        body.add(self.files, weight=0)
-        self.preview = tk.Text(body, wrap="none", font="TkFixedFont", background=ui.SUBTLE, foreground=ui.INK,
-                               relief="flat", padx=10, pady=8)
-        body.add(self.preview, weight=1)
-        self.summary = ttk.Label(frame, wraplength=900)
-        self.summary.pack(anchor="w", pady=(0, 10))
+
+        # Pack bottom footer first so action buttons never get clipped.
         buttons = ttk.Frame(frame)
-        buttons.pack(fill="x")
+        buttons.pack(side="bottom", fill="x", pady=(10, 0))
+        ui.divider(frame, side="bottom", pady=(8, 0))
+        self.summary = ttk.Label(frame, wraplength=960)
+        self.summary.pack(side="bottom", anchor="w", pady=(6, 0))
+
         ttk.Button(buttons, text="今回は見送る", command=root.destroy).pack(side="left")
         self.share_button = ttk.Button(buttons, text="この内容をAIに共有", style="Primary.TButton", command=self.share)
         self.share_button.pack(side="right")
+
+        ttk.Label(frame, text="AIに渡すGASソースを確認", style="Title.TLabel").pack(anchor="w")
+
+        # Target & folder card
+        top_card = ttk.Frame(frame, style="Card.TFrame", padding=(12, 8))
+        top_card.pack(fill="x", pady=(8, 8))
+        self.target = ttk.Label(top_card, style="CardStrong.TLabel", wraplength=960)
+        self.target.pack(anchor="w")
+        folder_row = ttk.Frame(top_card, style="CardRow.TFrame")
+        folder_row.pack(fill="x", pady=(4, 0))
+        ttk.Button(folder_row, text="再読み込み", command=self.reload).pack(side="right", padx=(6, 0))
+        ttk.Button(folder_row, text="パスをコピー", command=self.copy_folder_path).pack(side="right", padx=(6, 0))
+        ttk.Button(folder_row, text="フォルダを開く", command=self.open).pack(side="right", padx=(8, 0))
+        self.folder = ttk.Label(folder_row, style="CardHint.TLabel", wraplength=540)
+        self.folder.pack(side="left", fill="x", expand=True)
+
+        # Disclosure level switcher (supports switching between limited and full in place)
+        initial_level = "full" if (maximum == "full" and spreadsheet_id) else "limited"
+        self.choice = tk.StringVar(root, value=initial_level)
+        levels = ttk.LabelFrame(frame, text="開示レベル（認証情報は常に伏せます）", padding=(10, 6))
+        levels.pack(fill="x", pady=(0, 8))
+        row_limited = ttk.Frame(levels)
+        row_limited.pack(fill="x")
+        ttk.Radiobutton(
+            row_limited, text="限定　文字列・コメント・タブ名などを伏せる",
+            variable=self.choice, value="limited", command=self._on_level_change,
+        ).pack(side="left")
+        if spreadsheet_id:
+            self.lower_limit_button = ttk.Button(
+                row_limited, text="開示上限を「限定」に戻す", style="Plain.TButton",
+                command=self._lower_limit,
+            )
+            if self.maximum == "full" and self.on_update_disclosure is not None:
+                self.lower_limit_button.pack(side="right")
+            ttk.Radiobutton(
+                levels,
+                text="詳細　認証情報以外の文字列とコメントを含める（他ファイルのタブ名やIDはそのファイルの上限に従う）",
+                variable=self.choice, value="full", command=self._on_level_change,
+            ).pack(anchor="w", pady=(3, 0))
+        else:
+            self.lower_limit_button = None
+
+        # Legend for redacted markers
+        legend = ttk.Frame(frame)
+        legend.pack(fill="x", pady=(0, 6))
+        ttk.Label(legend, text="プレビュー凡例：", style="Hint.TLabel").pack(side="left")
+        for text, bg, fg in (
+            ("〈秘密〉認証情報", ui.DANGER_BG, ui.DANGER_FG),
+            ("〈文字列…〉伏せ字", ui.OK_BG, ui.OK_FG),
+            ("シート_… 共通仮名", ui.TINT, ui.BLUE),
+            ("〈未解決…〉未確定参照", ui.WARN_BG, ui.WARN_FG),
+        ):
+            tk.Label(legend, text=f" {text} ", bg=bg, fg=fg, font="TkDefaultFont").pack(side="left", padx=(4, 0))
+
+        # Main split view with scrollbars
+        body = ttk.PanedWindow(frame, orient="horizontal")
+        body.pack(fill="both", expand=True, pady=(2, 4))
+
+        list_frame = ttk.Frame(body)
+        self.files = tk.Listbox(
+            list_frame, width=32, activestyle="none", exportselection=False,
+            background=ui.PAPER, foreground=ui.INK, selectbackground=ui.TINT,
+            selectforeground=ui.BLUE, borderwidth=0, highlightthickness=1,
+            highlightbackground=ui.LINE, highlightcolor=ui.BLUE,
+        )
+        ui.scroll_when_needed(self.files)
+        ui.scroll_when_needed(self.files, "x")
+        self.files.pack(side="left", fill="both", expand=True)
+        self.files.bind("<<ListboxSelect>>", lambda _e: self.show())
+        body.add(list_frame, weight=0)
+
+        preview_frame = ttk.Frame(body)
+        self.preview = tk.Text(
+            preview_frame, wrap="none", font="TkFixedFont", background=ui.SUBTLE, foreground=ui.INK,
+            relief="flat", padx=10, pady=8, highlightthickness=1, highlightbackground=ui.LINE,
+        )
+        ui.scroll_when_needed(self.preview)
+        ui.scroll_when_needed(self.preview, "x")
+        self.preview.pack(side="left", fill="both", expand=True)
+        self.preview.tag_configure("secret", background=ui.DANGER_BG, foreground=ui.DANGER_FG)
+        self.preview.tag_configure("warn", background=ui.WARN_BG, foreground=ui.WARN_FG)
+        self.preview.tag_configure("pseudonym", background=ui.TINT, foreground=ui.BLUE)
+        self.preview.tag_configure("redacted", background=ui.OK_BG, foreground=ui.OK_FG)
+        body.add(preview_frame, weight=1)
+
+        root.bind("<Escape>", lambda _e: root.destroy())
+        root.bind("<F5>", lambda _e: self.reload())
+        root.bind("<FocusIn>", self._check_folder_changes, add="+")
         root.protocol("WM_DELETE_WINDOW", root.destroy)
         # Tk prints callback tracebacks to stderr, which the AI may read: keep only the type, in the executor's log.
         root.report_callback_exception = self.failed
         self.reload()
+
+    def _folder_signature(self):
+        if not self.bundle:
+            return None
+        gas_dir = self.bundle.folder / "gas"
+        if not gas_dir.is_dir():
+            return ()
+        sig = []
+        try:
+            for p in sorted(gas_dir.rglob("*")):
+                if p.is_file() and not p.is_symlink():
+                    st = p.stat()
+                    sig.append((p.relative_to(gas_dir).as_posix(), st.st_size, st.st_mtime_ns))
+        except OSError:
+            return None
+        return tuple(sig)
+
+    def _check_folder_changes(self, event=None):
+        if event is not None and event.widget is not self.root:
+            return
+        if self.bundle is None:
+            return
+        sig = self._folder_signature()
+        if sig is not None and sig != self._last_signature:
+            self.reload()
+
+    def _on_level_change(self):
+        selected = self.choice.get()
+        if selected == "full" and self.maximum != "full":
+            from tkinter import messagebox
+            if self.on_update_disclosure is None:
+                messagebox.showinfo(
+                    "開示上限の変更が必要です",
+                    "このファイルの開示上限は現在「限定」です．管理画面で開示上限を「詳細」に変更してください．",
+                    parent=self.root,
+                )
+                self.choice.set("limited")
+                return
+            if not messagebox.askyesno(
+                "開示上限を「詳細」に変更",
+                "このファイルの開示上限を「詳細」に変更して詳細プレビューを表示しますか？\n"
+                "（認証情報以外の文字列やコメントも含まれます．あとから「限定」に戻せます．）",
+                parent=self.root, default="no",
+            ):
+                self.choice.set("limited")
+                return
+            try:
+                ok = self.on_update_disclosure("full")
+            except Exception as exc:
+                access.record_error(exc)
+                messagebox.showerror("変更できません", "開示上限を変更できませんでした．", parent=self.root)
+                self.choice.set("limited")
+                return
+            if not ok:
+                self.choice.set("limited")
+                return
+            self.maximum = "full"
+            if self.lower_limit_button is not None and not self.lower_limit_button.winfo_manager():
+                self.lower_limit_button.pack(side="right")
+        self.reload()
+
+    def _lower_limit(self):
+        from tkinter import messagebox
+        if self.on_update_disclosure is None:
+            return
+        try:
+            if self.on_update_disclosure("limited"):
+                self.maximum = "limited"
+                if self.lower_limit_button is not None:
+                    self.lower_limit_button.pack_forget()
+                self.choice.set("limited")
+                self.reload()
+        except Exception as exc:
+            access.record_error(exc)
+            messagebox.showerror("変更できません", "開示上限を変更できませんでした．", parent=self.root)
 
     def failed(self, _type, exc, _traceback):
         access.record_error(exc)
@@ -383,16 +538,27 @@ class GasReview:
         self.summary.configure(text="ソースを処理できませんでした．ファイルを確認して「再読み込み」を押してください．")
 
     def reload(self):
+        previous_name = None
+        selected = self.files.curselection()
+        if selected and hasattr(self, "entries") and selected[0] < len(self.entries):
+            previous_name = self.entries[selected[0]].name
         self.bundle = prepare(self.project, self.spreadsheet_id, self.choice.get(), self.pseudonyms, self.full_books)
+        self._last_signature = self._folder_signature()
         bundle = self.bundle
         what = f"対象　{bundle.title or 'スプレッドシート'}（{self.spreadsheet_id}）" if self.spreadsheet_id else f"対象　{STANDALONE}"
-        self.target.configure(text=f"案件　{self.project.name}\n{what}")
-        self.folder.configure(text=f"配置フォルダ　{bundle.folder / 'gas'}\nGASのファイル（.gs，.js，.html，appsscript.json）をここに置き，「再読み込み」を押します．")
+        self.target.configure(text=f"案件　{self.project.name}　｜　{what}")
+        self.folder.configure(text=f"配置フォルダ　{bundle.folder / 'gas'}（ファイルを配置して戻ると自動で再読み込みします）")
         self.files.delete(0, "end")
         self.entries = []
+        restore_idx = 0
         for result in bundle.results:
             mark = "共有" if result.text is not None else "非開示"
-            self.files.insert("end", f"{mark}　{result.name}")
+            count = sum(result.counts.values())
+            suffix = f"  [伏せ字 {count}]" if count else ""
+            idx = len(self.entries)
+            if result.name == previous_name:
+                restore_idx = idx
+            self.files.insert("end", f"{mark}　{result.name}{suffix}")
             self.entries.append(result)
         for name, reason in bundle.skipped:
             self.files.insert("end", f"対象外　{name}")
@@ -403,10 +569,11 @@ class GasReview:
         self.summary.configure(text=(
             f"共有 {len(bundle.shared)} ファイル，共有しない項目 {withheld} 件．伏せた箇所 {hidden}（うち認証情報 {secrets_found}）．"
             "伏せ字の漏れがないか確認してください．ファイル名・関数名・変数名は原本のまま残ります．"
-            if bundle.results or bundle.skipped else "配置フォルダにGASのファイルがありません．"))
+            if bundle.results or bundle.skipped else "配置フォルダにGASのファイルがありません．「フォルダを開く」から .gs / .js / .html / appsscript.json を配置してください．"))
         self.share_button.configure(state="normal" if bundle.shared else "disabled")
         if self.entries:
-            self.files.selection_set(0)
+            self.files.selection_set(restore_idx)
+            self.files.see(restore_idx)
         self.show()
 
     def show(self):
@@ -415,8 +582,23 @@ class GasReview:
         selected = self.files.curselection()
         if selected:
             result = self.entries[selected[0]]
-            self.preview.insert("1.0", result.text if result.text is not None else f"（共有しません）{result.reason}")
+            text = result.text if result.text is not None else f"（共有しません）{result.reason}"
+            self.preview.insert("1.0", text)
+            if result.text is not None:
+                for tag, pattern in _PREVIEW_PATTERNS:
+                    for match in pattern.finditer(text):
+                        self.preview.tag_add(tag, f"1.0+{match.start()}c", f"1.0+{match.end()}c")
         self.preview.configure(state="disabled")
+
+    def copy_folder_path(self):
+        if not self.bundle:
+            return
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(str(self.bundle.folder / "gas"))
+            self.summary.configure(text="配置フォルダのパスをコピーしました．")
+        except Exception:
+            pass
 
     def open(self):
         try:
@@ -436,12 +618,13 @@ class GasReview:
             self.root.destroy()
 
 
-def review(project, spreadsheet_id, maximum, pseudonyms, full_books=None):
+def review(project, spreadsheet_id, maximum, pseudonyms, full_books=None, *, on_update_disclosure=None):
     import tkinter as tk
 
     root = tk.Tk()
     try:
-        app = GasReview(root, project, spreadsheet_id, maximum, pseudonyms, full_books)
+        app = GasReview(root, project, spreadsheet_id, maximum, pseudonyms, full_books,
+                        on_update_disclosure=on_update_disclosure)
         root.wait_window(root)
         return app.result
     finally:

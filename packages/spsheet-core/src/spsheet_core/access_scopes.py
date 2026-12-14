@@ -1,9 +1,11 @@
-"""Human-readable parsing and explicit lookup for automatic read and append scopes."""
+"""Human-readable parsing and metadata lookup for automatic read and append scopes."""
 import re
 
 from . import column, column_number, google
 
 MAX_COLUMN = 18_278
+TAB_FIELDS = "sheets(properties(sheetId,title,gridProperties(rowCount,columnCount)))"
+BOOK_FIELDS = "properties(title)," + TAB_FIELDS
 
 
 def parse_header_range(value):
@@ -22,12 +24,7 @@ def parse_header_range(value):
 column_label = column
 
 
-def fetch_tabs(spreadsheet_id):
-    """Fetch tab labels and bounds only after a human explicitly requests it."""
-    response = google.reader().http_client.fetch_sheet_metadata(
-        spreadsheet_id,
-        params={"fields": "sheets(properties(sheetId,title,gridProperties(rowCount,columnCount)))"},
-    )
+def _parse_tabs(response):
     tabs = []
     for sheet in response.get("sheets", []):
         props = sheet.get("properties", {})
@@ -40,3 +37,24 @@ def fetch_tabs(spreadsheet_id):
                 "columns": grid.get("columnCount", 0),
             })
     return sorted(tabs, key=lambda tab: (tab["name"].casefold(), tab["id"]))
+
+
+def fetch_tabs(spreadsheet_id):
+    """Fetch tab labels and bounds (read-only metadata)."""
+    response = google.reader().http_client.fetch_sheet_metadata(
+        spreadsheet_id,
+        params={"fields": TAB_FIELDS},
+    )
+    return _parse_tabs(response)
+
+
+def fetch_book_info(spreadsheet_id):
+    """Fetch spreadsheet title and tab bounds in one lightweight read-only metadata call."""
+    response = google.reader().http_client.fetch_sheet_metadata(
+        spreadsheet_id,
+        params={"fields": BOOK_FIELDS},
+    )
+    title = response.get("properties", {}).get("title", "")
+    if not isinstance(title, str):
+        title = ""
+    return title, _parse_tabs(response)

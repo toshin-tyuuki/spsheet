@@ -237,6 +237,11 @@ class WriteTest(unittest.TestCase):
             self.assertIn(f"案件　売上・返品\n対象ID　{SID}", labels)
             boxes = [w for w in widgets if isinstance(w, ttk.Checkbutton)]
             self.assertEqual([b.instate(["selected"]) for b in boxes], [True, False])
+            # Bulk actions: select all, safe only, clear all
+            next(w for w in widgets if isinstance(w, ttk.Button) and w.cget("text") == "すべて選択").invoke()
+            self.assertEqual([b.instate(["selected"]) for b in boxes], [True, True])
+            next(w for w in widgets if isinstance(w, ttk.Button) and w.cget("text") == "安全な変更のみ選択").invoke()
+            self.assertEqual([b.instate(["selected"]) for b in boxes], [True, False])
             proceed = next(w for w in widgets if isinstance(w, ttk.Button)
                            and w.cget("text").startswith("選択内容"))
             boxes[0].invoke()

@@ -110,29 +110,174 @@ class OnDemandTest(unittest.TestCase):
         self.assertNotIn("private.json", self.out.getvalue() + self.err.getvalue())
 
     @unittest.skipIf(os.environ.get("SPSHEET_SKIP_GUI_TESTS"), "GUI disabled")
-    def test_dismissing_cell_request_before_opening_never_authenticates(self):
+    def test_dismissing_cell_request_auto_loads_without_sharing(self):
         import tkinter as tk
         try:
             tk.Tk().destroy()
         except tk.TclError:
             self.skipTest("no display")
+        self.reader.return_value.http_client.fetch_sheet_metadata.return_value = {
+            "properties": {"title": "合成シート"},
+            "sheets": [{"properties": {"sheetId": 0, "title": "Tab", "sheetType": "GRID",
+                                       "gridProperties": {"rowCount": 5, "columnCount": 3}}}],
+        }
         original = execution.review_cells.CellReview
         observed = []
 
         def build(root, **kwargs):
             app = original(root, **kwargs)
             def dismiss():
-                observed.append((app.id_entry.get(), app.id_entry.instate(["readonly"])))
+                observed.append((app.id_entry.get(), app.id_entry.instate(["readonly"]), len(app.sheets)))
                 app.on_close()
-            root.after(80, dismiss)
+            root.after(150, dismiss)
             return app
 
         with patch.object(execution.review_cells, "CellReview", build):
             self.assertEqual(read.main(["request", "cells", "--project", "demo",
                                         "--id", SID, "--suggest", "Tab!A1"]), 1)
-        self.assertEqual(observed, [(SID, True)])
-        self.reader.assert_not_called()
+        self.assertEqual(observed[0][:2], (SID, True))
+        self.reader.assert_called()
         self.assertEqual(self.store.history()[0][2], "見送り")
+        self.assertFalse(list(Path("projects/demo/shared").iterdir()) if Path("projects/demo/shared").exists() else [])
+
+    def test_limited_read_never_locks_out_full_disclosure(self):
+        # 1. Start at default limit ("limited"), read as limited.
+        seen = []
+
+        def fake_extract(_client, args, _reviewed, titles=None):
+            seen.append(args.disclosure)
+            if titles is not None:
+                titles[args.spreadsheet_id] = "合成ブック"
+            return "{}", 0
+
+        with patch.object(execution.structure, "extract", side_effect=fake_extract):
+            with patch.object(execution, "_choose_structure_disclosure", return_value={
+                "disclosure": "limited", "update_limit": None, "grant": None,
+                "auto_disclosure": None, "title": "",
+            }):
+                self.assertEqual(read.main(self.request), 0)
+            self.assertEqual(self.store.disclosure(SID), "limited")
+            self.assertEqual(self.store.book_title(SID), "合成ブック")
+
+            # 2. Switch to full from the confirmation dialog and raise the stored limit.
+            with patch.object(execution, "_choose_structure_disclosure", return_value={
+                "disclosure": "full", "update_limit": "full", "grant": None,
+                "auto_disclosure": None, "title": "合成ブック",
+            }):
+                self.assertEqual(read.main(self.request), 0)
+            self.assertEqual(self.store.disclosure(SID), "full")
+
+            # 3. Do a one-off limited read without lowering the limit: limit stays "full".
+            with patch.object(execution, "_choose_structure_disclosure", return_value={
+                "disclosure": "limited", "update_limit": None, "grant": None,
+                "auto_disclosure": None, "title": "",
+            }):
+                self.assertEqual(read.main(self.request), 0)
+            self.assertEqual(self.store.disclosure(SID), "full")
+
+            # 4. Can still read as full again immediately.
+            with patch.object(execution, "_choose_structure_disclosure", return_value={
+                "disclosure": "full", "update_limit": None, "grant": None,
+                "auto_disclosure": None, "title": "",
+            }):
+                self.assertEqual(read.main(self.request), 0)
+        self.assertEqual(seen, ["limited", "full", "limited", "full"])
+
+    @unittest.skipIf(os.environ.get("SPSHEET_SKIP_GUI_TESTS"), "GUI disabled")
+    def test_structure_dialog_allows_switching_to_full_even_when_limit_is_limited(self):
+        import tkinter as tk
+        from tkinter import ttk
+        try:
+            tk.Tk().destroy()
+        except tk.TclError:
+            self.skipTest("no display")
+
+        def widgets(w):
+            yield w
+            for c in w.winfo_children():
+                yield from widgets(c)
+
+        def drive(root):
+            root.update()
+            radios = [w for w in widgets(root) if isinstance(w, ttk.Radiobutton)]
+            # Both limited and full choices must be shown even when stored limit is limited.
+            values = [r.cget("value") for r in radios]
+            self.assertIn("limited", values)
+            self.assertIn("full", values)
+            next(r for r in radios if r.cget("value") == "full").invoke()
+            root.update()
+            next(w for w in widgets(root) if isinstance(w, ttk.Button) and w.cget("text") == "この範囲で取得").invoke()
+
+        with patch.object(tk.Tk, "mainloop", drive):
+            result = execution._choose_structure_disclosure(
+                "demo", SID, "limited", title="合成台帳", allow_manage=True, auto_fetch_title=False,
+            )
+        self.assertIsInstance(result, dict)
+        self.assertEqual(result["disclosure"], "full")
+        self.assertEqual(result["update_limit"], "full")
+
+    @unittest.skipIf(os.environ.get("SPSHEET_SKIP_GUI_TESTS"), "GUI disabled")
+    def test_structure_dialog_unchecking_update_limit_keeps_auto_default_limited(self):
+        import tkinter as tk
+        from tkinter import ttk
+        try:
+            tk.Tk().destroy()
+        except tk.TclError:
+            self.skipTest("no display")
+
+        def widgets(w):
+            yield w
+            for c in w.winfo_children():
+                yield from widgets(c)
+
+        def drive(root):
+            root.update()
+            radios = [w for w in widgets(root) if isinstance(w, ttk.Radiobutton)]
+            next(r for r in radios if r.cget("value") == "full").invoke()
+            root.update()
+            # Uncheck "update limit to full" -> one-time full only.
+            checks = [w for w in widgets(root) if isinstance(w, ttk.Checkbutton)]
+            checks[0].invoke()
+            # Enable future auto-allow -> auto default must remain clamped to limited.
+            next(r for r in radios if r.cget("value") == "allow").invoke()
+            root.update()
+            next(w for w in widgets(root) if isinstance(w, ttk.Button) and w.cget("text") == "この範囲で取得").invoke()
+
+        with patch.object(tk.Tk, "mainloop", drive):
+            result = execution._choose_structure_disclosure(
+                "demo", SID, "limited", title="合成台帳", allow_manage=True, auto_fetch_title=False,
+            )
+        self.assertEqual(result["disclosure"], "full")
+        self.assertIsNone(result["update_limit"])
+        self.assertEqual(result["grant"][0], "許可")
+        self.assertEqual(result["auto_disclosure"], "limited")
+
+    def test_concurrent_downgrade_aborts_even_when_started_with_stored_full(self):
+        self.store.update(SID, {}, disclosure="full")
+
+        def downgrade_during_confirm(*_args, **_kwargs):
+            self.store.update(SID, {}, disclosure="limited")
+            return {"disclosure": "full", "update_limit": None, "grant": None,
+                    "auto_disclosure": None, "title": ""}
+
+        with patch.object(execution, "_choose_structure_disclosure", side_effect=downgrade_during_confirm), \
+                patch.object(execution.structure, "extract", return_value=("{}", 0)) as extract:
+            self.assertEqual(read.main(self.request), 1)
+        extract.assert_not_called()
+        self.assertEqual(list(Path("projects/demo/data").iterdir()), [])
+
+    def test_deferred_auto_grant_is_not_saved_when_structure_fetch_fails(self):
+        decision = {
+            "disclosure": "limited",
+            "update_limit": None,
+            "grant": ("許可", 0),
+            "auto_disclosure": "limited",
+            "title": "",
+        }
+        with patch.object(execution, "_choose_structure_disclosure", return_value=decision), \
+                patch.object(execution.structure, "extract", side_effect=RuntimeError("synthetic-api-error")):
+            self.assertEqual(read.main(self.request), 1)
+        self.assertEqual(self.store.mode(SID, "structure"), "確認")
 
     def test_log_failure_after_save_withholds_success(self):
         self.store.update(SID, {"structure": ("許可", 0)})

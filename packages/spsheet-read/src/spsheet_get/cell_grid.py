@@ -1,4 +1,4 @@
-"""Scrollable sheet canvas and pointer/keyboard interaction."""
+"""Scrollable spreadsheet canvas with Google Sheets / Excel-like pointer and keyboard interaction."""
 from __future__ import annotations
 
 import re
@@ -17,28 +17,39 @@ MASKED_BG, MASKED_FG = "#e6f3ee", "#155845"
 FOCUS = "#243a58"
 LOADING_BG = "#f0f3f6"
 SUGGESTED = ui.BLUE
+MIN_COL_W = 56
+MAX_COL_W = 420
 
 
 class GridView(ttk.Frame):
-    """A spreadsheet-like grid over a whole sheet.
+    """A virtualized spreadsheet grid over a whole sheet.
 
-    Only the cells inside the window are drawn. The window moves with the scroll
-    bars, wheel and keys, and `on_view` tells the screen which cells to load, so
-    the person never has to ask for the next rows or columns.
+    Only visible cells are drawn. Supports clicking, dragging, Shift+click/arrow
+    range extension, Ctrl+click toggle, full column/row/sheet selection callbacks,
+    right-click context menu, and column width resizing.
     """
 
     def __init__(self, master, get_cell, is_loaded, is_selected, group_for, on_toggle, on_restore, on_focus,
-                 on_view=None, on_notice=None):
+                 on_view=None, on_notice=None, *, on_select_sheet=None, on_select_column=None,
+                 on_select_row=None, on_before_change=None, on_after_change=None, on_context_menu=None):
         super().__init__(master)
         self.get_cell, self.is_loaded, self.is_selected, self.group_for = get_cell, is_loaded, is_selected, group_for
         self.on_toggle, self.on_restore, self.on_focus = on_toggle, on_restore, on_focus
         self.on_view, self.on_notice = on_view, on_notice
+        self.on_select_sheet = on_select_sheet
+        self.on_select_column = on_select_column
+        self.on_select_row = on_select_row
+        self.on_before_change = on_before_change
+        self.on_after_change = on_after_change
+        self.on_context_menu = on_context_menu
+
         self._fitted: dict[tuple[str, int], str] = {}
         self.font = tkfont.nametofont("TkDefaultFont")
-        self.cell_w = max(112, self.font.measure("〈仮名12〉 サンプル1") + 16)
+        self.default_cell_w = max(116, self.font.measure("〈仮名12〉 サンプル1") + 16)
+        self.cell_w = self.default_cell_w
         self.cell_h = self.font.metrics("linespace") + 12
         self.head_h = self.cell_h
-        self.head_w = max(self.font.measure("表示分") + 12, self.font.measure("0") * 4 + 20)
+        self.head_w = max(self.font.measure("全選択") + 14, self.font.measure("0") * 4 + 20)
         self.sheet: SheetInfo | None = None
         self.n_rows = self.n_cols = 0
         self.highlight: CellRange | None = None
@@ -51,9 +62,14 @@ class GridView(ttk.Frame):
         self.anchor: tuple[int, int] | None = None
         self.paint_state: bool | None = None
         self.drag_prev: dict[tuple[str, int, int], tuple[bool, str | None]] = {}
+        self._last_header_col: int | None = None
+        self._last_header_row: int | None = None
+        self._resizing_col: int | None = None
+        self._resize_start_x: float = 0.0
+        self._resize_start_w: int = self.default_cell_w
         self._refresh_pending = None
 
-        self.corner = tk.Canvas(self, height=self.head_h, highlightthickness=0, bg=HEAD_BG)
+        self.corner = tk.Canvas(self, height=self.head_h, highlightthickness=0, bg=HEAD_BG, cursor="hand2")
         self.cols = tk.Canvas(self, height=self.head_h, highlightthickness=0, bg=HEAD_BG)
         self.rows = tk.Canvas(self, width=self.head_w, highlightthickness=0, bg=HEAD_BG)
         self.body = tk.Canvas(self, highlightthickness=1, highlightbackground=BORDER,
@@ -71,17 +87,24 @@ class GridView(ttk.Frame):
         self.columnconfigure(1, weight=1)
         self.rowconfigure(1, weight=1)
 
-        self.corner.bind("<Button-1>", lambda _e: self._toggle_all(self._all_keys()))
-        self.cols.bind("<Button-1>", self._column_click)
+        self.corner.bind("<Button-1>", self._corner_click)
+        self.cols.bind("<Button-1>", self._column_press)
+        self.cols.bind("<B1-Motion>", self._column_motion)
+        self.cols.bind("<ButtonRelease-1>", self._column_release)
+        self.cols.bind("<Motion>", self._column_hover)
+        self.cols.bind("<Double-Button-1>", self._column_double_click)
         self.rows.bind("<Button-1>", self._row_click)
         self.body.bind("<Button-1>", self._press)
         self.body.bind("<B1-Motion>", self._motion)
         self.body.bind("<ButtonRelease-1>", self._release)
         self.body.bind("<Motion>", self._hover)
+        self.body.bind("<Button-3>", self._right_click)
         for name, step in (("Left", (0, -1)), ("Right", (0, 1)), ("Up", (-1, 0)), ("Down", (1, 0))):
             self.body.bind(f"<{name}>", lambda _e, s=step: self._move(*s))
+            self.body.bind(f"<Shift-{name}>", lambda _e, s=step: self._shift_move(*s))
         self.body.bind("<space>", lambda _e: self.toggle_focused() or "break")
-        self.body.bind("<Control-a>", lambda _e: self._toggle_all(self._all_keys()) or "break")
+        self.body.bind("<Control-a>", lambda _e: self._corner_click() or "break")
+        self.body.bind("<Control-A>", lambda _e: self._corner_click() or "break")
         self.body.bind("<MouseWheel>", lambda e: self._wheel(e, False))
         self.body.bind("<Shift-MouseWheel>", lambda e: self._wheel(e, True))
         self.body.bind("<Next>", lambda _e: self._page(1, 0))
@@ -103,7 +126,6 @@ class GridView(ttk.Frame):
         self._schedule()
 
     def _schedule(self) -> None:
-        """Redraw once when the event loop is idle, however many scroll events arrived."""
         if self._refresh_pending is None:
             self._refresh_pending = self.after_idle(self.refresh)
 
@@ -117,20 +139,17 @@ class GridView(ttk.Frame):
         super().destroy()
 
     def window(self) -> tuple[int, int, int, int] | None:
-        """(first_row, last_row, first_col, last_col) of the cells in view, partly visible ones included."""
         if self.sheet is None:
             return None
         left, top, width, height = self._view()
-        # a sheet smaller than the grid is drawn from the origin, but the view can start left of or above it
         return (max(1, 1 + int(top // self.cell_h)), min(self.n_rows, 1 + int((top + height - 1) // self.cell_h)),
                 max(1, 1 + int(left // self.cell_w)), min(self.n_cols, 1 + int((left + width - 1) // self.cell_w)))
 
     def _view(self) -> tuple[float, float, int, int]:
-        """Canvas coordinates of the drawing area's top left corner, and its size (the border is not drawing area)."""
         inset = int(self.body.cget("highlightthickness")) + int(self.body.cget("borderwidth"))
         width, height = self.body.winfo_width() - 2 * inset, self.body.winfo_height() - 2 * inset
         if width <= 1 or height <= 1:
-            width, height = 10 * self.cell_w, 20 * self.cell_h  # not laid out yet
+            width, height = 10 * self.cell_w, 20 * self.cell_h
         return self.body.canvasx(inset), self.body.canvasy(inset), width, height
 
     def visible_range(self) -> CellRange | None:
@@ -138,13 +157,24 @@ class GridView(ttk.Frame):
         return None if window is None else CellRange(self.sheet.title, window[0], window[2], window[1], window[3])
 
     def goto(self, row: int, col: int) -> None:
-        """Scroll so that this cell is at the top left."""
         if self.sheet is None:
             return
         row, col = min(max(row, 1), self.n_rows), min(max(col, 1), self.n_cols)
         self.body.xview_moveto((col - 1) * self.cell_w / (self.n_cols * self.cell_w))
         self.body.yview_moveto((row - 1) * self.cell_h / (self.n_rows * self.cell_h))
         self._schedule()
+
+    def _apply_cell_width(self, width: int) -> None:
+        width = max(MIN_COL_W, min(MAX_COL_W, int(width)))
+        if width == self.cell_w:
+            return
+        self.cell_w = width
+        self.body.configure(xscrollincrement=self.cell_w)
+        if self.sheet is not None:
+            total_w, total_h = self.n_cols * self.cell_w, self.n_rows * self.cell_h
+            self.body.configure(scrollregion=(0, 0, total_w, total_h))
+            self.cols.configure(scrollregion=(0, 0, total_w, self.head_h))
+            self.refresh()
 
     # --- content ---------------------------------------------------------
     def show_message(self, text: str) -> None:
@@ -158,7 +188,7 @@ class GridView(ttk.Frame):
             canvas.delete("all")
         self.corner.configure(width=self.head_w)
         self.body.configure(scrollregion=(0, 0, 1, 1))
-        self.body.create_text(24, 24, text=text, anchor="nw", fill="#666666", font=self.font, tags="message")
+        self.body.create_text(24, 24, text=text, anchor="nw", fill="#536478", font=self.font, tags="message")
 
     def set_sheet(self, sheet: SheetInfo, start: tuple[int, int] = (1, 1), highlight: CellRange | None = None) -> None:
         self.sheet = sheet
@@ -166,10 +196,12 @@ class GridView(ttk.Frame):
         self.paint_state = None
         self.drag_prev = {}
         self._last_view = None
+        self._last_header_col = None
+        self._last_header_row = None
         self.n_rows, self.n_cols = max(1, sheet.rows or DEFAULT_ROWS), max(1, sheet.cols or DEFAULT_COLS)
         self.highlight = highlight
         self.last_range = None
-        self.head_w = max(self.font.measure("表示分") + 12, self.font.measure("0") * len(str(self.n_rows)) + 24)
+        self.head_w = max(self.font.measure("全選択") + 14, self.font.measure("0") * len(str(self.n_rows)) + 24)
         self.corner.configure(width=self.head_w)
         self.rows.configure(width=self.head_w)
         total_w, total_h = self.n_cols * self.cell_w, self.n_rows * self.cell_h
@@ -178,7 +210,7 @@ class GridView(ttk.Frame):
         self.rows.configure(scrollregion=(0, 0, self.head_w, total_h))
         self.corner.delete("all")
         self.corner.create_rectangle(0, 0, self.head_w, self.head_h, fill=HEAD_BG, outline=BORDER)
-        self.corner.create_text(self.head_w / 2, self.head_h / 2, text="表示分", fill="#555555", font=self.font)
+        self.corner.create_text(self.head_w / 2, self.head_h / 2, text="全選択", fill=ui.BLUE, font=self.font)
         self.focus_pos = (min(start[0], self.n_rows), min(start[1], self.n_cols))
         self.goto(*start)
         self.refresh()
@@ -187,7 +219,7 @@ class GridView(ttk.Frame):
         key = (text, width)
         fitted = self._fitted.get(key)
         if fitted is None:
-            if len(self._fitted) > 5000:  # re-drawing a selection repeats the same cells; bound the memory
+            if len(self._fitted) > 5000:
                 self._fitted.clear()
             fitted = self._fitted[key] = self._fit_uncached(text, width)
         return fitted
@@ -235,7 +267,7 @@ class GridView(ttk.Frame):
                 elif self.is_loaded(title, row, col):
                     fill = DISABLED_BG
                 else:
-                    fill = LOADING_BG  # not read yet: the screen is fetching it
+                    fill = LOADING_BG
                 if selected:
                     masked = self.group_for((title, row, col))
                     fill, fg = (MASKED_BG, MASKED_FG) if masked else (SELECTED_BG, SELECTED_FG)
@@ -269,13 +301,19 @@ class GridView(ttk.Frame):
         for col in range(max(1, first_col - 1), min(self.n_cols, last_col + 1) + 1):
             x = (col - 1) * self.cell_w
             marked = any(a.sheet == self.sheet.title and a.first_col <= col <= a.last_col for a in self.proposals)
-            self.cols.create_rectangle(x, 0, x + self.cell_w, self.head_h, fill=ui.TINT if marked else HEAD_BG, outline=BORDER)
-            self.cols.create_text(x + self.cell_w / 2, self.head_h / 2, text=column_label(col), fill=ui.MUTED, font=self.font)
+            focused = self.focus_pos is not None and self.focus_pos[1] == col
+            fill = ui.TINT if (marked or focused) else HEAD_BG
+            fg = ui.BLUE if focused else ui.MUTED
+            self.cols.create_rectangle(x, 0, x + self.cell_w, self.head_h, fill=fill, outline=BORDER)
+            self.cols.create_text(x + self.cell_w / 2, self.head_h / 2, text=column_label(col), fill=fg, font=self.font)
         for row in range(max(1, first_row - 1), min(self.n_rows, last_row + 1) + 1):
             y = (row - 1) * self.cell_h
             marked = any(a.sheet == self.sheet.title and a.first_row <= row <= a.last_row for a in self.proposals)
-            self.rows.create_rectangle(0, y, self.head_w, y + self.cell_h, fill=ui.TINT if marked else HEAD_BG, outline=BORDER)
-            self.rows.create_text(self.head_w / 2, y + self.cell_h / 2, text=str(row), fill=ui.MUTED, font=self.font)
+            focused = self.focus_pos is not None and self.focus_pos[0] == row
+            fill = ui.TINT if (marked or focused) else HEAD_BG
+            fg = ui.BLUE if focused else ui.MUTED
+            self.rows.create_rectangle(0, y, self.head_w, y + self.cell_h, fill=fill, outline=BORDER)
+            self.rows.create_text(self.head_w / 2, y + self.cell_h / 2, text=str(row), fill=fg, font=self.font)
 
     # --- keys of cells that can be chosen ---------------------------------
     def _selectable(self, row: int, col: int):
@@ -323,28 +361,98 @@ class GridView(ttk.Frame):
 
     def _toggle_all(self, keys) -> str:
         if keys:
+            if self.on_before_change:
+                self.on_before_change()
             selecting = not all(self.is_selected(k) for k in keys)
             self.on_toggle(keys, selecting)
+            if self.on_after_change:
+                self.on_after_change()
         if self.on_notice and self.sheet:
             area = self.visible_range()
             if area:
                 count = sum(self.is_selected(key) for key in keys)
-                self.on_notice(f"表示範囲 {area.cells_a1}　対象の {len(keys)} 件中 {count} 件を選択中．画面外の選択は変わりません")
+                self.on_notice(f"表示範囲 {area.cells_a1}　対象の {len(keys)} 件中 {count} 件を選択中")
         return "break"
+
+    def _corner_click(self, _event=None) -> str:
+        if not self.sheet:
+            return "break"
+        if self.on_select_sheet is not None:
+            self.on_select_sheet()
+            return "break"
+        return self._toggle_all(self._all_keys())
+
+    def _col_border_hit(self, event) -> int | None:
+        if not self.sheet:
+            return None
+        cx = self.cols.canvasx(event.x)
+        col = int(round(cx / self.cell_w))
+        if 1 <= col <= self.n_cols and abs(cx - col * self.cell_w) <= 5:
+            return col
+        return None
+
+    def _column_hover(self, event):
+        if self._resizing_col is not None or self._col_border_hit(event) is not None:
+            self.cols.configure(cursor="sb_h_double_arrow")
+        else:
+            self.cols.configure(cursor="hand2")
+
+    def _column_double_click(self, event):
+        if self._col_border_hit(event) is not None:
+            self._apply_cell_width(self.default_cell_w)
+            return "break"
+        return None
+
+    def _column_press(self, event) -> str:
+        if not self.sheet:
+            return "break"
+        border_col = self._col_border_hit(event)
+        if border_col is not None:
+            self._resizing_col = border_col
+            self._resize_start_x = event.x
+            self._resize_start_w = self.cell_w
+            return "break"
+        return self._column_click(event)
+
+    def _column_motion(self, event):
+        if self._resizing_col is not None:
+            delta = event.x - self._resize_start_x
+            self._apply_cell_width(self._resize_start_w + delta)
+            return "break"
+        return None
+
+    def _column_release(self, _event):
+        self._resizing_col = None
 
     def _column_click(self, event) -> str:
         col = 1 + int(self.cols.canvasx(event.x) // self.cell_w)
         if self.sheet and 1 <= col <= self.n_cols:
+            shift = bool(getattr(event, "state", 0) & 0x1)
+            c1, c2 = (min(self._last_header_col, col), max(self._last_header_col, col)) if (
+                shift and self._last_header_col is not None
+            ) else (col, col)
+            self._last_header_col = col
             if self.on_header:
-                self.on_header(column_label(col))
+                self.on_header(column_label(c1) if c1 == c2 else f"{column_label(c1)}:{column_label(c2)}")
+            if self.on_select_column is not None:
+                self.on_select_column(c1, c2)
+                return "break"
             return self._toggle_all(self._column_keys(col))
         return "break"
 
     def _row_click(self, event) -> str:
         row = 1 + int(self.rows.canvasy(event.y) // self.cell_h)
         if self.sheet and 1 <= row <= self.n_rows:
+            shift = bool(getattr(event, "state", 0) & 0x1)
+            r1, r2 = (min(self._last_header_row, row), max(self._last_header_row, row)) if (
+                shift and self._last_header_row is not None
+            ) else (row, row)
+            self._last_header_row = row
             if self.on_header:
-                self.on_header(str(row))
+                self.on_header(str(r1) if r1 == r2 else f"{r1}:{r2}")
+            if self.on_select_row is not None:
+                self.on_select_row(r1, r2)
+                return "break"
             return self._toggle_all(self._row_keys(row))
         return "break"
 
@@ -362,6 +470,16 @@ class GridView(ttk.Frame):
         self.focus_pos = pos
         self.on_focus(self.sheet.title, *pos, self.get_cell(self.sheet.title, *pos))
 
+    def _right_click(self, event):
+        pos = self._pos(event)
+        if pos is None or self.on_context_menu is None:
+            return "break"
+        self.body.focus_set()
+        self._set_focus(pos)
+        self.refresh()
+        self.on_context_menu(event, pos[0], pos[1])
+        return "break"
+
     def _press(self, event) -> None:
         self.body.focus_set()
         pos = self._pos(event)
@@ -370,10 +488,7 @@ class GridView(ttk.Frame):
         self.drag_prev = {}
         self.last_range = CellRange(self.sheet.title, *pos, *pos)
         if getattr(event, "state", 0) & 0x1 and self.focus_pos is not None:
-            # Shift+click: take the rectangle from the previously clicked cell, so a long range needs no dragging
             self.anchor, self.paint_state = self.focus_pos, True
-            self._paint(self.anchor, pos)
-            self._set_focus(pos)
             first_row, last_row = min(self.anchor[0], pos[0]), max(self.anchor[0], pos[0])
             first_col, last_col = min(self.anchor[1], pos[1]), max(self.anchor[1], pos[1])
             has_unloaded = any(
@@ -381,6 +496,10 @@ class GridView(ttk.Frame):
                 for rt in range((first_row - 1) // TILE_ROWS, (last_row - 1) // TILE_ROWS + 1)
                 for ct in range((first_col - 1) // TILE_COLS, (last_col - 1) // TILE_COLS + 1)
             )
+            if self.on_before_change:
+                self.on_before_change()
+            self._paint(self.anchor, pos)
+            self._set_focus(pos)
             if has_unloaded and self.on_notice is not None:
                 self.on_notice("まだ読み込んでいないセルは選択されません．範囲を表示して読み込んでから選んでください")
             return
@@ -391,20 +510,25 @@ class GridView(ttk.Frame):
         if self.paint_state is None:
             self.refresh()
         else:
+            if self.on_before_change:
+                self.on_before_change()
             self._paint(pos, pos)
 
     def _motion(self, event) -> None:
         pos = self._pos(event)
         if pos is None or self.anchor is None or pos == self.focus_pos:
-            return  # still in the same cell: nothing to repaint
+            return
         if self.paint_state is not None:
             self._paint(self.anchor, pos)
         self._set_focus(pos)
 
     def _release(self, _event) -> None:
+        had_paint = self.paint_state is not None
         self.anchor = None
         self.paint_state = None
         self.drag_prev = {}
+        if had_paint and self.on_after_change:
+            self.on_after_change()
 
     def _hover(self, event) -> None:
         if self.anchor is None:
@@ -435,7 +559,11 @@ class GridView(ttk.Frame):
             return False
         key = self._selectable(*self.focus_pos)
         if key is not None:
+            if self.on_before_change:
+                self.on_before_change()
             self.on_toggle([key], not self.is_selected(key))
+            if self.on_after_change:
+                self.on_after_change()
         return True
 
     def _wheel(self, event, horizontal: bool) -> str:
@@ -457,8 +585,37 @@ class GridView(ttk.Frame):
             self.refresh()
         return "break"
 
+    def _shift_move(self, d_row: int, d_col: int) -> str:
+        if self.sheet is None or self.focus_pos is None:
+            return "break"
+        start = self.focus_pos
+        row = min(max(start[0] + d_row, 1), self.n_rows)
+        col = min(max(start[1] + d_col, 1), self.n_cols)
+        if (row, col) == start:
+            return "break"
+        if self.on_before_change:
+            self.on_before_change()
+        keys = self._keys(
+            range(min(start[0], row), max(start[0], row) + 1),
+            range(min(start[1], col), max(start[1], col) + 1),
+        )
+        self.last_range = CellRange(
+            self.sheet.title, min(start[0], row), min(start[1], col),
+            max(start[0], row), max(start[1], col),
+        )
+        self._set_focus((row, col))
+        self._see(row, col)
+        if keys:
+            self.on_toggle(keys, True)
+            if self.on_after_change:
+                self.on_after_change()
+        else:
+            if self.on_after_change:
+                self.on_after_change()
+            self.refresh()
+        return "break"
+
     def _page(self, d_row: int, d_col: int) -> str:
-        """PageUp/PageDown (Shift for columns): scroll by a window and take the focus along."""
         window = self.window()
         if window is None or self.focus_pos is None:
             return "break"

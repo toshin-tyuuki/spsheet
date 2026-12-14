@@ -47,7 +47,10 @@ class Store:
                     version = 1
                 if version == 1:
                     self._migrate_disclosures()
-                elif version != 2:
+                    version = 2
+                if version == 2:
+                    self._migrate_book_metadata()
+                elif version != 3:
                     raise sqlite3.DatabaseError("unsupported history version")
         except BaseException:
             self.db.close()
@@ -76,9 +79,55 @@ class Store:
         )
         self.db.execute("PRAGMA user_version=2")
 
+    def _migrate_book_metadata(self):
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS books "
+            "(book TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', updated INTEGER NOT NULL DEFAULT 0)"
+        )
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS disclosure_prefs "
+            "(book TEXT PRIMARY KEY, auto_level TEXT NOT NULL CHECK(auto_level IN ('limited','full')))"
+        )
+        self.db.execute("PRAGMA user_version=3")
+
     def disclosure(self, book):
         row = self.db.execute("SELECT level FROM disclosures WHERE book=?", (book,)).fetchone()
         return row[0] if row else "limited"
+
+    def auto_disclosure(self, book):
+        """Default disclosure level used when structure reads run automatically (never above the limit)."""
+        limit = self.disclosure(book)
+        if limit != "full":
+            return "limited"
+        row = self.db.execute(
+            "SELECT auto_level FROM disclosure_prefs WHERE book=?", (book,)
+        ).fetchone()
+        return row[0] if row else limit
+
+    def book_title(self, book):
+        row = self.db.execute("SELECT title FROM books WHERE book=?", (book,)).fetchone()
+        return row[0] if row and row[0] else ""
+
+    def book_titles(self):
+        return {
+            book: title
+            for book, title in self.db.execute("SELECT book, title FROM books")
+            if title
+        }
+
+    def register_book(self, book, title=""):
+        with self.db:
+            existing = self.db.execute("SELECT title FROM books WHERE book=?", (book,)).fetchone()
+            resolved = title.strip() if isinstance(title, str) and title.strip() else (existing[0] if existing else "")
+            self.db.execute(
+                "INSERT OR REPLACE INTO books VALUES(?,?,?)",
+                (book, resolved, int(time.time())),
+            )
+
+    def set_book_title(self, book, title):
+        if not book or not isinstance(title, str) or not title.strip():
+            return
+        self.register_book(book, title.strip())
 
     def paused(self):
         return bool(self.db.execute("SELECT 1 FROM settings WHERE name='paused' AND value=1").fetchone())
@@ -100,12 +149,29 @@ class Store:
             return "確認"
         return "許可"
 
-    def update(self, book, changes, *, headers=None, append_ids=None, disclosure=None):
+    def update(self, book, changes, *, headers=None, append_ids=None, disclosure=None,
+               auto_disclosure=None, title=None):
         with self.db:
             if disclosure is not None:
                 if disclosure not in {"limited", "full"}:
                     raise ValueError("開示レベルを確認してください．")
                 self.db.execute("INSERT OR REPLACE INTO disclosures VALUES(?,?)", (book, disclosure))
+                if disclosure == "limited":
+                    self.db.execute(
+                        "INSERT OR REPLACE INTO disclosure_prefs VALUES(?,?)", (book, "limited")
+                    )
+            if auto_disclosure is not None:
+                if auto_disclosure not in {"limited", "full"}:
+                    raise ValueError("自動取得の開示レベルを確認してください．")
+                limit = disclosure if disclosure is not None else self.disclosure(book)
+                effective = "limited" if limit != "full" else auto_disclosure
+                self.db.execute(
+                    "INSERT OR REPLACE INTO disclosure_prefs VALUES(?,?)", (book, effective)
+                )
+            if isinstance(title, str) and title.strip():
+                self.db.execute(
+                    "INSERT OR REPLACE INTO books VALUES(?,?,?)", (book, title.strip(), int(time.time()))
+                )
             for action, (mode, expiry) in changes.items():
                 if action not in ACTIONS | READS or mode not in states(action):
                     raise ValueError("設定を確認してください．")

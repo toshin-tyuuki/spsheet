@@ -654,7 +654,94 @@ class ScreenTest(unittest.TestCase):
         self.assertEqual((first_row, first_col), (25, 4))
         self.app.range_text.set("zz")
         self.app.on_range_submit()
+        self.assertIn("超えています", self.app.status.get())
+        self.app.range_text.set("1A??")
+        self.app.on_range_submit()
         self.assertIn("A1形式", self.app.status.get())
+
+    def test_a1_range_input_selects_deselects_and_loads_unread_ranges(self):
+        self.load()
+        # Multi-range input including unread rows (row 60..62) and another sheet
+        self.app.range_text.set("A1:B2, A60:B61, '評価'!A1:B2")
+        self.app.on_range_submit()
+        self.settle()
+        # A1:B2 (4 cells) + A60:B61 (4 cells) + 評価!A1:B2 (4 cells) = 12 selectable cells
+        self.assertEqual(self.app.store.count, 12)
+        self.assertTrue(self.app.store.is_selected(("名簿", 61, 2)))
+        self.assertTrue(self.app.store.is_selected(("評価", 2, 1)))
+        # Deselect one range via input
+        self.app.range_text.set("A60:B61")
+        self.app.select_range_input(select=False)
+        self.assertEqual(self.app.store.count, 8)
+        self.assertFalse(self.app.store.is_selected(("名簿", 61, 2)))
+
+    def test_select_whole_sheet_columns_rows_and_undo_redo(self):
+        self.load()
+        # Switch to smaller sheet 評価 (30x5): row 1 has 5 headers, rows 2..30 have cols A,B = 29*2=58 => 63 selectable cells
+        self.app.select_sheet(1)
+        self.settle()
+        self.app.toggle_current_sheet()
+        self.settle()
+        self.assertEqual(self.app.store.count, 63)
+        # Toggle again deselects the whole sheet
+        self.app.toggle_current_sheet()
+        self.assertEqual(self.app.store.count, 0)
+        # Undo restores all 63 selected cells
+        self.app.undo()
+        self.assertEqual(self.app.store.count, 63)
+        # Redo clears them again
+        self.app.redo()
+        self.assertEqual(self.app.store.count, 0)
+        # Full column selection (col A across all 30 rows)
+        self.app.toggle_columns(1, 1)
+        self.assertEqual(self.app.store.count, 30)
+        # Full row selection (row 1 across all 5 cols -> adds 4 more cells)
+        self.app.toggle_rows(1, 1)
+        self.assertEqual(self.app.store.count, 34)
+        # Clear only current sheet while keeping another sheet's selections
+        self.app.select_sheet(0)
+        self.settle()
+        self.click(1, 1)
+        self.assertEqual(self.app.store.count, 35)
+        self.app.clear_current_sheet()
+        self.assertEqual(self.app.store.count, 34)
+
+    def test_approve_suggestion_shortcut_loads_selects_and_masks_across_sheets(self):
+        areas = (parse_range("'名簿'!A2:B4"), parse_range("'評価'!A2:B4"))
+        groups = tuple((parse_range(f"'{a.sheet}'!A2:A4"), "生徒") for a in areas)
+        self.make_suggested(rc.Suggestion(SID, areas, groups=groups))
+        # On launch, nothing is auto-selected.
+        self.assertEqual(self.app.store.count, 0)
+        # One-action adoption loads both sheets, selects all 12 cells, and applies the proposed masking (6 cells).
+        self.app.approve_suggestion()
+        self.settle()
+        self.assertEqual(self.app.store.count, 12)
+        self.assertEqual(self.app.store.masked_count, 6)
+        self.assertEqual(self.app.store.sheet_count, 2)
+        # Reversible with Undo
+        self.app.undo()
+        self.assertEqual(self.app.store.count, 0)
+
+    def test_confirm_dialog_search_and_filter(self):
+        self.load()
+        self.app.on_toggle([("名簿", 1, 1), ("名簿", 2, 1), ("名簿", 2, 2)], True)
+        self.app.store.apply_groups({("名簿", 2, 1): "生徒"})
+        candidates = self.app.store.selected_candidates()
+        originals = [self.app.store.get(*self.app.store.key(c)) for c in candidates]
+        groups = dict(self.app.store.selected_keys())
+        dialog = rc.ConfirmDialog(self.root, candidates, 1, originals=originals, groups=groups, share=True)
+        self.settle()
+        self.assertEqual(len(dialog.table.get_children()), 3)
+        dialog.filter_mode.set("仮名化のみ")
+        dialog._populate()
+        self.assertEqual(len(dialog.table.get_children()), 1)
+        dialog.filter_mode.set("元の値のみ")
+        dialog._populate()
+        self.assertEqual(len(dialog.table.get_children()), 2)
+        dialog.filter_mode.set("すべて")
+        dialog.filter_text.set("見出し1")
+        self.assertEqual(len(dialog.table.get_children()), 1)
+        dialog._cancel()
 
     def test_bad_id_and_failures_are_reported_without_loading(self):
         self.app.id_text.set("not an id")
@@ -1026,18 +1113,32 @@ class ScreenTest(unittest.TestCase):
         self.app.suggestion = rc.Suggestion(spreadsheet_id=SID, project=self.app.project)
         self.click(1, 1)
         payload = self.app.store.payload()
-        with mock.patch.object(rc.messagebox, "askyesno", return_value=False) as confirm, \
-                mock.patch.object(self.root, "destroy") as close:
-            self.app.confirm_release(payload)
-            confirm.assert_called_once()
-            close.assert_not_called()
-            self.assertIsNone(self.app.release)
-            confirm.return_value = True
+        with mock.patch.object(self.root, "destroy") as close:
+            # Mismatched spreadsheet ID is rejected without releasing.
             self.app.confirm_release(dict(payload, spreadsheet_id="Z" * 24))
             close.assert_not_called()
+            self.assertIsNone(self.app.release)
+            # Valid payload releases immediately (ConfirmDialog already performed explicit review).
             self.app.confirm_release(payload)
             close.assert_called_once()
             self.assertEqual(self.app.release, (payload, None))
+
+        # Colliding suggested filename prompts before switching to auto-numbering.
+        with tempfile.TemporaryDirectory() as tmp:
+            existing = Path(tmp) / "taken.json"
+            existing.write_text("{}", encoding="utf-8")
+            self.app.release = None
+            self.app.suggestion = rc.Suggestion(spreadsheet_id=SID, save_as=existing, project=self.app.project)
+            with mock.patch.object(rc.messagebox, "askyesno", return_value=False) as confirm, \
+                    mock.patch.object(self.root, "destroy") as close:
+                self.app.confirm_release(payload)
+                confirm.assert_called_once()
+                close.assert_not_called()
+                self.assertIsNone(self.app.release)
+                confirm.return_value = True
+                self.app.confirm_release(payload)
+                close.assert_called_once()
+                self.assertEqual(self.app.release, (payload, None))
 
     def test_footer_with_the_save_button_stays_visible_at_the_minimum_window_size(self):
         self.load()
@@ -1052,6 +1153,94 @@ class ScreenTest(unittest.TestCase):
         self.assertGreater(button.winfo_height(), 10)
         self.assertLessEqual(bottom, self.root.winfo_height())
         self.assertGreater(self.app.grid.body.winfo_height(), 100)
+
+    def test_delta_undo_does_not_resurrect_changed_cells_and_stays_o_changed(self):
+        store = SelectionStore()
+        store.reset(SID, ["大表"])
+        area = CellRange("大表", 1, 1, 100, 30)
+        cands = [
+            Candidate("大表", f"{rc.column_label(c)}{r}", "literal", "number", r * 100 + c, str(r * 100 + c))
+            for r in range(1, 101) for c in range(1, 31)
+        ]
+        store.update(area, cands)
+        store.mark_loaded(area)
+        # Select all 3,000 cells, then toggle a single cell inside a delta transaction.
+        store.set_selected(store.selectable_keys_in(area), True)
+        self.assertEqual(store.count, 3000)
+        store.begin_change()
+        store.set_selected([("大表", 1, 1)], False)
+        delta = store.end_change()
+        self.assertEqual(len(delta), 1)
+        # Undo restores (1, 1), and a second toggle + background change must not resurrect a stale value.
+        store.apply_delta(delta)
+        self.assertTrue(store.is_selected(("大表", 1, 1)))
+        store.begin_change()
+        store.set_selected([("大表", 1, 1), ("大表", 1, 2)], False)
+        delta2 = store.end_change()
+        # Simulate background reload changing (1, 1) while (1, 2) stays identical.
+        changed = Candidate("大表", "A1", "literal", "number", 999999, "999999")
+        unchanged = Candidate("大表", "B1", "literal", "number", 102, "102")
+        store.update(CellRange("大表", 1, 1, 1, 2), [changed, unchanged])
+        store.apply_delta(delta2)
+        self.assertFalse(store.is_selected(("大表", 1, 1)))
+        self.assertTrue(store.is_selected(("大表", 1, 2)))
+        # Verify MAX_UNDO_ENTRIES cap evicts older large deltas.
+        stack = []
+        self.app._push_delta(stack, {("大表", 1, i): (False, None, None) for i in range(1, 30_001)})
+        self.app._push_delta(stack, {("大表", 2, i): (False, None, None) for i in range(1, 30_001)})
+        self.assertEqual(len(stack), 1)
+
+    def test_blank_exclusion_keeps_empty_string_and_formatted_blank(self):
+        store = SelectionStore()
+        store.reset(SID, ["名簿"])
+        box = CellRange("名簿", 1, 1, 1, 4)
+        cands = [
+            Candidate("名簿", "A1", "literal", "string", "ok", "ok"),
+            Candidate("名簿", "B1", "formula", "string", "", ""),
+            Candidate("名簿", "C1", "empty", "blank", None, ""),
+            Candidate("名簿", "D1", "empty", "blank", None, "—"),
+        ]
+        store.update(box, cands)
+        store.mark_loaded(box)
+        self.assertIsNotNone(store.get("名簿", 1, 1))
+        self.assertIsNotNone(store.get("名簿", 1, 2))
+        self.assertIsNone(store.get("名簿", 1, 3))
+        self.assertIsNotNone(store.get("名簿", 1, 4))
+        store.set_selected([("名簿", 1, 1), ("名簿", 1, 2), ("名簿", 1, 3), ("名簿", 1, 4)], True)
+        exported = store.payload()["cells"]
+        self.assertEqual([(c["cell"], c["value"]) for c in exported], [("A1", "ok"), ("B1", "")])
+
+    def test_batch_load_cancel_and_switch_during_large_confirm_do_not_leak(self):
+        self.sheets = [
+            (SheetInfo("大表", 400, 30), {("大表", 1, 1): ("literal", "string", "x", "x")}),
+        ]
+        self.load()
+        called = []
+
+        def switch_during_confirm(*_args, **_kwargs):
+            self.app.store.spreadsheet_id = "Y" * 30
+            return True
+
+        large = CellRange("大表", 1, 1, 400, 30)
+        with mock.patch.object(rc.messagebox, "askokcancel", side_effect=switch_during_confirm):
+            self.app._load_ranges_then([large], lambda: called.append(True), label="大表全体")
+        self.assertEqual(called, [])
+        self.assertIsNone(self.app._batch_job)
+
+        # Cancel mid-batch prevents completion callback from firing.
+        self.app.store.spreadsheet_id = SID
+        self.app._batch_token += 1
+        self.app._batch_job = {
+            "token": self.app._batch_token,
+            "spreadsheet_id": SID,
+            "areas": [CellRange("大表", 1, 1, 1, 1)],
+            "on_complete": lambda: called.append("ran"),
+            "label": "test",
+            "done_blocks": 0,
+        }
+        self.app.cancel_batch_load()
+        self.app._advance_batch_or_view()
+        self.assertEqual(called, [])
 
 
 if __name__ == "__main__":
