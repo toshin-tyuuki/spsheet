@@ -8,11 +8,10 @@
 | --- | --- |
 | Googleの認証・共有を設定する | [サービスアカウントの作成，鍵の管理，接続エラー](user/service-account.md) |
 | AI環境でspsheetを開く | [AIハーネスの導入と確認](user/agent-installation.md) |
-| 案件を分けて分析を続ける | [案件の管理](user/projects.md) |
 | 自分で取得・確認する | [構造の取得](user/getting-started.md#get) · [セルの選択](user/getting-started.md#cells) · [共有前の確認](user/getting-started.md#check-file) |
 | GASを共有する | [GASソースの共有](user/gas.md) |
 | 変更案を確認・適用する | [変更案の確認と適用](user/write.md) |
-| 読み取りコマンドと出力を調べる | [読み取りリファレンス](user/reference.md) |
+| 案件の保存先や出力を調べる | [読み取りリファレンス](user/reference.md) |
 | 許可や履歴を管理する | [許可と実行履歴](user/auto.md) |
 
 ## AIが参照する手順
@@ -39,4 +38,4 @@
 
 過去の監査記録（`docs/audits/`，配布物には含まれない場合がある）は記載された版を対象とする．技術選定の経緯と測定条件は次の資料を参照する．
 
-[数式処理の測定とライブラリ比較](developer/formula.md) · [性能測定](developer/formula-performance.md) · [構文調査](developer/sheets-syntax.md) · [Lark](developer/lark.md) · [gsformula](developer/gsformula.md) · [環境診断と受信方式の検証](developer/receiver-check.md)
+[数式処理の測定とライブラリ比較](developer/formula.md) · [性能測定](developer/formula-performance.md) · [構文調査](developer/sheets-syntax.md) · [Lark](developer/lark.md) · [gsformula](developer/gsformula.md)
