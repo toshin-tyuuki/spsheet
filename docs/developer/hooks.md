@@ -27,7 +27,7 @@
 | `spsheet_get` の純粋な解析モジュール（`formula`，`syntax`，`redact`，`compact`，`review_output`，`check`，`show`，`progress`）のimport | 許可 | 許可 |
 | Google・許可データに届くモジュール（`gspread`，`spsheet_core.google`・`access`・`permissions`・`receiver`，`spsheet_write`，`spsheet_auto`，上記以外の `spsheet_get`）を使うPython | 拒否 | 許可 |
 | テスト，ベンチマーク，プロファイリング，依存関係の更新 | 内容による | 許可 |
-| 人専用コマンド（`spsheet-read structure`・`review-cells`，`spsheet-write review`・`apply`・`retry`，`spsheet-auto manage`・`start`）．`python -m spsheet_get.structure`・`review_cells` による直接実行も同じ扱い | 拒否 | 拒否 |
+| 人専用コマンド（`spsheet-read structure`・`review-cells`，`python -m`/`uv run -m` 経由の `spsheet_get.structure`・`review_cells`，`spsheet-write review`・`apply`・`retry`，`spsheet-auto manage`・`start`） | 拒否 | 拒否 |
 | 鍵（gspreadの保存場所，`service_account*.json` など，`SPSHEET_WRITE_KEY` のファイル，`.pem`・`.key`） | 拒否 | 拒否 |
 | 許可・承認・履歴・個人保存（`~/.spsheet-auto`）と受信方式の通信設定（`.spsheet-receiver`） | 拒否 | 拒否 |
 | `reviewed/`・旧 `output/reviewed-cells*.json` | 拒否 | 拒否 |
@@ -35,7 +35,7 @@
 | シェルでの `SPSHEET_RECEIVER`・`SPSHEET_WRITE_KEY` の変数参照・設定（`env:` ドライブ，`env`・`printenv` を含む） | 拒否 | 拒否 |
 | `SPSHEET_GUARD_DEV` の設定（`$env:SPSHEET_GUARD_DEV` などの参照は許可） | 拒否 | 拒否 |
 | エージェント設定（リポジトリのフック設定以外の `.claude/settings*.json`，`.codex/config.toml` など）の変更．フック設定への `disableAllHooks` と開発用の変数の書き込み | 拒否 | 拒否 |
-| ホームフォルダとその上位，`AppData`，`.config` を範囲にした検索・一覧（組込みの検索ツールと，シェルの `rg`・`grep`・`findstr`・`Select-String`・`find`・`tree`・`Get-ChildItem`・`ls`・`dir`．対象を省略した場合は作業フォルダを範囲とみなす） | 拒否 | 拒否 |
+| ホームフォルダとその上位，`AppData`，`.config` を範囲にした検索（組込み検索ツールとシェル経由の検索・一覧コマンド） | 拒否 | 拒否 |
 | `curl` やPythonによる `googleapis.com` への通信 | 拒否 | 拒否 |
 | エンコードしたコマンド（`-EncodedCommand`），判定できないイベント | 拒否 | 拒否 |
 
@@ -44,11 +44,11 @@
 ## 判定の仕組み
 
 1. **イベントの解釈**　`read_event` が各エージェントの形式（`tool_name`/`tool_input`，Antigravityの `toolCall`）を `Operation`（種類，対象パス，コマンド行または書き込む内容）にする．Codex，Claude Code，Antigravity の既知の組込みツールは `TOOL_SCHEMAS` に定義した実際の引数スキーマに従ってパス引数・グロブ引数・本文／検索語引数を区別し，本文中のパス言及（`edit_file` の `Target` や `Edit` の `old_string` 等）をパスと誤認しない．未知のツールや既知ツールの想定外引数・MCPツールは保守的に扱い，パスらしいキー名や1行の値を場所の候補として検査する．パスは作業フォルダを基準に絶対パスにし，`~`，`$HOME`，`%APPDATA%` などを展開して `./` と `name/../` を畳む．形式が読めない，コマンドが文字列でない，必須のパス引数がない場合は拒否する．
-2. **構文と対象**　[guard_syntax.py](../../packages/spsheet-core/src/spsheet_core/guard_syntax.py) が Bash の構文木と [PowerShell の構文木](../../packages/spsheet-core/src/spsheet_core/guard_parser.ps1) からコマンド，引数，リダイレクト，変数操作を取り出す．引数配列は結合しない．`commands` は `uv run` や入れ子のシェルを展開し，`python -m` と `uv run -m` を同じモジュール実行にする．`env` は変数の代入，`-u`・`--unset`，`-C`・`--chdir` を検査してから後続のコマンドを判定し，`-S`・`--split-string` は判定不能とする．PowerShellでは `PS_FILES` 以外のコマンドでも，`-Param:Value` とカンマ区切りの配列を展開して検査する．個々のコマンドの読み書きと出力先を別々に判定する．Pythonの `-c`，直接渡されたヒアドキュメント，PowerShellの単一引用符の文字列からのパイプは `ast.parse` で解析する．編集では新しい本文だけを，パッチではファイルごとの追加行だけを調べる．コメントや文字列に書かれたimportは実行と扱わない．
+2. **構文と対象**　[guard_syntax.py](../../packages/spsheet-core/src/spsheet_core/guard_syntax.py) が Bash の構文木と [PowerShell の構文木](../../packages/spsheet-core/src/spsheet_core/guard_parser.ps1) からコマンド，引数，リダイレクト，変数操作を取り出す．引数配列は結合しない．`commands` は `uv run` や入れ子のシェルを展開し，`python -m` と `uv run -m` を同じモジュール実行にする．個々のコマンドの読み書きと出力先を別々に判定する．Pythonの `-c`，直接渡されたヒアドキュメント，PowerShellの単一引用符の文字列からのパイプは `ast.parse` で解析する．編集では新しい本文だけを，パッチではファイルごとの追加行だけを調べる．コメントや文字列に書かれたimportは実行と扱わない．
 3. **方針**　`decide` が両モード共通の保護を先に判定し，通常モードだけの制限を後に判定する．
 4. **応答**　Claude CodeとCodexには `permissionDecision: deny`，Antigravityには `decision` を返す．想定外の例外も拒否として返す．入力の内容は応答に含めない．拒否理由は保護の種類を示し，人専用コマンドではコマンド名を示す．
 
-構文エラーでは入力本文を表示せず，PowerShellとPythonは行・列，Bashは言語名を示す．判定不能の場合も入力本文は含めず，未対応のシェル，cmdの複合構文，別ドライブの相対パス，PowerShellパラメーターの重複・値の欠落，対象パスの欠落などの原因と，PowerShell解析器の起動失敗・時間切れを区別して示す．拒否理由の末尾には共通の手順を付ける．AIは拒否された操作とそれに依存する作業を止め，人の対応を待つ．依存しない作業は続けてよい．
+構文エラーでは入力本文を表示せず，PowerShellとPythonは行・列，Bashは言語名を示す．判定不能時は入力本文を含めずに固定の原因（未対応シェル，`cmd /c` の複合構文，別ドライブの相対パス，引数の重複・欠落，対象パスの欠落，`pwsh` 起動失敗・時間切れ等）を区別して示す．拒否理由の末尾には共通の手順を付ける．AIは拒否された操作とそれに依存する作業を止め，人の対応を待つ．依存しない作業は続けてよい．
 
 ## ハーネス別の設定
 
@@ -162,13 +162,13 @@ PowerShellの `CommandAst` から，外部コマンド用の引数列と，cmdle
 
 [StaticParameterBinder.BindCommand](https://learn.microsoft.com/dotnet/api/system.management.automation.language.staticparameterbinder.bindcommand?view=powershellsdk-7.6.0) は採用しなかった．PowerShell 7.7.1でコマンドを実行せずに合成した構文木を渡すと，解決ありでは位置，短縮名，別名，排他的なPathとLiteralPathを識別できた．変数と式はASTのまま残る．新規プロセスでManagement，Utilityモジュールが読み込まれ，最初のバインドにそれぞれ約150 ms，40 msを要した（単回観測）．解決なしでは位置は番号，別名は入力どおりで対応付けが残る．フック内でコマンド解決やモジュールの自動読込みを行わない．Windows PowerShell 5.1ではAPIの存在とNew-Itemの構文を確認した．実行ポリシーにより計測用スクリプトは実行できず，バインド結果や速度の同等性は未確認．解析プロセスにはpwshを使う．
 
-BashはTree-sitterの引数境界，Pythonは標準ASTの呼び出しとキーワード引数，spsheetはargparseと実CLIの定義照合を維持する．パスは `Path('dir', 'file')`，`Path.home()`，`/` 演算子，`joinpath`，`expanduser`，`os.path.join` による文字列定数の結合だけを解決する．変数の値は追跡しない．MCPは既知のツールと引数名の組で本文を区別する．いずれも入力の式を評価しない．
+BashはTree-sitterの引数境界，Pythonは標準ASTの呼び出しとキーワード引数，spsheetはargparseと実CLIの定義照合を維持する．直接の `Path('dir', 'file')` は文字列定数だけを結合する．MCPは既知のツールと引数名の組で本文を区別する．いずれも入力の式を評価しない．
 
 Gitのグローバル `-C` は後続の相対パスの基準になる．[merge](https://git-scm.com/docs/git-merge) の `-e`，notesの `-e` はフラグ，grepの `-e` は検索語を取る．[gh](https://cli.github.com/manual/gh_pr_review) の本文ファイル，grep・rgのパターンファイル，cp・mvの宛先，sortの出力などは，対応する短縮形でも同じ役割で検査する．[uv run](https://docs.astral.sh/uv/reference/cli/#uv-run) は `--directory`，モジュール，スクリプト，標準入力と後続の引数を区別する．
 
 ### PowerShellの標準エイリアスと共通パラメーター
 
-PowerShell構文木のコマンド名だけを[標準エイリアスの定義](https://github.com/PowerShell/PowerShell/blob/master/src/System.Management.Automation/engine/InitialSessionState.cs)と照合する．`copy`・`cpi`・`move`・`mi`・`ni`・`gc`・`type`・`gi`・`gci`・`dir`・`sls` は共通，`cp`・`mv`・`ls`・`cat`・`ac` はWindowsだけで対応するcmdletに読み替える．Bash，直接の引数配列，`cp.exe` や `/bin/cp` には適用しない．OSはフックの実行環境と同じと仮定する．Windowsの `sc` は，明示された `powershell.exe`（拡張子省略可）と，シェルを指定しないAntigravityの `run_command` の場合だけSet-Contentとする．それ以外でツール名だけでは版が分からない場合はPowerShell 7を想定する．
+PowerShell構文木のコマンド名だけを[標準エイリアスの定義](https://github.com/PowerShell/PowerShell/blob/master/src/System.Management.Automation/engine/InitialSessionState.cs)と照合する．`copy`・`cpi`・`move`・`mi`・`ni`・`gc`・`type`・`gi`・`gci`・`dir`・`sls` は共通，`cp`・`mv`・`ls`・`cat`・`ac` はWindowsだけで対応するcmdletに読み替える．Bash，直接の引数配列，`cp.exe` や `/bin/cp` には適用しない．OSはフックの実行環境と同じと仮定する．Windowsの `sc` は明示された `powershell.exe`（拡張子省略可）とWindows上のAntigravity `run_command`（明示シェルなし）でSet-Contentとする．ツール名だけで版が不明ならPowerShell 7を想定する．`PS_FILES` 外のPowerShellコマンドも構文木の `-Param:Value` とカンマ配列を展開して検査する．
 
 [共通パラメーター](https://learn.microsoft.com/powershell/module/microsoft.powershell.core/about/about_commonparameters)のうちVerbose・Debugはスイッチで，`-Verbose:$false` のように値が付いたときだけその値を消費する．InformationVariableなどは次の値を消費する．テストではプロファイルなしのpwshで標準エイリアスと共通パラメーターの名前・別名・スイッチ型を照合する．ProgressActionは7.4以降の定義を使う．実行前フックからコマンド解決は行わない．
 

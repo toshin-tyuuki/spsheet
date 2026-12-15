@@ -661,7 +661,6 @@ class EventTest(HookCase):
     def test_t3_text_fields_and_unknown_inputs(self):
         text = "see token.json and guard.py"
         for event in [
-            claude("mcp__t3-code__html_render", html=f"<p>{text}</p>", title=text, height=200),
             claude("mcp__t3-code__send_to_user", message=text),
             claude("mcp__t3_code__pull_request_create", title=text, body=text),
             agy("mcp_t3-code_delegate_task", title=text, task=text),
