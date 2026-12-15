@@ -654,12 +654,12 @@ def execute(store, kind, args, *, report=print):
         status = "取得中止"
     except Exception as exc:
         access.record_error(exc)
+        if isinstance(exc, gas.PublicationUncertain):
+            report("公開状態不明です．共有先から読める可能性があります．再送せず照合してください．", file=sys.stderr)
+            return outcome.finish(outcome.Outcome("publication_unknown", attempt_id=attempt, backend=kind))
         if publication.visible:
             report("公開先に配置済みです．履歴と有効版を照合し，再送しないでください．", file=sys.stderr)
             return outcome.finish(outcome.Outcome("published_unrecorded", attempt_id=attempt, backend=kind))
-        if isinstance(exc, gas.PublicationUncertain):
-            report("公開状態不明です．共有先から読める可能性があります．再送せず照合してください．", file=sys.stderr)
-            return outcome.finish(outcome.Outcome("publication_unknown", attempt_id=attempt))
         result = {"ok": False, "status": "取得できませんでした．接続と設定を確認してください．"}
         status = "取得失敗"
     verdict = "verified" if kind == "gas" and args.verify else "artifact_released"

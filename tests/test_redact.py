@@ -129,5 +129,46 @@ class RedactStructureTest(unittest.TestCase):
         self.assertEqual(sheet["grid_extraction"], "metadata_only_data_source")
         self.assertIn('"〈伏せ字〉"', sheet["formulas"][0]["formula"])
 
+    def test_limited_overview_keeps_unresolved_and_ambiguous_counts(self):
+        doc = {"spreadsheets": [{
+            "spreadsheet_id": "a" * 30,
+            "overview": [{
+                "sheet": "Secret", "rows": 5, "cols": 3, "formula_groups": 2,
+                "formula_cells": 2, "error_cells": 0,
+                "unresolved_cells": 3, "ambiguous_cells": 2,
+            }],
+            "sheets": [{"name": "Secret", "sheet_id": 0, "formulas": []}],
+        }]}
+        out = limited(doc)
+        overview = out["spreadsheets"][0]["overview"][0]
+        self.assertEqual(overview["unresolved_cells"], 3)
+        self.assertEqual(overview["ambiguous_cells"], 2)
+        self.assertNotIn("Secret", str(out))
+
+    def test_full_disclosure_extract_runs_to_v2_once(self):
+        from spsheet_get import compact
+        from spsheet_get.redact import Pseudonyms
+        sid = "a" * 30
+        extracted = {"spreadsheet_id": sid, "title": "表", "named_ranges": [],
+                     "sheets": [{"properties": {"title": "A", "sheetId": 0, "sheetType": "GRID",
+                                                  "gridProperties": {"rowCount": 2, "columnCount": 2}},
+                                 "grid_extraction": "complete", "formulas": [],
+                                 "dependencies": [], "errors": [], "data_validations": [],
+                                 "conditional_formats": [], "dynamic_references": [],
+                                 "formula_analysis_issues": [], "setting_dependencies": []}]}
+
+        class Progress:
+            def close(self, _finished): pass
+
+        names = Pseudonyms(b"k" * 32)
+        args = argparse.Namespace(spreadsheet_id=sid, follow_id=[], header=[], mask_ids=False,
+                                  disclosure="full", include_setting_values=False, pseudonyms=names)
+        with patch.object(structure, "Progress", Progress), \
+                patch.object(structure, "inspect_one", return_value=(extracted, set())), \
+                patch.object(compact, "to_v2", wraps=compact.to_v2) as to_v2:
+            structure.extract(object(), args)
+        self.assertEqual(to_v2.call_count, 1)
+        self.assertIsNotNone(names.resolve(sid, "sheet", "A"))
+
 if __name__ == "__main__":
     unittest.main()

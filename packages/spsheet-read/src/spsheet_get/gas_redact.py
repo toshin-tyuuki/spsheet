@@ -735,9 +735,12 @@ class Redactor:
                 self.counts["comment"] += 1
                 hidden = "// 〈コメント〉" if body.startswith("//") else "/* 〈コメント〉" + "\n" * body.count("\n") + " */"
             else:
-                hidden = self.free_text(body)
-                if not body.startswith("//"):
-                    hidden = "/*" + hidden[2:-2].replace("*/", "* /") + "*/"
+                if body.startswith("//"):
+                    hidden = self.free_text(body)
+                elif body.startswith("/*") and body.endswith("*/") and len(body) >= 4:
+                    hidden = "/*" + self.free_text(body[2:-2]).replace("*/", "* /") + "*/"
+                else:
+                    hidden = self.free_text(body)
             self.put(node, hidden)
         elif node.child_count == 0:
             value = text(node)
@@ -1012,11 +1015,11 @@ def process(files: dict[str, str], context: Context) -> list[Result]:
     """Process one Apps Script project: {file name: text} -> results in the same order."""
     trees = {}
     for name, source in files.items():
-        if name.endswith((".gs", ".js")) and len(source) <= LIMIT:
+        if name.lower().endswith((".gs", ".js")) and len(source) <= LIMIT:
             trees[name] = parse(source)
     scripts = Scripts(context, [tree for tree, _ in trees.values()])
     for name, source in files.items():
-        if len(source) <= LIMIT and name.endswith((".html", ".htm")):
+        if len(source) <= LIMIT and name.lower().endswith((".html", ".htm")):
             for match in SCRIPTLET.finditer(source):
                 tree, _ = parse(match.group(2))
                 if not tree.root_node.has_error:
@@ -1028,7 +1031,7 @@ def process(files: dict[str, str], context: Context) -> list[Result]:
         elif name in trees:
             tree, data = trees[name]
             results.append(script(name, source, scripts, tree, data))
-        elif name.endswith((".html", ".htm")):
+        elif name.lower().endswith((".html", ".htm")):
             results.append(html(name, source, scripts))
         elif name.rsplit("/", 1)[-1] == "appsscript.json":
             results.append(manifest(name, source, context))

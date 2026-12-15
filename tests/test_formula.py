@@ -336,6 +336,18 @@ class FormulaBindingTest(unittest.TestCase):
                 column_number(bad)
         self.assertEqual(compact.flat({"a": 1}), '{"a": 1}')
 
+    def test_workbook_catalog_defaults_omitted_named_range_sheet_id_to_zero(self):
+        meta = {
+            "sheets": [{"properties": {"sheetId": 0, "title": "First"}}],
+            "namedRanges": [{"namedRangeId": "nr-zero", "name": "Rate", "range": {}}],
+        }
+        catalog = formula.workbook_catalog(meta)
+        bound = formula.bind("=Rate+A1", 2, 2, sheet_id=0,
+                             names=formula.workbook_names(meta), catalog=catalog)
+        self.assertEqual(bound.resolution, formula.Resolution.RESOLVED)
+        self.assertIn(("named_range", "nr-zero"), [item.identity for item in bound.references])
+        self.assertEqual(formula.derive(bound)["sheets"], ["First"])
+
 
 if __name__ == "__main__":
     unittest.main()

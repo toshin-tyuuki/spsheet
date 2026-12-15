@@ -13,8 +13,8 @@ import statistics
 import time
 import tracemalloc
 
+from spsheet_get import formula, structure
 from spsheet_get.redact import limited
-from spsheet_get import structure
 from spsheet_get.structure import formula_groups
 
 from structure_benchmark import CHILD_ID, ROOT_ID, SyntheticClient
@@ -63,6 +63,15 @@ def synthetic_formulas(count: int, profile: str = "normal"):
 
 def run(count: int, repeats: int, profile: str = "normal") -> dict:
     rows = list(synthetic_formulas(count, profile))
+    meta = {
+        "sheets": [
+            {"properties": {"sheetId": 0, "title": "PRIVATE_CANARY"}},
+            {"properties": {"sheetId": 1, "title": "Data"}},
+        ],
+        "namedRanges": [],
+    }
+    names = formula.workbook_names(meta)
+    catalog = formula.workbook_catalog(meta)
     elapsed = []
     grouping_times = []
     disclosure_times = []
@@ -70,7 +79,7 @@ def run(count: int, repeats: int, profile: str = "normal") -> dict:
     for _ in range(repeats):
         sheet: dict = {}
         started = time.perf_counter()
-        links, dynamic = formula_groups(sheet, rows)
+        links, dynamic = formula_groups(sheet, rows, names, catalog=catalog, sheet_id=0)
         grouped = time.perf_counter()
         document = {"format_version": 2, "spreadsheets": [{
             "spreadsheet_id": "A" * 25,
@@ -106,7 +115,7 @@ def run(count: int, repeats: int, profile: str = "normal") -> dict:
 
     tracemalloc.start()
     sheet = {}
-    links, dynamic = formula_groups(sheet, rows)
+    links, dynamic = formula_groups(sheet, rows, names, catalog=catalog, sheet_id=0)
     limited({"format_version": 2, "spreadsheets": [{
         "spreadsheet_id": "A" * 25, "title": "PRIVATE_CANARY", "named_ranges": [],
         "sheets": [{"name": "PRIVATE_CANARY", "sheet_id": 1,

@@ -793,7 +793,7 @@ def validate_destructive_structure(meta, batch):
     for number, name, (height, width), item in batch.removals:
         sheet = next((s for s in meta["sheets"] if s["properties"]["title"] == name), None)
         check(sheet is not None, "削除対象の構成を取得できませんでした．")
-        sheet_id = sheet["properties"]["sheetId"]
+        sheet_id = sheet["properties"].get("sheetId", 0)
         whole_sheet = item["op"] == "delete"
         if whole_sheet:
             if any(sheet.get(key) for key in arrays) or sheet.get("basicFilter"):
@@ -831,7 +831,7 @@ def validate_destructive_structure(meta, batch):
                     raise ReviewError(f"{number} 件目　削除範囲に{label}があります．構成を確認できる手動経路を使ってください．")
         for named in meta.get("namedRanges", []):
             area = named.get("range")
-            if area and area.get("sheetId") == sheet_id:
+            if isinstance(area, dict) and area.get("sheetId", 0) == sheet_id:
                 if whole_sheet or _intersects(area, affected, sheet_id, (height, width)):
                     raise ReviewError(f"{number} 件目　削除範囲に名前付き範囲があります．先に構成を確認してください．")
 

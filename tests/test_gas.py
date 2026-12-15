@@ -687,6 +687,21 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
             app.share()
         self.assertEqual([r.name for r in app.result.shared], ["Code.gs"])
 
+    def test_full_disclosure_block_comment_preserves_delimiters_and_uppercase_ext(self):
+        names = Pseudonyms(b"k" * 32)
+        src = "/*password=secret12345*/\n/*https://example.com/hook?token=mysecret*/\nfunction f() { return 1; }\n"
+        results = gas_redact.process({"Code.GS": src, "Page.HTML": "<div>ok</div>"},
+                                     gas_redact.Context(names, "full", BOUND))
+        self.assertEqual([r.name for r in results], ["Code.GS", "Page.HTML"])
+        self.assertIsNotNone(results[0].text)
+        self.assertIsNotNone(results[1].text)
+        self.assertIn("/*〈秘密〉*/", results[0].text)
+        lines = results[0].text.splitlines()
+        self.assertTrue(lines[1].startswith("/*https://example.com/hook?") and lines[1].endswith("*/"), lines[1])
+        self.assertIn("〈秘密〉", lines[1])
+        self.assertNotIn("secret12345", results[0].text)
+        self.assertNotIn("mysecret", results[0].text)
+
 
 class HookTest(unittest.TestCase):
     def test_ai_reads_but_never_writes_shared_sources(self):

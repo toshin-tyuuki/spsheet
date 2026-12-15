@@ -9,6 +9,10 @@ class ParseError(ValueError):
     pass
 
 
+class ParserUnavailable(RuntimeError):
+    pass
+
+
 @dataclass(frozen=True)
 class Command:
     words: tuple[str, ...]
@@ -18,14 +22,22 @@ class Command:
 
 
 def powershell(source):
-    result = subprocess.run(
-        ["pwsh", "-NoLogo", "-NoProfile", "-NonInteractive", "-File",
-         str(Path(__file__).with_name("guard_parser.ps1"))],
-        input=source.encode(), capture_output=True, timeout=8)
+    try:
+        result = subprocess.run(
+            ["pwsh", "-NoLogo", "-NoProfile", "-NonInteractive", "-File",
+             str(Path(__file__).with_name("guard_parser.ps1"))],
+            input=source.encode(), capture_output=True, timeout=8)
+    except FileNotFoundError:
+        raise ParserUnavailable("PowerShell構文解析器（pwsh）を起動できません") from None
+    except subprocess.TimeoutExpired:
+        raise ParserUnavailable("PowerShell構文解析器（pwsh）が時間切れになりました") from None
+    except OSError:
+        raise ParserUnavailable("PowerShell構文解析器（pwsh）の起動に失敗しました") from None
     if result.returncode == 2:
         line, column = map(int, result.stdout.split())
         raise ParseError(f"PowerShell（{line}行{column}列）")
-    result.check_returncode()
+    if result.returncode != 0:
+        raise ParserUnavailable("PowerShell構文解析器（pwsh）が異常終了しました")
     for entry in json.loads(result.stdout):
         if "words" in entry:
             parts = entry["words"]
@@ -135,13 +147,30 @@ def python_facts(source):
             return node.value
 
     def literal_path(node):
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            left, right = literal_path(node.left), literal_path(node.right)
+            if left is not None and right is not None:
+                return str(Path(left) / right)
+            return None
         if isinstance(node, ast.Call):
-            if dotted(node.func) in {"Path", "pathlib.Path"} and node.args:
-                parts = [string(arg) for arg in node.args]
+            name = dotted(node.func)
+            if name in {"Path.home", "pathlib.Path.home"} and not node.args:
+                return "~"
+            if name in {"Path", "pathlib.Path", "os.path.join", "posixpath.join", "ntpath.join"} and node.args:
+                parts = [literal_path(arg) for arg in node.args]
                 if None not in parts:
                     return str(Path(*parts))
-            if dotted(node.func) == "os.path.expanduser" and len(node.args) == 1:
-                return string(node.args[0])
+            if name == "os.path.expanduser" and len(node.args) == 1:
+                return literal_path(node.args[0])
+            if isinstance(node.func, ast.Attribute):
+                base = literal_path(node.func.value)
+                if base is not None:
+                    if node.func.attr == "expanduser" and not node.args:
+                        return base
+                    if node.func.attr == "joinpath" and node.args:
+                        parts = [literal_path(arg) for arg in node.args]
+                        if None not in parts:
+                            return str(Path(base, *parts))
             return None
         return string(node)
 
@@ -171,7 +200,7 @@ def python_facts(source):
                 mode = node.args[1] if len(node.args) > 1 else keywords.get("mode")
                 if path:
                     files.append((path, bool(set(string(mode) or "") & set("wax+"))))
-            elif isinstance(owner, ast.Call) and (path := literal_path(owner)):
+            elif isinstance(owner, (ast.Call, ast.BinOp)) and (path := literal_path(owner)):
                 if method == "open":
                     mode = string(first or keywords.get("mode")) or "r"
                     files.append((path, bool(set(mode) & set("wax+"))))

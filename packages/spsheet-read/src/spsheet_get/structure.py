@@ -514,14 +514,21 @@ def extract(client, args, reviewed_cells=None, titles=None):
     result["unfollowed_import_ids"] = sorted(set(result["unfollowed_import_ids"]) - visited)
     if reviewed_cells is not None:
         result["reviewed_cells"] = reviewed_cells
-    if getattr(args, "disclosure", "full") != "limited" and getattr(args, "pseudonyms", None):
-        for book in compact.to_v2(result)["spreadsheets"]:
-            args.pseudonyms.remember(book["spreadsheet_id"], book)
-    if args.mask_ids and getattr(args, "disclosure", "full") != "limited":
+    disclosure = getattr(args, "disclosure", "full")
+    pseudonyms = getattr(args, "pseudonyms", None)
+    if disclosure != "limited" and args.mask_ids:
+        if pseudonyms:
+            for book in compact.to_v2(result)["spreadsheets"]:
+                pseudonyms.remember(book["spreadsheet_id"], book)
         result = mask_ids(result)
-    document = compact.to_v2(result)
-    if getattr(args, "disclosure", "full") == "limited":
-        document = redact.limited(document, dialects, getattr(args, "pseudonyms", None))
+        document = compact.to_v2(result)
+    else:
+        document = compact.to_v2(result)
+        if disclosure != "limited" and pseudonyms:
+            for book in document["spreadsheets"]:
+                pseudonyms.remember(book["spreadsheet_id"], book)
+    if disclosure == "limited":
+        document = redact.limited(document, dialects, pseudonyms)
     return compact.dumps(document), len(result.get("failed_imports", []))
 
 

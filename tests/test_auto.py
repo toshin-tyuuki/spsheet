@@ -986,16 +986,17 @@ class AutoTest(unittest.TestCase):
             gid = cli.apply_once(http, proposal, reviewed, before_send=session.before_send)
             session.policy_snapshot = self.store.snapshot_policy(SID)
             session.pending = {"create": ("許可", 0)}
-            with patch.object(self.store, "compare_update", side_effect=sqlite3.OperationalError("locked")):
-                try:
-                    session.applied(gid)
-                except sqlite3.OperationalError:
-                    return 3
+            with patch.object(self.store, "compare_update", side_effect=sqlite3.OperationalError("locked")), \
+                    patch.object(access, "record_error") as record_error:
+                session.applied(gid)
+            self.assertEqual(session.grant_result, "failed")
+            record_error.assert_called_once()
             return 0
 
         with patch.object(cli, "review", side_effect=applied_then_perm_fail):
             outcome = self.process(PLAN)
         self.assertEqual(outcome, "確認して適用")
+        self.assertEqual(outcome.grant_result, "failed")
         self.assertEqual(self.store.history()[0][2], "確認して適用")
 
     def test_review_permission_save_uses_snapshot_and_keeps_concurrent_prohibition(self):

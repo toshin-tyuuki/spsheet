@@ -47,6 +47,24 @@ REASONS = {
     "direct": "Googleへの直接接続や許可・承認を扱うモジュールは，通常利用中に使えません．取得は spsheet-read request，変更案は spsheet-write plan を使ってください．",
 }
 HUMAN = "{} は人だけが実行できます（Googleへの直接接続か人の確認を伴う操作です）．--help でヘルプは表示できます．"
+UNDETERMINED = {
+    "unsupported shell": "未対応のシェル",
+    "unsupported cmd syntax": "cmdの複合構文",
+    "unsupported env syntax": "未対応のenv構文",
+    "unknown drive-relative directory": "別ドライブの相対パス",
+    "duplicate parameter": "PowerShellパラメーターの重複",
+    "missing parameter value": "PowerShellパラメーター値の欠落",
+    "missing option value": "オプション値の欠落",
+    "no target": "対象パスの欠落",
+    "missing patch target": "パッチ対象パスの欠落",
+    "invalid path argument": "パス引数の形式不正",
+    "no command": "コマンドの欠落",
+    "no patch": "パッチ本文の欠落",
+    "unknown event": "イベント形式が不明",
+    "unknown MCP call": "MCP呼び出し形式が不明",
+    "invalid workdir": "作業フォルダ指定の形式不正",
+    "invalid cwd": "作業フォルダ指定の形式不正",
+}
 
 # --- 1. Agent events -------------------------------------------------------------------------
 
@@ -246,6 +264,7 @@ T3_TEXT = {
     "send_to_user": {"message"}, "t3_thread_send": {"message"},
     "tool_search": {"query"}, "t3_thread_search": {"query"},
     "delegate_task": {"title", "task"},
+    "html_preview": {"html", "title"},
     "create_issue": {"title", "body"}, "comment_on_issue": {"body"},
     "pull_request_create": {"title", "body"}, "pull_request_update": {"title", "body"},
     "pull_request_respond": {"body"}, "pull_request_review": {"body"},
@@ -282,7 +301,8 @@ def read_event(event):
             name == "bash" and "turn_id" in event)
         shell = name
         if native:
-            shell = program(args["shell"]) if args.get("shell") else ("pwsh" if os.name == "nt" else "bash")
+            default_shell = ("powershell" if name == "run_command" else "pwsh") if os.name == "nt" else "bash"
+            shell = program(args["shell"]) if args.get("shell") else default_shell
         if shell not in {"bash", "pwsh", "powershell"}:
             raise ValueError("unsupported shell")
         # A tool named PowerShell does not identify the executable version.
@@ -305,10 +325,21 @@ def read_event(event):
             raise ValueError("unknown MCP call")
         server = args.get("ServerName", "")
         name, args = f"mcp_{server}_{tool}".casefold(), params
-    for prefix in ("mcp__t3-code__", "mcp__t3_code__", "mcp_t3-code_"):
+    for prefix in ("mcp__t3-code__", "mcp__t3_code__", "mcp_t3-code_", "mcp_t3_code_"):
         if name.startswith(prefix):
-            fields = T3_TEXT.get(name[len(prefix):], ())
-            args = {k: v for k, v in args.items() if k not in fields or not isinstance(v, str)}
+            t3_tool = name[len(prefix):]
+            if t3_tool == "tool_call":
+                inner_name = args.get("name")
+                inner_args = args.get("arguments")
+                if isinstance(inner_name, str) and inner_name.strip() and isinstance(inner_args, dict):
+                    t3_tool = inner_name.casefold()
+                    extra = {k: v for k, v in args.items() if k.casefold() not in {"name", "arguments", "toolsummary"}}
+                    args = {**extra, **inner_args}
+                    name = f"{prefix}{t3_tool}"
+            fields = T3_TEXT.get(t3_tool, ())
+            if fields:
+                allowed = fields | {"toolsummary"}
+                args = {k: v for k, v in args.items() if k.casefold() not in allowed or not isinstance(v, str)}
             break
     schema = TOOL_SCHEMAS.get(name)
     if schema is not None:
@@ -325,15 +356,21 @@ def read_event(event):
 # --- 2. Shell command lines ------------------------------------------------------------------
 
 # Words that run the next word as a command, and options that take a command string.
-PREFIXES = {"&", ".", "call", "exec", "env", "nohup", "time", "sudo", "start", "start-process",
+PREFIXES = {"&", ".", "call", "exec", "nohup", "time", "sudo", "start", "start-process",
             "xargs", "uvx", "command"}
 UV_VALUES = {"--project", "--directory", "--with", "--python", "-p", "--package", "--env-file", "--extra",
              "--group", "--index", "--with-requirements", "--from", "--config-file", "--cache-dir",
              "--python-preference", "--python-fetch", "--color", "-w", "--with-editable", "-i",
              "--index-url", "-f", "--find-links", "-P", "--upgrade-package", "-C", "--config-setting"}
 PYTHON = re.compile(r"(?:python(?:3(?:\.\d+)?)?w?|py)")
-MODULES = {"spsheet_get": "spsheet-read", "spsheet_get.cli": "spsheet-read", "spsheet_write": "spsheet-write",
-           "spsheet_write.cli": "spsheet-write", "spsheet_auto": "spsheet-auto", "spsheet_auto.cli": "spsheet-auto"}
+MODULES = {"spsheet_get": ("spsheet-read", ()), "spsheet_get.cli": ("spsheet-read", ()),
+           "spsheet_get.structure": ("spsheet-read", ("structure",)),
+           "spsheet_get.review_cells": ("spsheet-read", ("review-cells",)),
+           "spsheet_get.show": ("spsheet-read", ("show",)),
+           "spsheet_get.review_output": ("spsheet-read", ("review-output",)),
+           "spsheet_get.check": ("spsheet-read", ("check",)),
+           "spsheet_write": ("spsheet-write", ()), "spsheet_write.cli": ("spsheet-write", ()),
+           "spsheet_auto": ("spsheet-auto", ()), "spsheet_auto.cli": ("spsheet-auto", ())}
 # Commands that connect to Google directly or open a window a human must answer.
 HUMAN_ONLY = {"spsheet-read": {"structure", "review-cells"}, "spsheet-get": {"structure", "review-cells"},
               "spsheet-write": {"review", "apply", "retry"}, "spsheet-auto": {"manage", "start"}}
@@ -342,7 +379,8 @@ READ_ONLY = {"cat", "type", "get-content", "gc", "head", "tail", "less", "more",
              "test-path", "resolve-path", "tree", "file", "sort", "uniq", "diff", "fc", "echo", "write-output",
              "printf", "get-filehash", "sha256sum", "pwd", "get-location", "where", "which", "get-command",
              "select-object", "where-object", "foreach-object", "format-table", "format-list", "out-string"}
-GIT_READ_ONLY = {"status", "diff", "log", "show", "grep", "ls-files", "blame", "rev-parse", "cat-file", "describe"}
+GIT_READ_ONLY = {"status", "diff", "log", "show", "grep", "ls-files", "ls-tree", "check-ignore",
+                 "rev-list", "diff-tree", "shortlog", "blame", "rev-parse", "cat-file", "describe"}
 NETWORK = {"curl", "wget", "invoke-webrequest", "iwr", "invoke-restmethod", "irm", "http", "https"}
 
 
@@ -362,7 +400,38 @@ def module_command(words, start):
     python -m and uv run -m run the same modules: one name for both, so the same rules apply.
     """
     name = words[start] if start < len(words) else ""
-    return MODULES.get(name, "python -m " + name), words[start + 1:]
+    mapped = MODULES.get(name)
+    if mapped is not None:
+        return mapped[0], [*mapped[1], *words[start + 1:]]
+    return "python -m " + name, words[start + 1:]
+
+
+def _ps_flat_args(ps_args):
+    """Flatten PowerShell -Param:Value and comma-array literals for commands outside PS_FILES."""
+    flat = []
+    it = iter(ps_args)
+    for item in it:
+        if isinstance(item, tuple):
+            flat.extend(item)
+        elif item.endswith(":"):
+            val = next(it, None)
+            if item.startswith("--") or "=" in item:
+                suffix = val[0] if isinstance(val, tuple) and len(val) == 1 else ""
+                flat.append(item + suffix)
+                if isinstance(val, tuple) and len(val) > 1:
+                    flat.extend(val[1:])
+            else:
+                flat.append(item[:-1])
+                if isinstance(val, tuple):
+                    flat.extend(val)
+                elif val is not None:
+                    flat.append(val)
+        else:
+            flat.append(item)
+    return flat
+
+
+SHELL_C_FLAG = re.compile(r"-[a-zA-Z]*c[a-zA-Z]*")
 
 
 def commands(command, depth=0, *, windows_ps=False):
@@ -379,10 +448,13 @@ def commands(command, depth=0, *, windows_ps=False):
         if word in {"bash", "pwsh", "powershell", "cmd", "sh", "zsh"}:
             for j, value in enumerate(args):
                 flag = value.casefold()
-                if word in {"pwsh", "powershell"} and flag in {"-e", "-ec", "-enc", "-encodedcommand"}:
+                if value == "--":
+                    break
+                if word in {"pwsh", "powershell"} and (
+                        flag in {"-e", "-ec"} or (len(flag) >= 3 and "-encodedcommand".startswith(flag))):
                     yield ":encoded", []
                     return
-                if flag == "-file":
+                if word in {"pwsh", "powershell"} and (flag == "-f" or (len(flag) >= 3 and "-file".startswith(flag))):
                     break
                 if word == "cmd" and flag in {"/c", "/k"}:
                     # Already separated argv only. Never parse cmd syntax as Bash.
@@ -391,11 +463,15 @@ def commands(command, depth=0, *, windows_ps=False):
                         raise ValueError("unsupported cmd syntax")
                     yield from commands(syntax.Command(tuple(rest)), depth + 1)
                     return
-                if word == "bash" and value in {"-c", "-lc", "-ic"}:
+                if word == "bash" and SHELL_C_FLAG.fullmatch(value):
+                    if j + 1 >= len(args):
+                        raise ValueError("no command")
                     children = syntax.bash(args[j + 1])
-                elif word in {"pwsh", "powershell"} and flag in {"-command", "-c"}:
+                elif word in {"pwsh", "powershell"} and (flag == "-c" or (len(flag) >= 4 and "-command".startswith(flag))):
+                    if j + 1 >= len(args):
+                        raise ValueError("no command")
                     children = syntax.powershell(" ".join(args[j + 1:]))
-                elif word in {"sh", "zsh"} and value in {"-c", "-lc"}:
+                elif word in {"sh", "zsh"} and SHELL_C_FLAG.fullmatch(value):
                     raise ValueError("unsupported shell")
                 else:
                     continue
@@ -413,6 +489,38 @@ def commands(command, depth=0, *, windows_ps=False):
             if cmdlet in PS_FILES:
                 yield cmdlet, command.ps_args
                 return
+        if word == "env":
+            while i < len(words):
+                opt = words[i]
+                if opt == "--":
+                    i += 1
+                    break
+                if opt in {"-S", "--split-string"} or opt.startswith("--split-string="):
+                    raise ValueError("unsupported env syntax")
+                if opt in {"-u", "--unset"}:
+                    if i + 1 >= len(words):
+                        raise ValueError("missing option value")
+                    yield ":assignment", [words[i + 1]]
+                    i += 2
+                elif opt.startswith("--unset="):
+                    yield ":assignment", [opt.partition("=")[2]]
+                    i += 1
+                elif opt in {"-C", "--chdir"}:
+                    if i + 1 >= len(words):
+                        raise ValueError("missing option value")
+                    yield ":cwd", [words[i + 1]]
+                    i += 2
+                elif opt.startswith("--chdir="):
+                    yield ":cwd", [opt.partition("=")[2]]
+                    i += 1
+                elif opt.startswith("-"):
+                    i += 1
+                elif "=" in opt:
+                    yield ":assignment", [opt.partition("=")[0]]
+                    i += 1
+                else:
+                    break
+            continue
         if word in PREFIXES or raw.startswith("-") or "=" in raw:
             continue
         if word == "uv":
@@ -474,7 +582,7 @@ def commands(command, depth=0, *, windows_ps=False):
             elif command.stdin is not None:
                 yield ":python", [command.stdin]
             return
-        yield word, args
+        yield word, (_ps_flat_args(command.ps_args) if i == 1 and command.ps_args is not None else args)
         return
 
 
@@ -515,10 +623,12 @@ def ps_operands(name, args):
         slots.append("destination")
         parameters += " destination"
     elif name == "new-item":
-        parameters = "path name itemtype value"
+        parameters = "path name itemtype value credential"
     elif name in {"set-content", "add-content"}:
+        slots.append("value")
         parameters += " value"
     elif name == "out-file":
+        slots.append("encoding")
         parameters = "filepath literalpath encoding width inputobject"
     elif name == "select-string":
         slots.insert(0, "pattern")
@@ -526,13 +636,15 @@ def ps_operands(name, args):
     elif name == "get-content":
         parameters += " totalcount tail readcount delimiter"
     elif name == "get-childitem":
+        slots.append("filter")
         parameters += " depth attributes"
     elif name == "test-path":
         parameters += " pathtype olderthan newerthan"
     parameters = [*parameters.split(), *PS_COMMON.values(), *PS_SWITCHES.values()]
     aliases = {**PS_COMMON, **PS_SWITCHES,
                "lp": "literalpath", "pspath": "literalpath", "type": "itemtype", "target": "value",
-               "first": "totalcount", "last": "tail", "path": "filepath" if name == "out-file" else "path"}
+               "first": "totalcount", "head": "totalcount", "last": "tail",
+               "path": "filepath" if name == "out-file" else "path"}
     bound, positional = {}, []
     it = iter(args)
     for arg in it:
@@ -555,8 +667,11 @@ def ps_operands(name, args):
             bound[key] = (value,) if isinstance(value, str) else value
         else:
             positional.append((arg,) if isinstance(arg, str) else arg)
-    bound.update(zip((k for k in slots if k not in bound), positional))
+    unbound = [k for k in slots if k not in bound]
+    bound.update(zip(unbound, positional))
+    extra = [value for group in positional[len(unbound):] for value in group]
     paths = bound.get("path", ())
+    writes = name not in READ_ONLY and name != "copy-item"
     if name == "new-item":
         if "name" in bound:
             leaf, = bound["name"]
@@ -565,9 +680,11 @@ def ps_operands(name, args):
             for value in bound.get("value", ()):
                 yield value, False
     for path in paths:
-        yield path, name not in READ_ONLY and name != "copy-item"
+        yield path, writes
     for dest in bound.get("destination", ()):
         yield dest, True
+    for value in extra:
+        yield value, writes
 
 
 # Only syntax and file roles are needed here. Tests compare these signatures with
@@ -695,10 +812,11 @@ def operands(name, args):
             if sub in {"tag", "merge", "notes"}:
                 reads = {"-F", "--file"}
             flags = {"tag": "asfe", "stash": "pSkuaq", "merge": "qven", "notes": "fe"}[sub]
-        elif sub in {"diff", "log", "show"}:
-            outputs = {"--output"}
-            data = {"-S", "-G", "--diff-filter", "--word-diff-regex"}
-            if sub in {"log", "show"}:
+        elif sub in {"diff", "log", "show", "rev-list", "shortlog"}:
+            if sub in {"diff", "log", "show"}:
+                outputs = {"--output"}
+                data = {"-S", "-G", "--diff-filter", "--word-diff-regex"}
+            if sub in {"log", "show", "rev-list", "shortlog"}:
                 data |= {"--format", "--grep", "--author", "--committer", "-n", "--max-count"}
         elif sub == "config":
             paths = False  # config keys and values are data
@@ -734,9 +852,6 @@ def operands(name, args):
         write = False
     elif name.startswith("python -m "):
         module = name.removeprefix("python -m ")
-        if module in {"spsheet_get.show", "spsheet_get.review_output", "spsheet_get.check"}:
-            yield from cli_operands("spsheet-read", [module.split(".")[-1].replace("_", "-"), *args])
-            return
         if module == "unittest":
             flags = "vqfb"
             data = {"-k", "-p", "--pattern"}
@@ -760,7 +875,9 @@ def operands(name, args):
                 "-e", "--regexp", "-m", "--max-count"}
         reads = {"-f", "--file"}
         if name == "rg":
-            data |= {"-g", "--glob", "-t", "--type", "-T", "--type-not", "--color", "-r", "--replace"}
+            data |= {"-g", "--glob", "--iglob", "-t", "--type", "-T", "--type-not", "--color", "-r", "--replace",
+                     "-d", "--max-depth", "-M", "--max-columns", "-j", "--threads", "-E", "--encoding",
+                     "--sort", "--sortr", "--max-filesize"}
             reads.add("--ignore-file")
         else:
             data |= {"--include", "--exclude", "--exclude-dir"}
@@ -781,6 +898,15 @@ def operands(name, args):
                 positional.clear()  # revisions and search terms precede the pathspec
                 pattern = True
             options = False
+        elif options and name == "findstr" and arg.startswith("/"):
+            flag = arg.casefold()
+            if flag.startswith("/c:"):
+                pattern = True
+            elif flag.startswith(("/f:", "/g:", "/d:")):
+                value = arg[3:]
+                if value and value != "/":
+                    yield value, False
+                pattern |= flag.startswith("/g:")
         elif options and arg.startswith("-"):
             key, sep, value = arg.partition("=")
             if not arg.startswith("--") and (flags or name in {"git", "gh", "uv", "python -m cProfile"}):
@@ -830,6 +956,11 @@ def operands(name, args):
 PURE = {"formula", "syntax", "redact", "compact", "review_output", "check", "show", "progress"}
 PROFILES = re.compile(r"(?:\.bashrc|\.bash_profile|\.zshrc|\.profile|profile\.ps1)$")
 SENSITIVE_DIRS = (HOME + "/.spsheet-auto", HOME + "/appdata/roaming/gspread", HOME + "/.config/gspread")
+SHELL_SEARCH = {"rg", "grep", "findstr", "select-string", "sls", "find", "tree", "get-childitem", "gci", "ls", "dir"}
+ENV_COMMANDS = {":variable", ":assignment", "unset", "export", "setx", "set", "remove-item",
+                "set-item", "get-item", "clear-item", "printenv", "env"}
+ENV_PATH_COMMANDS = {"get-content", "set-content", "get-childitem", "ri", "del", "erase", "rm", "si", "cli"}
+ENV_READ_ONLY = {":variable", "get-item", "get-content", "get-childitem", "printenv"}
 
 
 def deny(key, detail=None):
@@ -838,6 +969,12 @@ def deny(key, detail=None):
 
 def contains(directory, path):
     return path == directory or path.startswith(directory.rstrip("/") + "/")
+
+
+def check_search_roots(paths):
+    roots = [re.split(r"[*?\[{]", path, maxsplit=1)[0].rstrip("/") or "/" for path in paths]
+    if any(contains(root, directory) for root in roots for directory in SENSITIVE_DIRS):
+        return deny("search_root")
 
 
 def probe():
@@ -909,21 +1046,31 @@ def check_command(name, args, cwd, developing):
         return deny("direct")
     if command := human_command(name, args):
         return deny(None, HUMAN.format(command))
-    if name in {":variable", ":assignment", "unset", "export", "setx", "set", "remove-item",
-                "set-item", "get-item", "env"}:
+    if name in ENV_COMMANDS | ENV_PATH_COMMANDS:
         for arg in (v for a in args for v in (a if isinstance(a, tuple) else (a,))):
-            var = arg.casefold().split("=")[0].lstrip("$").removeprefix("env:")
+            raw_var = arg.casefold()
+            if name in ENV_PATH_COMMANDS and not raw_var.startswith("env:"):
+                continue
+            var = raw_var.split("=")[0].lstrip("$").removeprefix("env:").lstrip("\\/")
             if var in p.KEY_VARIABLES:
                 return deny("key_variables")
-            if var == p.GUARD_VARIABLE and name not in {":variable", "get-item"}:
+            if var == p.GUARD_VARIABLE and name not in ENV_READ_ONLY:
                 return deny("dev_switch")
     if name in {":variable", ":assignment"}:
         return None
+    file_targets = []
     for value, writes in operands(name, args):
         if writes is None:
             if google_url(value):
                 return deny("network")
-        elif value and (reason := check_paths((absolute(value, cwd),), writes, developing)):
+        elif value:
+            resolved = absolute(value, cwd)
+            file_targets.append(resolved)
+            if reason := check_paths((resolved,), writes, developing):
+                return reason
+    if name in SHELL_SEARCH:
+        search_paths = file_targets or (() if name in {"select-string", "sls"} else (cwd,))
+        if search_paths and (reason := check_search_roots(search_paths)):
             return reason
 
 
@@ -955,9 +1102,8 @@ def decide(op, developing):
     if reason := check_paths(op.paths, op.kind == "write", developing):
         return reason
     if op.kind == "search":
-        roots = [re.split(r"[*?\[{]", path, maxsplit=1)[0].rstrip("/") or "/" for path in op.paths]
-        if any(contains(root, directory) for root in roots for directory in SENSITIVE_DIRS):
-            return deny("search_root")
+        if reason := check_search_roots(op.paths):
+            return reason
     if op.kind == "write" and not developing:
         for path, body in op.additions:
             if path.endswith(".py") and (reason := check_python(body, "", False, False)):
@@ -969,6 +1115,11 @@ def inspect_event(event):
         return decide(read_event(event), p.developing())
     except syntax.ParseError as exc:
         return deny("syntax", f"{exc}の構文エラーで実行を拒否しました．" if exc.args else None)
+    except syntax.ParserUnavailable as exc:
+        return deny("undetermined", f"spsheet が操作の内容を判定できなかったため，実行を拒否しました（{exc}）．")
+    except ValueError as exc:
+        detail = UNDETERMINED.get(exc.args[0]) if exc.args else None
+        return deny("undetermined", f"spsheet が操作の内容を判定できなかったため，実行を拒否しました（{detail}）．" if detail else None)
     except Exception:  # fail closed, including on an event shape this module does not know
         return deny("undetermined")
 

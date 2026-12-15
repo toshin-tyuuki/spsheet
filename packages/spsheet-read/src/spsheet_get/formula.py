@@ -116,7 +116,7 @@ def workbook_catalog(meta) -> WorkbookCatalog:
             continue
         area = item.get("range")
         range_id = item.get("namedRangeId")
-        sid = area.get("sheetId") if isinstance(area, dict) else None
+        sid = area.get("sheetId", 0) if isinstance(area, dict) else None
         if isinstance(range_id, str) and range_id and (sid is None or type(sid) is int):
             named_ranges.append((item["name"], range_id, sid))
     sheets, named_ranges, tables = tuple(sheets), tuple(named_ranges), tuple(tables)

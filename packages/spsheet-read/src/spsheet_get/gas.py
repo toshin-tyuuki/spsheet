@@ -314,6 +314,77 @@ def _verify_tree(folder, digest):
     return raw, verified
 
 
+_WIN32_ACL_API = None
+
+
+def _win32_acl_api():
+    global _WIN32_ACL_API
+    if _WIN32_ACL_API is not None:
+        return _WIN32_ACL_API
+    from ctypes import wintypes
+
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    get_security = advapi.GetNamedSecurityInfoW
+    get_security.argtypes = [wintypes.LPWSTR, ctypes.c_int, wintypes.DWORD,
+                             ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
+                             ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
+                             ctypes.POINTER(ctypes.c_void_p)]
+    get_security.restype = wintypes.DWORD
+    get_owner = advapi.GetSecurityDescriptorOwner
+    get_owner.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.BOOL)]
+    get_owner.restype = wintypes.BOOL
+    get_dacl = advapi.GetSecurityDescriptorDacl
+    get_dacl.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.BOOL),
+                         ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.BOOL)]
+    get_dacl.restype = wintypes.BOOL
+    get_acl_info = advapi.GetAclInformation
+    get_acl_info.argtypes = [ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.c_int]
+    get_acl_info.restype = wintypes.BOOL
+    get_ace = advapi.GetAce
+    get_ace.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)]
+    get_ace.restype = wintypes.BOOL
+    sid_to_text = advapi.ConvertSidToStringSidW
+    sid_to_text.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR)]
+    sid_to_text.restype = wintypes.BOOL
+    open_token = advapi.OpenProcessToken
+    open_token.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    open_token.restype = wintypes.BOOL
+    get_token_info = advapi.GetTokenInformation
+    get_token_info.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,
+                               wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    get_token_info.restype = wintypes.BOOL
+    current_process = kernel.GetCurrentProcess
+    current_process.argtypes = []
+    current_process.restype = wintypes.HANDLE
+    close_handle = kernel.CloseHandle
+    close_handle.argtypes = [wintypes.HANDLE]
+    close_handle.restype = wintypes.BOOL
+    local_free = kernel.LocalFree
+    local_free.argtypes = [ctypes.c_void_p]
+
+    class AclSizeInformation(ctypes.Structure):
+        _fields_ = [("AceCount", wintypes.DWORD), ("AclBytesInUse", wintypes.DWORD),
+                    ("AclBytesFree", wintypes.DWORD)]
+
+    class AceHeader(ctypes.Structure):
+        _fields_ = [("AceType", ctypes.c_ubyte), ("AceFlags", ctypes.c_ubyte),
+                    ("AceSize", wintypes.WORD)]
+
+    class SidAndAttributes(ctypes.Structure):
+        _fields_ = [("Sid", ctypes.c_void_p), ("Attributes", wintypes.DWORD)]
+
+    class TokenUser(ctypes.Structure):
+        _fields_ = [("User", SidAndAttributes)]
+
+    _WIN32_ACL_API = (
+        wintypes, get_security, get_owner, get_dacl, get_acl_info, get_ace,
+        sid_to_text, open_token, get_token_info, current_process, close_handle,
+        local_free, AclSizeInformation, AceHeader, TokenUser,
+    )
+    return _WIN32_ACL_API
+
+
 def verify_release_acl(paths):
     """Fail closed unless this user owns the tree and other principals cannot modify it."""
     paths = [projects.direct(Path(path)) for path in paths]
@@ -324,35 +395,9 @@ def verify_release_acl(paths):
                    and path.stat().st_mode & 0o777 == (0o700 if path.is_dir() else 0o600)
                    for path in paths)
     try:
-        from ctypes import wintypes
-
-        advapi = ctypes.WinDLL("advapi32", use_last_error=True)
-        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-        get_security = advapi.GetNamedSecurityInfoW
-        get_security.argtypes = [wintypes.LPWSTR, ctypes.c_int, wintypes.DWORD,
-                                 ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
-                                 ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
-                                 ctypes.POINTER(ctypes.c_void_p)]
-        get_security.restype = wintypes.DWORD
-        get_owner = advapi.GetSecurityDescriptorOwner
-        get_owner.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.BOOL)]
-        get_dacl = advapi.GetSecurityDescriptorDacl
-        get_dacl.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.BOOL),
-                             ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.BOOL)]
-        get_acl_info = advapi.GetAclInformation
-        get_acl_info.argtypes = [ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.c_int]
-        get_ace = advapi.GetAce
-        get_ace.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)]
-        sid_to_text = advapi.ConvertSidToStringSidW
-        sid_to_text.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR)]
-        local_free = kernel.LocalFree
-        local_free.argtypes = [ctypes.c_void_p]
-        get_username = advapi.GetUserNameW
-        get_username.argtypes = [wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
-        lookup_name = advapi.LookupAccountNameW
-        lookup_name.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.c_void_p,
-                                ctypes.POINTER(wintypes.DWORD), wintypes.LPWSTR,
-                                ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.DWORD)]
+        (wintypes, get_security, get_owner, get_dacl, get_acl_info, get_ace,
+         sid_to_text, open_token, get_token_info, current_process, close_handle,
+         local_free, AclSizeInformation, AceHeader, TokenUser) = _win32_acl_api()
 
         def require(result):
             if not result:
@@ -366,25 +411,18 @@ def verify_release_acl(paths):
             finally:
                 local_free(ctypes.cast(value, ctypes.c_void_p))
 
-        username_length = wintypes.DWORD(256)
-        username = ctypes.create_unicode_buffer(username_length.value)
-        require(get_username(username, ctypes.byref(username_length)))
-        sid_length, domain_length, use = wintypes.DWORD(), wintypes.DWORD(), wintypes.DWORD()
-        lookup_name(None, username.value, None, ctypes.byref(sid_length), None,
-                    ctypes.byref(domain_length), ctypes.byref(use))
-        sid_buffer = ctypes.create_string_buffer(sid_length.value)
-        domain = ctypes.create_unicode_buffer(max(1, domain_length.value))
-        require(lookup_name(None, username.value, sid_buffer, ctypes.byref(sid_length), domain,
-                            ctypes.byref(domain_length), ctypes.byref(use)))
-        current_sid = sid_string(ctypes.cast(sid_buffer, ctypes.c_void_p))
-
-        class AclSizeInformation(ctypes.Structure):
-            _fields_ = [("AceCount", wintypes.DWORD), ("AclBytesInUse", wintypes.DWORD),
-                        ("AclBytesFree", wintypes.DWORD)]
-
-        class AceHeader(ctypes.Structure):
-            _fields_ = [("AceType", ctypes.c_ubyte), ("AceFlags", ctypes.c_ubyte),
-                        ("AceSize", wintypes.WORD)]
+        token = wintypes.HANDLE()
+        require(open_token(current_process(), 0x0008, ctypes.byref(token)))
+        try:
+            length = wintypes.DWORD()
+            get_token_info(token, 1, None, 0, ctypes.byref(length))
+            if not length.value:
+                raise OSError(ctypes.get_last_error())
+            buf = ctypes.create_string_buffer(length.value)
+            require(get_token_info(token, 1, buf, length.value, ctypes.byref(length)))
+            current_sid = sid_string(ctypes.cast(buf, ctypes.POINTER(TokenUser)).contents.User.Sid)
+        finally:
+            close_handle(token)
 
         trusted = {current_sid, "S-1-5-18", "S-1-5-32-544", "S-1-3-4"}
         allow_types = {0, 5, 9, 11}  # standard, object, callback and callback-object allow ACEs

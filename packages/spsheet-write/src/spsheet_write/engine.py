@@ -552,9 +552,9 @@ class Session:
                     self.grant_result = "conflict"
                 elif isinstance(update, PolicyUpdated):
                     self.grant_result = "saved"
-            except Exception:
+            except Exception as exc:
+                access.record_error(exc)
                 self.grant_result = "failed"
-                raise
 
     def before_send(self, plan, reviewed):
         self.store.start_send(self.digest, plan, automatic=self.automatic,
