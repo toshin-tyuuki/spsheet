@@ -157,6 +157,16 @@ class ShowCommandTest(unittest.TestCase):
         code, out, err = run_show(self.document, "--sheet", "名簿", "--search", "ref", "--cursor", cursor)
         self.assertEqual((code, out), (2, ""))
 
+    def test_text_page_footer_names_the_section_and_marks_only_searches(self):
+        code, out, _ = run_show(self.document, "--sheet", "名簿", "--limit", "2")
+        self.assertEqual(code, 0)
+        self.assertIn("\n数式 ", out)
+        self.assertNotIn("検索に一致", out)
+        _, out, _ = run_show(self.document, "--sheet", "名簿", "--search", "A2", "--limit", "2")
+        self.assertIn("数式（検索に一致）", out)
+        _, out, _ = run_show(self.document, "--sheet", "名簿", "--section", "errors", "--limit", "2")
+        self.assertIn("\nエラー ", out)
+
     def test_formula_search_filters_before_paging(self):
         document = copy.deepcopy(self.document)
         document["spreadsheets"][0]["sheets"][0]["formulas"] = [

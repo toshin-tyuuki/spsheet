@@ -136,7 +136,7 @@ class OutputOptionTest(unittest.TestCase):
             (Path(directory) / ".gitignore").write_text("kept/\n", encoding="utf-8")
             _, _, plain = self.run_structure("-o", str(Path(directory) / "out.json"))
             _, _, ignored = self.run_structure("-o", str(Path(directory) / "kept" / "out.json"))
-        self.assertIn("Git does not ignore", plain)
+        self.assertIn("Gitの除外対象ではありません", plain)
         self.assertNotIn("Warning", ignored)
 
     def test_failed_extraction_leaves_no_file_and_exits_with_1(self):

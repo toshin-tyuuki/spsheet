@@ -28,7 +28,7 @@ def build_parser(prog=None) -> argparse.ArgumentParser:
                         help="同じ仮名を使うグループ名と提案内の範囲（複数可）")
     parser.add_argument("--reason", default="", help=f"範囲を確認する理由（{MAX_REASON}文字まで）")
     parser.add_argument("--save-as", metavar="PATH",
-                        help="保存先の候補．request header では省略を推奨（指定時は正規の見出し名のみ）")
+                        help="保存するファイル名の候補．request header では指定しない")
     return parser
 
 

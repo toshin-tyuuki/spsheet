@@ -56,14 +56,14 @@ def main(argv=None, prog=None) -> int:
         sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(
         prog=prog,
-        description="Say whether a JSON is a default structure output. Prints one line and never shows the file's content.",
+        description="JSONが構造の既定出力かどうかを1行で表示します．ファイルの内容は表示しません．",
     )
-    parser.add_argument("path", help="structure JSON to check")
+    parser.add_argument("path", help="確認する構造JSON")
     args = parser.parse_args(argv)
     try:
         reasons = reasons_not_default(review_output.load(Path(args.path)))
     except ValueError as exc:
-        print(f"確認できなかった: {exc}", file=sys.stderr)
+        print(f"確認できません: {exc}", file=sys.stderr)
         return 2
     if reasons:
         print("既定出力ではない: " + "，".join(reasons))

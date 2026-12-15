@@ -125,7 +125,7 @@ class CollectTest(unittest.TestCase):
         self.assertEqual(len(report.reviewed), 2)
         text = ro.render(report)
         self.assertIn("うち仮名 1 件", text)
-        self.assertIn("名簿!B2  number  85", text)
+        self.assertIn("名簿!B2  数値  85", text)
 
     def test_a_reviewed_value_is_flagged_even_when_only_the_saved_value_looks_personal(self):
         document = real_structure_output()

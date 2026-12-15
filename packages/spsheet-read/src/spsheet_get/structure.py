@@ -458,7 +458,7 @@ def main(argv=None, prog=None):
         parser.error(f"--reviewed-cells: {exc}")
     text, failed = extract(google.reader(), args, reviewed_cells)
     if failed:  # the exit code stays 0: the root was read and is saved
-        print(f"Warning: {failed} followed spreadsheet(s) could not be read; see failed_imports. The output is incomplete.", file=sys.stderr)
+        print(f"警告: 参照先 {failed} 件を取得できませんでした．出力は不完全です．failed_imports を確認してください．", file=sys.stderr)
     if output_path is None:
         sys.stdout.write(text)
         return
@@ -533,7 +533,7 @@ def warn_if_not_git_ignored(path: Path) -> None:
     except (OSError, subprocess.SubprocessError):
         return
     if ignored == 1:  # 0: ignored, 128: not in a Git repository
-        print(f"Warning: Git does not ignore {path}. It holds sheet names and formulas; do not commit it.", file=sys.stderr)
+        print(f"警告: {path} はGitの除外対象ではありません．シート名と数式を含むため，コミットしないでください．", file=sys.stderr)
 
 
 def describe_error(exc: Exception) -> str:

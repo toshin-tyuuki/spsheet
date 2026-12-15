@@ -21,6 +21,9 @@ from .grid_read import GRID_EXTRACTION_STATES
 
 MAX_RANGES_SHOWN = 8
 MAX_PAGE_SIZE = 100
+SECTIONS = {"formulas": "数式", "errors": "エラー", "formula_analysis_issues": "解析・参照の確認が必要な式",
+            "data_validations": "入力規則", "conditional_formats": "条件付き書式",
+            "setting_dependencies": "規則内の式の依存"}
 
 
 def _ranges(ranges) -> str:
@@ -65,15 +68,14 @@ def render_overview(spreadsheet: dict, extracted_at=None, unfollowed=()) -> str:
     return "\n".join(lines)
 
 
-def render_sheet(sheet: dict, page: dict | None = None) -> str:
+def render_sheet(sheet: dict, page: dict | None = None, searched: bool = False) -> str:
     size = f"{sheet['rows']}行×{sheet['cols']}列" if "rows" in sheet and "cols" in sheet else "大きさ不明"
     notes = [text for key, text in (("type", f"種類 {sheet.get('type')}"), ("hidden", "非表示")) if sheet.get(key)]
     lines = [f"# {sheet.get('name')}（{size}" + ("，" + "，".join(notes) if notes else "") + "）"]
     status = sheet.get("grid_extraction")
-    if status in GRID_EXTRACTION_STATES and status != "complete":
-        lines.append(f"注: グリッド取得状態 {status}")
-    elif status and status != "complete":
-        lines.append("注: グリッド取得状態 unavailable_grid_state")
+    if status and status != "complete":
+        code = status if status in GRID_EXTRACTION_STATES else "unavailable_grid_state"
+        lines.append(f"注: このシートのセルは取得していません（状態 {code}）．数式やエラーの一覧は空でも0件とは限りません")
 
     formulas = [item for item in sheet.get("formulas", []) if isinstance(item, dict)]
     if formulas:
@@ -115,7 +117,7 @@ def render_sheet(sheet: dict, page: dict | None = None) -> str:
     if sheet.get("setting_dependencies"):
         lines += ["", "## 規則内の式の依存", *[compact.flat(item) for item in sheet["setting_dependencies"]]]
     if page:
-        label = "数式検索一致" if page["section"] == "formulas" else page["section"]
+        label = SECTIONS.get(page["section"], page["section"]) + ("（検索に一致）" if searched else "")
         lines += ["", f"{label} {page['total']} 件中 {page['shown']} 件を表示（offset={page['offset']}，limit={page['limit']}）"]
         if page.get("next_cursor"):
             lines.append(f"次のページ: --cursor {page['next_cursor']}")
@@ -250,27 +252,28 @@ def main(argv=None, prog=None) -> int:
         sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(
         prog=prog,
-        description="Show a default structure output in parts: an overview, or one sheet. Reads the file only.",
+        description="既定出力の構造JSONを，概要またはシートごとに表示します．ファイルを読むだけで，Googleには接続しません．",
     )
-    parser.add_argument("path", help="structure JSON (a default output)")
-    parser.add_argument("--sheet", action="append", default=[], metavar="NAME", help="show this sheet (repeatable); without it, show the overview")
-    parser.add_argument("--json", action="store_true", help="print JSON instead of text")
-    parser.add_argument("--section", choices=("formulas", "errors", "formula_analysis_issues",
-                        "data_validations", "conditional_formats", "setting_dependencies"),
-                        help="page only this section of one sheet (default for pages: formulas)")
-    parser.add_argument("--offset", type=int, help="first item to show, zero-based")
-    parser.add_argument("--limit", type=int, help=f"items per page (1–{MAX_PAGE_SIZE})")
-    parser.add_argument("--search", help="case-insensitive substring in formula or ranges, or selected section")
-    parser.add_argument("--cursor", help="continue with the same document, --sheet, --section and --search")
+    parser.add_argument("path", help="構造JSON（既定出力）")
+    parser.add_argument("--sheet", action="append", default=[], metavar="NAME",
+                        help="表示するシート名（複数可）．省略時は概要を表示")
+    parser.add_argument("--json", action="store_true", help="テキストではなくJSONで表示")
+    parser.add_argument("--section", choices=tuple(SECTIONS),
+                        help="1シートのこの節だけをページ単位で表示（既定は formulas）")
+    parser.add_argument("--offset", type=int, help="表示を始める位置（0から数える）")
+    parser.add_argument("--limit", type=int, help=f"1ページの件数（1〜{MAX_PAGE_SIZE}）")
+    parser.add_argument("--search", help="数式・範囲，または選んだ節の内容を大文字小文字を区別せずに検索")
+    parser.add_argument("--cursor", help="前回と同じ文書・--sheet・--section・--search で次のページを表示")
     args = parser.parse_args(argv)
     try:
         document = review_output.load(Path(args.path))
         reasons = check.reasons_not_default(document)
     except ValueError as exc:
-        print(f"表示できなかった: {exc}", file=sys.stderr)
+        print(f"表示できません: {exc}", file=sys.stderr)
         return 2
     if reasons:
-        print("表示しない: 既定出力ではない（" + "，".join(reasons) + "）．人が示したファイルを直接読む", file=sys.stderr)
+        print("既定出力ではないため表示しません（" + "，".join(reasons) + "）．"
+              "このファイルは，依頼が返した保存先か人が示したものである場合だけ直接読んでください．", file=sys.stderr)
         return 1
     paged = any(value is not None for value in (args.offset, args.limit, args.search, args.cursor, args.section))
     if paged and len(args.sheet) != 1:
@@ -293,7 +296,7 @@ def main(argv=None, prog=None) -> int:
     by_name = {sheet.get("name"): sheet for sheet in sheets if isinstance(sheet, dict)}
     missing = [name for name in args.sheet if name not in by_name]
     if missing:
-        print(f"シートが見つからない: {len(missing)} 件．名前は `show FILE` の一覧で確かめる", file=sys.stderr)
+        print(f"シートが見つかりません（{len(missing)} 件）．`show FILE` の概要でシート名を確認してください．", file=sys.stderr)
         return 2
     chosen = [by_name[name] for name in dict.fromkeys(args.sheet)]
     pages = []
@@ -303,7 +306,7 @@ def main(argv=None, prog=None) -> int:
             selected, page = _page_sheet(document, chosen[0], args.sheet[0], args.offset or 0,
                                          limit, args.search, args.cursor, args.section or "formulas")
         except ValueError as exc:
-            print(f"ページを表示できなかった: {exc}", file=sys.stderr)
+            print(f"ページを表示できません: {exc}", file=sys.stderr)
             return 2
         chosen = [selected]
         pages = [page]
@@ -314,7 +317,8 @@ def main(argv=None, prog=None) -> int:
         body = ",\n".join(compact.dumps(sheet, depth=4).rstrip("\n") for sheet in body_items)
         print(body if len(body_items) == 1 else f"[\n{body}\n]")  # one sheet: an object; several: an array
     else:
-        print("\n\n".join(render_sheet(sheet, page) for sheet, page in zip(chosen, pages or [None] * len(chosen))))
+        print("\n\n".join(render_sheet(sheet, page, bool(args.search))
+                          for sheet, page in zip(chosen, pages or [None] * len(chosen))))
     return 0
 
 

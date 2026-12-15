@@ -27,6 +27,7 @@ from . import compact
 from . import formula as formula_tools
 
 MAX_FILE_BYTES = 200_000_000
+VALUE_TYPES = {"string": "文字列", "number": "数値", "boolean": "真偽値"}
 
 CATEGORIES = (
     ("title", "文書名"),
@@ -373,7 +374,8 @@ def render(report: Report, limit: int = 40, show_all: bool = False, source: str 
         lines.append(f"--- 承認済みセル値（{len(report.reviewed)} 件．人が選んで保存したもの）---")
         for item in report.reviewed[: None if show_all else limit]:
             value = _quote(str(item.get("value")), None if show_all else 60) if item.get("value_type") == "string" else str(item.get("value"))
-            lines.append(f"  {item.get('sheet')}!{item.get('cell')}  {item.get('value_type')}  {value}")
+            kind = VALUE_TYPES.get(item.get("value_type"), item.get("value_type"))
+            lines.append(f"  {item.get('sheet')}!{item.get('cell')}  {kind}  {value}")
         if not show_all and len(report.reviewed) > limit:
             lines.append(f"  …ほか {len(report.reviewed) - limit} 件（--all で全件）")
         lines.append("")
@@ -407,18 +409,19 @@ def load(path: Path) -> dict:
 def main(argv=None, prog=None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
-    parser = argparse.ArgumentParser(prog=prog, description="Summarise what a structure JSON would disclose.")
-    parser.add_argument("path", help="structure JSON (optionally with reviewed cells)")
-    parser.add_argument("--limit", type=int, default=40, help="items shown per section (default 40)")
-    parser.add_argument("--all", action="store_true", help="show every item")
+    parser = argparse.ArgumentParser(
+        prog=prog, description="構造JSONをAIに渡す前に，含まれるシート由来の文字列と承認済みセル値を一覧にします．")
+    parser.add_argument("path", help="構造JSON（承認済みセルを含んでもよい）")
+    parser.add_argument("--limit", type=int, default=40, help="区分ごとの表示件数（既定 40）")
+    parser.add_argument("--all", action="store_true", help="全件を表示")
     args = parser.parse_args(argv)
     if args.limit < 1:
-        parser.error("limit must be at least 1")
+        parser.error("--limit は1以上にしてください")
     path = Path(args.path)
     try:
         report = collect(load(path))
     except ValueError as exc:
-        print(f"確認できなかった: {exc}", file=sys.stderr)
+        print(f"確認できません: {exc}", file=sys.stderr)
         return 2
     print(render(report, args.limit, args.all, source=path.name, size=path.stat().st_size))
     return 0

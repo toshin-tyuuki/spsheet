@@ -258,7 +258,7 @@ class StructureTest(unittest.TestCase):
                 mock.patch.object(sys, "stdout", out), mock.patch.object(sys, "stderr", err):
             s.main([root, "--follow-id", child])  # exit code stays 0, so the warning is the signal
         self.assertEqual(json.loads(out.getvalue())["failed_imports"], [{"spreadsheet_id": child, "error": "unavailable"}])
-        self.assertIn("could not be read", err.getvalue())
+        self.assertIn("取得できませんでした", err.getvalue())
 
     def test_unparsed_formula_is_reported(self):
         sheet = {}
