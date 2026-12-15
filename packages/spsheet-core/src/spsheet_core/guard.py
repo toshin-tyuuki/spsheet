@@ -246,10 +246,11 @@ T3_TEXT = {
     "send_to_user": {"message"}, "t3_thread_send": {"message"},
     "tool_search": {"query"}, "t3_thread_search": {"query"},
     "delegate_task": {"title", "task"},
+    "html_preview": {"html", "title"},
     "create_issue": {"title", "body"}, "comment_on_issue": {"body"},
     "pull_request_create": {"title", "body"}, "pull_request_update": {"title", "body"},
     "pull_request_respond": {"body"}, "pull_request_review": {"body"},
-    "html_preview": {"html"}, "html_render": {"html", "title"},
+    "html_render": {"html", "title"},
 }
 
 
