@@ -27,7 +27,7 @@
 | `spsheet_get` の純粋な解析モジュール（`formula`，`syntax`，`redact`，`compact`，`review_output`，`check`，`show`，`progress`）のimport | 許可 | 許可 |
 | Google・許可データに届くモジュール（`gspread`，`spsheet_core.google`・`access`・`permissions`・`receiver`，`spsheet_write`，`spsheet_auto`，上記以外の `spsheet_get`）を使うPython | 拒否 | 許可 |
 | テスト，ベンチマーク，プロファイリング，依存関係の更新 | 内容による | 許可 |
-| 人専用コマンド（`spsheet-read structure`・`review-cells`，`spsheet-write review`・`apply`・`retry`，`spsheet-auto manage`・`start`） | 拒否 | 拒否 |
+| 人専用コマンド（`spsheet-read structure`・`review-cells`，`python -m`/`uv run -m` 経由の `spsheet_get.structure`・`review_cells`，`spsheet-write review`・`apply`・`retry`，`spsheet-auto manage`・`start`） | 拒否 | 拒否 |
 | 鍵（gspreadの保存場所，`service_account*.json` など，`SPSHEET_WRITE_KEY` のファイル，`.pem`・`.key`） | 拒否 | 拒否 |
 | 許可・承認・履歴・個人保存（`~/.spsheet-auto`）と受信方式の通信設定（`.spsheet-receiver`） | 拒否 | 拒否 |
 | 旧 `reviewed/`・`output/reviewed-cells*.json` | 拒否 | 拒否 |
@@ -35,7 +35,7 @@
 | シェルでの `SPSHEET_RECEIVER`・`SPSHEET_WRITE_KEY` の変数参照・設定 | 拒否 | 拒否 |
 | `SPSHEET_GUARD_DEV` の設定（参照 `$env:SPSHEET_GUARD_DEV` は許可） | 拒否 | 拒否 |
 | エージェント設定（リポジトリのフック設定以外の `.claude/settings*.json`，`.codex/config.toml` など）の変更．フック設定への `disableAllHooks` と開発用の変数の書き込み | 拒否 | 拒否 |
-| ホームフォルダとその上位，`AppData`，`.config` を範囲にした検索 | 拒否 | 拒否 |
+| ホームフォルダとその上位，`AppData`，`.config` を範囲にした検索（組込み検索ツールとシェル経由の検索・一覧コマンド） | 拒否 | 拒否 |
 | `curl` やPythonによる `googleapis.com` への通信 | 拒否 | 拒否 |
 | エンコードしたコマンド（`-EncodedCommand`），判定できないイベント | 拒否 | 拒否 |
 
@@ -48,7 +48,7 @@
 3. **方針**　`decide` が両モード共通の保護を先に判定し，通常モードだけの制限を後に判定する．
 4. **応答**　Claude CodeとCodexには `permissionDecision: deny`，Antigravityには `decision` を返す．想定外の例外も拒否として返す．入力の内容は応答に含めない．拒否理由は保護の種類を示し，人専用コマンドではコマンド名を示す．
 
-構文エラーでは入力本文を表示せず，PowerShellとPythonは行・列，Bashは言語名を示す．拒否理由の末尾には共通の手順を付ける．AIは拒否された操作とそれに依存する作業を止め，人の対応を待つ．依存しない作業は続けてよい．
+構文エラーでは入力本文を表示せず，PowerShellとPythonは行・列，Bashは言語名を示す．判定不能時は入力本文を含めずに固定の原因（未対応シェル，`cmd /c` の複合構文，別ドライブの相対パス，引数の重複・欠落，対象パスの欠落，`pwsh` 起動失敗・時間切れ等）を区別して示す．拒否理由の末尾には共通の手順を付ける．AIは拒否された操作とそれに依存する作業を止め，人の対応を待つ．依存しない作業は続けてよい．
 
 ## ハーネス別の設定
 
@@ -106,7 +106,7 @@ CodexとClaude Codeは `mcp__.*`，Antigravityは `call_mcp_tool`（`ToolName` �
 | --- | --- | --- |
 | [Git](https://git-scm.com/docs/git) | [commit](https://git-scm.com/docs/git-commit) の `-F` と [grep](https://git-scm.com/docs/git-grep) の `-f` は入力．`diff --output` は出力．グローバルの `-C` は作業ディレクトリ指定 | `grep` と [log](https://git-scm.com/docs/git-log) の `-F` は値を取らない．`commit -C` はコミット，`grep -C` は行数，`commit -m` は本文 |
 | コピー・検索 | コピー元は入力，宛先は出力．検索の対象ファイル，パターンファイルは入力 | 検索語，glob，PowerShellの `Set-Content -Value` |
-| [Python](https://docs.python.org/3.14/using/cmdline.html) | `-c` はコード，`-m` はモジュール，`-` は標準入力，ファイル名はスクリプトを選ぶ．`--` はオプションを終える．`open` と直接の `Path(...).open` はモードで読み書きを区別する | 標準入力・コード・ファイル名の後にあるプログラム引数．モジュールの引数は対応するCLIだけを解析する |
+| [Python](https://docs.python.org/3.14/using/cmdline.html) | `-c` はコード，`-m` はモジュール，`-` は標準入力，ファイル名はスクリプトを選ぶ．`--` はオプションを終える．`open` と直接の `Path(...).open` はモードで読み書きを区別し，`Path.home()`，`/`，`.joinpath()`，`.expanduser()`，`os.path.join()` の定数結合も解決する | 標準入力・コード・ファイル名の後にあるプログラム引数．モジュールの引数は対応するCLIだけを解析する |
 | uv・spsheet | `uv run` の実行先，`--changes`・`--reviewed-cells` の入力，`-o` の出力 | `--project`（spsheetの案件名），`--suggest`，`--reason` |
 
 Gitはグローバルオプションを先に消費し，サブコマンドごとに値の有無と用途を決める．`grep` は検索語または `-e`・`-f` の後の `--` からパス指定を取り出す．区切りのないリビジョンとパスの曖昧さはGitに問い合わせて解決しない．
@@ -119,7 +119,7 @@ spsheetの引数は，コマンドごとに `CLI_ARGS` に定義し，標準の 
 
 [Codex](https://developers.openai.com/codex/hooks/)の `turn_id` はイベントの識別に使う．シェル名を示すフィールドではない．[Claude Code](https://code.claude.com/docs/en/hooks)の Bash / PowerShell はツール名に従う．[Antigravity](https://antigravity.google/docs/hooks/) の `CommandLine` などネイティブシェルの文字列入力は，明示された `shell` があれば優先し，なければWindowsはPowerShell，その他はBashと仮定する．配列形式は引数をそのまま使う．
 
-入れ子の [Bash](https://www.gnu.org/software/bash/manual/html_node/Invoking-Bash.html) は `-c` 直後の1引数だけを解析する．[pwsh -Command](https://learn.microsoft.com/powershell/module/microsoft.powershell.core/about/about_pwsh) は後続をコマンドとして扱う．`cmd /c`・`/k` は引数に分かれた単純な呼び出しだけ扱い，複合構文は判定不能として拒否する．未対応の明示シェル，`sh -c`，`zsh -c` も判定不能とする．
+入れ子の [Bash](https://www.gnu.org/software/bash/manual/html_node/Invoking-Bash.html) は `-c`（`-ec` 等の複合フラグを含む）直後の1引数だけを解析する．[pwsh -Command](https://learn.microsoft.com/powershell/module/microsoft.powershell.core/about/about_pwsh) は後続をコマンドとして扱い，`-Encoded` 等の短縮形はエンコード形式として拒否する．`env` は `VAR=val`・`-u`/`--unset`・`-C`/`--chdir` を検査してから後続コマンドを展開し，`-S` は判定不能とする．`cmd /c`・`/k` は引数に分かれた単純な呼び出しだけ扱い，複合構文は判定不能として拒否する．未対応の明示シェル，`sh -c`，`zsh -c` も判定不能とする．
 
 ## PowerShellの負荷
 
@@ -155,7 +155,7 @@ WindowsのCodex開発セッションでは専用プローブの拒否と，一�
 
 ### PowerShellの標準エイリアスと共通パラメーター
 
-PowerShell構文木のコマンド名だけを[標準エイリアスの定義](https://github.com/PowerShell/PowerShell/blob/master/src/System.Management.Automation/engine/InitialSessionState.cs)と照合する．`copy`・`cpi`・`move`・`mi`・`ni`・`gc`・`type`・`gi`・`gci`・`dir`・`sls` は共通，`cp`・`mv`・`ls`・`cat`・`ac` はWindowsだけで対応するcmdletに読み替える．Bash，直接の引数配列，`cp.exe` や `/bin/cp` には適用しない．OSはフックの実行環境と同じと仮定する．Windowsの `sc` は明示された `powershell.exe`（拡張子省略可）の場合だけSet-Contentとする．ツール名だけで版が不明ならPowerShell 7を想定する．
+PowerShell構文木のコマンド名だけを[標準エイリアスの定義](https://github.com/PowerShell/PowerShell/blob/master/src/System.Management.Automation/engine/InitialSessionState.cs)と照合する．`copy`・`cpi`・`move`・`mi`・`ni`・`gc`・`type`・`gi`・`gci`・`dir`・`sls` は共通，`cp`・`mv`・`ls`・`cat`・`ac` はWindowsだけで対応するcmdletに読み替える．Bash，直接の引数配列，`cp.exe` や `/bin/cp` には適用しない．OSはフックの実行環境と同じと仮定する．Windowsの `sc` は明示された `powershell.exe`（拡張子省略可）とWindows上のAntigravity `run_command`（明示シェルなし）でSet-Contentとする．ツール名だけで版が不明ならPowerShell 7を想定する．`PS_FILES` 外のPowerShellコマンドも構文木の `-Param:Value` とカンマ配列を展開して検査する．
 
 [共通パラメーター](https://learn.microsoft.com/powershell/module/microsoft.powershell.core/about/about_commonparameters)のうちVerbose・Debugはスイッチで，`-Verbose:$false` のように値が付いたときだけその値を消費する．InformationVariableなどは次の値を消費する．テストではプロファイルなしのpwshで標準エイリアスと共通パラメーターの名前・別名・スイッチ型を照合する．ProgressActionは7.4以降の定義を使う．実行前フックからコマンド解決は行わない．
 

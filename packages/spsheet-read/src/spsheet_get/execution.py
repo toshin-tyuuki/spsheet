@@ -96,8 +96,10 @@ def structure_paths(args):
         args.output = projects.json_path(args.project, "data", f"structure-{projects.timestamp()}.json")
         if args.reviewed_cells:
             args.reviewed_cells = cell_exports.shared_path(args.project, args.reviewed_cells)
-    except (OSError, ValueError) as exc:
+    except ValueError as exc:
         raise Rejected(str(exc)) from None
+    except OSError:
+        raise Rejected("案件または共有ファイルの保存先を確認してください．") from None
 
 
 def fetch_structure(args, *, check=None, on_title=None, before_publish=None):

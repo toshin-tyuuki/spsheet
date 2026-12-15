@@ -174,12 +174,22 @@ else:
     def test_invalid_json_arguments_keep_the_typed_result_shape(self):
         self.assertEqual(cli.main(["request", "unknown", "--result-format=json"]), 2)
         self.result("invalid")
+        self.assertIn("依頼の種類", self.errors.getvalue())
         self.output.seek(0)
         self.output.truncate()
         self.errors.seek(0)
         self.errors.truncate()
         self.assertEqual(writer.main(["plan", "--result-format=json"]), 2)
         self.result("invalid")
+        self.assertIn("-o/--output", self.errors.getvalue())
+        self.output.seek(0)
+        self.output.truncate()
+        self.errors.seek(0)
+        self.errors.truncate()
+        with patch.object(projects, "json_path", side_effect=OSError(f"cannot access {self.root}")):
+            self.assertEqual(cli.main(self.args), 2)
+        self.result("invalid")
+        self.assertIn("保存先", self.errors.getvalue())
 
     def test_no_business_send_before_authenticated_capabilities(self):
         with patch.dict(receiver.os.environ, {"SPSHEET_RECEIVER": "1"}), \
