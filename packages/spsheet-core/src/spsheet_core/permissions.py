@@ -268,15 +268,17 @@ class PermissionEditor(ttk.Frame):
         self.scope_names = {t["id"]: t["name"] for t in self.cached_tabs}
         self.result = {}
         self.conflict_snapshot = None
+        self.rule_touched = set()
 
         if store is not None:
             self.policy_snapshot = store.snapshot_policy(book)
-            self.original_headers = set(store.headers(book))
+            self.rules = {action: (mode, expires) for action, mode, expires in self.policy_snapshot.rules}
+            self.original_headers = set(self.policy_snapshot.header_ranges)
             self.header_values = set(self.original_headers)
-            self.original_appends = set(store.append_ids(book))
+            self.original_appends = set(self.policy_snapshot.append_tabs)
             self.append_values = set(self.original_appends)
-            self.original_disclosure = store.disclosure(book)
-            self.original_auto_disclosure = store.auto_disclosure(book)
+            self.original_disclosure = self.policy_snapshot.ceiling
+            self.original_auto_disclosure = self.policy_snapshot.auto
         else:
             self.policy_snapshot = None
             self.original_headers = self.header_values = None
@@ -387,8 +389,10 @@ class PermissionEditor(ttk.Frame):
         for action, label in LABELS.items():
             parent_box = read_box if action in READS else write_box
             mode, until = self.rules.get(action, ("確認", 0))
-            if (until and until <= time.time()) or (action in ALWAYS_REVIEWED and mode == "許可"):
-                mode = "確認"
+            mode = self.policy_snapshot.mode(action) if self.policy_snapshot else (
+                "確認" if (until and until <= time.time()) or (action in ALWAYS_REVIEWED and mode == "許可")
+                else mode
+            )
             choices = states(action)
             if self.store is None and action in {"header", "append"}:
                 if mode != "許可":
@@ -399,6 +403,8 @@ class PermissionEditor(ttk.Frame):
             choice = ttk.Combobox(row, width=7, state="readonly", values=choices)
             choice.set(mode)
             choice.pack(side="right")
+            choice.bind("<<ComboboxSelected>>",
+                        lambda _event, name=action: self.rule_touched.add(name))
             if self.store is None and action in {"header", "append"}:
                 choice.configure(state="disabled")
             exp_text = (date(until) if until else "無期限") if mode == "許可" else ""
@@ -495,14 +501,15 @@ class PermissionEditor(ttk.Frame):
 
     def reset_draft(self):
         if self.store is not None:
-            self.rules = self.store.rules(self.book)
-            self.header_values = set(self.store.headers(self.book))
-            self.append_values = set(self.store.append_ids(self.book))
+            self.policy_snapshot = self.store.snapshot_policy(self.book)
+            self.rules = {action: (mode, expires) for action, mode, expires in self.policy_snapshot.rules}
+            self.rule_touched.clear()
+            self.header_values = set(self.policy_snapshot.header_ranges)
+            self.append_values = set(self.policy_snapshot.append_tabs)
             self.original_headers = set(self.header_values)
             self.original_appends = set(self.append_values)
-            self.original_disclosure = self.store.disclosure(self.book)
-            self.original_auto_disclosure = self.store.auto_disclosure(self.book)
-            self.policy_snapshot = self.store.snapshot_policy(self.book)
+            self.original_disclosure = self.policy_snapshot.ceiling
+            self.original_auto_disclosure = self.policy_snapshot.auto
             self.conflict_snapshot = None
             if self.embedded:
                 self.conflict_button.configure(state="disabled")
@@ -512,20 +519,20 @@ class PermissionEditor(ttk.Frame):
                 self._sync_disclosure_ui()
             self._refresh_scope_summary()
         for action, control in self.controls.items():
-            mode, until = self.rules.get(action, ("確認", 0))
-            if (until and until <= time.time()) or (action in ALWAYS_REVIEWED and mode == "許可"):
-                mode = "確認"
+            mode = self.policy_snapshot.mode(action) if self.policy_snapshot else self.rules.get(action, ("確認", 0))[0]
             control.set(mode)
         self.duration.set("既存の期限を維持" if self.rules else "30日")
         self.status_var.set("変更を元に戻しました．")
 
     def is_dirty(self):
         for action, control in self.controls.items():
-            old, expires = self.rules.get(action, ("確認", 0))
-            shown = "確認" if (expires and expires <= time.time()) or (action in ALWAYS_REVIEWED and old == "許可") else old
-            if control.get() != shown:
+            old = self.rules.get(action, ("確認", 0))[0]
+            shown = self.policy_snapshot.mode(action) if self.policy_snapshot else old
+            if control.get() != shown or action in self.rule_touched:
                 return True
-            if control.get() == "許可" and self.duration.get() in DURATIONS and self.duration.get() != "既存の期限を維持":
+            if (control.get() == "許可" and action in self.rule_touched
+                    and self.duration.get() in DURATIONS
+                    and self.duration.get() != "既存の期限を維持"):
                 return True
         return bool(self.store is not None and (
             self.header_values != self.original_headers or self.append_values != self.original_appends
@@ -572,6 +579,9 @@ class PermissionEditor(ttk.Frame):
                 continue
             old, until = self.rules.get(action, ("確認", 0))
             mode = control.get()
+            observed = self.policy_snapshot.mode(action) if self.policy_snapshot else old
+            if not revoke and mode == observed and action not in self.rule_touched:
+                continue
             if revoke and old == "許可":
                 mode = "確認"
             if revoke and old != "許可":

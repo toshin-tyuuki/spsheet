@@ -61,7 +61,7 @@ else:
 
     def test_policy_change_after_publication_blocks_future_grant(self):
         def save(*args, **kwargs):
-            kwargs["before_publish"]()
+            execution.cell_exports.publish_bytes(args[0].output, b"{}", kwargs["before_publish"])
             store.update(SID, {"structure": ("禁止", 0)})
             return {"ok": True, "status": "saved"}
         store = access.Store(self.root / "history.sqlite")
@@ -87,16 +87,16 @@ else:
             update.assert_not_called()
         self.assertEqual(self.result("published_unrecorded")["grant_result"], "failed")
 
-    def test_private_exception_after_visibility_is_unknown(self):
+    def test_private_exception_after_visibility_preserves_known_effect(self):
         def fail(*args, **kwargs):
-            kwargs["before_publish"]()
+            execution.cell_exports.publish_bytes(args[0].output, b"{}", kwargs["before_publish"])
             raise OSError("private-canary")
         store = access.Store(self.root / "history.sqlite")
         self.addCleanup(store.db.close)
         store.update(SID, {"structure": ("許可", 0)})
         with patch.object(execution, "fetch_structure", side_effect=fail):
             self.assertEqual(cli.main(self.args), 3)
-        self.result("publication_unknown")
+        self.assertEqual(self.result("published_unrecorded")["effect"], "published")
         self.assertEqual(store.db.execute("SELECT state FROM attempts").fetchone(), ("VISIBLE_UNCONFIRMED",))
 
     def test_command_and_handle_are_bound_to_effect(self):
@@ -110,11 +110,69 @@ else:
         handle = "rel-" + "a" * 32
         self.assertEqual(outcome.Outcome("verified", release_handle=handle).project("read", ref)["release_handle"], handle)
 
+    def test_public_locator_is_validated_and_only_added_to_v2(self):
+        ref = "R-" + "d" * 32
+        artifact = {"project": "demo", "scope": "structure",
+                    "locator": "data/structure-20261215-123456-123456.json",
+                    "sha256": "e" * 64}
+        result = outcome.Outcome("artifact_released", public_artifact_ref=artifact)
+        self.assertNotIn("public_artifact_ref", result.project("read", ref))
+        projected = result.project("read", ref, schema=outcome.SCHEMA_V2)
+        self.assertEqual(projected["public_artifact_ref"], artifact)
+        self.assertEqual(projected["safe_next"], "use_public_artifact_ref")
+        for locator in ("../private", "/private/file", "data/../private", r"data\file.json",
+                        "data/structure.json", "shared/structure-20261215-123456-123456.json",
+                        "sources/demo/releases/rel-" + "A" * 32):
+            with self.subTest(locator=locator), self.assertRaises(ValueError):
+                outcome.Outcome("artifact_released", public_artifact_ref={**artifact, "locator": locator})
+        with self.assertRaises(ValueError):
+            outcome.Outcome("applied", public_artifact_ref=artifact)
+        with self.assertRaises(ValueError):
+            outcome.Outcome("artifact_released", public_artifact_ref={**artifact, "scope": "cells"})
+        with self.assertRaises(ValueError):
+            outcome.Outcome("artifact_released", public_artifact_ref={**artifact, "project": "../demo"})
+        header_ref = {**artifact, "scope": "header",
+                      "locator": "shared/header-20261215-123456-123456-a1b2c3d4e5.json"}
+        self.assertEqual(outcome.Outcome("artifact_released", public_artifact_ref=header_ref).public_artifact_ref,
+                         header_ref)
+        with self.assertRaises(ValueError):
+            outcome.Outcome("artifact_released", public_artifact_ref={**header_ref, "locator": "shared/header.json"})
+        cells_ref = {**artifact, "scope": "cells", "locator": "shared/approved-cells.json"}
+        self.assertEqual(outcome.Outcome("artifact_released", public_artifact_ref=cells_ref).public_artifact_ref,
+                         cells_ref)
+        gas_ref = {**artifact, "scope": "gas",
+                   "locator": "sources/spreadsheet-" + "f" * 64 + "/releases/rel-" + "a" * 32}
+        self.assertEqual(outcome.Outcome("verified", public_artifact_ref=gas_ref).public_artifact_ref, gas_ref)
+
     def test_offline(self):
         plan(ADD).save(Path("proposal.json"))
         self.assertEqual(writer.main(["plan", "--changes", "proposal.json", "-o", "out.json",
                                       "--result-format=json"]), 0)
         self.result("proposal_saved")
+
+    def test_invalid_json_arguments_keep_the_typed_result_shape(self):
+        self.assertEqual(cli.main(["request", "unknown", "--result-format=json"]), 2)
+        self.result("invalid")
+        self.output.seek(0)
+        self.output.truncate()
+        self.errors.seek(0)
+        self.errors.truncate()
+        self.assertEqual(writer.main(["plan", "--result-format=json"]), 2)
+        self.result("invalid")
+
+    def test_no_business_send_before_authenticated_capabilities(self):
+        with patch.dict(receiver.os.environ, {"SPSHEET_RECEIVER": "1"}), \
+                patch.object(receiver, "_session", return_value=(1234, b"synthetic")), \
+                patch.object(receiver.socket, "create_connection", side_effect=TimeoutError), \
+                patch.object(receiver, "_exchange") as exchange:
+            self.assertEqual(outcome.run_json("read", lambda: receiver.submit({"read": "cells", "args": []})), 1)
+            exchange.assert_not_called()
+        self.assertEqual(self.result("connection_unconfirmed")["schema"], outcome.SCHEMA_V2)
+
+    def test_busy_has_a_distinct_typed_result(self):
+        with patch.object(receiver, "enabled", return_value=False), patch.object(access, "run", return_value=4):
+            self.assertEqual(cli.main(self.args), 4)
+        self.assertEqual(self.result("busy")["safe_next"], "ask_human_review")
 
     def test_failure_after_json_is_visible(self):
         store = access.Store(self.root / "history.sqlite")
@@ -130,17 +188,31 @@ else:
     def test_negotiated_loopback(self):
         def run(kind, args, report):
             report("private-canary")
-            return outcome.finish(outcome.Outcome("artifact_released"))
-        with patch.object(receiver, "enabled", return_value=True), \
+            return outcome.finish(outcome.Outcome(
+                "artifact_released", public_artifact_ref={
+                    "project": "demo", "scope": "structure",
+                    "locator": "data/structure-20261215-123456-123456.json",
+                    "sha256": "e" * 64,
+                }))
+        seen = []
+        dispatch = server.dispatch
+        def record(request):
+            seen.append(request)
+            return dispatch(request)
+        with patch.object(server, "dispatch", side_effect=record), \
+                patch.object(receiver, "enabled", return_value=True), \
                 patch.dict(receiver.os.environ, {"SPSHEET_RECEIVER": "1"}), \
                 patch.object(execution, "execute", side_effect=lambda store, *a, **kw: run(*a, **kw)), \
                 server.listen() as (listener, key), \
                 ThreadPoolExecutor() as pool:
             listener.settimeout(3)
-            task = pool.submit(lambda: [server.serve_one(listener, key) for _ in range(2)])
+            task = pool.submit(lambda: [server.serve_one(listener, key) for _ in range(3)])
             self.assertEqual(cli.main(self.args), 0)
             task.result()
-        self.result("artifact_released")
+        self.assertEqual(self.result("artifact_released")["schema"], outcome.SCHEMA_V2, seen)
+        self.assertEqual(json.loads(self.output.getvalue())["public_artifact_ref"]["locator"],
+                         "data/structure-20261215-123456-123456.json")
+        self.assertIn({"capabilities": True, "schema": outcome.SCHEMA_V2}, seen)
 
     def test_old_peer_receives_no_business_payload(self):
         with patch.object(receiver, "enabled", return_value=True), \
@@ -153,6 +225,37 @@ else:
             dispatch.assert_called_once_with({"capabilities": True})
         self.result("unsupported")
 
+    def test_v1_peer_receives_legacy_shape_after_v2_negotiation_declines(self):
+        original = server.dispatch
+        seen = []
+
+        def v1_only(request):
+            seen.append(request)
+            if type(request) is dict and request.get("schema") == outcome.SCHEMA_V2 and request.get("capabilities"):
+                return 1, "unsupported"
+            return original(request)
+
+        def run(kind, args, report):
+            return outcome.finish(outcome.Outcome("artifact_released", public_artifact_ref={
+                "project": "demo", "scope": "structure",
+                "locator": "data/structure-20261215-123456-123456.json",
+                "sha256": "e" * 64,
+            }))
+
+        with patch.object(server, "dispatch", side_effect=v1_only), \
+                patch.object(receiver, "enabled", return_value=True), \
+                patch.dict(receiver.os.environ, {"SPSHEET_RECEIVER": "1"}), \
+                patch.object(execution, "execute", side_effect=lambda store, *a, **kw: run(*a, **kw)), \
+                server.listen() as (listener, key), ThreadPoolExecutor() as pool:
+            listener.settimeout(3)
+            task = pool.submit(lambda: [server.serve_one(listener, key) for _ in range(3)])
+            self.assertEqual(cli.main(self.args), 0)
+            task.result()
+        result = self.result("artifact_released")
+        self.assertEqual(result["schema"], outcome.SCHEMA)
+        self.assertNotIn("public_artifact_ref", result)
+        self.assertEqual(seen[2]["schema"], outcome.SCHEMA)
+
     def test_wrong_ref_unknown_status_and_lost_reply_never_resend(self):
         for bad in ("mismatch", "unrecognized", "disconnect"):
             with self.subTest(bad=bad):
@@ -161,9 +264,12 @@ else:
                 def exchange(sock, stream, key, nonce, raw, timeout):
                     if json.loads(raw) == {"capabilities": True}:
                         return 0, outcome.SCHEMA
+                    if json.loads(raw) == {"capabilities": True, "schema": outcome.SCHEMA_V2}:
+                        return 0, outcome.SCHEMA_V2
                     if bad == "disconnect":
                         raise ConnectionError
-                    data = outcome.Outcome("artifact_released").project("read", json.loads(raw)["request_ref"])
+                    data = outcome.Outcome("artifact_released").project(
+                        "read", json.loads(raw)["request_ref"], schema=outcome.SCHEMA_V2)
                     data["request_ref" if bad == "mismatch" else "status"] = bad
                     return 0, json.dumps(data)
                 with patch.object(receiver, "enabled", return_value=True), \
@@ -172,5 +278,5 @@ else:
                         patch.object(receiver.socket, "create_connection"), patch.object(receiver, "_authenticate"), \
                         patch.object(receiver, "_exchange", side_effect=exchange) as call:
                     self.assertEqual(cli.main(self.args), 3)
-                    self.assertEqual(call.call_count, 2)
+                    self.assertEqual(call.call_count, 3)
                 self.result("unknown")

@@ -66,9 +66,45 @@ def batch_update_bytes(http, spreadsheet_id, body):
     if (not isinstance(result, dict) or result.get("spreadsheetId") != spreadsheet_id
             or not isinstance(result.get("replies"), list)
             or len(result["replies"]) != len(expected["requests"])
-            or not all(isinstance(reply, dict) for reply in result["replies"])):
+            or not all(_matches_batch_reply(request, reply)
+                       for request, reply in zip(expected["requests"], result["replies"]))):
         raise RuntimeError("送信結果を確認できません．")
     return result
+
+
+def _matches_batch_reply(request, reply):
+    if not isinstance(request, dict) or len(request) != 1 or not isinstance(reply, dict):
+        return False
+    request_type, body = next(iter(request.items()))
+    if not isinstance(body, dict):
+        return False
+    if request_type == "addSheet":
+        response = reply.get("addSheet")
+        properties = response.get("properties") if isinstance(response, dict) else None
+        requested = body.get("properties")
+        expected = requested.get("sheetId") if isinstance(requested, dict) else None
+        return (set(reply) == {"addSheet"} and isinstance(properties, dict)
+                and type(expected) is int and type(properties.get("sheetId")) is int
+                and properties["sheetId"] == expected)
+    if request_type == "addNamedRange":
+        response = reply.get("addNamedRange")
+        named = response.get("namedRange") if isinstance(response, dict) else None
+        expected = body.get("namedRange")
+        if not isinstance(expected, dict):
+            return False
+        return (set(reply) == {"addNamedRange"} and isinstance(named, dict)
+                and isinstance(named.get("namedRangeId"), str) and bool(named["namedRangeId"])
+                and named.get("name") == expected.get("name"))
+    if request_type == "addChart":
+        response = reply.get("addChart")
+        chart = response.get("chart") if isinstance(response, dict) else None
+        return (set(reply) == {"addChart"} and isinstance(chart, dict)
+                and type(chart.get("chartId")) is int)
+    no_response = {"deleteSheet", "updateSheetProperties", "appendDimension", "insertDimension",
+                   "deleteDimension", "moveDimension", "sortRange", "appendCells", "updateCells",
+                   "repeatCell", "addConditionalFormatRule", "setDataValidation", "updateNamedRange",
+                   "deleteNamedRange"}
+    return request_type in no_response and not reply
 
 
 def prepare_write(http, spreadsheet_id):

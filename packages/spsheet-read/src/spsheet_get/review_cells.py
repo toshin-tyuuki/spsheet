@@ -670,6 +670,7 @@ class CellReview:
             on_after_change=self._commit_undo,
             on_context_menu=self._show_context_menu,
         )
+        self.grid.read_state = self.read_state
         self.grid.on_header = self.scope.set
         if self.suggestion.spreadsheet_id:
             self.grid.show_message("シート一覧を読み込んでいます…")
@@ -1502,6 +1503,7 @@ class CellReview:
             return
         if exc is not None:
             self.failed_box = box
+            self.grid.refresh()
             self.cancel_batch_load(quiet=True)
             self.set_retry(True)
             self.refresh_detail()
@@ -1675,6 +1677,13 @@ class CellReview:
             self.status.set(f"{len(changed)} 件の仮名化を解除しました（Ctrl+Z で元に戻せます）")
         else:
             self.status.set(f"{len(changed)} 件を仮名化しました．確認画面で元の値と仮名を照合できます（Ctrl+Z で戻せます）")
+
+    def read_state(self, key):
+        if self.loading_box and self.loading_box.contains(key):
+            return "読み込み中"
+        if self.failed_box and self.failed_box.contains(key):
+            return "取得失敗"
+        return "未取得"
 
     def on_focus_cell(self, sheet: str, row: int, col: int, candidate: Candidate | None) -> None:
         self.detail_key = (sheet, row, col)

@@ -99,7 +99,7 @@ class AccessTest(unittest.TestCase):
         self.assertEqual(store.auto_disclosure("a"), "limited")
         self.assertEqual(store.mode("a", "structure"), "許可")
         self.assertEqual(store.mode("a", "delete"), "禁止")
-        self.assertEqual(store.db.execute("PRAGMA user_version").fetchone(), (4,))
+        self.assertEqual(store.db.execute("PRAGMA user_version").fetchone(), (5,))
         store.update("a", {}, disclosure="full", auto_disclosure="full")
         self.assertEqual(store.disclosure("a"), "full")
         self.assertEqual(store.auto_disclosure("a"), "full")
@@ -200,7 +200,7 @@ with exclusive(Path(sys.argv[1])):
                 INSERT INTO settings VALUES('paused','0');
             """)
         store = self.store()
-        self.assertEqual(store.db.execute("PRAGMA user_version").fetchone(), (4,))
+        self.assertEqual(store.db.execute("PRAGMA user_version").fetchone(), (5,))
         self.assertEqual(store.mode("book_full", "structure"), "許可")
         self.assertEqual(store.mode("book_lim", "delete"), "禁止")
         self.assertEqual(store.disclosure("book_full"), "full")
@@ -223,7 +223,7 @@ with exclusive(Path(sys.argv[1])):
 
     def test_v3_to_v4_policy_revisions_compare_update_and_attempt_ledger(self):
         store = self.store()
-        self.assertEqual(store.db.execute("PRAGMA user_version").fetchone(), (4,))
+        self.assertEqual(store.db.execute("PRAGMA user_version").fetchone(), (5,))
         before = store.snapshot_policy("synthetic-book", now=10)
         self.assertEqual((before.book_rev, before.global_rev, before.auto), (0, 0, "limited"))
         saved = store.compare_update(
@@ -267,19 +267,39 @@ with exclusive(Path(sys.argv[1])):
         page = store.history_page(limit=1)
         self.assertEqual(len(page), 1)
         self.assertEqual(store.history_page(cursor=(page[-1][0], page[-1][4])), [])
+        store.log("synthetic-book", "取得に失敗しました", "取得")
+        store.log("synthetic-book", "取得", "構造")
+        self.assertEqual([row[2] for row in store.history_page(status_class="applied", book="synthetic-book")],
+                         ["取得"])
+        self.assertEqual(store.history_page(status_class="failure", book="synthetic-book"), [])
+        self.assertEqual([row[2] for row in store.history_page(status_class="unresolved", book="synthetic-book")],
+                         ["結果未確認"])
+
+    def test_legacy_success_cannot_mask_pending_attempt_across_filters(self):
+        store = self.store()
+        digest = "a" * 64
+        store.create_attempt("book", "write", proposal_ref=digest, state="HISTORY_PENDING")
+        read = store.create_attempt("book", "read", state="VISIBLE_UNCONFIRMED")
+        store.log("book", "取得", "構造", attempt_id=read)
+        store.db.execute("INSERT INTO jobs VALUES(?,?,?,?,?)", (digest, "book", 1, "自動適用", "追記"))
+        self.assertEqual(store.history_page(status_class="applied"), [])
+        self.assertEqual(len(store.attempt_history_page(status_class="unresolved")), 2)
 
     def test_owned_digest_and_semantic_append_reservations_are_atomic(self):
         store = self.store()
-        key = "append:v1:" + "a" * 64
-        self.assertTrue(store.reserve_owned("digest-1", "att-one", "proposal-1", ["op-1"], key))
+        key = "append:v2:" + "a" * 64
+        self.assertTrue(store.reserve_owned("digest-1", "att-one", "proposal-1", ["op-1"], key,
+                                            book="book-one"))
         self.assertEqual(store.db.execute("SELECT * FROM reservations WHERE digest='digest-1'").fetchall(),
                          [("digest-1",)])
         self.assertEqual(store.db.execute("SELECT owner_attempt,proposal_ref,selected_op_ids "
                                           "FROM reservation_owners WHERE digest='digest-1'").fetchone(),
                          ("att-one", "proposal-1", '["op-1"]'))
-        self.assertFalse(store.reserve_owned("digest-2", "att-two", "proposal-2", ["op-2"], key))
+        self.assertFalse(store.reserve_owned("digest-2", "att-two", "proposal-2", ["op-2"], key,
+                                             book="book-one"))
         self.assertIsNone(store.db.execute("SELECT 1 FROM reservations WHERE digest='digest-2'").fetchone())
-        self.assertTrue(store.reserve_owned("digest-1", "att-one", "proposal-1", ["op-2"], key))
+        self.assertTrue(store.reserve_owned("digest-1", "att-one", "proposal-1", ["op-2"], key,
+                                            book="book-one"))
         self.assertEqual(store.db.execute("SELECT selected_op_ids FROM reservation_owners "
                                           "WHERE digest='digest-1'").fetchone(), ('["op-2"]',))
 
@@ -290,6 +310,53 @@ with exclusive(Path(sys.argv[1])):
         self.assertEqual(store.db.execute("SELECT COUNT(*) FROM reservations WHERE digest='digest-1'").fetchone(), (1,))
         with self.assertRaises(ValueError):
             store.reserve_owned("digest-3", "att-three", "proposal-3", ["duplicate", "duplicate"])
+
+    def test_gas_candidate_intent_and_attempt_transition_are_atomic(self):
+        store = self.store()
+        store.db.execute("INSERT INTO jobs VALUES(?,?,?,?,?)", ("a" * 64, "book", 1, "候補準備", "GAS"))
+        attempt = store.create_attempt("book", "gas", proposal_ref="b" * 64,
+                                       state="READY", selected_count=3, unselected_count=2)
+        store.create_gas_candidate_intent(attempt, "a" * 64, "c" * 32, "d" * 64,
+                                          "rel-base", 3, 2)
+        self.assertEqual(store.gas_candidate_intent(attempt), ("c" * 32, "d" * 64, "rel-base", "INTENT"))
+        self.assertEqual(store.attempt(attempt)[6:10], ("DISPATCHING", 3, 2, ""))
+        self.assertTrue(store.finish_gas_candidate_intent(attempt, "a" * 64) is None)
+        self.assertEqual(store.gas_candidate_intent(attempt)[3], "EXPORTED")
+        self.assertEqual(store.attempt(attempt)[6:10], ("EXPORTED", 3, 2, "exported"))
+        self.assertEqual(store.db.execute("SELECT status FROM jobs WHERE digest=?", ("a" * 64,)).fetchone(),
+                         ("候補出力済み",))
+
+        store.db.execute("INSERT INTO jobs VALUES(?,?,?,?,?)", ("e" * 64, "book", 2, "候補準備", "GAS"))
+        abort_attempt = store.create_attempt("book", "gas", proposal_ref="f" * 64, state="READY")
+        store.create_gas_candidate_intent(abort_attempt, "e" * 64, "1" * 32, "2" * 64,
+                                          "rel-base", 0, 0)
+        self.assertTrue(store.abort_gas_candidate_intent(abort_attempt, "e" * 64))
+        self.assertEqual(store.gas_candidate_intent(abort_attempt)[3], "ABORTED")
+        self.assertEqual(store.attempt(abort_attempt)[6:10], ("REJECTED_NOT_APPLIED", 0, 0, "none"))
+
+    def test_v4_migration_backfills_append_book_and_candidate_table(self):
+        store = self.store()
+        attempt = store.create_attempt("migration-book", "write", proposal_ref="1" * 64)
+        store.db.execute("INSERT INTO append_reservations"
+                         "(semantic_key,owner_attempt,proposal_ref,digest,selected_op_ids,book) "
+                         "VALUES(?,?,?,?,?,?)",
+                         ("append:v1:" + "2" * 64, attempt, "1" * 64, "3" * 64, "[]", "migration-book"))
+        self.assertEqual(store.db.execute("SELECT owner_attempt,book FROM append_reservations").fetchone(),
+                         (attempt, "migration-book"))
+        store.db.execute("ALTER TABLE append_reservations DROP COLUMN book")
+        store.db.execute("DROP TABLE gas_candidate_intents")
+        store.db.execute("DROP TABLE legacy_job_aliases")
+        store.db.execute("PRAGMA user_version=4")
+        store.db.commit()
+        store.db.close()
+        migrated = access.Store(self.path)
+        self.addCleanup(migrated.db.close)
+        self.assertEqual(migrated.db.execute("PRAGMA user_version").fetchone(), (5,))
+        self.assertEqual(migrated.db.execute(
+            "SELECT book FROM append_reservations WHERE owner_attempt=?", (attempt,)).fetchone(),
+            ("migration-book",))
+        self.assertIsNotNone(migrated.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='gas_candidate_intents'").fetchone())
 
     def test_v3_migration_rolls_back_new_schema_if_attempt_migration_fails(self):
         store = self.store()
@@ -324,7 +391,7 @@ with exclusive(Path(sys.argv[1])):
         self.assertEqual(old_connection.execute("SELECT mode FROM rules WHERE book='legacy-book'").fetchone(), ("確認",))
         migrated = access.Store(access.runtime_database(self.folder))
         self.addCleanup(migrated.db.close)
-        self.assertEqual(migrated.db.execute("PRAGMA user_version").fetchone(), (4,))
+        self.assertEqual(migrated.db.execute("PRAGMA user_version").fetchone(), (5,))
         self.assertIsNotNone(migrated.db.execute("SELECT 1 FROM sqlite_master WHERE name='policy_rev'").fetchone())
         with self.assertRaises(sqlite3.IntegrityError):
             migrated.db.execute("UPDATE rules SET mode='禁止' WHERE book='legacy-book' AND action='structure'")
@@ -335,3 +402,24 @@ with exclusive(Path(sys.argv[1])):
         self.assertEqual(migrated.mode("legacy-book", "structure"), "確認")
         migrated.update("legacy-book", {"structure": ("許可", 0)})
         self.assertEqual(migrated.mode("legacy-book", "structure"), "許可")
+
+    def test_legacy_history_classifies_only_exact_known_statuses(self):
+        store = self.store()
+        rows = (
+            ("known-applied", "取得"),
+            ("known-failure", "取得失敗"),
+            ("known-unresolved", "結果未確認"),
+            ("unknown-failure-like", "取得に失敗しました"),
+            ("unknown-applied-like", "同期完了"),
+        )
+        store.db.executemany(
+            "INSERT INTO jobs VALUES(?,?,?,?,?)",
+            [(digest, "synthetic-book", i, status, "構造")
+             for i, (digest, status) in enumerate(rows, 1)],
+        )
+        self.assertEqual(
+            {row[2] for row in store.history_page(status_class="applied")}, {"取得"})
+        self.assertEqual(
+            {row[2] for row in store.history_page(status_class="failure")}, {"取得失敗"})
+        self.assertEqual(
+            {row[2] for row in store.history_page(status_class="unresolved")}, {"結果未確認"})

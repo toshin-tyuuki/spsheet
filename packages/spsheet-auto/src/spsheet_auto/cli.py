@@ -17,6 +17,23 @@ RECOVERY = {
 }
 
 
+def attempt_evidence(store, attempt_id, state):
+    candidate = store.gas_candidate_intent(attempt_id)
+    if candidate:
+        ident, digest, base, phase = candidate
+        return (f"\n\n候補記録（{phase}）\n候補ID　{ident}\n基準世代　{base}\nSHA-256　{digest}"
+                + ("\n出力の有無と内容を照合し，再出力しないでください．" if phase == "INTENT" else ""))
+    receipt = store.publication_receipt(attempt_id)
+    if not receipt:
+        return ""
+    project, scope, locator, digest, phase = receipt
+    if state == "PUBLISHED" and phase == "CONFIRMED":
+        return f"\n\n公開証跡（{phase}）\n案件　{project}\n範囲　{scope}\n保存先　{locator}\nSHA-256　{digest}"
+    if phase == "PENDING":
+        return f"\n\n公開意図（未確定）\n案件　{project}\n範囲　{scope}\n照合先　{locator}\nSHA-256　{digest}"
+    return ""
+
+
 def managed_books(store):
     return sorted({row[0] for row in store.db.execute(
         "SELECT book FROM books UNION SELECT book FROM jobs UNION SELECT book FROM rules "
@@ -31,18 +48,17 @@ def _short_id(book):
 
 
 def _book_summary(store, book, titles):
-    now = time.time()
-    rules = store.rules(book)
+    policy = store.snapshot_policy(book)
     allowed = sum(
-        1 for action, (mode, until) in rules.items()
-        if mode == "許可" and action not in access.ALWAYS_REVIEWED and (not until or until > now)
+        1 for action, _, _ in policy.rules
+        if action not in access.ALWAYS_REVIEWED and policy.mode(action) == "許可"
     )
-    denied = sum(1 for _action, (mode, _until) in rules.items() if mode == "禁止")
-    limit = "詳細" if store.disclosure(book) == "full" else "限定"
-    auto = "詳細" if store.auto_disclosure(book) == "full" else "限定"
+    denied = sum(1 for _action, mode, _until in policy.rules if mode == "禁止")
+    limit = "詳細" if policy.ceiling == "full" else "限定"
+    auto = "詳細" if policy.auto == "full" else "限定"
     title = titles.get(book, "")
     display = f"{title}（{_short_id(book)}）" if title else book
-    scopes = len(store.headers(book)) + len(store.append_ids(book))
+    scopes = len(policy.header_ranges) + len(policy.append_tabs)
     return {
         "book": book,
         "title": title,
@@ -192,6 +208,8 @@ def dashboard(store, *, auto_fetch=True):
     hist_actions.pack(fill="x", pady=(0, 6))
     history_more = ttk.Button(hist_actions, text="さらに読み込む")
     history_more.pack(side="right", padx=(6, 0))
+    copy_reference = ttk.Button(hist_actions, text="照合番号をコピー", state="disabled")
+    copy_reference.pack(side="left")
     open_from_hist = ttk.Button(hist_actions, text="選択したファイルの権限を開く", style="Soft.TButton", state="disabled")
     open_from_hist.pack(side="right", padx=(6, 0))
     attempt_details = ttk.Button(hist_actions, text="試行状態", state="disabled")
@@ -458,7 +476,7 @@ def dashboard(store, *, auto_fetch=True):
                 exact = None
             if exact and not any(row[0] == "attempt" and row[5] == exact[0] for row in rows):
                 rows.append(("attempt", exact[4], exact[3], exact[6], exact[5], exact[0], exact[1],
-                             exact[7], exact[8], exact[9]))
+                             exact[7], exact[8], exact[9], exact[2]))
             if len(query) == 64 and all(char in "0123456789abcdef" for char in query):
                 try:
                     exact_jobs = store.history_page(
@@ -473,10 +491,10 @@ def dashboard(store, *, auto_fetch=True):
         rows.sort(key=lambda row: (row[1], row[0] == "attempt", row[5]), reverse=True)
         for idx, item in enumerate(rows):
             if item[0] == "attempt":
-                _, created, book, raw_state, action, attempt_id, request_ref, selected, unselected, effect = item
+                _, created, book, raw_state, action, attempt_id, request_ref, selected, unselected, effect, *_ = item
                 status_text = {
                     "DISPATCHING": "送信中・要照合", "UNKNOWN": "結果未確認",
-                    "HISTORY_PENDING": "外部成功・履歴未確定",
+                    "HISTORY_PENDING": "未適用・履歴未確定" if effect == "none" else "外部成功・履歴未確定",
                     "VISIBLE_UNCONFIRMED": "公開状態未確定", "APPLIED": "適用済み",
                     "REJECTED_NOT_APPLIED": "送信拒否", "ABORTED_PRE_SEND": "適用前に停止",
                     "NOOP": "変更なし", "DECLINED": "見送り", "EXPORTED": "候補出力済み",
@@ -492,6 +510,15 @@ def dashboard(store, *, auto_fetch=True):
                 ref_text = f"{attempt_id} {request_ref or ''}"
             else:
                 _, created, book, status_text, ops, digest = item
+                status_text = {
+                    "取得": "取得済み", "自動適用": "適用済み", "確認して適用": "適用済み",
+                    "変更なし": "変更なし", "候補出力済み": "候補出力済み",
+                    "結果未確認": "結果未確認", "送信中・結果未確認": "結果未確認",
+                    "適用済み・履歴未確定": "外部効果・履歴未確定", "索引未確定": "履歴未確定",
+                    "見送り": "見送り", "禁止": "禁止", "適用前に停止": "適用前に停止",
+                    "送信拒否": "送信拒否", "候補出力前に拒否": "送信拒否",
+                    "候補出力前に停止": "適用前に停止", "取得失敗": "取得失敗", "取得中止": "取得中止",
+                }.get(status_text, "状態確認が必要")
                 reference = digest[:12] + "…" if len(digest) > 16 else digest
                 ref_text = digest
             title = titles.get(book, "")
@@ -528,8 +555,8 @@ def dashboard(store, *, auto_fetch=True):
         attempt_rows = store.attempt_history_page(status_class=category, ref=ref,
                                                   cursor=state["history_cursors"]["attempts"], limit=100)
         state["history_rows"].extend(("job", *row[:-1], row[-1]) for row in job_rows)
-        state["history_rows"].extend(("attempt", row[4], row[3], row[6], row[5], row[0], row[1], row[7], row[8], row[9])
-                                      for row in attempt_rows)
+        state["history_rows"].extend(("attempt", row[4], row[3], row[6], row[5], row[0], row[1],
+                                      row[7], row[8], row[9], row[2]) for row in attempt_rows)
         if job_rows:
             state["history_cursors"]["jobs"] = (job_rows[-1][0], job_rows[-1][4])
         if attempt_rows:
@@ -607,6 +634,18 @@ def dashboard(store, *, auto_fetch=True):
         open_from_hist.configure(state="normal" if sel else "disabled")
         attempt_details.configure(state="normal" if sel and state["history_attempt_ids"].get(sel[0])
                                    else "disabled")
+        copy_reference.configure(state="normal" if sel and state["history_attempt_ids"].get(sel[0])
+                                 else "disabled")
+
+    def copy_attempt_reference():
+        sel = hist_table.selection()
+        if not sel:
+            return
+        row = store.attempt(state["history_attempt_ids"].get(sel[0], ""))
+        if row:
+            root.clipboard_clear()
+            root.clipboard_append(row[1] or row[0])
+            footer_status.set("照合番号をコピーしました")
 
     def show_attempt_details():
         sel = hist_table.selection()
@@ -615,6 +654,7 @@ def dashboard(store, *, auto_fetch=True):
         attempt_id = state["history_attempt_ids"].get(sel[0])
         row = store.attempt(attempt_id) if attempt_id else None
         if row:
+            evidence = attempt_evidence(store, attempt_id, row[6])
             messagebox.showinfo(
                 "試行状態",
                 f"状態　{row[6]}\n照合参照　{row[1] or '未設定'}\n"
@@ -622,7 +662,10 @@ def dashboard(store, *, auto_fetch=True):
                 f"選択　{row[7]}件\n未選択　{row[8]}件\n"
                 f"外部効果　{row[9] or '未確定'}"
                 + (f"\n復旧確認　{row[10]}" if row[10] else "")
-                + (f"\n\n{RECOVERY[row[6]]}" if row[6] in RECOVERY else ""),
+                + ("\n\n送信は拒否されました．再送せず，履歴DBを確認してください．"
+                   if row[6] == "HISTORY_PENDING" and row[9] == "none"
+                   else f"\n\n{RECOVERY[row[6]]}" if row[6] in RECOVERY else "")
+                + evidence,
                 parent=root,
             )
 
@@ -667,6 +710,7 @@ def dashboard(store, *, auto_fetch=True):
     history_more.configure(command=load_history_page)
     hist_table.bind("<<TreeviewSelect>>", on_hist_select)
     attempt_details.configure(command=show_attempt_details)
+    copy_reference.configure(command=copy_attempt_reference)
     hist_table.bind("<Double-1>", open_selected_history_book)
     open_from_hist.configure(command=open_selected_history_book)
 

@@ -99,7 +99,7 @@ def submit(request):
     issue = protection.warning()
     if issue or os.environ.get("SPSHEET_RECEIVER") != "1":
         print(issue or "受信方式の設定を確認してください．", file=sys.stderr)
-        return 1
+        return outcome.finish(outcome.Outcome("not_sent")) if outcome.request_ref.get() else 1
     sent = False
     try:
         raw = encode(request)
@@ -107,12 +107,18 @@ def submit(request):
             raise ValueError
         port, key = _session()
         ref = outcome.request_ref.get()
+        schema = outcome.SCHEMA
         if ref:
             with socket.create_connection((HOST, port), timeout=5) as sock, sock.makefile("rb") as stream:
                 nonce = _authenticate(sock, stream, key)
                 if _exchange(sock, stream, key, nonce, encode({"capabilities": True}), 5) != (0, outcome.SCHEMA):
                     return outcome.finish(outcome.Outcome("unsupported"))
-            raw = encode({"schema": outcome.SCHEMA, "request_ref": ref, "payload": request})
+            with socket.create_connection((HOST, port), timeout=5) as sock, sock.makefile("rb") as stream:
+                nonce = _authenticate(sock, stream, key)
+                if _exchange(sock, stream, key, nonce,
+                             encode({"capabilities": True, "schema": outcome.SCHEMA_V2}), 5) == (0, outcome.SCHEMA_V2):
+                    schema = outcome.SCHEMA_V2
+            raw = encode({"schema": schema, "request_ref": ref, "payload": request})
             if len(raw) + 1 > LIMIT:
                 raise ValueError
         with socket.create_connection((HOST, port), timeout=5) as sock, sock.makefile("rb") as stream:
@@ -121,12 +127,15 @@ def submit(request):
             code, message = _exchange(sock, stream, key, nonce, raw, 3600)
             if ref:
                 result = json.loads(message)
-                if not isinstance(result, dict) or result.get("status") not in outcome.RESULTS:
+                if (not isinstance(result, dict) or result.get("status") not in outcome.RESULTS
+                        or result.get("schema") != schema):
                     raise ValueError
                 value = outcome.Outcome(result["status"], selected_count=result.get("selected_count"),
                                         unselected_count=result.get("unselected_count"),
-                                        grant_result=result.get("grant_result"), release_handle=result.get("release_handle"))
-                if value.code != code or value.project("read" if "read" in request else "write", ref) != result:
+                                        grant_result=result.get("grant_result"), release_handle=result.get("release_handle"),
+                                        public_artifact_ref=result.get("public_artifact_ref"))
+                if value.code != code or value.project("read" if "read" in request else "write", ref,
+                                                       schema=schema) != result:
                     raise ValueError
                 return outcome.finish(value)
             print(message, file=sys.stdout if code == 0 else sys.stderr)
@@ -136,4 +145,4 @@ def submit(request):
             print("受信側の結果を確認できません．再送せず，履歴と対象を確認してください．", file=sys.stderr)
             return 3
         print("依頼は未送信です．受信側の状態を確認できません．処理中の可能性もあります．", file=sys.stderr)
-        return 1
+        return outcome.finish(outcome.Outcome("connection_unconfirmed")) if outcome.request_ref.get() else 1

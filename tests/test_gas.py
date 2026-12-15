@@ -385,6 +385,22 @@ class FolderTest(unittest.TestCase):
             return gas.prepare(project, sid, disclosure, pseudonyms, full_books)
         return review
 
+    def test_nested_release_and_archive_are_private_and_attested(self):
+        folder = gas.ensure_folder(self.project, BOUND, "合成")
+        self.place(folder, {"Code.gs": CODE, "lib/sub/Util.gs": "function util() {}"})
+        code, store = self.request("--id", BOUND, review=self.confirm())
+        self.assertEqual(code, 0, self.err.getvalue())
+        active = gas.verify(self.project, BOUND, cell_exports.project_pseudonyms(self.project))
+        retained = gas.private_root(self.project) / "archive" / active.name
+        for root in (active, retained):
+            self.assertTrue(gas.verify_release_acl((root, *root.rglob("*"))))
+            self.assertEqual((root / "lib/sub/Util.gs").read_bytes(), b"function util() {}")
+        attempt, = store.db.execute("SELECT attempt_id FROM publication_intents").fetchone()
+        receipt = store.publication_receipt(attempt)
+        self.assertEqual(receipt[-1], "CONFIRMED")
+        self.assertEqual(receipt[3], cell_exports.gas_receipt(active))
+        self.assertEqual((self.project / receipt[2]).resolve(), active.resolve())
+
     def test_confirmed_sources_are_shared_and_replaced_on_reimport(self):
         folder = gas.ensure_folder(self.project, BOUND, "売上")
         self.place(folder, {"Code.gs": CODE, "index.html": HTML, "appsscript.json": MANIFEST, ".clasp.json": "{}",
@@ -401,8 +417,9 @@ class FolderTest(unittest.TestCase):
             self.assertNotIn(value, everything)
         manifest = json.loads((shared / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["binding"], "container")
-        self.assertEqual(manifest["skipped_files"], 2)
-        self.assertEqual({f["name"]: f["status"] for f in manifest["files"]}["Broken.gs"], "withheld")
+        self.assertEqual(manifest["skipped_files"], 3)
+        self.assertNotIn("Broken.gs", everything)
+        self.assertEqual({f["status"] for f in manifest["files"]}, {"shared"})
         self.assertTrue(any(r["api"] == "getSheetByName" and not r["resolved"] for r in manifest["references"]))
         self.assertIn(f"sources/{label}/releases/", self.out.getvalue())
         previous = shared

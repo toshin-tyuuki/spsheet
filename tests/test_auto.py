@@ -2,6 +2,7 @@ import io
 import json
 import os
 from pathlib import Path
+import sqlite3
 import tempfile
 import time
 import unittest
@@ -207,6 +208,26 @@ class AutoTest(unittest.TestCase):
         self.assertEqual(self.http.batch_update.call_count, 2)
         self.assertEqual(self.process(mixed), "受付済み")
 
+    def test_confirmed_rejection_survives_failure_of_rejection_and_fallback_writes(self):
+        self.allow("create")
+        self.http.batch_update.side_effect = self.rejection(400)
+
+        def send_once(proposal, http, *, session=None, project=None):
+            reviewed = cli.target(http, proposal)
+            with self.assertRaises(cli.SendRejected):
+                cli.apply_once(http, proposal, reviewed, before_send=session.before_send)
+            return 1
+
+        with patch.object(cli, "review", side_effect=send_once), \
+                patch.object(engine.Store, "rejected", side_effect=sqlite3.OperationalError("fault")), \
+                patch.object(engine.Store, "mark_rejected_unrecorded",
+                             side_effect=sqlite3.OperationalError("second fault")):
+            result = engine.process(self.store, PLAN, self.connect)
+        self.assertEqual((result.status, result.effect), ("rejected", "none"))
+        self.assertEqual(self.http.batch_update.call_count, 1)
+        self.assertEqual(self.store.attempt(result.attempt_id)[6], "DISPATCHING")
+        self.assertEqual(self.store.claim_retry(PLAN), None)
+
     def test_legacy_retry_reserves_canonical_form_before_review(self):
         proposal = plan(ADD)
         legacy = engine.fingerprint(proposal, legacy=True)
@@ -391,13 +412,56 @@ class AutoTest(unittest.TestCase):
         ).fetchone()
         self.assertEqual(json.loads(owned[0]), ["0"])
         self.assertEqual(owned[1], applied.attempt_id)
-        self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM append_reservations").fetchone(), (1,))
+        self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM append_reservations").fetchone(), (0,))
 
         with patch.object(cli, "review", side_effect=approve_append):
             duplicate = engine.process(self.store, plan(op("append", values=[[1.0]])), self.connect)
         self.assertEqual(duplicate.status, "rejected")
-        self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM append_reservations").fetchone(), (1,))
+        self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM append_reservations").fetchone(), (0,))
         self.http.batch_update.assert_called_once()
+        repeat = plan(op("append", values=[[1.0]]))
+        with patch.object(cli, "review", side_effect=approve_append) as review:
+            explicitly_reentered = engine.process(self.store, repeat, self.connect,
+                                                   new_append_after=applied.attempt_id)
+        self.assertEqual(explicitly_reentered.status, "applied")
+        self.assertFalse(review.call_args.kwargs["session"].automatic)
+        self.assertEqual(self.http.batch_update.call_count, 2)
+        with patch.object(cli, "review", side_effect=approve_append):
+            reused = engine.process(self.store, repeat, self.connect,
+                                    new_append_after=applied.attempt_id)
+        self.assertEqual(reused.status, "duplicate")
+        self.assertEqual(self.http.batch_update.call_count, 2)
+
+    def test_new_append_authorization_rejects_partial_or_nonappend_send(self):
+        self.allow("append")
+        append = op("append", values=[[1]])
+        proposal = plan(append)
+
+        def approve(selected, http, *, session=None, project=None):
+            reviewed = cli.target(http, selected)
+            gid = cli.apply_once(http, selected, reviewed, before_send=session.before_send)
+            session.applied(gid)
+            return 0
+
+        with patch.object(cli, "review", side_effect=approve):
+            prior = self.process(proposal)
+        mixed = plan(append, ADD)
+        self.assertIsNone(self.store.claim_new_append(mixed, prior.attempt_id))
+        unknown = self.store.create_attempt(SID, "write", proposal_ref="a" * 64, state="UNKNOWN")
+        self.assertIsNone(self.store.claim_new_append(proposal, unknown))
+
+        double = plan(append, op("append", values=[[2]], group="second"))
+        # Create a fresh successful basis for a two-row append proposal.
+        with patch.object(cli, "review", side_effect=approve):
+            basis = self.process(double)
+        one_selected = selected_plan(double, approval_groups(double), [True, False])
+        with patch.object(cli, "review", side_effect=lambda selected, http, *, session=None, project=None:
+                          (cli.apply_once(http, one_selected, cli.target(http, one_selected),
+                                          before_send=session.before_send), 0)[1]):
+            blocked = engine.process(self.store, double, self.connect,
+                                      new_append_after=basis.attempt_id)
+        self.assertEqual(blocked.status, "rejected")
+        self.assertEqual(self.http.batch_update.call_count, 2)
 
     def test_known_append_rejection_releases_semantic_key_for_human_retry(self):
         self.allow("append")
@@ -418,7 +482,7 @@ class AutoTest(unittest.TestCase):
         with patch.object(cli, "review", side_effect=approve_append):
             retried = engine.process(self.store, proposal, self.connect, retry=True)
         self.assertEqual(retried.status, "applied")
-        self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM append_reservations").fetchone(), (1,))
+        self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM append_reservations").fetchone(), (0,))
         self.assertEqual(self.http.batch_update.call_count, 2)
 
     def test_managed_tab_grant_does_not_authorize_overwriting_data(self):
@@ -488,6 +552,28 @@ class AutoTest(unittest.TestCase):
         self.assertEqual(self.process(PLAN), "受付済み")
         self.http.batch_update.assert_called_once()
 
+    def test_ack_survives_persistent_database_failure_and_restart(self):
+        self.allow("create")
+
+        def acknowledge(*args, **kwargs):
+            self.store.db.execute("PRAGMA query_only=ON")
+            return Mock()
+
+        self.http.batch_update.side_effect = acknowledge
+        messages = []
+        with patch.object(access, "run", side_effect=lambda callback, **kw: callback(self.store)), \
+                patch.object(cli, "writer", self.connect):
+            code = cli.execute_local(PLAN, require_review=False, project=None, report=messages.append)
+        self.assertEqual(code, 3)
+        self.assertIn("適用済み", messages[0])
+        self.store.db.close()
+        reopened = engine.Store(self.home / "history.sqlite")
+        self.addCleanup(reopened.db.close)
+        self.assertEqual(reopened.db.execute("SELECT state FROM attempts").fetchall(), [("DISPATCHING",)])
+        self.assertIsNone(reopened.claim_retry(PLAN))
+        self.assertEqual(engine.process(reopened, PLAN, self.connect).status, "duplicate")
+        self.http.batch_update.assert_called_once()
+
     def test_global_pause_turns_grants_into_confirmation(self):
         self.allow("create")
         self.assertEqual(self.store.decide(PLAN), "許可")
@@ -505,6 +591,37 @@ class AutoTest(unittest.TestCase):
             self.assertEqual(self.process(proposal), "変更なし")
         review.assert_not_called()
         self.assertEqual(self.store.history()[0][2], "変更なし")
+
+    def test_partial_apply_survives_grant_commit_error(self):
+        mixed = plan(op("append", values=[[1]]), ADD)
+        chosen = selected_plan(mixed, approval_groups(mixed), [True, False])
+
+        def review(proposal, http, session, project=None):
+            reviewed = cli.target(http, chosen)
+            gid = cli.apply_once(http, chosen, reviewed, before_send=session.before_send)
+            session.policy_snapshot = self.store.snapshot_policy(SID)
+            session.pending = {"append": ("許可", 0)}
+            with patch.object(self.store, "compare_update", side_effect=sqlite3.OperationalError("locked")):
+                session.applied(gid)
+
+        with patch.object(cli, "review", review):
+            result = self.process(mixed)
+        self.assertEqual((result.status, result.grant_result, result.selected_count, result.unselected_count),
+                         ("applied_subset", "failed", 1, 1))
+        self.assertEqual(self.store.attempt(result.attempt_id)[6:9], ("APPLIED", 1, 1))
+        self.http.batch_update.assert_called_once()
+
+    def test_decline_releases_permission_widgets_before_next_worker(self):
+        retained = []
+
+        def decline(plan, http, *, session, project):
+            session.collect = lambda: {}
+            retained.append(session)
+            return 1
+
+        with patch.object(cli, "review", decline):
+            self.assertEqual(self.process(PLAN).status, "declined")
+        self.assertIsNone(retained[0].collect)
 
     def test_selected_append_is_reserved_before_network_call(self):
         self.allow("append")

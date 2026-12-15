@@ -18,9 +18,13 @@ def dispatch(request):
         return 0, "受信側は応答しています．"
     if type(request) is dict and set(request) == {"capabilities"} and request["capabilities"] is True:
         return 0, outcome.SCHEMA
+    if (type(request) is dict and set(request) == {"capabilities", "schema"}
+            and request["capabilities"] is True and request["schema"] == outcome.SCHEMA_V2):
+        return 0, outcome.SCHEMA_V2
     if type(request) is dict and set(request) == {"schema", "request_ref", "payload"}:
         ref, payload = request["request_ref"], request["payload"]
-        if request["schema"] != outcome.SCHEMA or type(payload) is not dict or set(payload) not in (
+        schema = request["schema"]
+        if schema not in (outcome.SCHEMA, outcome.SCHEMA_V2) or type(payload) is not dict or set(payload) not in (
                 {"read", "args"}, {"write", "review", "project"}):
             raise ValueError
         command = "read" if "read" in payload else "write"
@@ -30,7 +34,7 @@ def dispatch(request):
         try:
             code, _ = dispatch(payload)
             result = outcome.resolved(code)
-            return result.code, receiver.encode(result.project(command, ref)).decode()
+            return result.code, receiver.encode(result.project(command, ref, schema=schema)).decode()
         finally:
             outcome.current.reset(previous)
             outcome.request_ref.reset(token)

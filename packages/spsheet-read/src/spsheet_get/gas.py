@@ -66,7 +66,7 @@ class Bundle:
 
     def manifest(self, pseudonyms):
         counts = {}
-        for result in self.results:
+        for result in self.shared:
             for key, value in result.counts.items():
                 if value:
                     counts[key] = counts.get(key, 0) + value
@@ -80,18 +80,29 @@ class Bundle:
             "binding": "container" if self.spreadsheet_id else "standalone",
             "spreadsheet": spreadsheet,
             # Every shared file with its digest: a missing or altered file is evident to the reader.
-            "files": [{"name": r.name, "status": "shared" if r.text is not None else "withheld",
-                       **({"sha256": hashlib.sha256(r.text.encode("utf-8")).hexdigest()} if r.text is not None
-                          else {"reason": r.reason}),
+            "files": [{"name": r.name, "status": "shared",
+                       "sha256": hashlib.sha256(r.text.encode("utf-8")).hexdigest(),
                        "hidden": {k: v for k, v in r.counts.items() if v}}
-                      for r in self.results],
+                      for r in self.shared],
             # Names of files spsheet does not process stay with the person: they need not be code.
-            "skipped_files": len(self.skipped),
+            "skipped_files": len(self.skipped) + len(self.results) - len(self.shared),
             "hidden": counts,
             "references": [ref for r in self.results if r.text is not None for ref in r.references],
             "markers": MARKERS,
             "limits": LIMITS,
         }
+
+
+def private_open(path):
+    return open(path, "xb", opener=lambda name, flags: os.open(name, flags, 0o600))
+
+
+def private_parent(root, relative_name):
+    *parents, filename = relative_name.split("/")
+    for part in parents:
+        root = projects.direct(root / projects.component(part))
+        root.mkdir(mode=0o700, exist_ok=True)
+    return projects.direct(root / projects.component(filename))
 
 
 def private_root(project) -> Path:
@@ -143,7 +154,8 @@ def folder_name(title, spreadsheet_id):
 def ensure_folder(project, spreadsheet_id=None, title=None) -> Path:
     """The person's drop folder. Created once per spreadsheet and found again by its ID, not its name."""
     root = private_root(project)
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    root.parent.mkdir(mode=0o700, exist_ok=True)
+    root.mkdir(mode=0o700, exist_ok=True)
     projects.direct(root / STANDALONE).mkdir(mode=0o700, exist_ok=True)
     projects.direct(root / STANDALONE / "gas").mkdir(mode=0o700, exist_ok=True)
     if spreadsheet_id is None:
@@ -160,8 +172,9 @@ def ensure_folder(project, spreadsheet_id=None, title=None) -> Path:
         folder = root / f"{base}-{number}"
     folder.mkdir(mode=0o700)
     (folder / "gas").mkdir(mode=0o700)
-    with (folder / "spreadsheet.json").open("x", encoding="utf-8") as out:
-        json.dump({"spreadsheet_id": spreadsheet_id, "title": title or ""}, out, ensure_ascii=False, indent=2)
+    with private_open(folder / "spreadsheet.json") as out:
+        out.write(json.dumps({"spreadsheet_id": spreadsheet_id, "title": title or ""},
+                             ensure_ascii=False, indent=2).encode())
     cell_exports.gas_source_id(project, spreadsheet_id, folder)
     return folder
 
@@ -305,7 +318,9 @@ def verify_release_acl(paths):
     if os.name != "nt":
         owner = os.geteuid()
         return all(path.exists() and not path.is_symlink() and path.stat().st_uid == owner
-                   and (not path.is_dir() or not path.stat().st_mode & 0o077) for path in paths)
+                   and (path.is_dir() or path.is_file())
+                   and path.stat().st_mode & 0o777 == (0o700 if path.is_dir() else 0o600)
+                   for path in paths)
     try:
         from ctypes import wintypes
 
@@ -416,7 +431,10 @@ def verified_contents(project, sid, pseudonyms):
     folder = cell_exports.active_gas_release(project, label)
     if folder is None:
         raise ValueError("有効なGAS公開世代がありません．内容を確認して再共有してください．")
-    if not verify_release_acl((folder.parent.parent, folder.parent, folder, *folder.rglob("*"))):
+    expected = projects.project(project.name).absolute() / "sources" / projects.component(label) / "releases"
+    if folder.absolute().parent != expected:
+        raise ValueError("GAS公開世代の案件が一致しません．")
+    if not verify_release_acl((expected.parent.parent, expected.parent, expected, folder, *folder.rglob("*"))):
         raise ValueError("GAS公開世代のアクセス制限を確認できません．管理者に確認してください．")
     digest = cell_exports.gas_receipt(folder)
     if not digest:
@@ -439,7 +457,7 @@ class PublicationUncertain(OSError):
     """A generation became visible, but the active release was not confirmed."""
 
 
-def publish(project, bundle, pseudonyms, *, before_visible=None) -> Path:
+def publish(project, bundle, pseudonyms, *, before_visible=None, publisher=None) -> Path:
     """Publish one immutable generation and switch the private active pointer last."""
     root = projects.project(project.name)
     base = projects.direct(root / "sources")
@@ -449,14 +467,14 @@ def publish(project, bundle, pseudonyms, *, before_visible=None) -> Path:
     releases = projects.direct(parent / "releases")
     releases.mkdir(mode=0o700, exist_ok=True)
     private = projects.direct(private_root(project) / "release-staging")
-    private.mkdir(mode=0o700, parents=True, exist_ok=True)
+    private.mkdir(mode=0o700, exist_ok=True)
     token = secrets.token_hex(16)
     release_id = f"rel-{token}"
     staging = projects.direct(private / token)
     final = projects.direct(releases / release_id)
     if staging.parent.stat().st_dev != releases.stat().st_dev:
         raise PublicationRejected("非公開ステージと公開先が同じボリュームではありません．")
-    if not verify_release_acl((parent, releases, private)):
+    if not verify_release_acl((root, base, parent, releases, private.parent, private)):
         raise PublicationRejected("この環境ではGAS公開先のアクセス制限を確認できないため，共有を中止しました．")
     archive = projects.direct(private.parent / "archive")
     archive.mkdir(mode=0o700, exist_ok=True)
@@ -468,15 +486,14 @@ def publish(project, bundle, pseudonyms, *, before_visible=None) -> Path:
     try:
         validate_relative_names([result.name for result in bundle.shared])
         for result in bundle.shared:
-            path = staging.joinpath(*result.name.split("/"))
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("xb") as out:
+            path = private_parent(staging, result.name)
+            with private_open(path) as out:
                 out.write(result.text.encode("utf-8"))
                 out.flush()
                 os.fsync(out.fileno())
         manifest = dict(bundle.manifest(pseudonyms), release_id=release_id)
         raw = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode()
-        with (staging / "manifest.json").open("xb") as out:
+        with private_open(staging / "manifest.json") as out:
             out.write(raw)
             out.flush()
             os.fsync(out.fileno())
@@ -487,7 +504,14 @@ def publish(project, bundle, pseudonyms, *, before_visible=None) -> Path:
             raise PublicationRejected("この環境ではGAS公開世代のアクセス制限を確認できないため，共有を中止しました．")
         # An independent copy survives replacement or loss of the public directory.
         retained = projects.direct(archive / release_id)
-        shutil.copytree(staging, retained, copy_function=shutil.copyfile)
+        retained.mkdir(mode=0o700)
+        for name in ["manifest.json", *(r.name for r in bundle.shared)]:
+            with private_open(private_parent(retained, name)) as output:
+                output.write((staging / name).read_bytes())
+                output.flush()
+                os.fsync(output.fileno())
+        if not verify_release_acl((retained, *retained.rglob("*"))):
+            raise PublicationRejected("世代の保存先のアクセス制限を確認できません．")
         _verify_tree(retained, digest)
         cell_exports.gas_release(project, bundle.label, release_id, final, digest, "READY")
         if before_visible is not None:
@@ -496,8 +520,15 @@ def publish(project, bundle, pseudonyms, *, before_visible=None) -> Path:
             except BaseException:
                 gate_error = True
                 raise
-        staging.rename(final)
-        visible = True
+        def expose():
+            nonlocal visible
+            staging.rename(final)
+            visible = True
+
+        if publisher:
+            publisher(final, digest, expose)
+        else:
+            expose()
         if not verify_release_acl((parent, releases, final, *final.rglob("*"))):
             raise PublicationUncertain("GAS公開先から見える可能性があります．アクセス制限を管理者が確認してください．")
         cell_exports.gas_release(project, bundle.label, release_id, final, digest,

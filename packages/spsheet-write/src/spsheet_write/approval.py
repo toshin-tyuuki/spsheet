@@ -134,7 +134,7 @@ def issue(plan, reviewed, *, allocation=None):
         warnings = ()
     payload = reviewed.batch.payload if isinstance(plan, ChangePlan) else canonical({"requests": requests})
     # Avoid serializing the same potentially long operation label for every cell.
-    render_bytes = canonical([(row.text, row.tag) for row in render])
+    render_bytes = canonical([(row.text, row.tag, row.op_id, row.role) for row in render])
     decision_class = "review_required" if warnings else "ordinary"
     target_bytes = canonical(targets)
     prerequisite_bytes = canonical(prerequisites)

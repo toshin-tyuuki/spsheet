@@ -130,7 +130,8 @@ def private_review(args, **_):
     return {"ok": False, "status": "保存のみ"}
 execution._review_cells = private_review
 execution.structure.extract = lambda *args, **kwargs: ('{}', 0)
-def process(store, proposal, writer, *, require_review, project, retry=False):
+def process(store, proposal, writer, *, require_review, project, retry=False, new_append_after=None):
+    assert not retry and new_append_after is None
     assert require_review and project == 'demo'
     print('private-debug', flush=True)
     from spsheet_core.outcome import Outcome

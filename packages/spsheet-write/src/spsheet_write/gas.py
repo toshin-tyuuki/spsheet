@@ -43,6 +43,20 @@ REVEALS = ("この候補を後で共有すると，伏せていた値やその�
            "選択を見直すか，原本を直接編集してください．")
 
 
+def _candidate_tree_digest(folder):
+    digest = hashlib.sha256()
+    files = sorted((path for path in folder.rglob("*") if path.is_file()),
+                   key=lambda path: path.relative_to(folder).as_posix())
+    for path in files:
+        name = path.relative_to(folder).as_posix().encode("utf-8")
+        body = path.read_bytes()
+        digest.update(len(name).to_bytes(4, "big"))
+        digest.update(name)
+        digest.update(len(body).to_bytes(8, "big"))
+        digest.update(body)
+    return digest.hexdigest()
+
+
 @dataclass
 class GasPlan:
     gas: str            # the shared folder under sources/: its label or the standalone folder
@@ -418,49 +432,85 @@ class Change:
         body = (text.replace("\n", "\r\n") if crlf else text).encode("utf-8")
         return (b"\xef\xbb\xbf" if data.startswith(b"\xef\xbb\xbf") else b"") + body
 
-    def export_candidate(self, changed):
-        """Write an immutable private candidate without modifying the source or published copy."""
+    def candidate_artifact(self, changed, candidate_id):
+        """Return the exact candidate tree bytes and a stable digest before any output is created."""
         self.current()  # the release and the originals are still those the person reviewed
         check(changed is self.composed and changed.manifest == self.plan.manifest,
               "候補が変わりました．最終差分を確認し直してください．")
         check(cell_exports.gas_source_id(self.project, self.sid, self.folder) == self.source_id,
               "原本の登録が変更されました．")
         data = dict(changed.files)
-        root = projects.direct(share.private_root(self.project) / "candidates")
-        root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        candidate_id = secrets.token_hex(16)
+        manifest = {
+            "format": "spsheet-gas-candidate-v1",
+            "candidate_id": candidate_id,
+            "project_id": cell_exports.gas_project_id(self.project),
+            "source_id": self.source_id,
+            "release_id": self.release_id,
+            "base_manifest_sha256": self.plan.manifest,
+            "selected_edit_ids": list(changed.selection),
+            "original_sha256": {name: hashlib.sha256(self.raw[name]).hexdigest()
+                                for name in sorted(data) if name in self.raw},
+            "candidate_sha256": {name: hashlib.sha256(data[name]).hexdigest()
+                                 for name in sorted(data)},
+        }
+        manifest_bytes = (json.dumps(manifest, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode("utf-8")
+        digest = hashlib.sha256()
+        for name, body in sorted((*data.items(), ("manifest.json", manifest_bytes))):
+            encoded = name.encode("utf-8")
+            digest.update(len(encoded).to_bytes(4, "big"))
+            digest.update(encoded)
+            digest.update(len(body).to_bytes(8, "big"))
+            digest.update(body)
+        return data, manifest_bytes, digest.hexdigest()
+
+    def export_candidate(self, changed, candidate_id=None, expected_digest=None):
+        """Write an immutable private candidate without modifying the source or published copy."""
+        candidate_id = candidate_id or secrets.token_hex(16)
+        check(re.fullmatch(r"[0-9a-f]{32}", candidate_id), "候補識別子を確認してください．")
+        data, manifest_bytes, artifact_digest = self.candidate_artifact(changed, candidate_id)
+        check(expected_digest is None or expected_digest == artifact_digest,
+              "承認済み候補の内容が変わりました．")
+        home = projects.direct(access.home())
+        sources = projects.direct(home / "sources")
+        private = projects.direct(share.private_root(self.project))
+        root = projects.direct(private / "candidates")
+        # Create each component separately: parents=True would apply the process umask to
+        # intermediate directories and can leave a readable tree under umask 022.
+        for folder in (home, sources, private, root):
+            if not folder.exists():
+                folder.mkdir(mode=0o700)
+            if not share.verify_release_acl((folder,)):
+                raise ReviewError("候補の非公開領域を安全に確認できません．")
         stage = projects.direct(root / f".stage-{candidate_id}")
         final = projects.direct(root / candidate_id)
         stage.mkdir(mode=0o700)
+        if not share.verify_release_acl((home, sources, private, root, stage)):
+            shutil.rmtree(stage, ignore_errors=True)
+            raise ReviewError("候補の非公開領域を安全に確認できません．")
         try:
-            for name, body in data.items():
-                target = stage.joinpath(*name.split("/"))
-                target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-                with target.open("xb") as out:
+            for name, body in sorted(data.items()):
+                target = share.private_parent(stage, name)
+                with share.private_open(target) as out:
                     out.write(body)
                     out.flush()
                     os.fsync(out.fileno())
-            manifest = {
-                "format": "spsheet-gas-candidate-v1",
-                "candidate_id": candidate_id,
-                "project_id": cell_exports.gas_project_id(self.project),
-                "source_id": self.source_id,
-                "release_id": self.release_id,
-                "base_manifest_sha256": self.plan.manifest,
-                "selected_edit_ids": list(changed.selection),
-                "original_sha256": {name: hashlib.sha256(self.raw[name]).hexdigest()
-                                    for name in sorted(data) if name in self.raw},
-                "candidate_sha256": {name: hashlib.sha256(data[name]).hexdigest()
-                                     for name in sorted(data)},
-            }
-            with (stage / "manifest.json").open("xb") as out:
-                out.write((json.dumps(manifest, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode())
+            with share.private_open(stage / "manifest.json") as out:
+                out.write(manifest_bytes)
                 out.flush()
                 os.fsync(out.fileno())
+            tree = tuple(stage.rglob("*"))
+            if not share.verify_release_acl((home, sources, private, root, stage, *tree)):
+                raise ReviewError("候補のファイル権限を安全に確認できません．")
             os.rename(stage, final)
         except BaseException:
             shutil.rmtree(stage, ignore_errors=True)
             raise
+        # A failure after rename is a possibly completed output. Keep it and leave the
+        # durable intent unresolved for reconciliation; never retry into a second candidate.
+        tree = tuple(final.rglob("*"))
+        if (not share.verify_release_acl((home, sources, private, root, final, *tree))
+                or _candidate_tree_digest(final) != artifact_digest):
+            raise RuntimeError("候補は配置されましたが，内容または権限を照合できません．")
         return candidate_id
 
 def diff_view(dialog, lines, ui):
@@ -700,49 +750,88 @@ def process(store, plan, project, *, retry=False):
     def allowed():
         return not sid or store.mode(sid, "gas_edit") != "禁止"
 
+    def abort_candidate_intent():
+        if store.abort_gas_candidate_intent(attempt_id, digest):
+            return
+        intent = store.gas_candidate_intent(attempt_id)
+        row = store.attempt(attempt_id)
+        if not intent or intent[3] != "ABORTED" or not row or row[6] != "REJECTED_NOT_APPLIED":
+            raise RuntimeError("GAS候補のintentを未適用として確定できません．")
+
     def on_export(changed, selected_count):
-        candidate_id = None
+        candidate_id = secrets.token_hex(16)
+        intent_created = False
         try:
             check(selected_count == len(changed.selection), "選択件数が一致しません．")
             check(allowed(), "許可が変更されました．候補の出力を中止しました．")
-            if attempt_id:
-                check(store.update_attempt_selection(attempt_id, selected_count, len(plan.edits) - selected_count),
-                      "試行の選択件数を確定できません．")
-                check(store.transition_attempt(attempt_id, "REVIEW", "READY"), "試行状態を確認できません．")
-                check(store.transition_attempt(attempt_id, "READY", "DISPATCHING"), "試行状態を確認できません．")
-            candidate_id = change.export_candidate(changed)
+            check(attempt_id is not None, "候補の試行識別子を確認できません．")
+            check(store.update_attempt_selection(attempt_id, selected_count, len(plan.edits) - selected_count),
+                  "試行の選択件数を確定できません．")
+            check(store.transition_attempt(attempt_id, "REVIEW", "READY"), "試行状態を確認できません．")
+            _, _, candidate_digest = change.candidate_artifact(changed, candidate_id)
+            check(allowed(), "許可が変更されました．候補の出力を中止しました．")
+            store.create_gas_candidate_intent(
+                attempt_id, digest, candidate_id, candidate_digest, change.release_id,
+                selected_count, len(plan.edits) - selected_count)
+            intent_created = True
+            change.export_candidate(changed, candidate_id, candidate_digest)
         except ReviewError as exc:
             state.update(status="rejected", message=str(exc))
-            store.record(digest, "候補出力前に拒否")
-            if attempt_id:
-                state_name = "DISPATCHING" if store.attempt(attempt_id)[6] == "DISPATCHING" else "REVIEW"
-                store.transition_attempt(attempt_id, state_name, "REJECTED_NOT_APPLIED", effect="none")
+            if intent_created:
+                try:
+                    abort_candidate_intent()
+                except Exception as record_exc:
+                    access.record_error(record_exc)
+                    state.update(status="unknown", message="候補の出力状態を照合できません．再実行せず履歴を確認してください．")
+            else:
+                store.record(digest, "候補出力前に拒否")
+                if attempt_id:
+                    row = store.attempt(attempt_id)
+                    if row and row[6] in ("REVIEW", "READY"):
+                        store.transition_attempt(attempt_id, row[6], "REJECTED_NOT_APPLIED", effect="none")
             return f"候補を出力できませんでした．{exc}"
         except Exception as exc:
             access.record_error(exc)
-            state.update(status="rejected", message="候補を確定できませんでした．原本と共有済み内容は変更していません．")
+            # If a commit failed after SQLite may have committed, consult the durable
+            # intent before deciding whether the filesystem effect is safe to abort.
+            intent = None
             try:
-                store.record(digest, "候補出力前に停止")
-                if attempt_id:
-                    store.transition_attempt(attempt_id, "DISPATCHING", "REJECTED_NOT_APPLIED", effect="none")
+                intent = store.gas_candidate_intent(attempt_id) if attempt_id else None
             except Exception:
                 pass
+            if intent and intent[0] == candidate_id:
+                final = share.private_root(root) / "candidates" / candidate_id
+                try:
+                    visible = final.is_dir() and _candidate_tree_digest(final) == intent[1]
+                except OSError:
+                    visible = False
+                if visible:
+                    state.update(status="exported_unrecorded", candidate_id=candidate_id,
+                                 selected=selected_count, unselected=len(plan.edits) - selected_count)
+                    return "候補を出力しましたが，履歴を確定できませんでした．再実行せず履歴を確認してください．"
+                try:
+                    abort_candidate_intent()
+                    state.update(status="rejected", message="候補を確定できませんでした．原本と共有済み内容は変更していません．")
+                except Exception as record_exc:
+                    access.record_error(record_exc)
+                    state.update(status="unknown", message="候補の出力状態を照合できません．再実行せず履歴を確認してください．")
+            else:
+                state.update(status="rejected", message="候補を確定できませんでした．原本と共有済み内容は変更していません．")
+                try:
+                    store.record(digest, "候補出力前に停止")
+                    row = store.attempt(attempt_id) if attempt_id else None
+                    if row and row[6] in ("REVIEW", "READY"):
+                        store.transition_attempt(attempt_id, row[6], "REJECTED_NOT_APPLIED", effect="none")
+                except Exception:
+                    state.update(status="unknown", message="試行履歴を確定できません．再実行せず履歴を確認してください．")
             return state["message"]
         state.update(status="gas_candidate_exported", candidate_id=candidate_id,
                      selected=selected_count, unselected=len(plan.edits) - selected_count)
         try:
-            store.record(digest, "候補出力済み")
-            if attempt_id:
-                check(store.transition_attempt(attempt_id, "DISPATCHING", "EXPORTED", effect="exported"),
-                      "候補は出力されましたが，試行履歴を確定できません．")
+            store.finish_gas_candidate_intent(attempt_id, digest)
         except Exception as exc:
             access.record_error(exc)
             state["status"] = "exported_unrecorded"
-            try:
-                if attempt_id and store.attempt(attempt_id)[6] == "DISPATCHING":
-                    store.transition_attempt(attempt_id, "DISPATCHING", "HISTORY_PENDING", effect="exported")
-            except Exception:
-                pass
             return "候補を出力しましたが，履歴を確定できませんでした．再実行せず履歴を確認してください．"
         return f"非公開候補を出力しました（識別子 {candidate_id}）．原本への取り込みと公開は別操作です．"
 
@@ -788,6 +877,8 @@ def process(store, plan, project, *, retry=False):
         return Outcome("declined", "見送りました．原本と共有済み内容は変更していません．", attempt_id=attempt_id)
     if state["status"] == "rejected":
         return Outcome("rejected", "候補出力前に停止しました．", attempt_id=attempt_id)
+    if state["status"] == "unknown":
+        return Outcome("unknown", state.get("message", "候補の出力状態を照合できません．"), attempt_id=attempt_id)
     message = ("非公開候補を出力しました．原本への取り込みと公開は別操作です．"
                if state["status"] == "gas_candidate_exported" else
                "候補を出力しましたが，履歴を確定できませんでした．再実行せず履歴を確認してください．")

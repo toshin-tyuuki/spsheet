@@ -1,5 +1,6 @@
 """Validate an on-demand read, check permission and report only committed results."""
 import contextlib
+import hashlib
 import io
 import sqlite3
 import sys
@@ -7,6 +8,7 @@ import sys
 from spsheet_core import access, google, projects
 from spsheet_get import cell_args, cell_exports, gas, structure
 from spsheet_core import outcome
+from .publication import Publication
 
 KINDS = {
     "structure": "構造と数式を取得し，案件の data/ に保存．引数は ID [--reviewed-cells ファイル名]",
@@ -113,9 +115,7 @@ def fetch_structure(args, *, check=None, on_title=None, before_publish=None):
     if check:
         check()
     path = args.output
-    if before_publish:
-        before_publish()
-    structure.save(path, text)
+    cell_exports.publish_bytes(path, text.encode("utf-8"), before_publish)
     try:
         cell_exports.save_index(args.project, args.pseudonyms)
     except Exception as exc:
@@ -391,7 +391,17 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
 
 def _sheet_ids(client, suggestion):
     from . import review_cells
-    titles = {sheet.title: sheet.id for sheet in review_cells.fetch_sheets(client, suggestion.spreadsheet_id)}
+    response = client.http_client.fetch_sheet_metadata(
+        suggestion.spreadsheet_id, params={"fields": "spreadsheetId," + review_cells.SHEET_FIELDS})
+    if response.get("spreadsheetId") != suggestion.spreadsheet_id:
+        raise Rejected("見出しの取得元を確認できません．")
+    titles = {}
+    for sheet in response.get("sheets", []):
+        props = sheet.get("properties", {})
+        gid, title = props.get("sheetId"), props.get("title")
+        if title in titles or type(gid) is not int or gid < 0 or not isinstance(title, str):
+            raise Rejected("タブを識別できません．")
+        titles[title] = gid if props.get("sheetType") == "GRID" else None
     return [(titles.get(area.sheet), area) for area in suggestion.ranges]
 
 
@@ -432,19 +442,18 @@ class _FullBooks:
             raise Rejected("参照先の開示設定が変更されました．再確認してください．")
 
 
-def publish_gas(store, project, bundle, pseudonyms, *, before_visible=None):
+def publish_gas(store, project, bundle, pseudonyms, *, publisher):
     """Share a confirmed bundle after rechecking every limit it relied on."""
     sid = bundle.spreadsheet_id
     if bundle.disclosure == "full" and (not sid or store.disclosure(sid) != "full") or any(
             store.disclosure(book) != "full" for book in bundle.revealed):
         raise Rejected("開示上限が変更されたため，詳細なGASソースの共有を中止しました．")
-    return gas.publish(project, bundle, pseudonyms, before_visible=before_visible)
+    return gas.publish(project, bundle, pseudonyms, publisher=publisher)
 
 
-def _perform(store, kind, args, mode, before_publish):
+def _perform(store, kind, args, mode, before_publish, policy):
     sid = args.spreadsheet_id
     require_stored_full = True
-    policy = store.snapshot_policy(sid) if sid else None
 
     def check():
         if policy and (store.policy_revision(sid) != policy.book_rev or store.global_revision() != policy.global_rev):
@@ -457,6 +466,18 @@ def _perform(store, kind, args, mode, before_publish):
             if current_limit != "full":
                 raise Rejected("開示上限が変更されたため，詳細な構造の取得を中止しました．")
 
+    def fence():
+        check()
+        if not policy and store.global_revision() != before_publish.basis["global_rev"]:
+            raise Rejected("管理設定が変更されました．")
+        if kind == "gas":
+            full_books.check(set(bundle.revealed) - {sid})
+
+    before_publish.check = fence
+    before_publish.basis["global_rev"] = store.global_revision()
+    if policy:
+        before_publish.basis.update(book_rev=policy.book_rev, global_rev=policy.global_rev,
+                                    checked_at=policy.checked_at, mode=mode)
     if kind == "structure":
         maximum = policy.ceiling
         auto_level = policy.auto
@@ -487,6 +508,7 @@ def _perform(store, kind, args, mode, before_publish):
                     raise Rejected("開示設定が変更されました．")
                 policy = updated.snapshot
             # Persist future auto-grants only after the structure read succeeds.
+            before_publish.basis.update(book_rev=policy.book_rev)
             deferred_grant = decision.get("grant")
             deferred_auto = decision.get("auto_disclosure")
             require_stored_full = not one_time_full
@@ -503,7 +525,7 @@ def _perform(store, kind, args, mode, before_publish):
                 try:
                     check()
                     changes = {"structure": deferred_grant} if deferred_grant is not None else {}
-                    dirty = set(changes)
+                    dirty = {"rules.structure"} if changes else set()
                     if deferred_auto is not None:
                         dirty.add("auto_disclosure")
                     updated = store.compare_update(sid, policy, dirty, changes, auto_disclosure=deferred_auto)
@@ -522,7 +544,18 @@ def _perform(store, kind, args, mode, before_publish):
         pseudonyms = cell_exports.project_pseudonyms(args.project)
         if args.verify:
             try:
-                folder = gas.verify(args.project, sid, pseudonyms)
+                folder, raw, _ = gas.verified_contents(args.project, sid, pseudonyms)
+                check()
+                project_id = cell_exports.gas_project_id(args.project)
+                locator = folder.absolute().relative_to(args.project.absolute()).as_posix()
+                receipt = store.db.execute(
+                    "SELECT digest,state FROM publication_intents WHERE project_id=? AND locator=?",
+                    (project_id, locator)).fetchone()
+                if receipt and receipt != (hashlib.sha256(raw).hexdigest(), "CONFIRMED"):
+                    raise Rejected("GAS公開履歴が未確定です．")
+                before_publish.ref = dict(project=args.project.name, scope="gas",
+                                          locator=locator,
+                                          sha256=hashlib.sha256(raw).hexdigest())
             except (OSError, ValueError):
                 raise Rejected("GAS共有記録と照合できません．分析を中止し，再共有を依頼してください．") from None
             return {"ok": True, "release_handle": folder.name,
@@ -541,18 +574,16 @@ def _perform(store, kind, args, mode, before_publish):
             policy = updated.snapshot
             return True
 
-        bundle = gas.review(args.project, sid, store.disclosure(sid) if sid else "limited", pseudonyms,
+        bundle = gas.review(args.project, sid, policy.ceiling if policy else "limited", pseudonyms,
                             full_books, on_update_disclosure=update_gas_disclosure)
         if bundle is None:
             return {"ok": False, "declined": True, "status": "見送り"}
-        def release_gate():
-            check()
-            full_books.check(set(bundle.revealed) - {sid})
-            before_publish()
-
+        if policy:
+            before_publish.basis.update(book_rev=policy.book_rev)
+        before_publish.basis.update(references=full_books.versions)
         check()
         try:
-            folder = publish_gas(store, args.project, bundle, pseudonyms, before_visible=release_gate)
+            folder = publish_gas(store, args.project, bundle, pseudonyms, publisher=before_publish)
         except gas.PublicationRejected:
             raise Rejected("GASの公開前に停止しました．旧版と公開先を確認してください．") from None
         withheld = len(bundle.results) - len(bundle.shared)
@@ -577,7 +608,8 @@ def _perform(store, kind, args, mode, before_publish):
                 check()
                 if not included(gid, area):
                     raise Rejected("見出しの許可範囲が変更されました．")
-                for candidate in review_cells.fetch_candidates(client, sid, area, expected_gid=gid):
+                for candidate in review_cells.fetch_candidates(client, sid, area, expected_gid=gid,
+                                                               epoch=before_publish.attempt):
                     key = (candidate.sheet, candidate.cell)
                     if key not in seen:
                         seen.add(key)
@@ -588,8 +620,7 @@ def _perform(store, kind, args, mode, before_publish):
                 raise Rejected("見出しの許可範囲が変更されました．")
             if not payload["cells"]:
                 raise Rejected("共有できる見出しがありません．")
-            before_publish()
-            path = cell_exports.publish(args.project, payload, prefix="header")
+            path = cell_exports.publish(args.project, payload, prefix="header", publisher=before_publish)
             return {"ok": True, "status": f"見出し行 {len(payload['cells'])} セルを保存しました　shared/{path.name}"}
 
     check()
@@ -600,8 +631,7 @@ def _perform(store, kind, args, mode, before_publish):
         if payload["spreadsheet_id"] != sid or not payload["cells"]:
             raise Rejected("共有対象が依頼と一致しません．")
         try:
-            before_publish()
-            path = cell_exports.publish(args.project, payload, name=name)
+            path = cell_exports.publish(args.project, payload, name=name, publisher=before_publish)
         except FileExistsError:
             raise Rejected("この名前は使用済みです．別のファイル名を指定してください．") from None
         return {"ok": True, "status": f"共有済み　shared/{path.name}　{len(payload['cells'])} セル"}
@@ -611,28 +641,26 @@ def _perform(store, kind, args, mode, before_publish):
 def execute(store, kind, args, *, report=print):
     sid = args.spreadsheet_id
     # A standalone Apps Script belongs to no spreadsheet: every share is confirmed and none is prohibited per file.
-    mode = store.mode(sid, kind) if sid else "確認"
+    policy = store.snapshot_policy(sid) if sid else None
+    mode = policy.mode(kind) if policy else "確認"
     attempt = store.create_attempt(sid or gas.STANDALONE, "read", request_ref=outcome.request_ref.get())
-    phase = "PREPARED"
-
-    def before_publish():
-        nonlocal phase
-        if not store.transition_attempt(attempt, phase, "VISIBLE_UNCONFIRMED", effect="possibly_visible"):
-            raise Rejected("試行状態が変わったため共有を中止しました．")
-        phase = "VISIBLE_UNCONFIRMED"
+    publication = Publication(store, attempt, args.project, kind)
 
     try:
         if mode == "禁止":
             result = {"ok": False, "status": "禁止"}
         else:
-            result = _perform(store, kind, args, mode, before_publish)
+            result = _perform(store, kind, args, mode, publication, policy)
         status = "取得" if result["ok"] else "索引未確定" if result.get("partial") else result["status"]
     except Rejected as exc:
         result = {"ok": False, "status": str(exc)}
         status = "取得中止"
     except Exception as exc:
         access.record_error(exc)
-        if phase == "VISIBLE_UNCONFIRMED" or isinstance(exc, gas.PublicationUncertain):
+        if publication.visible:
+            report("公開先に配置済みです．履歴と有効版を照合し，再送しないでください．", file=sys.stderr)
+            return outcome.finish(outcome.Outcome("published_unrecorded", attempt_id=attempt, backend=kind))
+        if isinstance(exc, gas.PublicationUncertain):
             report("公開状態不明です．共有先から読める可能性があります．再送せず照合してください．", file=sys.stderr)
             return outcome.finish(outcome.Outcome("publication_unknown", attempt_id=attempt))
         result = {"ok": False, "status": "取得できませんでした．接続と設定を確認してください．"}
@@ -645,9 +673,8 @@ def execute(store, kind, args, *, report=print):
     save_grant = result.get("save_grant")
     grant = "failed" if save_grant else "unchanged"
     try:
-        store.log(sid or gas.STANDALONE, status, access.READS[kind])
-        if not store.transition_attempt(attempt, phase, state, effect=outcome.RESULTS[verdict][1]):
-            raise sqlite3.OperationalError
+        store.log(sid or gas.STANDALONE, status, access.READS[kind], attempt_id=attempt)
+        publication.complete(state, outcome.RESULTS[verdict][1])
     except sqlite3.Error:
         report("履歴を記録できませんでした．再依頼せず，保存結果を確認してください．", file=sys.stderr)
         verdict = "published_unrecorded" if verdict in ("artifact_released", "published_unrecorded") else "unknown"
@@ -659,6 +686,7 @@ def execute(store, kind, args, *, report=print):
         report(result["status"], file=sys.stdout if result["ok"] else sys.stderr)
     return outcome.finish(outcome.Outcome(verdict, grant_result=grant,
                                           attempt_id=attempt, backend=kind,
+                                          public_artifact_ref=publication.ref if verdict in ("verified", "artifact_released") else None,
                                           release_handle=result.get("release_handle") if verdict in ("verified", "artifact_released") else None))
 
 

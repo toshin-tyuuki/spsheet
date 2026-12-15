@@ -39,6 +39,7 @@ class TaskReviewShell:
         return self._value
 
     def destroy(self):
+        self._cancel = None
         try:
             if self.root.winfo_exists():
                 # Remove debounce/poll callbacks before destroying their Tcl

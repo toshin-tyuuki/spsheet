@@ -1,0 +1,84 @@
+import os
+import tempfile
+import tkinter as tk
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from spsheet_core import access, permissions, review_style
+
+
+@unittest.skipIf(os.environ.get("SPSHEET_SKIP_GUI_TESTS"), "GUI disabled")
+class PolicyEditorTest(unittest.TestCase):
+    def setUp(self):
+        try:
+            tk.Tk().destroy()
+        except tk.TclError:
+            self.skipTest("no display")
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.store = access.Store(Path(self.temp.name) / "history.sqlite")
+        self.addCleanup(self.store.db.close)
+
+    def editor(self, on_saved):
+        root = tk.Tk()
+        self.addCleanup(lambda: root.destroy() if root.winfo_exists() else None)
+        root.title("spsheet-test-policy-expiry")
+        root.geometry("900x680")
+        review_style.configure(root)
+        editor = permissions.PermissionEditor(
+            root, "synthetic-book", {}, store=self.store, on_saved=on_saved,
+            confirm_before_save=False, auto_load_scopes=False,
+        )
+        editor.pack(fill="both", expand=True)
+        root.update()
+        return editor, root
+
+    def test_expiry_after_open_is_not_renewed_by_an_unrelated_save(self):
+        now = int(time.time())
+        expires = now + 120
+        self.store.update("synthetic-book", {"structure": ("許可", expires)})
+        saved = {}
+        with patch("spsheet_core.permissions.time.time", side_effect=[now, expires + 1]):
+            editor, root = self.editor(lambda payload: saved.update(payload) or True)
+            if __name__ == "__main__":
+                from tk_screenshot import capture_tk_window
+                capture_tk_window(root, Path("docs/developer/screens/policy-expired-permission.png"))
+            self.assertEqual(editor.controls["structure"].get(), "許可")
+            editor.duration.set("7日")
+            editor.disclosure_choice.set("詳細")
+            self.assertTrue(editor.save())
+        self.assertEqual(saved["__dirty_fields__"], ("ceiling",))
+        self.assertEqual(saved["__changes__"], {})
+        result = self.store.compare_update(
+            "synthetic-book", saved["__policy_snapshot__"], saved["__dirty_fields__"],
+            saved["__changes__"], disclosure=saved["__disclosure__"],
+        )
+        self.assertIsInstance(result, access.PolicyUpdated)
+        self.assertEqual(self.store.rules("synthetic-book")["structure"], ("許可", expires))
+        self.assertEqual(self.store.snapshot_policy("synthetic-book", now=expires + 1).mode("structure"), "確認")
+
+    def test_expired_rule_can_be_explicitly_cleared_with_revoke_all(self):
+        self.store.update("synthetic-book", {"structure": ("許可", 90)})
+        editor, _root = self.editor(lambda payload: True)
+        self.assertEqual(editor.controls["structure"].get(), "確認")
+        with patch("spsheet_core.permissions.messagebox.askyesno", return_value=True):
+            self.assertTrue(editor.save(revoke=True))
+        self.assertEqual(editor.result["__changes__"], {"structure": ("確認", 0)})
+
+    def test_user_reselecting_a_permission_explicitly_sets_a_new_expiry(self):
+        self.store.update("synthetic-book", {"structure": ("許可", int(time.time()) - 1)})
+        editor, _root = self.editor(lambda payload: True)
+        control = editor.controls["structure"]
+        self.assertEqual(control.get(), "確認")
+        control.set("許可")
+        control.event_generate("<<ComboboxSelected>>")
+        self.assertTrue(editor.save())
+        mode, expiry = editor.result["__changes__"]["structure"]
+        self.assertEqual(mode, "許可")
+        self.assertGreater(expiry, int(time.time()))
+
+
+if __name__ == "__main__":
+    unittest.main()

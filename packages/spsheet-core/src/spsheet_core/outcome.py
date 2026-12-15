@@ -5,7 +5,10 @@ import re
 import secrets
 import sys
 
+from . import projects
+
 SCHEMA = "spsheet.result/1"
+SCHEMA_V2 = "spsheet.result/2"
 request_ref = ContextVar("request_ref", default=None)
 current = ContextVar("current", default=None)
 # Exit code, effect. Unknown status is a protocol error, never a success.
@@ -18,6 +21,7 @@ RESULTS = {
     "unknown": (3, "unknown"), "applied_unrecorded": (3, "applied"),
     "exported_unrecorded": (3, "exported"), "published_unrecorded": (3, "published"),
     "publication_unknown": (3, "possibly_visible"), "busy": (4, "none"),
+    "connection_unconfirmed": (1, "none"), "not_sent": (1, "none"),
 }
 
 
@@ -29,7 +33,8 @@ WRITE_ONLY = {"proposal_saved", "applied", "applied_subset", "no_change", "gas_c
 class Outcome(str):
     """Keep v1 display compatibility while carrying an independent verdict."""
     def __new__(cls, status, message="", *, selected_count=0, unselected_count=0,
-                grant_result="unchanged", attempt_id=None, backend=None, release_handle=None):
+                grant_result="unchanged", attempt_id=None, backend=None, release_handle=None,
+                public_artifact_ref=None):
         self = super().__new__(cls, message)
         self.code, self.effect = RESULTS[status]
         if grant_result not in ("unchanged", "saved", "conflict", "failed"):
@@ -42,10 +47,41 @@ class Outcome(str):
                 or not isinstance(release_handle, str) or not re.fullmatch("rel-[0-9a-f]{32}", release_handle)):
             raise ValueError
         self.release_handle = release_handle
+        if public_artifact_ref is not None:
+            if (status not in ("artifact_released", "verified") or type(public_artifact_ref) is not dict
+                    or set(public_artifact_ref) != {"project", "scope", "locator", "sha256"}):
+                raise ValueError
+            project, scope, locator, sha256 = (public_artifact_ref[key] for key in
+                                               ("project", "scope", "locator", "sha256"))
+            parts = locator.split("/") if isinstance(locator, str) else ()
+            if scope == "structure":
+                path_ok = (len(parts) == 2 and parts[0] == "data"
+                           and re.fullmatch(r"structure-\d{8}-\d{6}-\d{6}\.json", parts[1]) is not None)
+            elif scope == "header":
+                path_ok = (len(parts) == 2 and parts[0] == "shared"
+                           and re.fullmatch(r"header-\d{8}-\d{6}-\d{6}-[0-9a-f]{10}\.json",
+                                            parts[1]) is not None)
+            elif scope == "cells":
+                path_ok = len(parts) == 2 and parts[0] == "shared" and parts[1].endswith(".json")
+            elif scope == "gas":
+                path_ok = (len(parts) == 4 and parts[0] == "sources" and parts[2] == "releases"
+                           and re.fullmatch(r"rel-[0-9a-f]{32}", parts[3]) is not None)
+            else:
+                path_ok = False
+            try:
+                projects.project_name(project)
+                if path_ok:
+                    for part in parts:
+                        projects.component(part)
+            except (ValueError, TypeError):
+                path_ok = False
+            if (not path_ok or not isinstance(sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", sha256)):
+                raise ValueError
+        self.public_artifact_ref = public_artifact_ref
         self.attempt_id, self.backend = attempt_id, backend
         return self
 
-    def project(self, command, ref):
+    def project(self, command, ref, *, schema=SCHEMA):
         if not isinstance(ref, str) or not re.fullmatch("R-[0-9a-f]{32}", ref):
             raise ValueError
         if command not in ("read", "write") or self.status in (WRITE_ONLY if command == "read" else READ_ONLY):
@@ -54,13 +90,22 @@ class Outcome(str):
         action = "ask_human_reconcile" if reconcile else "none" if not self.code else "ask_human_review"
         if self.status == "unsupported":
             action = "update_receiver"
-        return dict(schema=SCHEMA, command=command, request_ref=ref, status=self.status,
+        if schema == SCHEMA and self.status in ("connection_unconfirmed", "not_sent"):
+            raise ValueError
+        if schema not in (SCHEMA, SCHEMA_V2):
+            raise ValueError
+        if schema == SCHEMA_V2 and self.public_artifact_ref is not None:
+            action = "use_public_artifact_ref"
+        result = dict(schema=schema, command=command, request_ref=ref, status=self.status,
                     phase="terminal", effect=self.effect, history="unverified" if reconcile else
                     "recorded" if self.effect != "none" else "not_asserted",
                     retryability="never_same_attempt", safe_next=action,
                     selected_count=self.selected_count, unselected_count=self.unselected_count,
                     grant_result=self.grant_result,
                     **({"release_handle": self.release_handle} if self.release_handle else {}))
+        if schema == SCHEMA_V2 and self.public_artifact_ref is not None:
+            result["public_artifact_ref"] = self.public_artifact_ref
+        return result
 
 
 def finish(result):
@@ -96,7 +141,9 @@ def run_json(command, invoke):
                 result = resolved(exc.code)
             except (Exception, KeyboardInterrupt):
                 result = Outcome("unknown")
-        print(json.dumps(result.project(command, ref), separators=(",", ":")))
+        schema = SCHEMA_V2 if (result.public_artifact_ref is not None or result.status in (
+            "connection_unconfirmed", "not_sent")) else SCHEMA
+        print(json.dumps(result.project(command, ref, schema=schema), separators=(",", ":")))
         return result.code
     finally:
         current.reset(previous)

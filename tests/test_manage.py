@@ -17,6 +17,20 @@ class ManageTest(unittest.TestCase):
         self.store = access.Store(self.path)
         self.addCleanup(self.store.db.close)
 
+    def test_pending_evidence_is_for_reconciliation_only(self):
+        attempt = self.store.create_attempt("book", "gas", state="DISPATCHING")
+        self.store.db.execute("INSERT INTO gas_candidate_intents VALUES(?,?,?,?,?,?)",
+                              (attempt, "candidate", "a" * 64, "rel-base", "INTENT", 1))
+        text = cli.attempt_evidence(self.store, attempt, "DISPATCHING")
+        for value in ("candidate", "a" * 64, "rel-base", "再出力しない"):
+            self.assertIn(value, text)
+        pending = self.store.create_attempt("book", "read", state="VISIBLE_UNCONFIRMED")
+        self.store.db.execute("INSERT INTO publication_intents VALUES(?,?,?,?,?,?,?,?)",
+                              (pending, "id", "demo", "gas", "sources/X/releases/rel-x", "b" * 64, "{}", "PENDING"))
+        text = cli.attempt_evidence(self.store, pending, "VISIBLE_UNCONFIRMED")
+        self.assertIn("未確定", text)
+        self.assertNotIn("公開証跡", text)
+
     def test_store_lists_books_from_history_and_rules(self):
         self.store.log("book-from-history", "取得", "構造")
         self.store.update("book-from-rules", {"structure": ("禁止", 0)})
@@ -178,8 +192,18 @@ class ManageTest(unittest.TestCase):
             self.skipTest("no display")
 
         self.store.log("synthetic-id", "取得", "構造")
-        self.store.create_attempt("synthetic-id", "sheets_write", request_ref="R-" + "a" * 32,
-                                  state="UNKNOWN", selected_count=3, unselected_count=1)
+        request_ref = "R-" + "a" * 32
+        proposal_ref = "c" * 64
+        self.store.create_attempt("synthetic-id", "sheets_write", request_ref=request_ref,
+                                  proposal_ref=proposal_ref, state="UNKNOWN", selected_count=3, unselected_count=1)
+        published = self.store.create_attempt("synthetic-id", "read", request_ref="R-" + "b" * 32,
+                                              state="PUBLISHED")
+        self.store.db.execute("INSERT INTO publication_intents VALUES(?,?,?,?,?,?,?,?)",
+                              (published, "project-id", "demo", "structure",
+                               "data/structure-20261215-123456-123456.json",
+                               "d" * 64, "{}", "CONFIRMED"))
+        self.store.db.execute("INSERT INTO jobs VALUES(?,?,?,?,?)",
+                              (proposal_ref, "synthetic-id", 1, "自動適用", "Sheets変更"))
 
         def widgets(root):
             for child in root.winfo_children():
@@ -212,6 +236,7 @@ class ManageTest(unittest.TestCase):
                          and "reference" in w.cget("columns"))
             table.selection_set(next(i for i in table.get_children() if "結果未確認" in table.item(i, "values")))
             root.update()
+            self.assertFalse(any(table.item(i, "values")[1] == "適用済み" for i in table.get_children()))
             with patch("tkinter.messagebox.showinfo") as detail:
                 next(w for w in widgets(root) if isinstance(w, ttk.Button)
                      and w.cget("text") == "試行状態").invoke()
@@ -219,6 +244,17 @@ class ManageTest(unittest.TestCase):
                 self.assertIn("UNKNOWN", detail.call_args.args[1])
                 self.assertIn("再送せず", detail.call_args.args[1])
                 self.assertIn("未選択　1件", detail.call_args.args[1])
+                self.assertNotIn("公開証跡", detail.call_args.args[1])
+                next(w for w in widgets(root) if isinstance(w, ttk.Button)
+                     and w.cget("text") == "照合番号をコピー").invoke()
+                self.assertEqual(root.clipboard_get(), request_ref)
+            table.selection_set(next(i for i in table.get_children() if "公開済み" in table.item(i, "values")))
+            root.update()
+            with patch("tkinter.messagebox.showinfo") as detail:
+                next(w for w in widgets(root) if isinstance(w, ttk.Button)
+                     and w.cget("text") == "試行状態").invoke()
+                self.assertIn("data/structure-20261215-123456-123456.json", detail.call_args.args[1])
+                self.assertIn("d" * 64, detail.call_args.args[1])
             notebook.select(0)
             root.update()
             button = next(w for w in widgets(root)

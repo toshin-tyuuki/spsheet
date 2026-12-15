@@ -52,16 +52,18 @@ def trial(module, data):
 
 def deletion():
     def fetch(book, params):
+        assert params["commentsViewMode"] == "COMMENTS_VIEW_MODE_INCLUDED"
+        assert "commentsViewMode" in params["fields"]
         if "ranges" not in params:
-            return META
-        return {"sheets": [{"properties": {"title": "S", "sheetId": 0}, "data": [
+            return dict(META, commentsViewMode=params["commentsViewMode"])
+        return {"commentsViewMode": params["commentsViewMode"], "sheets": [{"properties": {"title": "S", "sheetId": 0}, "data": [
             {"startRow": int(a1.split("!A")[1].split(":")[0]) - 1} for a1 in params["ranges"]]}]}
     http = Mock()
     http.fetch_sheet_metadata.side_effect = fetch
     plan = current.ChangePlan(SID, "delete", {"S": 0}, [
         dict(op="add", sheet="New", rows=1, cols=1), dict(op="delete", sheet="S")])
     for _ in range(2):
-        current.snapshot(http, plan, "properties(title)")
+        current.snapshot(http, plan, "properties(title),commentsViewMode")
     print("deletion GETs", http.fetch_sheet_metadata.call_count)
     assert http.fetch_sheet_metadata.call_count == 42
 

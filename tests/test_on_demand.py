@@ -325,9 +325,9 @@ class OnDemandTest(unittest.TestCase):
     def test_header_uses_registered_tab_and_rechecks_before_publication(self):
         self.store.update(SID, {"header": ("許可", 0)}, headers=[(0, 1, 1, 2)])
         request = ["request", "header", "--project", "demo", "--id", SID, "--suggest", "Tab!A1"]
-        props = {"title": "Tab", "sheetId": 0, "gridProperties": {"rowCount": 1, "columnCount": 2}}
-        metadata = {"sheets": [{"properties": props}]}
-        values = {"sheets": [{"properties": props, "data": [{"rowData": [
+        props = {"title": "Tab", "sheetType": "GRID", "sheetId": 0, "gridProperties": {"rowCount": 1, "columnCount": 2}}
+        metadata = {"spreadsheetId": SID, "sheets": [{"properties": props}]}
+        values = {"spreadsheetId": SID, "sheets": [{"properties": props, "data": [{"rowData": [
             {"values": [{"userEnteredValue": {"stringValue": "synthetic-heading"}}]}]}]}]}
         fetch = self.reader.return_value.http_client.fetch_sheet_metadata
         output = Path("projects/demo/shared")
@@ -363,13 +363,13 @@ class OnDemandTest(unittest.TestCase):
         import json
 
         self.store.update(SID, {"header": ("許可", 0)}, headers=[(0, 1, 1, 3)])
-        props = {"title": "Tab", "sheetId": 0, "gridProperties": {"rowCount": 1, "columnCount": 3}}
-        metadata = {"sheets": [{"properties": props}]}
-        ab = {"sheets": [{"properties": props, "data": [{"rowData": [{"values": [
+        props = {"title": "Tab", "sheetType": "GRID", "sheetId": 0, "gridProperties": {"rowCount": 1, "columnCount": 3}}
+        metadata = {"spreadsheetId": SID, "sheets": [{"properties": props}]}
+        ab = {"spreadsheetId": SID, "sheets": [{"properties": props, "data": [{"rowData": [{"values": [
             {"userEnteredValue": {"stringValue": "h1"}},
             {"userEnteredValue": {"stringValue": "h2"}},
         ]}]}]}]}
-        bc = {"sheets": [{"properties": props, "data": [{"startColumn": 1, "rowData": [{"values": [
+        bc = {"spreadsheetId": SID, "sheets": [{"properties": props, "data": [{"startColumn": 1, "rowData": [{"values": [
             {"userEnteredValue": {"stringValue": "h2"}},
             {"userEnteredValue": {"stringValue": "h3"}},
         ]}]}]}]}

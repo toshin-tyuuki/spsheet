@@ -8,6 +8,10 @@ from .cli import command_help
 
 def main(argv, prog):
     argv = list(argv)
+    if outcome.json_requested(argv):
+        if not argv or argv[0] not in execution.KINDS:
+            return outcome.run_json("read", lambda: _submit(argv[0] if argv else "", argv[1:]))
+        return outcome.run_json("read", lambda: _submit(argv[0], argv[1:]))
     if not argv or argv[0] not in execution.KINDS:
         asked = argv[:1] in (["-h"], ["--help"])
         command_help(prog, f"{prog} <種類> --project 案件名 [引数]", execution.KINDS,
@@ -19,17 +23,17 @@ def main(argv, prog):
     if {"-h", "--help"}.intersection(options):
         execution.request_parser(kind, prog).print_help()
         return 0
-    if outcome.json_requested(rest):
-        return outcome.run_json("read", lambda: _submit(kind, rest))
     return _submit(kind, rest)
 
 
 def _submit(kind, rest):
+    if kind not in execution.KINDS:
+        return outcome.finish(outcome.Outcome("invalid"))
     try:
         _sid, args = execution.read_request(kind, rest)
     except execution.Rejected as exc:
         print(exc, file=sys.stderr)
-        return 2
+        return outcome.finish(outcome.Outcome("invalid"))
     if receiver.enabled():
         return receiver.submit({"read": kind, "args": rest})
     return execution.run(kind, args)

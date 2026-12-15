@@ -24,7 +24,8 @@ WRITE = op("write", range="B2:C3", values=[["=文字", {"formula": "=B2"}], [Fal
 
 
 def existing(number):
-    return {"sheets": [{"properties": {"sheetId": 0, "title": "明細"}, "data": [{
+    return {"commentsViewMode": "COMMENTS_VIEW_MODE_INCLUDED",
+            "sheets": [{"properties": {"sheetId": 0, "title": "明細"}, "data": [{
         "startRow": 1, "startColumn": 1, "rowData": [{"values": [
             {"userEnteredValue": {"numberValue": number}},
             {"userEnteredValue": {"formulaValue": "=B1"}},
@@ -48,6 +49,16 @@ class ChangesTest(unittest.TestCase):
             self.assertNotIn("項目", handoff)
             self.assertEqual(load_plan(dest), proposal)
             writer.assert_not_called()
+
+    def test_formula_and_tab_mutation_cannot_share_the_initial_catalog(self):
+        for mutation in (op("delete"), op("rename", title="改名後")):
+            for expr in ("=明細!A1", "=改名後!A1", '=INDIRECT("明細!A1")'):
+                write = op("write", "集計", range="A1", values=[[{"formula": expr}]])
+                for pair in ([mutation, write], [write, mutation]):
+                    with self.subTest(pair=pair), self.assertRaisesRegex(ReviewError, "変更後の参照"):
+                        ChangePlan(SID, "参照", {"明細": 0, "集計": 1}, pair)
+        ChangePlan(SID, "独立した値", {"明細": 0, "集計": 1},
+                   [op("delete"), op("write", "集計", range="A1", values=[[1]])])
 
     def test_new_tab_single_batch(self):
         proposal = plan(ADD, op("write", "入力", range="A1:B1", values=[["項目", "金額"]]),
@@ -141,6 +152,7 @@ class ChangesTest(unittest.TestCase):
                 http = Mock()
                 def deleted(number):
                     result = existing(number)
+                    result["commentsViewMode"] = "COMMENTS_VIEW_MODE_INCLUDED"
                     block = result["sheets"][0]["data"][0]
                     if expected.startswith("A"):
                         block["startColumn"] = 0
@@ -149,10 +161,13 @@ class ChangesTest(unittest.TestCase):
                         block["startRow"] = 0
                         block["rowData"].insert(0, {})
                     return result
-                http.fetch_sheet_metadata.side_effect = [metadata(), deleted(42), metadata(), deleted(43)]
+                http.fetch_sheet_metadata.side_effect = [metadata("COMMENTS_VIEW_MODE_INCLUDED"), deleted(42),
+                                                         metadata("COMMENTS_VIEW_MODE_INCLUDED"), deleted(43)]
                 reviewed = cli.target(http, proposal)
                 self.assertEqual(http.fetch_sheet_metadata.call_args.kwargs["params"]["ranges"],
                                  ["'明細'!" + expected])
+                range_params = http.fetch_sheet_metadata.call_args.kwargs["params"]
+                self.assertEqual(range_params["commentsViewMode"], "COMMENTS_VIEW_MODE_INCLUDED")
                 text = describe(proposal, reviewed[3], reviewed[2])
                 self.assertIn("B2　42", text)
                 self.assertIn('C2　数式 "=B1"', text)
@@ -296,6 +311,26 @@ class ChangesTest(unittest.TestCase):
         with self.assertRaisesRegex(ReviewError, "2,000,000 B"):
             plan(*oversized)
 
+    def test_large_update_and_append_encoding_preserves_canonical_json(self):
+        from spsheet_write.changes import Batch, check_batch_budget
+
+        rows = [{"values": [{"userEnteredValue": {"stringValue": "値"}} for _ in range(20)]}
+                for _ in range(101)]
+        requests = [
+            {"updateCells": {"range": {"sheetId": 0, "startRowIndex": 0,
+                                        "endRowIndex": len(rows), "startColumnIndex": 0,
+                                        "endColumnIndex": 20},
+                              "rows": rows, "fields": "userEnteredValue"}},
+            {"appendCells": {"sheetId": 0, "rows": rows, "fields": "userEnteredValue"}},
+        ]
+        for request in requests:
+            with self.subTest(kind=next(iter(request))):
+                body = check_batch_budget(Batch(requests=[request]))
+                self.assertEqual(json.loads(body), {"requests": [request]})
+                self.assertEqual(body, json.dumps({"requests": [request]}, ensure_ascii=False,
+                                                  allow_nan=False, sort_keys=True,
+                                                  separators=(",", ":")).encode("utf-8"))
+
     def test_range_deletion_stops_when_it_intersects_a_chart_anchor(self):
         from spsheet_write.changes import validate_destructive_structure
 
@@ -310,13 +345,36 @@ class ChangesTest(unittest.TestCase):
         for artifact in ("pivotTable", "dataValidation"):
             proposal = plan(op("remove", axis="ROWS", start=1, count=1))
             http = Mock()
-            http.fetch_sheet_metadata.side_effect = [metadata(), {"sheets": [{
+            http.fetch_sheet_metadata.side_effect = [metadata("COMMENTS_VIEW_MODE_INCLUDED"), {
+                "commentsViewMode": "COMMENTS_VIEW_MODE_INCLUDED", "sheets": [{
                 "properties": {"sheetId": 0, "title": "明細"},
                 "data": [{"startRow": 0, "startColumn": 0,
                           "rowData": [{"values": [{artifact: {"synthetic": True}}]}]}],
             }]}]
             with self.subTest(artifact=artifact), self.assertRaises(ReviewError):
                 cli.target(http, proposal)
+
+    def test_deletion_stops_if_comment_inclusion_is_not_observed(self):
+        proposal = plan(op("remove", axis="ROWS", start=2, count=1))
+        meta = metadata()
+        meta["commentsViewMode"] = "COMMENTS_VIEW_MODE_OMITTED"
+        http = Mock()
+        http.fetch_sheet_metadata.return_value = meta
+        with self.assertRaisesRegex(ReviewError, "コメント"):
+            cli.target(http, proposal)
+        http.fetch_sheet_metadata.assert_called_once()
+        http.batch_update.assert_not_called()
+
+    def test_ranged_deletion_stops_if_comment_mode_is_not_echoed(self):
+        proposal = plan(op("remove", axis="ROWS", start=2, count=1))
+        ranged = existing(42)
+        ranged["commentsViewMode"] = "COMMENTS_VIEW_MODE_OMITTED"
+        http = Mock()
+        http.fetch_sheet_metadata.side_effect = [metadata("COMMENTS_VIEW_MODE_INCLUDED"), ranged]
+        with self.assertRaisesRegex(ReviewError, "コメント"):
+            cli.target(http, proposal)
+        self.assertEqual(http.fetch_sheet_metadata.call_count, 2)
+        http.batch_update.assert_not_called()
 
     def test_multiple_new_tab_ids_are_frozen_independently(self):
         proposal = plan(ADD, op("add", "別入力", rows=20, cols=5))
@@ -355,7 +413,7 @@ class ChangesTest(unittest.TestCase):
 
         def fetch(_sid, params):
             if "ranges" not in params:
-                return metadata()
+                return metadata("COMMENTS_VIEW_MODE_INCLUDED")
             requests.append(params["ranges"])
             data = []
             for text in params["ranges"]:
@@ -364,7 +422,8 @@ class ChangesTest(unittest.TestCase):
                 rows = [{"values": [grid.get((y, x), {}) for x in range(left, right + 1)]}
                         for y in range(int(top) - 1, int(bottom))]
                 data.append({"startRow": int(top) - 1, "startColumn": left, "rowData": rows})
-            return {"sheets": [{"properties": {"sheetId": 0, "title": "明細"}, "data": data}]}
+            return {"commentsViewMode": "COMMENTS_VIEW_MODE_INCLUDED",
+                    "sheets": [{"properties": {"sheetId": 0, "title": "明細"}, "data": data}]}
 
         proposal = plan(ADD, op("delete"))
         http = Mock()
@@ -389,7 +448,8 @@ class ChangesTest(unittest.TestCase):
     def test_missing_block_stops_deletion(self):
         proposal = plan(op("remove", axis="ROWS", start=2, count=1))
         http = Mock()
-        http.fetch_sheet_metadata.side_effect = [metadata(), metadata()]
+        http.fetch_sheet_metadata.side_effect = [metadata("COMMENTS_VIEW_MODE_INCLUDED"),
+                                                 metadata("COMMENTS_VIEW_MODE_INCLUDED")]
         with self.assertRaises(ReviewError):
             cli.target(http, proposal)
         http.batch_update.assert_not_called()
@@ -399,10 +459,12 @@ class ChangesTest(unittest.TestCase):
         http = Mock()
 
         def note(text):
-            return {"sheets": [{"properties": {"title": "明細", "sheetId": 0}, "data": [
+            return {"commentsViewMode": "COMMENTS_VIEW_MODE_INCLUDED",
+                    "sheets": [{"properties": {"title": "明細", "sheetId": 0}, "data": [
                 {"rowData": [{"values": [{"note": text}]}]}
             ]}]}
-        http.fetch_sheet_metadata.side_effect = [metadata(), note("確認中"), metadata(), note("変更")]
+        http.fetch_sheet_metadata.side_effect = [metadata("COMMENTS_VIEW_MODE_INCLUDED"), note("確認中"),
+                                                 metadata("COMMENTS_VIEW_MODE_INCLUDED"), note("変更")]
         reviewed = cli.target(http, proposal)
         self.assertIn("確認中", describe(proposal, reviewed[3], reviewed[2]))
         with self.assertRaises(ReviewError):

@@ -15,6 +15,7 @@ DISABLED_BG, DISABLED_FG = "#fafbfc", ui.MUTED
 ERROR_BG, ERROR_FG = "#fdecec", "#a4262c"
 MASKED_BG, MASKED_FG = "#e6f3ee", "#155845"
 FOCUS = "#243a58"
+HOVER = "#8393a4"
 LOADING_BG = "#f0f3f6"
 SUGGESTED = ui.BLUE
 MIN_COL_W = 56
@@ -42,6 +43,7 @@ class GridView(ttk.Frame):
         self.on_before_change = on_before_change
         self.on_after_change = on_after_change
         self.on_context_menu = on_context_menu
+        self.read_state = lambda key: '未取得'
 
         self._fitted: dict[tuple[str, int], str] = {}
         self.font = tkfont.nametofont("TkDefaultFont")
@@ -59,6 +61,7 @@ class GridView(ttk.Frame):
         self._last_view: tuple[str, int, int, int, int] | None = None
         self.last_range = None
         self.focus_pos: tuple[int, int] | None = None
+        self.hover_pos: tuple[int, int] | None = None
         self.anchor: tuple[int, int] | None = None
         self.paint_state: bool | None = None
         self.drag_prev: dict[tuple[str, int, int], tuple[bool, str | None]] = {}
@@ -102,6 +105,7 @@ class GridView(ttk.Frame):
         self.body.bind("<B1-Motion>", self._motion)
         self.body.bind("<ButtonRelease-1>", self._release)
         self.body.bind("<Motion>", self._hover)
+        self.body.bind("<Leave>", self._leave)
         self.body.bind("<Button-3>", self._right_click)
         for name, step in (("Left", (0, -1)), ("Right", (0, 1)), ("Up", (-1, 0)), ("Down", (1, 0))):
             self.body.bind(f"<{name}>", lambda _e, s=step: self._move(*s))
@@ -184,6 +188,7 @@ class GridView(ttk.Frame):
     def show_message(self, text: str) -> None:
         self.sheet = None
         self.focus_pos = None
+        self.hover_pos = None
         self.anchor = None
         self._shift_anchor = None
         self._shift_keys.clear()
@@ -199,6 +204,7 @@ class GridView(ttk.Frame):
 
     def set_sheet(self, sheet: SheetInfo, start: tuple[int, int] = (1, 1), highlight: CellRange | None = None) -> None:
         self.sheet = sheet
+        self.hover_pos = None
         self.anchor = None
         self._shift_anchor = None
         self._shift_keys.clear()
@@ -267,7 +273,7 @@ class GridView(ttk.Frame):
                 fill, fg, text, anchor = "white", "#222222", "", "w"
                 tx = x + pad
                 if candidate is not None:
-                    text = candidate.display_value
+                    text = "空欄" if candidate.value_type == "blank" else candidate.display_value
                     if candidate.value_type == "number":
                         anchor, tx = "e", x + self.cell_w - pad
                     if candidate.value_type == "error":
@@ -275,9 +281,10 @@ class GridView(ttk.Frame):
                     elif not candidate.selectable:
                         fill, fg = DISABLED_BG, DISABLED_FG
                 elif self.is_loaded(title, row, col):
-                    fill = DISABLED_BG
+                    fill, fg, text = DISABLED_BG, DISABLED_FG, "空欄"
                 else:
-                    fill = LOADING_BG
+                    text = self.read_state((title, row, col))
+                    fill, fg = (ERROR_BG, ERROR_FG) if text == "取得失敗" else (LOADING_BG, DISABLED_FG)
                 if selected:
                     masked = self.group_for((title, row, col))
                     fill, fg = (MASKED_BG, MASKED_FG) if masked else (SELECTED_BG, SELECTED_FG)
@@ -294,6 +301,11 @@ class GridView(ttk.Frame):
             self.body.create_rectangle((marked.first_col - 1) * self.cell_w + 1, (marked.first_row - 1) * self.cell_h + 1,
                                        marked.last_col * self.cell_w - 1, marked.last_row * self.cell_h - 1,
                                        outline=SUGGESTED, width=2 if marked == self.highlight else 1, tags="cell")
+        if self.hover_pos is not None and self.hover_pos != self.focus_pos:
+            hrow, hcol = self.hover_pos
+            x, y = (hcol - 1) * self.cell_w, (hrow - 1) * self.cell_h
+            self.body.create_rectangle(x + 2, y + 2, x + self.cell_w - 2, y + self.cell_h - 2,
+                                       outline=HOVER, width=1, tags="cell")
         if self.focus_pos is not None:
             frow, fcol = self.focus_pos
             x, y = (fcol - 1) * self.cell_w, (frow - 1) * self.cell_h
@@ -554,8 +566,14 @@ class GridView(ttk.Frame):
     def _hover(self, event) -> None:
         if self.anchor is None:
             pos = self._pos(event)
-            if pos is not None:
-                self.on_focus(self.sheet.title, *pos, self.get_cell(self.sheet.title, *pos))
+            if pos != self.hover_pos:
+                self.hover_pos = pos
+                self.refresh()
+
+    def _leave(self, _event=None) -> None:
+        if self.hover_pos is not None:
+            self.hover_pos = None
+            self.refresh()
 
     def _paint(self, first, last) -> None:
         self.last_range = CellRange(self.sheet.title, min(first[0], last[0]), min(first[1], last[1]),

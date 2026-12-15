@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import stat
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -145,6 +146,12 @@ class GasChangeTest(unittest.TestCase):
         self.assertEqual(self.history().history()[0][2], "候補出力済み")
         self.assertEqual(self.history().db.execute("SELECT state,effect FROM attempts WHERE action='gas'").fetchall(),
                          [("EXPORTED", "exported")])
+        attempt_id = self.history().db.execute("SELECT attempt_id FROM attempts WHERE action='gas'").fetchone()[0]
+        intent = self.history().gas_candidate_intent(attempt_id)
+        self.assertEqual(intent[0], candidate.name)
+        self.assertEqual(intent[1], gas._candidate_tree_digest(candidate))
+        self.assertEqual(intent[2], seen["change"].release_id)
+        self.assertEqual(intent[3], "EXPORTED")
         self.assertIn("非公開候補", self.out.getvalue())
         self.assert_no_leak()
         # The same plan cannot create another candidate.
@@ -258,13 +265,24 @@ class GasChangeTest(unittest.TestCase):
         def revoke(change):
             store.update(BOUND, {"gas_edit": ("禁止", 0)})
             return {1}
-        with patch.object(gas, "review", side_effect=lambda change, on_export, _on_failure=None: on_export(change.compose(revoke(change)), 1)):
+
+        with patch.object(gas, "review", side_effect=lambda change, on_export, _on_failure=None:
+                          on_export(change.compose(revoke(change)), 1)):
             self.assertEqual(write.main(["retry", str(path)]), 1)
         self.assertEqual(self.original("lib/Util.gs").decode(), UTIL)
-        other = self.plan([{"file": "lib/Util.gs", "old": "return 1;", "new": "return 4;"}])
+        self.assertEqual(store.rules(BOUND).get("gas_edit"), ("禁止", 0))
+        retry_digest = store.db.execute("SELECT digest FROM retry_attempts WHERE proposal_digest=? "
+                                        "ORDER BY created DESC LIMIT 1",
+                                        (engine.fingerprint(write.load_plan(path)),)).fetchone()[0]
+        self.assertEqual(store.db.execute("SELECT status FROM jobs WHERE digest=?", (retry_digest,)).fetchall(),
+                         [("候補出力前に拒否",)])
+
+        other = self.plan([{"file": "lib/Util.gs", "old": "return 1;", "new": "return 5;"}])
+        other_digest = engine.fingerprint(write.load_plan(other))
         with patch.object(gas, "review", side_effect=AssertionError):
             self.assertEqual(write.main(["apply", str(other)]), 1)
-        self.assertEqual(self.history().history()[0][2], "禁止")
+        self.assertEqual(store.db.execute("SELECT status FROM jobs WHERE digest=?", (other_digest,)).fetchall(),
+                         [("禁止",)], self.out.getvalue() + self.err.getvalue())
         with self.assertRaises(ValueError):
             store.update(BOUND, {"gas_edit": ("許可", 0)})
 
@@ -281,7 +299,10 @@ class GasChangeTest(unittest.TestCase):
         self.assertFalse((self.drop / "gas" / "extra").exists())
         self.assertEqual(self.shared_text(), shared_before)
         self.assertEqual(self.history().db.execute("SELECT state FROM attempts WHERE action='gas'").fetchall(),
-                         [("REJECTED_NOT_APPLIED",)])
+                         [("REJECTED_NOT_APPLIED",)],
+                         (self.out.getvalue() + self.err.getvalue()
+                          + repr(self.history().db.execute("SELECT * FROM gas_candidate_intents").fetchall())
+                          + repr(self.history().db.execute("SELECT digest,status FROM jobs").fetchall())))
         self.assertEqual(self.candidates(), [])
         self.assert_no_leak()
 
@@ -297,14 +318,46 @@ class GasChangeTest(unittest.TestCase):
 
     def test_candidate_with_unconfirmed_history_is_not_recreated(self):
         path = self.plan([{"file": "lib/Util.gs", "old": "return 1;", "new": "return 2;"}])
-        with patch.object(engine.Store, "record", side_effect=OSError("synthetic")):
+        original_export = gas.Change.export_candidate
+
+        def inspect_intent_before_output(change, changed, candidate_id, expected_digest=None):
+            store = self.history()
+            intent = store.gas_candidate_intent(store.db.execute(
+                "SELECT attempt_id FROM attempts WHERE action='gas'").fetchone()[0])
+            self.assertEqual(intent, (candidate_id, expected_digest, change.release_id, "INTENT"))
+            self.assertEqual(store.db.execute("SELECT state FROM attempts WHERE action='gas'").fetchone()[0],
+                             "DISPATCHING")
+            self.assertEqual(self.candidates(), [])
+            return original_export(change, changed, candidate_id, expected_digest)
+
+        with (patch.object(gas.Change, "export_candidate", new=inspect_intent_before_output),
+              patch.object(access.Store, "finish_gas_candidate_intent", side_effect=OSError("synthetic"))):
             self.assertEqual(self.apply(path)[0], 3)
-        self.assertIn(b"return 2;", (self.candidates()[-1] / "lib/Util.gs").read_bytes())
+        candidate = self.candidates()[-1]
+        self.assertIn(b"return 2;", (candidate / "lib/Util.gs").read_bytes())
         self.assertEqual(self.history().db.execute("SELECT state,effect FROM attempts WHERE action='gas'").fetchall(),
-                         [("HISTORY_PENDING", "exported")])
+                         [("DISPATCHING", "")])
+        intent = self.history().db.execute("SELECT state,candidate_id,candidate_digest FROM gas_candidate_intents").fetchone()
+        self.assertEqual(intent, ("INTENT", candidate.name, gas._candidate_tree_digest(candidate)))
         with patch.object(gas, "review", side_effect=AssertionError):
             self.assertEqual(self.apply(path)[0], 1)
         self.assertEqual(len(self.candidates()), 1)
+
+    @unittest.skipIf(os.name == "nt", "POSIX mode checks require Linux")
+    def test_private_candidate_modes_hold_under_umask_022_and_077(self):
+        for mask in (0o022, 0o077):
+            with self.subTest(umask=oct(mask)):
+                path = self.plan([{"file": "lib/Util.gs", "old": "return 1;", "new": f"return {mask};"}])
+                previous = os.umask(mask)
+                try:
+                    self.assertEqual(self.apply(path)[0], 0, self.out.getvalue() + self.err.getvalue())
+                finally:
+                    os.umask(previous)
+                candidate = self.candidates()[-1]
+                for folder in (candidate, candidate / "lib"):
+                    self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700)
+                for file in (candidate / "lib" / "Util.gs", candidate / "manifest.json"):
+                    self.assertEqual(stat.S_IMODE(file.stat().st_mode), 0o600)
 
     def test_receiver_exports_the_same_private_candidate(self):
         from spsheet_auto import server

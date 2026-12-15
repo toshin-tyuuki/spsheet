@@ -187,35 +187,66 @@ def active_gas_release(project, label):
     return folder
 
 
-def publish(project, payload, *, name=None, prefix="cells"):
+def publish_bytes(path, raw, publisher):
+    """Finish expensive work privately. Link is atomic, same-volume and never overwrites."""
+    folder = projects.direct(_home() / "release-staging")
+    folder.mkdir(mode=0o700, exist_ok=True)
+    if folder.stat().st_dev != path.parent.stat().st_dev:
+        raise ValueError("公開先と非公開ステージは同じボリュームに置いてください．")
+    staged = folder / secrets.token_hex(16)
+    digest = hashlib.sha256(raw).hexdigest()
+    with open(staged, "xb", opener=lambda name, flags: os.open(name, flags, 0o600)) as output:
+        try:
+            output.write(raw)
+            output.flush()
+            os.fsync(output.fileno())
+        except BaseException:
+            output.close()
+            staged.unlink(missing_ok=True)
+            raise
+    try:
+        expose = lambda: os.link(staged, path)
+        if publisher:
+            publisher(path, digest, expose)
+        else:
+            expose()
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+def publish(project, payload, *, name=None, prefix="cells", publisher=None):
     """Publish the confirmed in-memory snapshot. Never copy from a user-selected path."""
     name = name or f"{prefix}-{projects.timestamp()}-{secrets.token_hex(5)}.json"
     path = shared_path(project, name)
-    path.parent.mkdir(exist_ok=True)
+    path.parent.mkdir(mode=0o700, exist_ok=True)
     raw = _encode(payload)
     digest = hashlib.sha256(raw).hexdigest()
-    created = False
     with _registry() as db:
         try:
             db.execute("CREATE TABLE IF NOT EXISTS releases (path TEXT PRIMARY KEY, book TEXT, digest TEXT)")
+            identity = _identity(path, payload["spreadsheet_id"])
             db.execute("BEGIN IMMEDIATE")
+            if path.exists() or db.execute("SELECT 1 FROM releases WHERE path=?", identity[:1]).fetchone():
+                raise FileExistsError
+            db.execute("CREATE TABLE IF NOT EXISTS pending_cells(path TEXT PRIMARY KEY)")
             try:
-                db.execute("INSERT INTO releases VALUES (?,?,?)", (*_identity(path, payload["spreadsheet_id"]), digest))
+                db.execute("INSERT INTO pending_cells VALUES (?)", identity[:1])
             except sqlite3.IntegrityError:
                 raise FileExistsError from None
-            # A failed exclusive create rolls back the receipt. Never replace an existing result.
-            with path.open("xb") as output:
-                created = True
-                output.write(raw)
+            db.commit()
+            try:
+                publish_bytes(path, raw, publisher)
+            except Exception:
+                # A confirmed pre-visibility cancellation does not consume a requested name.
+                if publisher is not None and not publisher.visible and not os.path.lexists(path):
+                    db.execute("DELETE FROM pending_cells WHERE path=?", identity[:1])
+                    db.commit()
+                raise
+            db.execute("INSERT INTO releases VALUES (?,?,?)", (*identity, digest))
+            db.execute("DELETE FROM pending_cells WHERE path=?", identity[:1])
             db.commit()
         except BaseException:
-            if db.in_transaction:
-                db.rollback()
-            if created:
-                try:
-                    path.unlink(missing_ok=True)
-                except OSError:
-                    pass
+            db.rollback()
             raise
     return path
 

@@ -477,6 +477,50 @@ class SelectionStoreTest(unittest.TestCase):
         store.reset(SID, ["S"])
         self.assertFalse(store.is_loaded("S", 1, 1))
 
+    def test_read_plan_budget_covers_irregular_widths_and_edge_tiles(self):
+        for rows, cols in ((200, 20), (200, 29), (200, 30), (200, 190), (200, 200), (21, 29)):
+            with self.subTest(rows=rows, cols=cols):
+                store = SelectionStore()
+                store.reset(SID, ["S"])
+                area = CellRange("S", 1, 1, rows, cols)
+                boxes, covered = [], set()
+                while (box := store.plan(area, rows, cols)) is not None:
+                    self.assertLessEqual(box.size, rc.MAX_FETCH_CELLS)
+                    tile_rows = range((box.first_row - 1) // rc.TILE_ROWS,
+                                      (box.last_row - 1) // rc.TILE_ROWS + 1)
+                    tile_cols = range((box.first_col - 1) // rc.TILE_COLS,
+                                      (box.last_col - 1) // rc.TILE_COLS + 1)
+                    tiles = {(row, col) for row in tile_rows for col in tile_cols}
+                    self.assertFalse(covered & tiles)
+                    covered |= tiles
+                    boxes.append(box)
+                    store.mark_loaded(box)
+                expected = ((rows + rc.TILE_ROWS - 1) // rc.TILE_ROWS
+                            * ((cols + rc.TILE_COLS - 1) // rc.TILE_COLS))
+                self.assertEqual(len(covered), expected)
+                self.assertTrue(boxes)
+
+    def test_pending_cursor_is_sheet_local_and_survives_partial_overlap(self):
+        store = SelectionStore()
+        store.reset(SID, ["A", "B"])
+        a, b = (CellRange(name, 1, 1, 200, 20) for name in ("A", "B"))
+        self.assertEqual(store.plan(a, 200, 20).sheet, "A")
+        self.assertEqual(store.plan(b, 200, 20).sheet, "B")
+        store.mark_loaded(CellRange("B", 101, 1, 200, 20))
+        self.assertEqual(store.plan(b, 200, 20).first_row, 1)
+        self.assertFalse(store.is_loaded("A", 150, 1))
+
+    def test_read_plan_retry_reuses_failed_box_then_advances_once(self):
+        store = SelectionStore()
+        store.reset(SID, ["S"])
+        area = CellRange("S", 1, 1, 100_000, 10)
+        first = store.plan(area, 100_000, 10)
+        self.assertEqual(store.plan(area, 100_000, 10), first)
+        store.mark_loaded(first)
+        second = store.plan(area, 100_000, 10)
+        self.assertGreater(second.first_row, first.first_row)
+        self.assertNotEqual(second, first)
+
 
 def fake_client(sheets, log):
     """A Sheets client double: sheet list for metadata calls, synthetic cells for range calls."""
@@ -724,15 +768,36 @@ class ScreenTest(unittest.TestCase):
         self.assertEqual(self.app.range_text.get(), "'名簿'!A1:B2, broken")
         self.assertEqual(self.app.viewport_text.get(), "表示 A20:H40")
 
+    def test_canvas_distinguishes_failed_unread_blank_and_value(self):
+        self.load()
+        grid = self.app.grid
+        self.app.failed_box = CellRange("名簿", 1, 3, 1, 3)
+        with mock.patch.object(grid, "get_cell", side_effect=lambda s, r, c:
+                          self.app.store.get(s, r, c) if c == 1 else None), \
+                mock.patch.object(grid, "is_loaded", side_effect=lambda s, r, c: c <= 2):
+            grid.refresh()
+            texts = {grid.body.itemcget(i, "text") for i in grid.body.find_withtag("cell")
+                     if grid.body.type(i) == "text"}
+            self.assertTrue({"空欄", "取得失敗", "未取得"}.issubset(texts))
+            self.assertIn(self.app.store.get("名簿", 1, 1).display_value, texts)
+            if __name__ == "__main__" and os.name == "nt":
+                from tk_screenshot import capture_tk_window
+                self.root.title("spsheet-test-cell-states")
+                capture_tk_window(self.root, Path("docs/developer/screens/cell-states.png"))
+
     def test_hover_does_not_move_the_focused_cell_used_by_space(self):
         self.load()
         grid = self.app.grid
         grid._set_focus((1, 1))
         grid._hover(self.at(1, 2))
         self.assertEqual(grid.focus_pos, (1, 1))
+        self.assertEqual(grid.hover_pos, (1, 2))
+        self.assertEqual(self.app.detail_key, ("名簿", 1, 1))
         grid.toggle_focused()
         self.assertTrue(self.app.store.is_selected(("名簿", 1, 1)))
         self.assertFalse(self.app.store.is_selected(("名簿", 1, 2)))
+        grid._leave()
+        self.assertIsNone(grid.hover_pos)
 
     def test_scrolling_reads_the_cells_that_come_into_view_and_only_those(self):
         self.load()

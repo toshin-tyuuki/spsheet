@@ -11,9 +11,9 @@
 | 隠蔽 | [gas_redact.py](../../packages/spsheet-read/src/spsheet_get/gas_redact.py) | ファイルを読まない純粋な処理．構文解析，認証情報の検出，仮名への置き換え，参照先の一覧 |
 | 仮名 | `redact.Pseudonyms`，`cell_exports.project_pseudonyms` | 案件ごとの鍵によるHMAC．限定開示の構造とGASで共通 |
 
-原本は実行側のホーム（`access.home()/sources/<ProjectId>/`）に置き，処理はメモリ上で行う．確認画面で人が確定した処理済みの内容は，最初に同一ボリュームの非公開 `release-staging/` に書き，検査後に `projects/案件名/sources/<仮名>/releases/<ReleaseId>/` へrenameする．公開世代は書換・削除せず，`releases.sqlite` の `gas_active_releases` が有効世代を選ぶ．manifestは共有した全ファイルのSHA-256を持つ．READYを記録し，最後の可視化直前に呼出側の `before_visible` で権限版と試行状態を照合する．可視化後にactive世代を確定できなければファイルを消したり旧版を再公開せず，`VISIBLE_UNCONFIRMED` を残す．想定外の例外は `errors.log` に型と位置だけを記録し（[実行方式](on-demand.md)），Tkのコールバック例外も標準エラーに出さない．
+原本は実行側のホーム（`access.home()/sources/<ProjectId>/`）に置き，処理はメモリ上で行う．確認画面で人が確定した処理済みの内容は，最初に同一ボリュームの非公開 `release-staging/` に書き，検査後に `projects/案件名/sources/<仮名>/releases/<ReleaseId>/` へrenameする．公開世代は書換・削除せず，`releases.sqlite` の `gas_active_releases` が有効世代を選ぶ．manifestは共有したファイルのSHA-256を持ち，非共有分は件数のみとする．READYと発行意図を記録し，`Publication` が権限の最終照合からrenameまで管理更新を排他する．可視化後にactive世代を確定できなければファイルを消したり旧版を再公開せず，`VISIBLE_UNCONFIRMED` を残す．想定外の例外は `errors.log` に型と位置だけを記録し（[実行方式](on-demand.md)），Tkのコールバック例外も標準エラーに出さない．
 
-フックは `projects/*/sources/` への書き込みを `shared/` と同様に拒否し，読み取りは許可する．配置フォルダへの直接アクセスはフックで拒否する．公開前に同一ボリュームとOSのACLを確認し，確認できない場合は公開しない．共有時は世代とmanifest digestを `releases.sqlite` に記録し，active pointerを最後に更新する．`request gas --verify` は private registry のactive pointerが選ぶ一世代だけを検査し，ファイルごとのSHA-256，欠落，余分な項目，リンクを確認する．旧固定パスは自動昇格せず，旧世代はprivateに保持される．照合は検査時点の状態に限られ，検査後の差し替えや実行側の破損・改変は防げない．`VISIBLE_UNCONFIRMED` は自動公開・ロールバックせず，管理者が可視性とactive pointerを照合する．
+フックは `projects/*/sources/` への書き込みを `shared/` と同様に拒否し，読み取りは許可する．配置フォルダへの直接アクセスはフックで拒否する．公開前に同一ボリュームとOSのACLを確認し，確認できない場合は公開しない．共有時は世代とmanifest digestを `releases.sqlite` に記録し，active pointerを最後に更新する．`request gas --verify` は private registry のactive pointerが選ぶ一世代だけを検査し，ファイルごとのSHA-256，欠落，余分な項目，リンクを確認する．旧固定パスは自動昇格せず，各世代の独立した複製をprivateに保全する．旧世代の公開済みファイルは自動削除されず，有効世代の変更だけでは閲覧権を取り消せない．照合は検査時点の状態に限られ，検査後の差し替えや実行側の破損・改変は防げない．`VISIBLE_UNCONFIRMED` は自動公開・ロールバックせず，管理者が可視性とactive pointerを照合する．
 
 ## 関連付け
 

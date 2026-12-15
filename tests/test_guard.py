@@ -547,6 +547,7 @@ class ProtectionTest(HookCase):
             sh("uv run --locked --no-sync spsheet-auto manage"), sh("spsheet-auto start"),
             ps(r".\spsheet-auto.cmd manage"), ps(r'& "bin\spsheet-write.exe" review test'),
             sh("spsheet-write apply"), sh("spsheet-write retry proposal.json"),
+            sh("spsheet-write retry proposal.json --new-append --after-attempt synthetic"),
             sh("spsheet-read structure --project a abcdefghijklmnopqrstuv"),
             sh("uv run spsheet-get review-cells --id x"),
             sh('bash -c "spsheet-auto manage"'), ps("pwsh -NoProfile -Command spsheet-auto start"),

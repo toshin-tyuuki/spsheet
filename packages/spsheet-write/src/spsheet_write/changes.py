@@ -123,6 +123,8 @@ def chart(grid, kind, name, anchor):
 class Batch:
     requests: list = field(default_factory=list)
     lines: list = field(default_factory=list)
+    line_operations: list = field(default_factory=list)
+    line_roles: list = field(default_factory=list)
     deletions: list = field(default_factory=list)
     writes: list = field(default_factory=list)
     rich: list = field(default_factory=list)
@@ -241,13 +243,15 @@ def compile_changes(plan, meta=None, *, allocations=None):
             if options:
                 line += "　" + describe_options(options)
             batch.lines.append(line)
+            batch.line_operations.append(index - 1)
+            batch.line_roles.append("operation")
             if op in ("delete", "remove", "unname"):
                 if op == "delete" and meta:
                     line += f"　{sizes[name][0]} 行 × {sizes[name][1]} 列"
                     batch.lines[-1] = line
                 batch.deletions.append(line)
             if op in ("delete", "remove") and meta:
-                batch.removals.append((len(batch.lines), name, sizes[name], item))
+                batch.removals.append((index, name, sizes[name], item))
             if op == "add":
                 request = {"addSheet": {"properties": dict(sheetId=gid, title=name,
                            gridProperties=dict(rowCount=rows, columnCount=cols))}}
@@ -311,7 +315,7 @@ def compile_changes(plan, meta=None, *, allocations=None):
                             batch.deletions.append(f"{show(name)} {cell(r+1,c+1)} の値を消去")
                     data.append({"values": cells})
                 request = {"updateCells": {"range": grid, "rows": data, "fields": "userEnteredValue"}}
-                batch.writes.append((len(batch.lines), name, grid, data, item["range"]))
+                batch.writes.append((index, name, grid, data, item["range"]))
             elif op == "sort":
                 order = item["order"]
                 check(order in ("ASCENDING", "DESCENDING") and re.fullmatch("[A-Z]{1,3}", item["column"]))
@@ -364,6 +368,8 @@ def compile_changes(plan, meta=None, *, allocations=None):
                         check(old and old["name"] == item["name"] and old["range"].get("sheetId", 0) == gid,
                               "名前付き範囲のID・名前・タブが一致しません．")
                         batch.lines.append("    変更前　" + show(old["range"]))
+                        batch.line_operations.append(index - 1)
+                        batch.line_roles.append("detail")
                 if op == "unname":
                     request = {"deleteNamedRange": {"namedRangeId": item["id"]}}
                 elif op == "name":
@@ -374,6 +380,9 @@ def compile_changes(plan, meta=None, *, allocations=None):
         except (ValueError, TypeError, KeyError, OverflowError) as exc:
             reason = str(exc) if isinstance(exc, ReviewError) else "変更の種類と指定値を確認してください．"
             raise ReviewError(f"{index} 件目　{reason}") from None
+    # The initial catalog cannot bind references across a tab removal or rename.
+    check(not batch.formulas or not any(i["op"] in ("delete", "rename") for i in changes),
+          "タブの削除・改名と数式の入力は別の変更案に分け，変更後の参照を確認してください．")
     check(not meta or len(live) + sum(i["op"] == "add" for i in changes)
           > sum(i["op"] == "delete" for i in changes), "すべてのタブは削除できません．")
     if meta is None:
@@ -423,9 +432,49 @@ def check_batch_budget(batch):
         if update:
             minimum = sum(len(row["values"]) * 3 for row in update["rows"])
             check(len(body) + minimum <= LIMIT, "一括変更が 2,000,000 B を超えています．分割して提案してください．")
+        if update and minimum > 6000 and len(request) == 1:
+            kind = next(iter(request))
+            if kind == "updateCells":
+                header = encoder.encode({kind: {"fields": update["fields"], "range": update["range"]}})
+                parts = (header[:-2].encode("utf-8"), b',"rows":[', b"]}}")
+            elif kind == "appendCells":
+                header = encoder.encode({kind: {"fields": update["fields"]}})
+                parts = (header[:-2].encode("utf-8"), b',"rows":[',
+                         b'],"sheetId":' + encoder.encode(update["sheetId"]).encode("utf-8") + b"}}")
+            else:
+                parts = ()
+            if parts:
+                for part in parts[:2]:
+                    check(len(body) + len(part) + 2 <= LIMIT,
+                          "一括変更が 2,000,000 B を超えています．分割して提案してください．")
+                    body.extend(part)
+                for row_index, row in enumerate(update["rows"]):
+                    if row_index:
+                        body.extend(b",")
+                    chunk = encoder.encode(row).encode("utf-8")
+                    check(len(body) + len(chunk) + 2 <= LIMIT,
+                          "一括変更が 2,000,000 B を超えています．分割して提案してください．")
+                    body.extend(chunk)
+                closing = parts[2]
+                check(len(body) + len(closing) + 2 <= LIMIT,
+                      "一括変更が 2,000,000 B を超えています．分割して提案してください．")
+                body.extend(closing)
+                continue
         tokens = (encoder.encode(request),) if not update or minimum <= 6000 else encoder.iterencode(request)
+        pending = []
+        pending_chars = 0
         for token in tokens:
-            chunk = token.encode("utf-8")
+            pending.append(token)
+            pending_chars += len(token)
+            if pending_chars < 8192:
+                continue
+            chunk = "".join(pending).encode("utf-8")
+            check(len(body) + len(chunk) + 2 <= LIMIT, "一括変更が 2,000,000 B を超えています．分割して提案してください．")
+            body.extend(chunk)
+            pending.clear()
+            pending_chars = 0
+        if pending:
+            chunk = "".join(pending).encode("utf-8")
             check(len(body) + len(chunk) + 2 <= LIMIT, "一括変更が 2,000,000 B を超えています．分割して提案してください．")
             body.extend(chunk)
     body.extend(b"]}")
@@ -476,6 +525,8 @@ class ReviewRow(NamedTuple):
     text: str
     tag: str = ""
     operation: str = ""
+    op_id: int | None = None
+    role: str = "note"
 
 
 def describe(plan, batch, previous=None, removed=()):
@@ -530,13 +581,22 @@ def review_rows(plan, batch, previous=None, removed=()):
         yield ReviewRow(f"削除・消去　{len(batch.deletions)} 件", "danger")
     if batch.formulas:
         yield ReviewRow("数式を含みます．外部通信や他のタブへの参照を確認してください．", "warn")
-    for i, line in enumerate(batch.lines):
-        operation = line.split("\n", 1)[0]
-        tag = "danger" if destructive(plan.changes[i]) else "heading"
+    op_ids = getattr(plan, "_op_ids", range(len(plan.changes)))
+    labels = {local_id: line.split("\n", 1)[0]
+              for line, local_id, role in zip(batch.lines, batch.line_operations, batch.line_roles, strict=True)
+              if role == "operation"}
+    for line, local_id, role in zip(batch.lines, batch.line_operations, batch.line_roles, strict=True):
+        op_id = op_ids[local_id]
+        item = plan.changes[local_id]
+        operation = labels[local_id]
+        tag = "danger" if destructive(item) else "heading"
         for part in line.split("\n"):
-            yield ReviewRow(part, tag if part == operation else "", operation)
-        for text, risk in details.get(i + 1, ()):
-            yield ReviewRow(text, risk, operation)
+            row_role = role if part == operation else "detail"
+            yield ReviewRow(part, tag if row_role == "operation" or
+                            (row_role == "detail" and destructive(item)) else "",
+                            operation, op_id, row_role)
+        for text, risk in details.get(local_id + 1, ()):
+            yield ReviewRow(text, risk or (tag if destructive(item) else ""), operation, op_id, "detail")
 
 
 class Reviewed(NamedTuple):
@@ -565,8 +625,13 @@ SHOWN_REMOVED = 200
 
 def snapshot(http, plan, fields, *, allocations=None):
     metadata_fields = fields if "namedRanges(" in fields else fields + ",namedRanges(namedRangeId,name,range)"
-    meta = http.fetch_sheet_metadata(plan.spreadsheet_id, params={"fields": metadata_fields})
+    params = {"fields": metadata_fields}
+    if any(item["op"] in ("delete", "remove") for item in plan.changes):
+        params["commentsViewMode"] = "COMMENTS_VIEW_MODE_INCLUDED"
+    meta = http.fetch_sheet_metadata(plan.spreadsheet_id, params=params)
     batch = compile_changes(plan, meta, allocations=allocations)
+    if batch.removals and meta.get("commentsViewMode") != "COMMENTS_VIEW_MODE_INCLUDED":
+        raise ReviewError("コメントを含む削除対象を確認できません．変更を適用しません．")
     validate_destructive_structure(meta, batch)
     previous = {}
     # (tab, A1, (first row, first column) as 0-based, cell count, removal number or None)
@@ -604,10 +669,17 @@ def snapshot(http, plan, fields, *, allocations=None):
             end += 1
         chunk = ranges[start:end]
         start = end
-        result = http.fetch_sheet_metadata(plan.spreadsheet_id, params={
+        range_params = {
             "ranges": ["'" + name.replace("'", "''") + "'!" + a1 for name, a1, *_ in chunk],
-            "fields": "sheets(properties(sheetId,title),data(startRow,startColumn,rowData(values(userEnteredValue,textFormatRuns,chipRuns,note,dataValidation,pivotTable,dataSourceTable))))",
-        })
+            "fields": "commentsViewMode,sheets(properties(sheetId,title),data(startRow,startColumn,rowData(values(userEnteredValue,textFormatRuns,chipRuns,note,dataValidation,pivotTable,dataSourceTable))))",
+        }
+        if batch.removals:
+            # Destructive review needs a second, ranged observation with comments
+            # explicitly included; the default GET mode omits comment anchors.
+            range_params["commentsViewMode"] = "COMMENTS_VIEW_MODE_INCLUDED"
+        result = http.fetch_sheet_metadata(plan.spreadsheet_id, params=range_params)
+        if batch.removals and result.get("commentsViewMode") != "COMMENTS_VIEW_MODE_INCLUDED":
+            raise ReviewError("削除対象のコメントを含む観測を確認できません．変更を適用しません．")
         expected = {name for name, *_ in chunk}
         check(len(result["sheets"]) == len(expected) and {sheet["properties"]["title"] for sheet in result["sheets"]} == expected,
               "入力対象をすべて確認できませんでした．")
@@ -741,11 +813,10 @@ def changed_runs(update, previous, name, batch):
                     start = x
                 run.append(entry)
                 batch.overwrites += bool(old.get("userEnteredValue"))
-                ref = f"{show(name)}!{cell(y+1, x+1)}"
                 if old.get("textFormatRuns") or old.get("chipRuns"):
-                    batch.rich.append(ref)
+                    batch.rich.append(f"{show(name)}!{cell(y+1, x+1)}")
                 if not value:
-                    batch.deletions.append(ref + " の値を消去")
+                    batch.deletions.append(f"{show(name)}!{cell(y+1, x+1)} の値を消去")
                 if "formulaValue" in value:
                     batch.formulas = True
             if run and (x+1 == grid["endColumnIndex"] or not changed):

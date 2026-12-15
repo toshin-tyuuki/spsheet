@@ -10,7 +10,6 @@ def permission_options(frame, plan, reviewed, store):
     panel = ttk.LabelFrame(frame, text="今後の許可（このファイルへの同種の変更）", padding=(12, 8))
     panel.pack(fill="x", pady=(0, 10))
     book = plan.spreadsheet_id
-    rules = store.rules(book)
     actions, manual = store.required(plan)
     pending = {}
     option = tk.StringVar(panel, value="once")
@@ -27,7 +26,7 @@ def permission_options(frame, plan, reviewed, store):
 
     def edit():
         nonlocal pending
-        pending = edit_permissions(panel, book, rules, future=True, store=store,
+        pending = edit_permissions(panel, book, {}, future=True, store=store,
                                    title=reviewed.title if reviewed else "")
         option.set("custom" if pending else "once")
         custom.configure(text=f"詳細設定を保存（{len(pending)} 項目）" if pending else "詳細を設定する")

@@ -1,11 +1,14 @@
 """Grouping and dependency analysis over a single, bounded Sheets parse."""
 from dataclasses import dataclass
 from enum import Enum
+from functools import lru_cache
 import hashlib
 from importlib.resources import files
 import json
 import re
 import unicodedata
+from collections.abc import Mapping
+from types import MappingProxyType
 
 from spsheet_core import column_number, extract_id
 from .syntax import Analysis, indirect_sheet, parse, sheet_title
@@ -46,6 +49,23 @@ class WorkbookCatalog:
     named_ranges: tuple[tuple[str, str, int | None], ...]
     tables: tuple[tuple[str, int], ...]
     revision: str
+
+
+@dataclass(frozen=True, slots=True)
+class CatalogIndex:
+    sheet_titles: Mapping[int, str]
+    sheets: Mapping[str, tuple[int, ...]]
+    named_ranges: Mapping[str, tuple[tuple[str, str, int | None], ...]]
+    tables: Mapping[str, tuple[tuple[str, int], ...]]
+
+    def sheet_ids(self, name):
+        return self.sheets.get(normalized_name(name), ())
+
+    def named(self, name):
+        return self.named_ranges.get(normalized_name(name), ())
+
+    def table(self, name):
+        return self.tables.get(normalized_name(name), ())
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +123,23 @@ def workbook_catalog(meta) -> WorkbookCatalog:
     version = hashlib.sha256(json.dumps([sheets, named_ranges, tables], ensure_ascii=False,
                                         separators=(",", ":")).encode("utf-8")).hexdigest()
     return WorkbookCatalog(sheets, named_ranges, tables, version)
+
+
+@lru_cache(maxsize=32)
+def catalog_index(catalog: WorkbookCatalog) -> CatalogIndex:
+    """Build each normalized workbook lookup once per immutable catalog."""
+    sheets = {}
+    named, tables = {}, {}
+    for title, sid in catalog.sheets:
+        sheets.setdefault(normalized_name(title), set()).add(sid)
+    for item in catalog.named_ranges:
+        named.setdefault(normalized_name(item[0]), []).append(item)
+    for item in catalog.tables:
+        tables.setdefault(normalized_name(item[0]), []).append(item)
+    return CatalogIndex(MappingProxyType({sid: title for title, sid in catalog.sheets}),
+                        MappingProxyType({key: tuple(sorted(ids)) for key, ids in sheets.items()}),
+                        MappingProxyType({key: tuple(items) for key, items in named.items()}),
+                        MappingProxyType({key: tuple(items) for key, items in tables.items()}))
 
 
 def analyze(source, decimal_comma=False):
@@ -262,68 +299,23 @@ def workbook_names(meta):
     return ranges, tables
 
 
-def _dependencies_analysis(analysis, names=None):
-    ranges, tables = names or ({}, {})
-    calls = {token.start_pos: args for token, args in analysis.calls}
-    sheets, dynamic, imports = set(), set(), []
-    named_range_endpoints = {}
-
-    def collect_named_range_endpoints(node):
-        """Resolve a bare named range used as the second endpoint of A1:name."""
-        if getattr(node, "data", None) == "interval" and len(getattr(node, "children", ())) == 2:
-            left, right = node.children
-            left_is_cell = getattr(left, "data", None) == "cell"
-            right_tokens = getattr(right, "children", ()) if getattr(right, "data", None) else (right,)
-            for endpoint in right_tokens:
-                if left_is_cell and getattr(endpoint, "type", None) == "COL":
-                    target = _target(ranges, endpoint)
-                    if isinstance(target, str):
-                        named_range_endpoints[endpoint.start_pos] = target
-        for child in getattr(node, "children", ()):
-            collect_named_range_endpoints(child)
-
-    for args in calls.values():
-        for argument in args:
-            collect_named_range_endpoints(argument)
-    for token, role, key in roles(analysis):
-        if role == "sheet":
-            sheets.add(key)
-        elif role in {"table", "name"}:
-            # A table can also be named bare (=SUM(orders)).
-            index = ranges if role == "name" and normalized_name(token) in ranges else tables
-            target = _target(index, token)
-            if target is None:
-                dynamic.add("UNRESOLVED_NAME")
-            else:
-                sheets.add(target)
-        elif role == "function":
-            dynamic.add("UNRESOLVED_FUNCTION")
-        elif role == "syntax":
-            if token.start_pos in calls:
-                _builtin_call(token.upper(), calls[token.start_pos], sheets, dynamic, imports)
-            elif token.start_pos in named_range_endpoints:
-                sheets.add(named_range_endpoints[token.start_pos])
-            elif token.type in {"COL", "COL_START"} and not token.startswith("$"):
-                if normalized_name(token) in ranges:
-                    dynamic.add("AMBIGUOUS_NAME_OR_COLUMN")
-    return {
-        "sheets": sorted(sheets),
-        "imports": imports,
-        "dynamic": bool(dynamic),
-        "dynamic_references": sorted(dynamic),
-        "unresolved_importrange_count": sum(not item["resolved"] for item in imports),
-        "unparsed": bool(analysis.warnings),
-        "parse_warnings": list(analysis.warnings),
-    }
+def _named_range_endpoints(analysis, index, names=None):
+    """Bind range endpoints captured during the one iterative syntax-tree walk."""
+    result = {}
+    for endpoint in analysis.range_name_endpoints:
+        matches = index.named(endpoint)
+        sheet_ids = {item[2] for item in matches}
+        if len(matches) == 1 and len(sheet_ids) == 1:
+            result[endpoint.start_pos] = matches[0]
+        elif matches:
+            result[endpoint.start_pos] = None
+        elif names and isinstance(_target(names[0], endpoint), str):
+            result[endpoint.start_pos] = ("compat", str(endpoint), _target(names[0], endpoint))
+    return result
 
 
-def _matches(entries, name, name_index=0):
-    return [item for item in entries if normalized_name(item[name_index]) == normalized_name(name)]
-
-
-def _sheet_resolution(catalog, title):
-    matches = list(dict.fromkeys(sid for name, sid in catalog.sheets
-                                 if normalized_name(name) == normalized_name(title)))
+def _sheet_resolution(index, title):
+    matches = index.sheet_ids(title)
     if len(matches) == 1:
         return ("sheet", matches[0]), Resolution.RESOLVED
     return None, Resolution.AMBIGUOUS if matches else Resolution.UNRESOLVED
@@ -355,27 +347,50 @@ def bind(source, row=1, col=1, *, sheet_id=None, names=None,
     if mode == "R1C1" and not analysis.warnings:
         analysis = Analysis(warnings=("unsupported_reference_mode",))
     catalog = catalog or WorkbookCatalog((), (), (), "")
-    catalog_names = ({normalized_name(name) for name, _, _ in catalog.named_ranges} |
-                     {normalized_name(name) for name in (names[0] if names else {})})
+    index = catalog_index(catalog)
+    named_indexes = (index.named_ranges, names[0] if names else {})
     role_by_pos = {token.start_pos: (token, role, key) for token, role, key in roles(analysis)}
+    named_endpoints = _named_range_endpoints(analysis, index, names)
     references = []
+    sheet_dependencies, dynamic_references, imports = set(), set(), []
     pending_sheet = None
     pending_sheet_end = None
     prior_reference_end = None
     prior_reference_identity = None
-    calls = {token.start_pos: token for token, _ in analysis.calls}
+    calls = {token.start_pos: (token, args) for token, args in analysis.calls}
     for token in analysis.tokens:
         item = role_by_pos.get(token.start_pos, (token, "syntax", None))
         _, role, key = item
         start, end = token.start_pos, token.end_pos
         if token.type == "SHEET":
             title = sheet_title(token)
-            identity, resolution = _sheet_resolution(catalog, title)
+            identity, resolution = _sheet_resolution(index, title)
             references.append(FormulaReference((start, end), "sheet", identity, None, resolution))
+            sheet_dependencies.add(title)
             pending_sheet, pending_sheet_end = identity, end
             continue
+        endpoint = named_endpoints.get(start, ...)
+        if endpoint is not ...:
+            if endpoint is None:
+                references.append(FormulaReference((start, end), "named_range", None, None,
+                                                    Resolution.AMBIGUOUS))
+            elif endpoint[0] == "compat":
+                title = endpoint[2]
+                sheet_dependencies.add(title)
+                references.append(FormulaReference((start, end), "name", ("sheet", title), None,
+                                                    Resolution.RESOLVED))
+            else:
+                title = index.sheet_titles.get(endpoint[2])
+                resolution = Resolution.RESOLVED if title is not None else Resolution.UNRESOLVED
+                references.append(FormulaReference((start, end), "name", ("named_range", endpoint[1]),
+                                                    None, resolution))
+                if title is not None:
+                    sheet_dependencies.add(title)
+            pending_sheet = None
+            pending_sheet_end = None
+            continue
         named_column = (role != "variable" and token.type in {"COL", "COL_START"} and not token.startswith("$")
-                        and normalized_name(token) in catalog_names)
+                        and any(normalized_name(token) in lookup for lookup in named_indexes))
         if token.type == "CELL" or (token.type in {"COL", "COL_START", "ROW", "ROW_START"}
                                      and role != "variable" and not named_column):
             if pending_sheet_end is not None and pending_sheet_end == start:
@@ -391,52 +406,81 @@ def bind(source, row=1, col=1, *, sheet_id=None, names=None,
                                                 _relative_anchor(token, row, col), resolution))
             prior_reference_end, prior_reference_identity = end, identity
         elif role == "name":
-            exact = _matches(catalog.named_ranges, str(token), 0)
+            exact = index.named(str(token))
             identities = list(dict.fromkeys(item[1] for item in exact))
             if len(identities) == 1:
                 identity, resolution = ("named_range", identities[0]), Resolution.RESOLVED
+                for item in exact:
+                    if item[1] == identities[0] and item[2] in index.sheet_titles:
+                        sheet_dependencies.add(index.sheet_titles[item[2]])
             elif len(identities) > 1:
                 identity, resolution = None, Resolution.AMBIGUOUS
             else:
                 target = _target(names[0], token) if names and normalized_name(token) in names[0] else None
-                identity, resolution = _sheet_resolution(catalog, target) if isinstance(target, str) else (None, Resolution.UNRESOLVED)
+                table_matches = index.table(str(token))
+                if not isinstance(target, str) and table_matches:
+                    table_ids = {item[1] for item in table_matches}
+                    if len(table_ids) == 1:
+                        sid = next(iter(table_ids))
+                        identity, resolution = ("table", f"{sid}:{normalized_name(token)}"), Resolution.RESOLVED
+                        if sid in index.sheet_titles:
+                            sheet_dependencies.add(index.sheet_titles[sid])
+                        target = None
+                    else:
+                        identity, resolution, target = None, Resolution.AMBIGUOUS, None
+                elif not isinstance(target, str):
+                    target = _target(names[1], token) if names and normalized_name(token) in names[1] else None
+                if isinstance(target, str):
+                    ids = index.sheet_ids(target)
+                    identity, resolution = (("sheet", ids[0]), Resolution.RESOLVED) if len(ids) == 1 else (
+                        ("sheet", target), Resolution.RESOLVED)
+                else:
+                    identity, resolution = None, Resolution.UNRESOLVED
+                if isinstance(target, str):
+                    sheet_dependencies.add(target)
+            if resolution is Resolution.UNRESOLVED:
+                dynamic_references.add("UNRESOLVED_NAME")
             references.append(FormulaReference((start, end), "name", identity, None, resolution))
         elif role == "table":
-            matches = _matches(catalog.tables, str(token), 0)
+            matches = index.table(str(token))
             ids = list(dict.fromkeys(item[1] for item in matches))
             if len(ids) == 1:
                 identity, resolution = ("table", f"{ids[0]}:{normalized_name(token)}"), Resolution.RESOLVED
+                if ids[0] in index.sheet_titles:
+                    sheet_dependencies.add(index.sheet_titles[ids[0]])
             elif len(ids) > 1:
                 identity, resolution = None, Resolution.AMBIGUOUS
             else:
-                identity, resolution = None, Resolution.UNRESOLVED
+                target = _target(names[1], token) if names and normalized_name(token) in names[1] else None
+                if isinstance(target, str):
+                    identity, resolution = ("sheet", target), Resolution.RESOLVED
+                    sheet_dependencies.add(target)
+                else:
+                    identity, resolution = None, Resolution.UNRESOLVED
+            if resolution is Resolution.UNRESOLVED:
+                dynamic_references.add("UNRESOLVED_NAME")
             references.append(FormulaReference((start, end), "table", identity, None, resolution))
         elif role == "function":
+            dynamic_references.add("UNRESOLVED_FUNCTION")
             references.append(FormulaReference((start, end), "function", None, None, Resolution.UNRESOLVED))
         elif named_column:
             references.append(FormulaReference((start, end), "named_range_or_column", None, None,
                                                 Resolution.AMBIGUOUS))
-        elif token.start_pos in calls and token.upper() in DYNAMIC:
-            pass
+        elif role == "syntax" and start in calls:
+            _builtin_call(token.upper(), calls[start][1], sheet_dependencies, dynamic_references, imports)
         pending_sheet = None
         pending_sheet_end = None
-    dependency = _dependencies_analysis(analysis, names)
-    for name in dependency["dynamic_references"]:
-        if name in DYNAMIC:
-            token = next((token for token, _ in analysis.calls if token.upper() == name), None)
-            if token is not None:
-                references.append(FormulaReference((token.start_pos, token.end_pos), "dynamic", None, None,
-                                                    Resolution.DYNAMIC))
+    for token, _ in analysis.calls:
+        if token.upper() in DYNAMIC and token.upper() in dynamic_references:
+            references.append(FormulaReference((token.start_pos, token.end_pos), "dynamic", None, None,
+                                                Resolution.DYNAMIC))
     normalized = None
     if analysis.status == "parsed" and all(ref.resolution is Resolution.RESOLVED for ref in references):
         normalized = _normalize_analysis(source, analysis, row, col)
-    imports = tuple((item.get("spreadsheet_id"), bool(item.get("resolved")))
-                    for item in dependency["imports"])
-    dynamic_references = tuple(name for name in dependency["dynamic_references"]
-                               if name != "AMBIGUOUS_NAME_OR_COLUMN")
+    imports = tuple((item.get("spreadsheet_id"), bool(item.get("resolved"))) for item in imports)
     return BoundFormula(source, analysis, (row, col), sheet_id, catalog.revision,
-                        tuple(references), normalized, tuple(dependency["sheets"]), imports,
-                        dynamic_references)
+                        tuple(references), normalized, tuple(sorted(sheet_dependencies)), imports,
+                        tuple(sorted(dynamic_references - {"AMBIGUOUS_NAME_OR_COLUMN"})))
 
 
 def derive(bound: BoundFormula) -> dict:
@@ -453,11 +497,10 @@ def derive(bound: BoundFormula) -> dict:
 
 
 def dependencies(formula, names=None, decimal_comma=False, *, _analysis=None):
-    if _analysis is None:
-        result = derive(bind(formula, names=names, decimal_comma=decimal_comma))
-        return {key: result[key] for key in ("sheets", "imports", "dynamic", "dynamic_references",
-                                              "unresolved_importrange_count", "unparsed", "parse_warnings")}
-    return _dependencies_analysis(_analysis, names)
+    bound = bind(formula, names=names, decimal_comma=decimal_comma, _analysis=_analysis)
+    result = derive(bound)
+    return {key: result[key] for key in ("sheets", "imports", "dynamic", "dynamic_references",
+                                          "unresolved_importrange_count", "unparsed", "parse_warnings")}
 
 
 def _builtin_call(name, args, sheets, dynamic, imports):

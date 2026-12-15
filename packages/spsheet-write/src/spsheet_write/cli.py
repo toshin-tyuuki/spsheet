@@ -1,5 +1,6 @@
 """Offline planning and preview, checked execution and manual application."""
 import argparse
+import gc
 from dataclasses import asdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -17,7 +18,8 @@ from .changes import (ChangePlan, ReviewError, ReviewRow, Reviewed, SendRejected
 FIELDS = ("properties(title),namedRanges(namedRangeId,name,range),"
           "sheets(properties(sheetId,title,sheetType,gridProperties(rowCount,columnCount)),merges,"
           "conditionalFormats,filterViews,protectedRanges,basicFilter,charts,bandedRanges,tables,"
-          "slicers,drawings,embeddedImages,commentAnchors,rowGroups,columnGroups,developerMetadata)")
+          "slicers,drawings,embeddedImages,commentAnchors,rowGroups,columnGroups,developerMetadata),"
+          "commentsViewMode")
 UNSENT = "適用直前の照合または送信の準備に失敗しました．変更は送信していません．通信と履歴の保存先を確認してください．"
 
 
@@ -472,6 +474,9 @@ def review_details(plan, http=None, *, can_return=False, session=None, project=N
         close.configure(state="disabled", text="閉じる")
         status.configure(text="適用中です．このままお待ちください．")
         root.protocol("WM_DELETE_WINDOW", lambda: None)
+        # Finalize cycles from earlier Tk reviews on their owning thread before
+        # the executor can trigger cyclic collection while preparing the request.
+        gc.collect()
         future = pool.submit(apply_once, http, plan, reviewed,
                              before_send=session.before_send if session else None)
         root.after(50, finish, future)
@@ -514,12 +519,6 @@ def review_details(plan, http=None, *, can_return=False, session=None, project=N
                         status.configure(text="変更は適用済みです．許可の更新が競合しました．今回の変更を再送せず，管理画面で許可を確認してください．")
                     elif session.grant_result == "failed":
                         status.configure(text="変更は適用済みです．許可を保存できませんでした．今回の変更を再送せず，管理画面で許可を確認してください．")
-            import webbrowser
-            url = f"https://docs.google.com/spreadsheets/d/{plan.spreadsheet_id}/edit"
-            if gid is not None:
-                url += f"#gid={gid}"
-            ttk.Button(footer, text="シートを開く", command=lambda: webbrowser.open(url),
-                       style="Primary.TButton").pack(side="right")
         finally:
             root.protocol("WM_DELETE_WINDOW", shell._cancel if shell else root.destroy)
             close.configure(state="normal", text="閉じる")
@@ -569,19 +568,21 @@ RETRY_ON_RECEIVER = ("再確認は受信側の端末で人が実行してくだ�
                      "受信プロセスと同じフォルダで，受信方式の設定がない端末から spsheet-write retry を実行します．")
 
 
-def send(proposal, *, require_review=False, project=None, retry=False):
+def send(proposal, *, require_review=False, project=None, retry=False, new_append_after=None):
     from spsheet_core import receiver
 
     if receiver.enabled():
-        if retry:
+        if retry or new_append_after is not None:
             print(RETRY_ON_RECEIVER, file=sys.stderr)
             return 1
         return receiver.submit({"write": asdict(proposal), "review": require_review,
                                 "project": project})
-    return execute_local(proposal, require_review=require_review, project=project, retry=retry)
+    return execute_local(proposal, require_review=require_review, project=project, retry=retry,
+                         new_append_after=new_append_after)
 
 
-def execute_local(proposal, *, require_review, project, report=print, retry=False):
+def execute_local(proposal, *, require_review, project, report=print, retry=False,
+                  new_append_after=None):
     from . import engine
 
     def execute(store):
@@ -589,7 +590,8 @@ def execute_local(proposal, *, require_review, project, report=print, retry=Fals
             outcome = gas.process(store, proposal, project, retry=retry)
         else:
             outcome = engine.process(store, proposal, writer, require_review=require_review,
-                                     project=project, retry=retry)
+                                     project=project, retry=retry,
+                                     new_append_after=new_append_after)
         message = f"実行結果　{outcome}"
         if outcome.unselected_count and outcome.effect in ("applied", "exported"):
             message += f"　選択 {outcome.selected_count} 件，未選択 {outcome.unselected_count} 件"
@@ -603,7 +605,7 @@ def execute_local(proposal, *, require_review, project, report=print, retry=Fals
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    if argv[:1] == ["plan"] and results.json_requested(argv):
+    if results.json_requested(argv):
         return results.run_json("write", lambda: _main(argv))
     return _main(argv)
 
@@ -634,7 +636,11 @@ def _main(argv):
     plan.add_argument("-o", "--output", required=True)
     commands.add_parser("review", help="提案だけをオフラインで確認").add_argument("file", type=Path)
     commands.add_parser("apply", help="人が接続先と提案を確認して適用").add_argument("file", type=Path, nargs="?")
-    commands.add_parser("retry", help="見送り・禁止・適用前停止となった提案を人が再確認").add_argument("file", type=Path)
+    retry_parser = commands.add_parser("retry", help="適用前停止の再確認，または人による追記の再入力")
+    retry_parser.add_argument("file", type=Path)
+    retry_parser.add_argument("--new-append", action="store_true",
+                              help="指定した適用済み追記と同じ内容を新しい業務機会として人が再入力する")
+    retry_parser.add_argument("--after-attempt", help="直前の適用済み追記の試行ID（--new-appendと併用）")
     args = vars(parser.parse_args(argv))
     command = args.pop("command")
     try:
@@ -707,6 +713,15 @@ def _main(argv):
     if command == "apply":
         return send(proposal, require_review=True, project=projects.proposal_project(path))
     if command == "retry":
+        new_append = args["new_append"]
+        prior_attempt = args["after_attempt"]
+        if new_append != (prior_attempt is not None):
+            parser.error("--new-append と --after-attempt は同時に指定してください．")
+        if new_append:
+            if isinstance(proposal, GasPlan) or not isinstance(proposal, ChangePlan):
+                parser.error("追記の再入力にはセル変更案を指定してください．")
+            return send(proposal, require_review=True, project=projects.proposal_project(path),
+                        new_append_after=prior_attempt)
         return send(proposal, require_review=True, project=projects.proposal_project(path), retry=True)
     if isinstance(proposal, GasPlan):
         print(proposal.summary())

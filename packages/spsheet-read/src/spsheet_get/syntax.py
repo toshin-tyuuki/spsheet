@@ -24,6 +24,7 @@ class Analysis:
     tables: frozenset[int] = frozenset()
     # Offsets of chip attributes (A1.Title, A1.[file name]); other labels are table columns.
     attributes: frozenset[int] = frozenset()
+    range_name_endpoints: tuple[Token, ...] = ()
     warnings: tuple[str, ...] = ()
 
     @property
@@ -42,7 +43,8 @@ class Analysis:
         extents, call arities and omitted arguments, scopes, tables and attributes."""
         return ([(t.type, t.start_pos, t.end_pos) for t in self.tokens],
                 [(t.start_pos, [a.data for a in args]) for t, args in self.calls],
-                self.bindings, self.tables, self.attributes)
+                self.bindings, self.tables, self.attributes,
+                [(t.start_pos, t.end_pos) for t in self.range_name_endpoints])
 
 
 def sheet_title(token):
@@ -53,7 +55,7 @@ def sheet_title(token):
 def _inspect(root):
     tokens, calls, bindings = [], [], {}
     warnings = set()
-    tables, attributes = [], []
+    tables, attributes, range_name_endpoints = [], [], []
     scope = {}
     # Explicit enter/leave events keep arbitrarily nested input off the call stack.
     stack = [root]
@@ -87,6 +89,11 @@ def _inspect(root):
         elif kind == "unknown_error":
             warnings.add("unsupported_error_token")
         elif kind == "interval":
+            left, right = children
+            endpoints = right.children if isinstance(right, Tree) else (right,)
+            if getattr(left, "data", None) == "cell":
+                range_name_endpoints.extend(endpoint for endpoint in endpoints
+                                            if isinstance(endpoint, Token) and endpoint.type == "COL")
             for end in children:
                 if isinstance(end, Tree) and end.data not in {"cell", "invoke", "name", "table", "grouped"}:
                     warnings.add("invalid_range")
@@ -140,7 +147,8 @@ def _inspect(root):
                         continue
         stack.extend(reversed(children))
     return Analysis(tokens=tuple(tokens), bindings=tuple(bindings.items()), calls=tuple(calls),
-                    tables=frozenset(tables), attributes=frozenset(attributes), warnings=tuple(sorted(warnings)))
+                    tables=frozenset(tables), attributes=frozenset(attributes),
+                    range_name_endpoints=tuple(range_name_endpoints), warnings=tuple(sorted(warnings)))
 
 
 def _try(source, decimal_comma):

@@ -185,6 +185,28 @@ class FormulaLimitsTest(unittest.TestCase):
 
 
 class FormulaBindingTest(unittest.TestCase):
+    def test_catalog_index_is_reused_without_cross_catalog_name_leakage(self):
+        def catalog(sid):
+            return formula.workbook_catalog({
+                "sheets": [{"properties": {"sheetId": sid, "title": f"Book{sid}"}}],
+                "namedRanges": [{"name": f"Range{i}", "namedRangeId": f"{sid}-{i}",
+                                 "range": {"sheetId": sid}} for i in range(500)],
+            })
+
+        formula.catalog_index.cache_clear()
+        first, second = catalog(1), catalog(2)
+        self.assertEqual(formula.bind("=Range499", catalog=first).sheet_dependencies, ("Book1",))
+        self.assertEqual(formula.bind("=Range499", catalog=first).sheet_dependencies, ("Book1",))
+        self.assertEqual(formula.bind("=Range499", catalog=second).sheet_dependencies, ("Book2",))
+        info = formula.catalog_index.cache_info()
+        self.assertEqual((info.misses, info.hits), (2, 1))
+
+    def test_deep_nested_dependency_analysis_does_not_recurse(self):
+        source = "=" + "SUM(" * 600 + "A1" + ")" * 600
+        analysis = formula.analyze(source)
+        self.assertFalse(analysis.warnings)
+        self.assertFalse(formula.dependencies(source, _analysis=analysis)["unparsed"])
+
     def test_binding_uses_sheet_and_named_range_ids_and_relative_anchors(self):
         meta = {"sheets": [
             {"properties": {"sheetId": 3, "title": "Rates"}},

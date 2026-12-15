@@ -18,8 +18,9 @@ PLAN = Plan(SID, 0, "明細", "B3:G", "部門別", "予算の確認",
             ("B", "D"), (("SUM", "G", "金額"), ("COUNTA", "C", "件数")))
 
 
-def metadata():
-    return {"properties": {"title": "合成データ"}, "sheets": [{"properties": {
+def metadata(comments_view_mode="COMMENTS_VIEW_MODE_OMITTED"):
+    return {"properties": {"title": "合成データ"}, "commentsViewMode": comments_view_mode,
+            "sheets": [{"properties": {
         "sheetId": 0, "sheetType": "GRID", "title": "明細",
         "gridProperties": {"rowCount": 100, "columnCount": 7},
     }}]}
@@ -112,6 +113,59 @@ class WriteTest(unittest.TestCase):
         update = self.http.batch_update.call_args.args[1]["requests"][0]["addSheet"]
         self.assertEqual(update["properties"]["sheetId"], 2)
 
+    def test_named_range_review_rows_keep_source_ids_through_partial_apply(self):
+        from spsheet_write.changes import approval_groups
+
+        meta = metadata()
+        meta["namedRanges"] = [
+            {"namedRangeId": key, "name": name,
+             "range": {"sheetId": 0, "startRowIndex": 0, "endRowIndex": 1,
+                       "startColumnIndex": index, "endColumnIndex": index + 1}}
+            for index, (key, name) in enumerate((("first", "One"), ("second", "Two"), ("third", "Three")))
+        ]
+        cases = [
+            [dict(op="redefine", sheet="明細", id="first", name="One", range="A2:B3", group="a"),
+             dict(op="unname", sheet="明細", id="second", name="Two", group="b"),
+             dict(op="redefine", sheet="明細", id="third", name="Three", range="C2:D3", group="c")],
+            [dict(op="unname", sheet="明細", id="second", name="Two", group="b"),
+             dict(op="redefine", sheet="明細", id="first", name="One", range="A2:B3", group="a")],
+        ]
+        for changes in cases:
+            with self.subTest(changes=[item["op"] for item in changes]):
+                self.http.fetch_sheet_metadata.side_effect = None
+                self.http.fetch_sheet_metadata.return_value = meta
+                proposal = ChangePlan(SID, "名前付き範囲を整理する", {"明細": 0}, changes)
+                groups = approval_groups(proposal)
+                selected = cli.selected_plan(proposal, groups, [False, True, True][:len(groups)])
+                reviewed = cli.target(self.http, selected)
+                operation_rows = [row for row in reviewed.ticket.render_model if row.role == "operation"]
+                detail_rows = [row for row in reviewed.ticket.render_model if row.text.startswith("    変更前")]
+                expected_ids = list(selected._op_ids)
+                self.assertEqual([row.op_id for row in operation_rows], expected_ids)
+                self.assertEqual([row.op_id for row in detail_rows], expected_ids)
+                self.assertEqual([row.role for row in operation_rows], ["operation"] * len(expected_ids))
+                expected_tags = {original_id: ("danger" if changes[original_id]["op"] == "unname" else "heading")
+                                 for original_id in expected_ids}
+                self.assertEqual({row.op_id: row.tag for row in operation_rows}, expected_tags)
+                self.assertEqual({row.op_id: row.tag for row in detail_rows},
+                                 {key: ("danger" if value == "danger" else "")
+                                  for key, value in expected_tags.items()})
+                cli.apply_once(self.http, selected, reviewed)
+                requests = self.http.batch_update.call_args.args[1]["requests"]
+                expected_requests = [
+                    {"deleteNamedRange": {"namedRangeId": changes[i]["id"]}}
+                    if changes[i]["op"] == "unname" else
+                    {"updateNamedRange": {"namedRange": {
+                        "namedRangeId": changes[i]["id"],
+                        "range": {"sheetId": 0, "startRowIndex": 1, "endRowIndex": 3,
+                                  "startColumnIndex": 2 if changes[i]["id"] == "third" else 0,
+                                  "endColumnIndex": 4 if changes[i]["id"] == "third" else 2}},
+                        "fields": "range"}}
+                    for i in expected_ids
+                ]
+                self.assertEqual(requests, expected_requests)
+
+
     def test_timeout_does_not_retry_or_reload_plan(self):
         PLAN.save(self.file)
         reviewed_plan = cli.load_plan(self.file)
@@ -197,8 +251,9 @@ class WriteTest(unittest.TestCase):
                 {"op": "remove", "sheet": "明細", "axis": "COLUMNS", "start": 2, "count": 1},
             ])
             self.http.fetch_sheet_metadata.side_effect = lambda *a, **kw: (
-                {"sheets": [{"properties": {"title": "明細", "sheetId": 0}, "data": [{"startColumn": 1}]}]}
-                if "ranges" in kw["params"] else metadata())
+                {"commentsViewMode": "COMMENTS_VIEW_MODE_INCLUDED",
+                 "sheets": [{"properties": {"title": "明細", "sheetId": 0}, "data": [{"startColumn": 1}]}]}
+                if "ranges" in kw["params"] else metadata("COMMENTS_VIEW_MODE_INCLUDED"))
             with patch("tkinter.messagebox.askyesno", return_value=False) as confirm, patch.object(
                     cli, "choose_changes", return_value=[True]) as choose:
                 self.assertEqual(cli.review(proposal, self.http), 1)
@@ -283,7 +338,8 @@ class WriteTest(unittest.TestCase):
         body = b'{"requests":[{"addSheet":{"properties":{"sheetId":1,"title":"synthetic"}}}]}'
         http = Mock(timeout=(10, 200))
         response = Mock(ok=True, status_code=200)
-        response.json.return_value = {"spreadsheetId": SID, "replies": [{}]}
+        response.json.return_value = {"spreadsheetId": SID,
+                                      "replies": [{"addSheet": {"properties": {"sheetId": 1}}}]}
         http.session.request.return_value = response
         google.batch_update_bytes(http, SID, body)
         http.session.request.assert_called_once_with(
@@ -294,6 +350,40 @@ class WriteTest(unittest.TestCase):
         self.assertEqual(http.session.request.call_args.kwargs["data"], body)
 
         response.json.return_value = {"spreadsheetId": SID, "replies": []}
+        with self.assertRaises(RuntimeError):
+            google.batch_update_bytes(http, SID, body)
+
+        response.json.return_value = {"spreadsheetId": SID,
+                                      "replies": [{"addSheet": {"properties": {"sheetId": 2}}}]}
+        with self.assertRaises(RuntimeError):
+            google.batch_update_bytes(http, SID, body)
+
+        body = b'{"requests":[{"updateCells":{"range":{"sheetId":1}}}]}'
+        response.json.return_value = {"spreadsheetId": SID, "replies": [{}]}
+        google.batch_update_bytes(http, SID, body)
+
+        response.json.return_value = {"spreadsheetId": SID, "replies": [{"addSheet": {}}]}
+        with self.assertRaises(RuntimeError):
+            google.batch_update_bytes(http, SID, body)
+
+        body = json.dumps({"requests": [
+            {"addNamedRange": {"namedRange": {"name": "Budget"}}},
+            {"addChart": {"chart": {"spec": {}}}},
+            {"deleteSheet": {"sheetId": 9}},
+        ]}, separators=(",", ":")).encode()
+        response.json.return_value = {"spreadsheetId": SID, "replies": [
+            {"addNamedRange": {"namedRange": {"namedRangeId": "nr-1", "name": "Budget"}}},
+            {"addChart": {"chart": {"chartId": 17}}},
+            {},
+        ]}
+        google.batch_update_bytes(http, SID, body)
+
+        response.json.return_value["replies"][0]["addNamedRange"]["namedRange"]["name"] = "Other"
+        with self.assertRaises(RuntimeError):
+            google.batch_update_bytes(http, SID, body)
+
+        response.json.return_value["replies"][0]["addNamedRange"]["namedRange"]["name"] = "Budget"
+        response.json.return_value["replies"][1]["addChart"]["chart"].pop("chartId")
         with self.assertRaises(RuntimeError):
             google.batch_update_bytes(http, SID, body)
 

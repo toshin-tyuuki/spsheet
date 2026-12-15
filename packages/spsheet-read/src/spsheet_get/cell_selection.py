@@ -248,7 +248,8 @@ class SelectionStore:
         self._cells: dict[tuple[str, int, int], Candidate] = {}
         self._selected: dict[tuple[str, int, int], Candidate] = {}
         self._masked: dict[tuple[str, int, int], str] = {}
-        self._tiles: set[tuple[str, int, int]] = set()
+        self._tiles: set[tuple[str | None, int | str, str, int, int]] = set()
+        self._plan_cursor = None
         self._pending_undo: dict[tuple[str, int, int], tuple[bool, str | None, tuple | None]] | None = None
 
     def reset(self, spreadsheet_id: str, sheet_titles: list[str], *, epoch: str = "", sheet_ids=None) -> None:
@@ -260,6 +261,7 @@ class SelectionStore:
         self._selected.clear()
         self._masked.clear()
         self._tiles.clear()
+        self._plan_cursor = None
         self._pending_undo = None
 
     def _cell_state(self, key: tuple[str, int, int]) -> tuple[bool, str | None, tuple | None]:
@@ -312,12 +314,22 @@ class SelectionStore:
         return self._tile_key(sheet, (row - 1) // TILE_ROWS, (col - 1) // TILE_COLS) in self._tiles
 
     def _tile_key(self, sheet: str, block_row: int, block_col: int) -> tuple:
-        return (self.spreadsheet_id, self._sheet_ids.get(sheet, -1), self.epoch, block_row, block_col)
+        return (self.spreadsheet_id, self._sheet_ids.get(sheet, sheet), self.epoch, block_row, block_col)
 
     def mark_loaded(self, requested: CellRange) -> None:
         for block_row in range((requested.first_row - 1) // TILE_ROWS, (requested.last_row - 1) // TILE_ROWS + 1):
             for block_col in range((requested.first_col - 1) // TILE_COLS, (requested.last_col - 1) // TILE_COLS + 1):
                 self._tiles.add(self._tile_key(requested.sheet, block_row, block_col))
+        if self._plan_cursor is not None:
+            key, cursor, pending, exhausted = self._plan_cursor
+            if pending is not None and pending.sheet == requested.sheet and not (
+                pending.last_row < requested.first_row or requested.last_row < pending.first_row
+                or pending.last_col < requested.first_col or requested.last_col < pending.first_col
+            ):
+                # An overlapping read need not have covered the first pending tile.
+                if pending != requested:
+                    cursor = max(0, cursor - 1)
+                self._plan_cursor = key, cursor, None, exhausted
 
     def missing_tile_count(self, window: CellRange, rows: int, cols: int) -> int:
         last_row, last_col = min(window.last_row, rows), min(window.last_col, cols)
@@ -339,30 +351,56 @@ class SelectionStore:
             return None
         first_tile_row, last_tile_row = (window.first_row - 1) // TILE_ROWS, (last_row - 1) // TILE_ROWS
         first_tile_col, last_tile_col = (window.first_col - 1) // TILE_COLS, (last_col - 1) // TILE_COLS
-        start = next(((r, c) for r in range(first_tile_row, last_tile_row + 1)
-                      for c in range(first_tile_col, last_tile_col + 1)
-                      if self._tile_key(window.sheet, r, c) not in self._tiles), None)
+        key = (self.spreadsheet_id, window.sheet, self.epoch, rows, cols,
+               window.first_row, window.first_col, last_row, last_col)
+        state = self._plan_cursor
+        if state is None or state[0] != key:
+            state = key, 0, None, False
+        _, cursor, pending, exhausted = state
+        if pending is not None:
+            return pending
+        if exhausted:
+            return None
+        tile_cols = last_tile_col - first_tile_col + 1
+        total_tiles = (last_tile_row - first_tile_row + 1) * tile_cols
+        start = None
+        while cursor < total_tiles:
+            tile_row, tile_col = first_tile_row + divmod(cursor, tile_cols)[0], first_tile_col + cursor % tile_cols
+            cursor += 1
+            if self._tile_key(window.sheet, tile_row, tile_col) not in self._tiles:
+                start = tile_row, tile_col
+                break
         if start is None:
+            self._plan_cursor = key, cursor, None, True
             return None
 
-        tile_budget = MAX_FETCH_CELLS // (TILE_ROWS * TILE_COLS)
         tile_row, tile_col = start
+        first_row, first_col = tile_row * TILE_ROWS + 1, tile_col * TILE_COLS + 1
         end_col = tile_col
-        while end_col < last_tile_col and end_col - tile_col + 1 < tile_budget:
-            if self._tile_key(window.sheet, tile_row, end_col + 1) in self._tiles:
+        while end_col < last_tile_col:
+            next_col = end_col + 1
+            if (self._tile_key(window.sheet, tile_row, next_col) in self._tiles
+                    or (min((next_col + 1) * TILE_COLS, cols) - first_col + 1)
+                    * (min((tile_row + 1) * TILE_ROWS, rows) - first_row + 1) > MAX_FETCH_CELLS):
                 break
             end_col += 1
         end_row = tile_row
-        while end_row < last_tile_row and (end_row - tile_row + 1) * (end_col - tile_col + 1) < tile_budget:
+        while end_row < last_tile_row:
             next_row = end_row + 1
-            if any(self._tile_key(window.sheet, next_row, c) in self._tiles for c in range(tile_col, end_col + 1)):
+            next_last_row = min((next_row + 1) * TILE_ROWS, rows)
+            next_last_col = min((end_col + 1) * TILE_COLS, cols)
+            if ((next_last_row - first_row + 1) * (next_last_col - first_col + 1) > MAX_FETCH_CELLS
+                    or any(self._tile_key(window.sheet, next_row, c) in self._tiles
+                           for c in range(tile_col, end_col + 1))):
                 break
             end_row = next_row
 
-        first_row, first_col = tile_row * TILE_ROWS + 1, tile_col * TILE_COLS + 1
         box_last_row = min((end_row + 1) * TILE_ROWS, rows)
         box_last_col = min((end_col + 1) * TILE_COLS, cols)
-        return CellRange(window.sheet, first_row, first_col, box_last_row, box_last_col)
+        box = CellRange(window.sheet, first_row, first_col, box_last_row, box_last_col)
+        assert box.size <= MAX_FETCH_CELLS
+        self._plan_cursor = key, cursor, box, False
+        return box
 
     @staticmethod
     def key(candidate: Candidate) -> tuple[str, int, int]:
