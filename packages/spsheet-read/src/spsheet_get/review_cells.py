@@ -32,7 +32,7 @@ from .cell_selection import (
 )
 from .grid_read import GridReadSpec, validate_grid_response
 
-DETAIL_HINT = "✓ 元の値で保存　　〈仮名〉仮名で保存　　クリック・ドラッグ・Shift拡張・右クリック・Ctrl+A 全選択・Ctrl+Z 戻す"
+DETAIL_HINT = "✓ 元の値で保存　〈仮名〉は仮名で保存　クリック・ドラッグ・Shift+矢印で選択　Ctrl+Zで元に戻す"
 
 PREFETCH_ROWS = 20  # rows read beyond the window, so scrolling rarely shows an unread cell
 LARGE_LOAD_CONFIRM = 12_000  # ask before fetching more than this many unread cells in one bulk action
@@ -858,12 +858,10 @@ class CellReview:
         else:
             self.scope.current(0)
             self.grid.highlight = requested
-            self.grid.focus_pos = (requested.first_row, requested.first_col)
             self.grid.last_range = None
             if requested in self.grid.proposals:
                 self.range_choices.current(self.grid.proposals.index(requested))
-            self.grid.goto(requested.first_row, requested.first_col)
-            self.grid.refresh()
+            self.grid.move_to(requested.first_row, requested.first_col)
 
     def select_suggested_range(self, area: CellRange, *, apply_masks: bool = True) -> None:
         """Load if needed and select one AI-proposed range."""
@@ -1167,8 +1165,7 @@ class CellReview:
         if self.current is None or self.current.title != sheet.title:
             self._open_sheet(sheet, (area.first_row, area.first_col))
         else:
-            self.grid.focus_pos = (area.first_row, area.first_col)
-            self.grid.goto(area.first_row, area.first_col)
+            self.grid.move_to(area.first_row, area.first_col)
         return sheet
 
     def goto_range_input(self) -> None:
@@ -1271,8 +1268,8 @@ class CellReview:
         self._toggle_area(
             area,
             load_label=f"{col_desc} 列全体",
-            select_msg=f"{sheet.title} の {col_desc} 列全体（{{n}} 件）を選択しました",
-            deselect_msg=f"{sheet.title} の {col_desc} 列全体（{{n}} 件）の選択を解除しました",
+            select_msg=f"シート「{sheet.title}」の{col_desc}列全体から{{n}}件を選択しました",
+            deselect_msg=f"シート「{sheet.title}」の{col_desc}列全体（{{n}}件）の選択を解除しました",
         )
 
     def toggle_rows(self, first_row: int, last_row: int) -> None:
@@ -1284,8 +1281,8 @@ class CellReview:
         self._toggle_area(
             area,
             load_label=f"{row_desc} 行全体",
-            select_msg=f"{sheet.title} の {row_desc} 行全体（{{n}} 件）を選択しました",
-            deselect_msg=f"{sheet.title} の {row_desc} 行全体（{{n}} 件）の選択を解除しました",
+            select_msg=f"シート「{sheet.title}」の{row_desc}行全体から{{n}}件を選択しました",
+            deselect_msg=f"シート「{sheet.title}」の{row_desc}行全体（{{n}}件）の選択を解除しました",
         )
 
     def clear_current_sheet(self) -> None:

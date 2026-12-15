@@ -172,6 +172,17 @@ class GridView(ttk.Frame):
         self.body.yview_moveto((row - 1) * self.cell_h / (self.n_rows * self.cell_h))
         self._schedule()
 
+    def move_to(self, row: int, col: int) -> None:
+        if self.sheet is None:
+            return
+        pos = (min(max(row, 1), self.n_rows), min(max(col, 1), self.n_cols))
+        self._shift_anchor = None
+        self._shift_keys.clear()
+        self._shift_states.clear()
+        self._set_focus(pos)
+        self.goto(*pos)
+        self.refresh()
+
     def _apply_cell_width(self, width: int) -> None:
         width = max(MIN_COL_W, min(MAX_COL_W, int(width)))
         if width == self.cell_w:

@@ -8,7 +8,6 @@ from spsheet_core import access
 from spsheet_core.permissions import PermissionEditor
 from tk_screenshot import capture_tk_window
 
-ROOT = Path(__file__).resolve().parents[1]
 WINDOWS = {"spsheet  |  権限と開示の管理": "spsheet-test-permissions-dashboard",
            "未保存の変更": "spsheet-test-permissions-dirty"}
 original_title = tk.Wm.title
@@ -27,10 +26,6 @@ def widgets(parent):
     for child in parent.winfo_children():
         yield child
         yield from widgets(child)
-
-
-def capture(window, filename):
-    capture_tk_window(window, ROOT / "docs" / "developer" / "screens" / filename)
 
 
 def probe():
@@ -60,7 +55,7 @@ def probe():
         root.report_callback_exception = fail_callback
         root.geometry("1280x800")
         root.update()
-        capture(root, "permissions-overview.png")
+        capture_tk_window(root, "permissions-overview.png")
 
         def dirty_refresh():
             editor = next(item for item in widgets(root) if isinstance(item, PermissionEditor))
@@ -69,7 +64,7 @@ def probe():
             def continue_dialog():
                 dialog = next(item for item in root.winfo_children()
                               if isinstance(item, tk.Toplevel) and item.title() == "spsheet-test-permissions-dirty")
-                capture(dialog, "permissions-dirty-refresh.png")
+                capture_tk_window(dialog, "permissions-dirty-refresh.png")
                 next(item for item in widgets(dialog)
                      if isinstance(item, ttk.Button) and item.cget("text") == "続ける").invoke()
 
@@ -110,7 +105,7 @@ def probe():
                     f"conflict={editor.conflict_snapshot is not None}, book={editor.book}, "
                     f"revision={editor.policy_snapshot.book_rev}, current={store.policy_revision(editor.book)}"
                 )
-            capture(root, "permissions-conflict-draft.png")
+            capture_tk_window(root, "permissions-conflict-draft.png")
             editor.conflict_button.invoke()
             editor.reset_draft()
             notebook = next(item for item in widgets(root) if isinstance(item, ttk.Notebook))
@@ -118,7 +113,7 @@ def probe():
             root.update()
             if len(store.unresolved_attempts()) != 1:
                 raise AssertionError("synthetic unresolved attempt missing from management history")
-            capture(root, "permissions-unresolved-history.png")
+            capture_tk_window(root, "permissions-unresolved-history.png")
             history = next(item for item in widgets(root) if isinstance(item, ttk.Treeview)
                            and "reference" in item.cget("columns"))
             history.selection_set(history.get_children()[0])
@@ -133,7 +128,7 @@ def probe():
             def discard_on_close():
                 dialog = next(item for item in root.winfo_children()
                               if isinstance(item, tk.Toplevel) and item.title() == "spsheet-test-permissions-dirty")
-                capture(dialog, "permissions-dirty-close.png")
+                capture_tk_window(dialog, "permissions-dirty-close.png")
                 next(item for item in widgets(dialog)
                      if isinstance(item, ttk.Button) and item.cget("text") == "破棄").invoke()
 

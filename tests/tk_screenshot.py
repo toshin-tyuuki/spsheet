@@ -29,7 +29,9 @@ def _chunk(kind, data):
     return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body) & 0xffffffff)
 
 
-def capture_tk_window(root, path):
+def capture_tk_window(root, filename):
+    if os.environ.get("SPSHEET_CAPTURE_TK") != "1":
+        return
     if os.name != "nt":
         raise OSError("Tk screenshot capture requires Windows.")
     title = root.title()
@@ -108,10 +110,11 @@ def capture_tk_window(root, path):
            + _chunk(b"IDAT", zlib.compress(b"".join(rows), 6))
            + _chunk(b"IEND", b""))
 
-    destination = Path(path).resolve()
     repo = Path(__file__).resolve().parents[1]
-    if not destination.is_relative_to(repo):
-        raise ValueError("Screenshot output must remain inside the repository.")
+    folder = repo / "docs" / "_build" / "screenshots"
+    destination = (folder / filename).resolve()
+    if destination.parent != folder or destination.suffix != ".png":
+        raise ValueError("Screenshot output must remain inside docs/_build/screenshots.")
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_bytes(png)
     return destination

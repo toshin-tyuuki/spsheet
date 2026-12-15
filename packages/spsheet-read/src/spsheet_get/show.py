@@ -50,7 +50,8 @@ def render_overview(spreadsheet: dict, extracted_at=None, unfollowed=()) -> str:
         parts = [f"{item.get('sheet')}", size,
                  f"数式 {item.get('formula_groups', 0)}種類/{item.get('formula_cells', 0)}セル",
                  f"エラー {item.get('error_cells', 0)}セル"]
-        for key, label in (("dynamic_cells", "動的参照"), ("unparsed_cells", "解析不能")):
+        for key, label in (("dynamic_cells", "動的参照"), ("unresolved_cells", "参照未解決"),
+                           ("ambiguous_cells", "参照が曖昧"), ("unparsed_cells", "解析不能")):
             if item.get(key):
                 parts.append(f"{label} {item[key]}セル")
         targets = [f"'{name}'" for name in item.get("refers_to", [])]

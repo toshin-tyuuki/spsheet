@@ -588,8 +588,7 @@ class GasChangeTest(unittest.TestCase):
             if os.name == "nt":
                 from tk_screenshot import capture_tk_window
                 root.title("spsheet-test-gas-review")
-                capture_tk_window(root, Path(__file__).resolve().parents[1] /
-                                  "docs/developer/screenshots/gas-review.png")
+                capture_tk_window(root, "gas-review.png")
             found = list(widgets(root))
             diff = next(w for w in found if w.winfo_class() == "Text")
             shown["diff"] = diff.get("1.0", "end")
@@ -601,8 +600,7 @@ class GasChangeTest(unittest.TestCase):
             dialog = next(w for w in root.winfo_children() if isinstance(w, tk.Toplevel))
             if os.name == "nt":
                 dialog.title("spsheet-test-gas-final-diff")
-                capture_tk_window(dialog, Path(__file__).resolve().parents[1] /
-                                  "docs/developer/screenshots/gas-final-diff.png")
+                capture_tk_window(dialog, "gas-final-diff.png")
             next(w for w in widgets(dialog) if w.winfo_class() == "TButton" and "候補に出力" in w.cget("text")).invoke()
             root.destroy()
 

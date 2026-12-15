@@ -370,7 +370,7 @@ wheels = [
 
 [[package]]
 name = "spsheet"
-version = "0.1.1"
+version = "0.2.0"
 source = { virtual = "." }
 dependencies = [
     { name = "spsheet-auto" },
@@ -387,7 +387,7 @@ requires-dist = [
 
 [[package]]
 name = "spsheet-auto"
-version = "0.1.1"
+version = "0.2.0"
 source = { editable = "packages/spsheet-auto" }
 dependencies = [
     { name = "spsheet-core" },
@@ -404,7 +404,7 @@ requires-dist = [
 
 [[package]]
 name = "spsheet-core"
-version = "0.1.1"
+version = "0.2.0"
 source = { editable = "packages/spsheet-core" }
 dependencies = [
     { name = "google-auth" },
@@ -423,7 +423,7 @@ requires-dist = [
 
 [[package]]
 name = "spsheet-read"
-version = "0.1.1"
+version = "0.2.0"
 source = { editable = "packages/spsheet-read" }
 dependencies = [
     { name = "lark" },
@@ -442,7 +442,7 @@ requires-dist = [
 
 [[package]]
 name = "spsheet-write"
-version = "0.1.1"
+version = "0.2.0"
 source = { editable = "packages/spsheet-write" }
 dependencies = [
     { name = "spsheet-core" },

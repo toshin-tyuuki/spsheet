@@ -62,7 +62,8 @@ KNOWN_NAMED_RANGE_KEYS = {"namedRangeId", "name", "range"}
 # Sections of a sheet that must be lists (the first group is checked item by item through KNOWN_ITEM_KEYS).
 LIST_SECTIONS = ("data_validations", "conditional_formats", "dynamic_references")
 KNOWN_OVERVIEW_KEYS = {"sheet", "rows", "cols", "formula_groups", "formula_cells", "error_cells",
-                       "refers_to", "imports", "dynamic_cells", "unparsed_cells"}
+                       "refers_to", "imports", "dynamic_cells", "unparsed_cells",
+                       "unresolved_cells", "ambiguous_cells"}
 ENUM_LIKE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 FLAGS = (
     ("メール", re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")),

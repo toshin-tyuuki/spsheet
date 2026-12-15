@@ -696,6 +696,19 @@ class EventTest(HookCase):
             with self.subTest(event=event):
                 self.assertIn("判定できなかった", inspect_event(event))
 
+    def test_syntax_diagnostics_keep_input_private_and_stop(self):
+        for event, location in (
+            (ps("echo PRIVATE_CANARY\nrg term docs/{read,write}.md"), r"PowerShell（2行\d+列）"),
+            (sh("echo 'PRIVATE_CANARY"), "Bash"),
+            (sh("python -c 'PRIVATE_CANARY = '"), r"Python（1行\d+列）"),
+        ):
+            for mode in ("", "1"):
+                with self.subTest(event=event, mode=mode), patch.dict(os.environ, SPSHEET_GUARD_DEV=mode):
+                    reason = inspect_event(event)
+                    self.assertRegex(reason, location)
+                    self.assertNotIn("PRIVATE_CANARY", reason)
+                    self.assertTrue(reason.endswith(guard.STOP))
+
     def test_reasons_never_echo_the_input(self):
         secret = "PRIVATE_CANARY_9f2"
         for event in [sh(f"spsheet-auto manage {secret}"), claude("Read", file_path=f"~/.spsheet-auto/{secret}"),

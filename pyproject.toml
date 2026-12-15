@@ -1,6 +1,6 @@
 [project]
 name = "spsheet"
-version = "0.1.1"
+version = "0.2.0"
 requires-python = ">=3.14"
 dependencies = ["spsheet-read", "spsheet-write", "spsheet-auto"]
 

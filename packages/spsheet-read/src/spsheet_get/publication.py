@@ -41,7 +41,7 @@ class Publication:
     def __call__(self, path, digest, expose):
         locator = self._validate(path)
         ref = dict(project=self.project.name, scope=self.scope, locator=locator, sha256=digest)
-        outcome.Outcome("artifact_released", public_artifact_ref=ref)
+        outcome.validate_public_artifact_ref(ref)
         parent = path.parent.stat()
         project_id = cell_exports.gas_project_id(self.project)
         db = self.store.db

@@ -136,6 +136,23 @@ class ChangesTest(unittest.TestCase):
             with self.subTest(pair=pair), self.assertRaisesRegex(ReviewError, "複数回"):
                 compile_changes(plan(*pair), meta)
 
+    def test_named_range_changes_only_conflict_with_uncertain_indirect_targets(self):
+        meta = metadata()
+        meta["namedRanges"] = [{"namedRangeId": "abc", "range": {"sheetId": 0}, "name": "単価"}]
+        redefine = op("redefine", range="A2:B4", name="単価", id="abc")
+
+        def write(expression):
+            return op("write", range="A1", values=[[{"formula": expression}]])
+
+        for expression in ('=INDIRECT("A1")', '=INDIRECT("R1C1",FALSE)', '="INDIRECT(A1)"', "=A1+1"):
+            with self.subTest(expression=expression):
+                compile_changes(plan(redefine, write(expression)), meta)
+        for expression in ('=INDIRECT(A1)', '=INDIRECT("単価")', '=単価', '=A1+'):
+            for changes in ((redefine, write(expression)), (write(expression), redefine)):
+                with self.subTest(expression=expression, changes=changes), self.assertRaisesRegex(
+                        ReviewError, "名前付き範囲"):
+                    compile_changes(plan(*changes), meta)
+
     def test_comment_anchor_range_is_checked_directly(self):
         from spsheet_write.changes import validate_destructive_structure
 

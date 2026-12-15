@@ -390,11 +390,11 @@ def compile_changes(plan, meta=None, *, allocations=None):
               "同じ名前付き範囲を複数回変更する案は分けてください．")
         named_changes = [item for item in named_changes if item["op"] != "name"]
     if named_changes and batch.formulas:
-        from spsheet_get.formula import analyze, roles
+        from spsheet_get.formula import analyze, bind, roles
 
         changed_names = {normalized_name(item["name"]) for item in named_changes}
-        uncertain = False
         referenced_names = set()
+        uncertain = False
         for item in changes:
             expressions = ([item["formula"]] if "formula" in item else
                            [value["formula"] for row in item.get("values", [])
@@ -402,6 +402,8 @@ def compile_changes(plan, meta=None, *, allocations=None):
             for expression in expressions:
                 analysis = analyze(expression, decimal_comma=None)
                 uncertain |= bool(analysis.warnings)
+                if any(token.upper() == "INDIRECT" for token, _ in analysis.calls):
+                    uncertain |= "INDIRECT" in bind(expression, _analysis=analysis).dynamic_references
                 for token, role, _ in roles(analysis):
                     if role in ("name", "function", "unknown"):
                         referenced_names.add(normalized_name(token))

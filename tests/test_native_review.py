@@ -1,6 +1,5 @@
 """Measure actual Tk review layout without connecting to a spreadsheet."""
 import os
-from pathlib import Path
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -52,7 +51,7 @@ class NativeReview(unittest.TestCase):
                           "first paint ms", round((time.perf_counter()-ready)*1000, 1))
                     if os.name == "nt":
                         from tk_screenshot import capture_tk_window
-                        capture_tk_window(root, Path("docs/developer/screens/sheets-10000.png"))
+                        capture_tk_window(root, "sheets-10000.png")
                 buttons = {w.cget("text"): w for w in widgets if isinstance(w, ttk.Button)}
                 buttons["次へ"].invoke()
                 self.assertTrue(buttons["前へ"].instate(["!disabled"]))

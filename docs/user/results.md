@@ -16,7 +16,7 @@
 
 確定した公開成果物がある場合，新しい受信側と直接実行は `spsheet.result/2` を返し，`public_artifact_ref` に案件名，範囲，プロジェクト内locator，SHA-256を含める．v2の受信側は副作用の前に別接続で対応を交渉する．旧受信側はv1を使い，公開locatorは受け取らない．v1の項目と意味は変わらない．`release_handle` はGAS世代IDの照合用で，これだけからファイルの場所を推測しない．
 
-公開locatorは同じ成功結果で返されたときに限り，その案件内の共有済み成果物を指定する．`scope` ごとに `structure` は `data/structure-YYYYMMDD-HHMMSS-ffffff.json`，`header` は `shared/header-YYYYMMDD-HHMMSS-ffffff-<10桁小文字16進数>.json`，`cells` は安全な1ファイル名の `shared/<name>.json`，`gas` は `sources/<label>/releases/rel-<32桁小文字16進数>` に限る．全パス要素と案件名も検証する．`scope` と `sha256` を合わせて対象を確認し，人が明示した案件の中でのみ利用する．公開証跡が未確定，履歴が未確定，拒否の場合はlocatorを返さない．
+`locator` は案件フォルダからの相対パスである．成功結果に含まれる場合だけ，同じ案件内の共有済み成果物を開く．`scope` ごとに `structure` は `data/structure-YYYYMMDD-HHMMSS-ffffff.json`，`header` は `shared/header-YYYYMMDD-HHMMSS-ffffff-<10桁小文字16進数>.json`，`cells` は安全な1ファイル名の `shared/<name>.json`，`gas` は `sources/<label>/releases/rel-<32桁小文字16進数>` に限る．全パス要素と案件名も検証する．`scope` と `sha256` を合わせて対象を確認し，人が明示した案件の中でのみ利用する．公開証跡が未確定，履歴が未確定，拒否の場合はlocatorを返さない．
 
 |終了|status|意味と次の行動|
 |---|---|---|

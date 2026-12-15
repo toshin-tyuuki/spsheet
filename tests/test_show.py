@@ -52,6 +52,27 @@ class ShowCommandTest(unittest.TestCase):
         self.assertIn("--sheet", out)
         self.assertNotIn("サンプル太郎", out)  # no formula text in the overview
 
+    def test_overview_distinguishes_unresolved_ambiguous_and_invalid_formulas(self):
+        document = copy.deepcopy(self.document)
+        document["spreadsheets"][0]["sheets"][0]["formula_analysis_issues"] = [
+            {"cell": "A1", "unparsed": False, "resolution": "Unresolved", "warnings": [], "classification": "parsed"},
+            {"cell": "A2", "unparsed": False, "resolution": "Ambiguous", "warnings": [], "classification": "parsed"},
+            {"cell": "A3", "unparsed": True, "resolution": "Unresolved", "warnings": ["invalid_formula"], "classification": "invalid"},
+        ]
+        _, out, _ = run_show(document)
+        self.assertIn("参照未解決 1セル", out)
+        self.assertIn("参照が曖昧 1セル", out)
+        self.assertIn("解析不能 1セル", out)
+
+    def test_overview_counts_only_parsed_reference_issues(self):
+        overview = compact.overview_item({"name": "S", "formula_analysis_issues": [
+            {"unparsed": False, "resolution": "Unresolved"},
+            {"unparsed": False, "resolution": "Ambiguous"},
+            {"unparsed": True, "resolution": "Unresolved"},
+        ]})
+        self.assertEqual((overview["unresolved_cells"], overview["ambiguous_cells"]), (1, 1))
+        self.assertEqual(overview["unparsed_cells"], 1)
+
     def test_a_sheet_is_printed_as_readable_text(self):
         code, out, err = run_show(self.document, "--sheet", "名簿")
         self.assertEqual((code, err), (0, ""))

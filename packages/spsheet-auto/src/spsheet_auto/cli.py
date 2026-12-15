@@ -11,9 +11,9 @@ from spsheet_core import access, extract_id
 
 RECOVERY = {
     "DISPATCHING": "処理中の可能性があります．再送せず，実行側の終了と対象の状態を確認してください．",
-    "UNKNOWN": "再送せず，照合参照と対象の変更履歴を突き合わせてください．",
+    "UNKNOWN": "再送せず，照合番号で依頼を特定し，対象の変更履歴を確認してください．",
     "HISTORY_PENDING": "外部の処理は成功しました．再実行せず，保存先と履歴DBの状態を確認してください．",
-    "VISIBLE_UNCONFIRMED": "公開先から見えた可能性があります．再公開せず，公開先のファイルと共有記録を照合してください．",
+    "VISIBLE_UNCONFIRMED": "すでに公開された可能性があります．再公開せず，公開先のファイルと共有記録を照合してください．",
 }
 
 
@@ -30,7 +30,7 @@ def attempt_evidence(store, attempt_id, state):
     if state == "PUBLISHED" and phase == "CONFIRMED":
         return f"\n\n公開証跡（{phase}）\n案件　{project}\n範囲　{scope}\n保存先　{locator}\nSHA-256　{digest}"
     if phase == "PENDING":
-        return f"\n\n公開意図（未確定）\n案件　{project}\n範囲　{scope}\n照合先　{locator}\nSHA-256　{digest}"
+        return f"\n\n公開状態未確定\n案件　{project}\n範囲　{scope}\n照合先　{locator}\nSHA-256　{digest}"
     return ""
 
 
@@ -227,7 +227,7 @@ def dashboard(store, *, auto_fetch=True):
         ("date", "日時", 150, False),
         ("status", "結果", 125, False),
         ("ops", "操作", 165, True),
-        ("reference", "照合参照", 185, True),
+        ("reference", "照合番号", 185, True),
         ("name", "ファイル名", 155, True),
         ("id", "スプレッドシートID", 190, True),
     ):
@@ -248,6 +248,7 @@ def dashboard(store, *, auto_fetch=True):
         "summaries": [],
         "history_rows": [],
         "history_attempt_ids": {},
+        "history_copy_refs": {},
         "history_cursors": {"jobs": None, "attempts": None},
     }
     meta_queue = queue.Queue()
@@ -333,7 +334,7 @@ def dashboard(store, *, auto_fetch=True):
             editor = state["editor"]
             if editor is not None and editor.book == book:
                 editor.show_conflict(result.current)
-            footer_status.set("設定の競合が見つかりました．下書きを保持しています．")
+            footer_status.set("編集中に設定が変わりました．下書きは残っています．「競合の状態」で変更点を確認してください．")
             return False
         if expected is not None and isinstance(result, access.PolicyExpired):
             editor = state["editor"]
@@ -454,48 +455,24 @@ def dashboard(store, *, auto_fetch=True):
             state["editor"] = None
             ttk.Label(
                 editor_host,
-                text="登録済みのスプレッドシートはまだありません．\n上の欄にURLまたはIDを貼り付けて登録するか，取得・変更の依頼を実行するとここに表示されます．",
+                text="登録済みのスプレッドシートはありません．\n上の欄にURLかIDを入力し，「追加して開く」を押してください．取得や変更を依頼したファイルもここに表示されます．",
                 style="Hint.TLabel", wraplength=480, justify="left",
             ).pack(anchor="nw", pady=16)
 
     def render_history():
         query = hist_filter.get().strip().casefold()
-        cat = hist_status_filter.get()
         titles = store.book_titles()
         hist_table.delete(*hist_table.get_children())
         state["history_attempt_ids"] = {}
+        state["history_copy_refs"] = {}
         rows = list(state["history_rows"])
-        if query:
-            try:
-                exact_rows = store.attempt_history_page(
-                    status_class={"取得・適用": "applied", "見送り・禁止・停止": "failure",
-                                  "未確認・失敗": "unresolved_or_failure"}.get(cat),
-                    ref=hist_filter.get().strip(), limit=1,
-                )
-                exact = exact_rows[0] if exact_rows else None
-            except sqlite3.Error:
-                exact = None
-            if exact and not any(row[0] == "attempt" and row[5] == exact[0] for row in rows):
-                rows.append(("attempt", exact[4], exact[3], exact[6], exact[5], exact[0], exact[1],
-                             exact[7], exact[8], exact[9], exact[2]))
-            if len(query) == 64 and all(char in "0123456789abcdef" for char in query):
-                try:
-                    exact_jobs = store.history_page(
-                        status_class={"取得・適用": "applied", "見送り・禁止・停止": "failure",
-                                      "未確認・失敗": "unresolved_or_failure"}.get(cat),
-                        ref=query, limit=1,
-                    )
-                except sqlite3.Error:
-                    exact_jobs = []
-                rows.extend(("job", *row[:-1], row[-1]) for row in exact_jobs
-                            if not any(item[0] == "job" and item[5] == row[-1] for item in rows))
         rows.sort(key=lambda row: (row[1], row[0] == "attempt", row[5]), reverse=True)
         for idx, item in enumerate(rows):
             if item[0] == "attempt":
                 _, created, book, raw_state, action, attempt_id, request_ref, selected, unselected, effect, *_ = item
                 status_text = {
                     "DISPATCHING": "送信中・要照合", "UNKNOWN": "結果未確認",
-                    "HISTORY_PENDING": "未適用・履歴未確定" if effect == "none" else "外部成功・履歴未確定",
+                    "HISTORY_PENDING": "未適用・履歴未確定" if effect == "none" else "処理済み・履歴未確定",
                     "VISIBLE_UNCONFIRMED": "公開状態未確定", "APPLIED": "適用済み",
                     "REJECTED_NOT_APPLIED": "送信拒否", "ABORTED_PRE_SEND": "適用前に停止",
                     "NOOP": "変更なし", "DECLINED": "見送り", "EXPORTED": "候補出力済み",
@@ -508,20 +485,22 @@ def dashboard(store, *, auto_fetch=True):
                 if count:
                     ops += f"（{count}）"
                 reference = _short_id(attempt_id) + (f"　{_short_id(request_ref)}" if request_ref else "")
-                ref_text = f"{attempt_id} {request_ref or ''}"
+                ref_text = f"{attempt_id} {request_ref or ''} {item[10] or ''}"
+                copy_refs = tuple(ref for ref in (request_ref, attempt_id, item[10]) if ref)
             else:
                 _, created, book, status_text, ops, digest = item
                 status_text = {
-                    "取得": "取得済み", "自動適用": "適用済み", "確認して適用": "適用済み",
+                    "取得": "取得済み", "適用済み": "適用済み", "自動適用": "適用済み", "確認して適用": "適用済み",
                     "変更なし": "変更なし", "候補出力済み": "候補出力済み",
                     "結果未確認": "結果未確認", "送信中・結果未確認": "結果未確認",
-                    "適用済み・履歴未確定": "外部効果・履歴未確定", "索引未確定": "履歴未確定",
+                    "適用済み・履歴未確定": "適用済み・履歴未確定", "索引未確定": "履歴未確定",
                     "見送り": "見送り", "禁止": "禁止", "適用前に停止": "適用前に停止",
                     "送信拒否": "送信拒否", "候補出力前に拒否": "送信拒否",
                     "候補出力前に停止": "適用前に停止", "取得失敗": "取得失敗", "取得中止": "取得中止",
                 }.get(status_text, "状態確認が必要")
                 reference = digest[:12] + "…" if len(digest) > 16 else digest
                 ref_text = digest
+                copy_refs = (digest,)
             title = titles.get(book, "")
             haystack = f"{status_text} {ops} {title} {book} {ref_text}".casefold()
             if query and query not in haystack:
@@ -529,6 +508,7 @@ def dashboard(store, *, auto_fetch=True):
             stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(created))
             iid = f"h-{idx}"
             hist_table.insert("", "end", iid=iid, values=(stamp, status_text, ops, reference, title or "—", book))
+            state["history_copy_refs"][iid] = copy_refs
             if item[0] == "attempt":
                 state["history_attempt_ids"][iid] = attempt_id
         open_from_hist.configure(state="disabled")
@@ -550,7 +530,11 @@ def dashboard(store, *, auto_fetch=True):
         category = {"取得・適用": "applied", "見送り・禁止・停止": "failure",
                     "未確認・失敗": "unresolved_or_failure"}.get(hist_status_filter.get())
         query = hist_filter.get().strip()
-        ref = query if query.startswith(("R-", "att-")) or (len(query) == 64 and all(ch in "0123456789abcdef" for ch in query)) else None
+        normalized_ref = query.casefold()
+        ref = query if query.startswith(("R-", "att-")) else (
+            normalized_ref if len(normalized_ref) == 64 and all(ch in "0123456789abcdef" for ch in normalized_ref)
+            else None
+        )
         job_rows = store.history_page(status_class=category, ref=ref,
                                       cursor=state["history_cursors"]["jobs"], limit=100)
         attempt_rows = store.attempt_history_page(status_class=category, ref=ref,
@@ -579,12 +563,12 @@ def dashboard(store, *, auto_fetch=True):
         if is_paused:
             banner.configure(style="Warn.TFrame")
             pause_label.configure(style="WarnStrong.TLabel")
-            pause_var.set("自動実行は一時停止中です（すべての許可操作に確認画面を表示します．禁止設定は維持されます）")
+            pause_var.set("自動実行は一時停止中です．許可済みの操作も毎回確認します．禁止設定は有効です．")
             pause_button.configure(text="自動実行を再開")
         else:
             banner.configure(style="Card.TFrame")
             pause_label.configure(style="Card.TLabel")
-            pause_var.set("自動実行は有効です（許可した操作のみ確認画面なしで実行します）")
+            pause_var.set("自動実行は有効です．許可した操作だけを確認なしで実行します．")
             pause_button.configure(text="自動実行を一時停止")
 
         target = select_book or state["selected_book"]
@@ -635,17 +619,19 @@ def dashboard(store, *, auto_fetch=True):
         open_from_hist.configure(state="normal" if sel else "disabled")
         attempt_details.configure(state="normal" if sel and state["history_attempt_ids"].get(sel[0])
                                    else "disabled")
-        copy_reference.configure(state="normal" if sel and state["history_attempt_ids"].get(sel[0])
+        copy_reference.configure(state="normal" if sel and state["history_copy_refs"].get(sel[0])
                                  else "disabled")
 
     def copy_attempt_reference():
         sel = hist_table.selection()
         if not sel:
             return
-        row = store.attempt(state["history_attempt_ids"].get(sel[0], ""))
-        if row:
+        refs = state["history_copy_refs"].get(sel[0], ())
+        query = hist_filter.get().strip().casefold()
+        reference = next((ref for ref in refs if ref.casefold() == query), refs[0] if refs else None)
+        if reference:
             root.clipboard_clear()
-            root.clipboard_append(row[1] or row[0])
+            root.clipboard_append(reference)
             footer_status.set("照合番号をコピーしました")
 
     def show_attempt_details():
@@ -658,10 +644,10 @@ def dashboard(store, *, auto_fetch=True):
             evidence = attempt_evidence(store, attempt_id, row[6])
             messagebox.showinfo(
                 "試行状態",
-                f"状態　{row[6]}\n照合参照　{row[1] or '未設定'}\n"
+                f"状態　{row[6]}\n照合番号　{row[1] or '未設定'}\n"
                 f"試行ID　{row[0]}\n操作　{row[5]}\n"
                 f"選択　{row[7]}件\n未選択　{row[8]}件\n"
-                f"外部効果　{row[9] or '未確定'}"
+                f"処理結果　{row[9] or '未確定'}"
                 + (f"\n復旧確認　{row[10]}" if row[10] else "")
                 + ("\n\n送信は拒否されました．再送せず，履歴DBを確認してください．"
                    if row[6] == "HISTORY_PENDING" and row[9] == "none"
@@ -693,7 +679,7 @@ def dashboard(store, *, auto_fetch=True):
         action = "停止" if pause else "再開"
         if messagebox.askyesno(
             "自動実行の確認",
-            f"許可済みの自動実行を{action}しますか？\n人の確認が必要な依頼は引き続き確認画面に表示します．",
+            f"自動実行を{action}しますか？\n人の確認が必要な依頼は引き続き確認画面に表示します．",
             parent=root, default="no",
         ):
             try:

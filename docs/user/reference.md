@@ -77,7 +77,7 @@ uv run --locked --no-sync spsheet-read structure スプレッドシートID -o o
 ### オプション
 
 - `-o PATH`: 保存先．
-- `--header RANGE`: 指定した範囲の直接入力値または計算結果のうち，文字列型だけを `headers` に加える．`'Sheet1'!A1:D1` の形で，繰り返し指定できる．式・構造は全シートから取得する．人が実行する．
+- `--header RANGE`: 指定した範囲の直接入力値または計算結果のうち，文字列型だけを `headers` に加える．1範囲は200セルまで．例えば400セルなら `--header "'Sheet1'!A1:T10" --header "'Sheet1'!A11:T20"` と分ける．式・構造は全シートから取得する．人が実行する．
 - `--reviewed-cells PATH`: `review-cells` で保存したJSONを取り込む．同じスプレッドシートIDに対して使い，セルの値は再取得しない．指定したファイルのセルはすべて取り込まれる．
 - `--follow-id ID`: `IMPORTRANGE` で参照されている取込元を，再帰的に読む．許可するIDごとに繰り返し指定する．参照先にも閲覧権限が必要である．人が実行する．
 - `--mask-ids`: 対象と取込元のスプレッドシートIDを，出力上の番号に置き換える．IDだけを伏せるもので，それ以外の機密情報は検出しない．
@@ -120,7 +120,7 @@ uv run --locked --no-sync spsheet-read show output/structure.json --sheet "シ�
 uv run --locked --no-sync spsheet-read show output/structure.json --sheet "シート名" --search "A1" --limit 100
 ```
 
-1つ目は `overview` を表にして示す．2つ目は，指定したシートの数式（`範囲 ×件数  数式` の1行ずつ），参照先，エラー，入力規則，条件付き書式をテキストで示す．`--sheet` は繰り返し指定でき，`--json` でJSONとしても出せる（1シートは1つのオブジェクト，複数シートは配列）．
+1つ目は `overview` を表にして示す．「参照未解決」「参照が曖昧」は参照先を確定できなかったセル数で，数式の構文エラーやシート上の計算エラーとは区別する．該当箇所は `--sheet 名簿 --section formula_analysis_issues --limit 20` で確認できる．2つ目は，指定したシートの数式（`範囲 ×件数  数式` の1行ずつ），参照先，エラー，入力規則，条件付き書式をテキストで示す．`--sheet` は繰り返し指定でき，`--json` でJSONとしても出せる（1シートは1つのオブジェクト，複数シートは配列）．
 
 `--section` で `formulas`，`errors`，`formula_analysis_issues`，`data_validations`，`conditional_formats`，`setting_dependencies` から一つ選べる．ページ指定時は対象の節だけを返す（既定は数式）．例えば `--sheet 名簿 --section errors --limit 20` で先頭20件を確認する．続きには同じ節・検索条件と `--cursor` を指定し，`--offset` と `--limit` は外す．
 

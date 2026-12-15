@@ -232,6 +232,11 @@ def overview_item(sheet: dict) -> dict:
                 if isinstance(issue, dict) and issue.get("unparsed") is True]
     if unparsed:
         item["unparsed_cells"] = len(unparsed)
+    for resolution, key in (("Unresolved", "unresolved_cells"), ("Ambiguous", "ambiguous_cells")):
+        count = sum(issue.get("unparsed") is not True and issue.get("resolution") == resolution
+                    for issue in listed("formula_analysis_issues") if isinstance(issue, dict))
+        if count:
+            item[key] = count
     return item
 
 

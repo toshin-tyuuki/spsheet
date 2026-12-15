@@ -275,6 +275,22 @@ with exclusive(Path(sys.argv[1])):
         self.assertEqual([row[2] for row in store.history_page(status_class="unresolved", book="synthetic-book")],
                          ["結果未確認"])
 
+    def test_attempt_history_pages_205_unique_rows_and_searches_proposal_reference(self):
+        store = self.store()
+        proposal_refs = [f"{number:064x}" for number in range(205)]
+        for proposal_ref in proposal_refs:
+            store.create_attempt("synthetic-book", "write", proposal_ref=proposal_ref, state="APPLIED")
+        rows, cursor = [], None
+        while True:
+            page = store.attempt_history_page(cursor=cursor, limit=100)
+            rows.extend(page)
+            if len(page) < 100:
+                break
+            cursor = (page[-1][4], page[-1][0])
+        self.assertEqual(len(rows), 205)
+        self.assertEqual(len({row[0] for row in rows}), 205)
+        self.assertEqual(store.attempt_history_page(ref=proposal_refs[137], limit=1)[0][2], proposal_refs[137])
+
     def test_legacy_success_cannot_mask_pending_attempt_across_filters(self):
         store = self.store()
         digest = "a" * 64

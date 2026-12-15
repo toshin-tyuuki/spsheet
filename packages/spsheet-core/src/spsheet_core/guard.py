@@ -967,8 +967,8 @@ def decide(op, developing):
 def inspect_event(event):
     try:
         return decide(read_event(event), p.developing())
-    except syntax.ParseError:
-        return deny("syntax")
+    except syntax.ParseError as exc:
+        return deny("syntax", f"{exc}の構文エラーで実行を拒否しました．" if exc.args else None)
     except Exception:  # fail closed, including on an event shape this module does not know
         return deny("undetermined")
 

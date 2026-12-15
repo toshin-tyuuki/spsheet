@@ -630,8 +630,8 @@ def review(change, on_export, on_failure=None):
     target = f"{change.title or 'スプレッドシート'}（{change.sid}）" if change.sid else STANDALONE
     ttk.Label(card, text=f"案件　{change.project.name}　｜　対象　{target}", style="CardStrong.TLabel",
               wraplength=1000).pack(anchor="w")
-    ttk.Label(card, text=f"目的（AIの記載）　{change.plan.purpose}", style="Card.TLabel", wraplength=1000).pack(anchor="w")
-    ttk.Label(card, text="出力先　実行ユーザーの非公開候補フォルダ．原本への取り込みと公開は別操作です．",
+    ttk.Label(card, text=f"提案の目的　{change.plan.purpose}", style="Card.TLabel", wraplength=1000).pack(anchor="w")
+    ttk.Label(card, text="候補の保存先　実行側の非公開フォルダ．原本への取り込みと公開は別の操作です．",
               style="CardHint.TLabel", wraplength=1000).pack(anchor="w")
 
     body = ttk.PanedWindow(frame, orient="horizontal")

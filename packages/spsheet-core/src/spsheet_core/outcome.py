@@ -31,6 +31,37 @@ WRITE_ONLY = {"proposal_saved", "applied", "applied_subset", "no_change", "gas_c
               "applied_unrecorded", "exported_unrecorded", "duplicate"}
 
 
+def validate_public_artifact_ref(public_artifact_ref):
+    if (type(public_artifact_ref) is not dict
+            or set(public_artifact_ref) != {"project", "scope", "locator", "sha256"}):
+        raise ValueError
+    project, scope, locator, sha256 = (public_artifact_ref[key] for key in
+                                       ("project", "scope", "locator", "sha256"))
+    parts = locator.split("/") if isinstance(locator, str) else ()
+    if scope == "structure":
+        path_ok = (len(parts) == 2 and parts[0] == "data"
+                   and re.fullmatch(r"structure-\d{8}-\d{6}-\d{6}\.json", parts[1]) is not None)
+    elif scope == "header":
+        path_ok = (len(parts) == 2 and parts[0] == "shared"
+                   and HEADER_NAME.fullmatch(parts[1]) is not None)
+    elif scope == "cells":
+        path_ok = len(parts) == 2 and parts[0] == "shared" and parts[1].endswith(".json")
+    elif scope == "gas":
+        path_ok = (len(parts) == 4 and parts[0] == "sources" and parts[2] == "releases"
+                   and re.fullmatch(r"rel-[0-9a-f]{32}", parts[3]) is not None)
+    else:
+        path_ok = False
+    try:
+        projects.project_name(project)
+        if path_ok:
+            for part in parts:
+                projects.component(part)
+    except (ValueError, TypeError):
+        path_ok = False
+    if (not path_ok or not isinstance(sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", sha256)):
+        raise ValueError
+
+
 class Outcome(str):
     """Keep v1 display compatibility while carrying an independent verdict."""
     def __new__(cls, status, message="", *, selected_count=0, unselected_count=0,
@@ -49,34 +80,9 @@ class Outcome(str):
             raise ValueError
         self.release_handle = release_handle
         if public_artifact_ref is not None:
-            if (status not in ("artifact_released", "verified") or type(public_artifact_ref) is not dict
-                    or set(public_artifact_ref) != {"project", "scope", "locator", "sha256"}):
+            if status not in ("artifact_released", "verified"):
                 raise ValueError
-            project, scope, locator, sha256 = (public_artifact_ref[key] for key in
-                                               ("project", "scope", "locator", "sha256"))
-            parts = locator.split("/") if isinstance(locator, str) else ()
-            if scope == "structure":
-                path_ok = (len(parts) == 2 and parts[0] == "data"
-                           and re.fullmatch(r"structure-\d{8}-\d{6}-\d{6}\.json", parts[1]) is not None)
-            elif scope == "header":
-                path_ok = (len(parts) == 2 and parts[0] == "shared"
-                           and HEADER_NAME.fullmatch(parts[1]) is not None)
-            elif scope == "cells":
-                path_ok = len(parts) == 2 and parts[0] == "shared" and parts[1].endswith(".json")
-            elif scope == "gas":
-                path_ok = (len(parts) == 4 and parts[0] == "sources" and parts[2] == "releases"
-                           and re.fullmatch(r"rel-[0-9a-f]{32}", parts[3]) is not None)
-            else:
-                path_ok = False
-            try:
-                projects.project_name(project)
-                if path_ok:
-                    for part in parts:
-                        projects.component(part)
-            except (ValueError, TypeError):
-                path_ok = False
-            if (not path_ok or not isinstance(sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", sha256)):
-                raise ValueError
+            validate_public_artifact_ref(public_artifact_ref)
         self.public_artifact_ref = public_artifact_ref
         self.attempt_id, self.backend = attempt_id, backend
         return self

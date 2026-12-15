@@ -430,18 +430,18 @@ class PermissionEditor(ttk.Frame):
             self.auto_disclosure_choice.set("限定")
             self.auto_disclosure_control.configure(state="disabled")
             self.disclosure_hint.configure(
-                text="上限「限定」：タブ名・数式内文字列・設定値を伏せます．確認画面からいつでも「詳細」に切り替えられます．"
+                text="タブ名，数式内の文字列，設定値を伏せます．構造の取得時は，確認画面で今回だけ「詳細」を選べます．"
             )
         else:
             self.auto_disclosure_control.configure(state="readonly")
             auto = _disclosure_code(self.auto_disclosure_choice.get())
             if auto == "full":
                 self.disclosure_hint.configure(
-                    text="上限「詳細」・自動既定「詳細」：自動取得時もシート名・数式内文字列を含めます（通常セル値は含みません）．"
+                    text="構造の自動取得にもタブ名と数式内の文字列を含めます．通常のセル値は含めません．"
                 )
             else:
                 self.disclosure_hint.configure(
-                    text="上限「詳細」・自動既定「限定」：確認画面では「詳細」を選べますが，自動取得時は安全側で「限定」にします．"
+                    text="自動取得には「限定」を使います．確認画面では「詳細」も選べます．"
                 )
 
     def _refresh_scope_summary(self):
@@ -637,9 +637,11 @@ class PermissionEditor(ttk.Frame):
         has_changes = bool(proposed or scopes_changed or disclosure_changed or auto_disclosure_changed)
         if not has_changes:
             if self.embedded:
+                if not revoke:
+                    self.reset_draft()
                 self.status_var.set("変更はありません．")
                 return True
-            self.result = {"__changes__": {}, "__policy_snapshot__": self.policy_snapshot}
+            self.result = {}
             if self.on_saved is not None:
                 return self.on_saved(self.result) is not False
             return True

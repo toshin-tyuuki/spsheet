@@ -327,7 +327,7 @@ def review_details(plan, http=None, *, can_return=False, session=None, project=N
         warn_banner.pack(fill="x", pady=(8, 0))
         warning_label = ttk.Label(
             warn_banner,
-            text="注意が必要な変更を含みます：" + "　／　".join(risks),
+            text="確認が必要な内容　" + "　／　".join(risks),
             style="DangerStrong.TLabel" if is_danger else "WarnStrong.TLabel",
             wraplength=820,
         )
@@ -366,7 +366,7 @@ def review_details(plan, http=None, *, can_return=False, session=None, project=N
     pager = ttk.Frame(frame)
     pager.pack(fill="x", pady=(8, 0))
     query = tk.StringVar(root)
-    ttk.Label(pager, text="比較を検索").pack(side="left")
+    ttk.Label(pager, text="変更内容を検索").pack(side="left")
     search = ttk.Entry(pager, textvariable=query, width=16)
     issues_only = tk.BooleanVar(root)
     search.pack(side="left", padx=(6, 10))

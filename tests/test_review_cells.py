@@ -451,6 +451,44 @@ class SelectionStoreTest(unittest.TestCase):
         grid._shift_move(-1, 0)
         self.assertEqual(store.selected_keys(), frozenset({(("S", 1, 1), None), (("S", 1, 2), None)}))
 
+    def test_move_keeps_prior_shift_selection_and_updates_cell_focus(self):
+        store = SelectionStore()
+        store.reset(SID, ["S"])
+        area = CellRange("S", 1, 1, 4, 5)
+        store.update(area, [string("S", f"{rc.column_label(col)}{row}", f"v{row}:{col}")
+                            for row in range(1, 5) for col in range(1, 6)])
+        app = object.__new__(rc.CellReview)
+        app.current = SheetInfo("S", 4, 5)
+        app.sheets = [app.current]
+        app.range_text = SimpleNamespace(get=lambda: "D4")
+        app.status = mock.Mock()
+        app.store = store
+        app.detail_text = mock.Mock()
+        grid = object.__new__(rc.GridView)
+        grid.sheet, grid.focus_pos, grid.n_rows, grid.n_cols = SimpleNamespace(title="S"), (1, 1), 4, 5
+        grid.cell_w, grid.cell_h = 60, 20
+        grid._shift_anchor, grid._shift_keys, grid._shift_states = None, set(), {}
+        grid.on_before_change = grid.on_after_change = None
+        grid.on_restore = store.restore_many
+        grid.on_toggle = store.set_selected
+        grid.is_selected, grid.group_for = store.is_selected, store.group_for
+        grid.get_cell, grid.on_focus = store.get, app.on_focus_cell
+        grid._keys = lambda rows, cols: [("S", row, col) for row in rows for col in cols
+                                         if store.get("S", row, col) is not None]
+        grid.body, grid._schedule = mock.Mock(), mock.Mock()
+        grid._see = grid.refresh = lambda *_args: None
+        app.grid = grid
+        grid._shift_move(0, 1)
+        rc.CellReview.goto_range_input(app)
+        self.assertEqual(grid.focus_pos, (4, 4))
+        self.assertIn("D4", app.detail_text.set.call_args.args[0])
+        self.assertEqual(app.detail_key, ("S", 4, 4))
+        grid._shift_move(0, 1)
+        self.assertEqual(store.selected_keys(), frozenset({
+            (("S", 1, 1), None), (("S", 1, 2), None),
+            (("S", 4, 4), None), (("S", 4, 5), None),
+        }))
+
     def test_reloading_a_range_drops_choices_whose_value_changed(self):
         store = self.make()
         store.set_selected([("名簿", 1, 1), ("名簿", 2, 2)], True)
@@ -792,6 +830,27 @@ class ScreenTest(unittest.TestCase):
         self.assertFalse(store.is_selected(("名簿", 2, 1)))
         self.assertFalse(store.is_selected(("名簿", 2, 2)))
 
+    def test_moving_cells_preserves_prior_range_and_updates_focus_detail(self):
+        self.load()
+        grid, store = self.app.grid, self.app.store
+        area = CellRange("名簿", 1, 1, 4, 5)
+        store.update(area, [string("名簿", f"{rc.column_label(col)}{row}",
+                                  f"合成{row}:{col}")
+                            for row in range(1, 5) for col in range(1, 6)])
+        store.mark_loaded(area)
+
+        grid._set_focus((1, 1))
+        grid._shift_move(0, 1)
+        self.app.range_text.set("D4")
+        self.app.goto_range_input()
+        self.assertEqual(grid.focus_pos, (4, 4))
+        self.assertIn("D4", self.app.detail_text.get())
+        grid._shift_move(0, 1)
+        self.assertEqual(store.selected_keys(), frozenset({
+            (("名簿", 1, 1), None), (("名簿", 1, 2), None),
+            (("名簿", 4, 4), None), (("名簿", 4, 5), None),
+        }))
+
     def test_pasting_a_url_lists_sheets_and_reads_what_fits_in_the_window_without_further_input(self):
         self.load()
         self.assertEqual(self.app.id_text.get(), SID)
@@ -828,7 +887,7 @@ class ScreenTest(unittest.TestCase):
             if __name__ == "__main__" and os.name == "nt":
                 from tk_screenshot import capture_tk_window
                 self.root.title("spsheet-test-cell-states")
-                capture_tk_window(self.root, Path("docs/developer/screens/cell-states.png"))
+                capture_tk_window(self.root, "cell-states.png")
 
     def test_hover_does_not_move_the_focused_cell_used_by_space(self):
         self.load()

@@ -21,7 +21,7 @@ class PolicyEditorTest(unittest.TestCase):
         self.store = access.Store(Path(self.temp.name) / "history.sqlite")
         self.addCleanup(self.store.db.close)
 
-    def editor(self, on_saved):
+    def editor(self, on_saved, *, embedded=False):
         root = tk.Tk()
         self.addCleanup(lambda: root.destroy() if root.winfo_exists() else None)
         root.title("spsheet-test-policy-expiry")
@@ -29,7 +29,7 @@ class PolicyEditorTest(unittest.TestCase):
         review_style.configure(root)
         editor = permissions.PermissionEditor(
             root, "synthetic-book", {}, store=self.store, on_saved=on_saved,
-            confirm_before_save=False, auto_load_scopes=False,
+            embedded=embedded, confirm_before_save=False, auto_load_scopes=False,
         )
         editor.pack(fill="both", expand=True)
         root.update()
@@ -44,7 +44,7 @@ class PolicyEditorTest(unittest.TestCase):
             editor, root = self.editor(lambda payload: saved.update(payload) or True)
             if __name__ == "__main__":
                 from tk_screenshot import capture_tk_window
-                capture_tk_window(root, Path("docs/developer/screens/policy-expired-permission.png"))
+                capture_tk_window(root, "policy-expired-permission.png")
             self.assertEqual(editor.controls["structure"].get(), "許可")
             editor.duration.set("7日")
             editor.disclosure_choice.set("詳細")
@@ -109,6 +109,27 @@ class PolicyEditorTest(unittest.TestCase):
         with patch("spsheet_core.permissions.time.time", return_value=expires + 1):
             editor.reset_draft()
         self.assertIn("期限切れ", label.cget("text"))
+
+    def test_zero_difference_embedded_save_clears_touched_draft_once(self):
+        editor, _root = self.editor(lambda payload: True, embedded=True)
+        control = editor.controls["structure"]
+        control.set("許可")
+        control.event_generate("<<ComboboxSelected>>")
+        control.set("確認")
+        control.event_generate("<<ComboboxSelected>>")
+        self.assertTrue(editor.is_dirty())
+        with patch.object(editor, "reset_draft", wraps=editor.reset_draft) as reset:
+            self.assertTrue(editor.save())
+        self.assertEqual(reset.call_count, 1)
+        self.assertFalse(editor.is_dirty())
+
+    def test_zero_difference_modal_save_returns_empty_result_without_policy_write(self):
+        saved = []
+        editor, _root = self.editor(lambda payload: saved.append(payload) or True)
+        revision = self.store.policy_revision("synthetic-book")
+        self.assertTrue(editor.save())
+        self.assertEqual(saved, [{}])
+        self.assertEqual(self.store.policy_revision("synthetic-book"), revision)
 
 
 if __name__ == "__main__":

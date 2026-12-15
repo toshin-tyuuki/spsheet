@@ -4,7 +4,11 @@ $ErrorActionPreference = 'Stop'
 $tokens = $errorsFound = $null
 $tree = [System.Management.Automation.Language.Parser]::ParseInput(
     [Console]::In.ReadToEnd(), [ref]$tokens, [ref]$errorsFound)
-if ($errorsFound.Count) { exit 2 }
+if ($errorsFound.Count) {
+    $where = $errorsFound[0].Extent
+    [Console]::Out.Write("$($where.StartLineNumber) $($where.StartColumnNumber)")
+    exit 2
+}
 function LiteralText($node) {
     if ($node -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
         return $node.Value

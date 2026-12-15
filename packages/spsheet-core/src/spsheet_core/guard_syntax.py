@@ -23,7 +23,8 @@ def powershell(source):
          str(Path(__file__).with_name("guard_parser.ps1"))],
         input=source.encode(), capture_output=True, timeout=8)
     if result.returncode == 2:
-        raise ParseError
+        line, column = map(int, result.stdout.split())
+        raise ParseError(f"PowerShell（{line}行{column}列）")
     result.check_returncode()
     for entry in json.loads(result.stdout):
         if "words" in entry:
@@ -51,7 +52,7 @@ def bash(source):
 
     root = Parser(Language(tree_sitter_bash.language())).parse(source.encode()).root_node
     if root.has_error:
-        raise ParseError
+        raise ParseError("Bash")
 
     def literal(node):
         if node.type == "concatenation":
@@ -128,7 +129,7 @@ def python_facts(source):
     try:
         tree = ast.parse(textwrap.dedent(source))
     except SyntaxError as exc:
-        raise ParseError from exc
+        raise ParseError(f"Python（{exc.lineno}行{exc.offset}列）") from exc
     def string(node):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             return node.value

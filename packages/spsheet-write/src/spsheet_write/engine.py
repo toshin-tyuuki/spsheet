@@ -78,13 +78,6 @@ class Store(access.Store):
                     manual = True
         return "確認" if manual or not actions else "許可"
 
-    def reserve(self, digest):
-        # Check pre-upgrade jobs as well as the exact selections sent to Sheets.
-        return self.db.execute("""
-            INSERT OR IGNORE INTO reservations SELECT ?
-            WHERE NOT EXISTS (SELECT 1 FROM jobs WHERE digest=?)
-        """, (digest, digest)).rowcount == 1
-
     def append_history(self, book, key, legacy_key):
         """Match v4 reservations and subsequent dispatches under the same write lock."""
         prior = set()
@@ -102,21 +95,24 @@ class Store(access.Store):
             prior.add((state, effect, owner))
         if len(prior) > 1:
             return "unknown", None
-        # An unresolved legacy owner must never be superseded by a newer row.
-        latest = ("none", None)
-        for rows in (prior, self.db.execute(
+        success = rejection = None
+        last = None
+        attempts = self.db.execute(
             "SELECT t.state,t.effect,a.attempt_id FROM append_attempts a "
             "LEFT JOIN attempts t ON t.attempt_id=a.attempt_id AND t.book=a.book "
             "WHERE a.book=? AND a.semantic_key=? ORDER BY a.rowid", (book, key),
-        )):
+        )
+        for rows in (prior, attempts):
             for state, effect, owner in rows:
                 if (state, effect) == ("APPLIED", "applied"):
-                    latest = "applied", owner
+                    success, last = owner, "applied"
                 elif state == "REJECTED_NOT_APPLIED" and effect in ("none", ""):
-                    latest = "rejected", owner
+                    rejection, last = owner, "rejected"
                 else:
                     return "unknown", None
-        return latest
+        if success:
+            return "applied", None if last == "rejected" else success
+        return ("rejected", rejection) if rejection else ("none", None)
 
     def _bind_legacy(self, legacy, digest):
         # Preserve the old digest as evidence while pinning the matching canonical digest.
@@ -267,8 +263,8 @@ class Store(access.Store):
             if history != "applied" or latest != prior_attempt_id:
                 return None
             attempt_id = self.create_attempt(
-                book, "write", request_ref=outcome.request_ref.get() or "R-" + secrets.token_hex(16),
-                proposal_ref=proposal_ref, state="REVIEW", selected_count=0,
+                book, attempt_action(plan), request_ref=outcome.request_ref.get() or "R-" + secrets.token_hex(16),
+                proposal_ref=proposal_ref, selected_count=0,
                 unselected_count=operation_count(plan), in_transaction=True,
             )
             try:
@@ -300,15 +296,13 @@ class Store(access.Store):
         return row[0]
 
     def transition(self, attempt_id, expected, state, effect=None):
-        if attempt_id:
-            return self.transition_attempt(attempt_id, expected, state, effect=effect)
-        return False
+        return self.transition_attempt(attempt_id, expected, state, effect=effect)
 
     def abort_pre_send(self, attempt_id):
         return (self.transition(attempt_id, "REVIEW", "ABORTED_PRE_SEND", "none")
                 or self.transition(attempt_id, "PREPARED", "ABORTED_PRE_SEND", "none"))
 
-    def start_send(self, digest, plan, *, automatic=False, retry_of=None, attempt_id=None,
+    def start_send(self, digest, plan, *, attempt_id, automatic=False, retry_of=None,
                    total_count=None, policy_snapshot=None, new_append_after=None):
         selected = fingerprint(plan)
         with self.db:
@@ -327,52 +321,48 @@ class Store(access.Store):
             verdict = self.decide(plan)
             if verdict == "禁止" or (automatic and verdict != "許可"):
                 raise ReviewError("許可が変更されたか期限が切れました．適用を中止しました．")
-            reusable = retry_of if retry_of and selected == retry_of else digest
-            if attempt_id:
-                proposal_ref = fingerprint(original)
-                op_ids = selected_op_ids(plan)
-                try:
-                    append_key = append_semantic_key(plan)
-                    legacy_append_key = append_semantic_key(plan, legacy=True)
-                except (ValueError, OverflowError):
-                    raise ReviewError("追記値の重複照合に失敗したため適用を中止しました．") from None
-                if append_key is not None:
-                    history, owner = self.append_history(plan.spreadsheet_id, append_key, legacy_append_key)
-                    if new_append_after is not None:
-                        authorization = self.db.execute(
-                            "SELECT 1 FROM new_append_authorizations WHERE prior_attempt_id=? "
-                            "AND consumed_attempt_id=? AND book=? AND semantic_key=?",
-                            (new_append_after, attempt_id, plan.spreadsheet_id, append_key),
-                        ).fetchone()
-                        if not authorization or history != "applied" or owner != new_append_after:
-                            raise ReviewError("追記の再入力承認と対象が一致しません．")
-                    elif history != "none" and not (retry_of and history == "rejected"):
-                        raise ReviewError("同一の追記または未確定の予約があります．履歴を照合してください．")
-                elif new_append_after is not None:
-                    raise ReviewError("承認対象に追記がありません．")
-                reservation_digest = (digest if new_append_after is not None
-                                      or (retry_of and selected == retry_of) else selected)
-                if not self.reserve_owned(reservation_digest, attempt_id, proposal_ref, op_ids,
-                                          append_key=append_key, book=plan.spreadsheet_id,
-                                          legacy_append_key=legacy_append_key):
-                    raise ReviewError("選択した変更または追記値は受付済みです．履歴とシートを確認してください．")
-                if append_key is not None and not self.db.execute(
-                        "INSERT INTO append_attempts VALUES(?,?,?,?)",
-                        (attempt_id, plan.spreadsheet_id, append_key, int(time.time())),
-                ).rowcount:
-                    raise ReviewError("追記試行を記録できません．")
-            elif selected != reusable and not self.reserve(selected):
+            proposal_ref = fingerprint(original)
+            op_ids = selected_op_ids(plan)
+            try:
+                append_key = append_semantic_key(plan)
+                legacy_append_key = append_semantic_key(plan, legacy=True)
+            except (ValueError, OverflowError):
+                raise ReviewError("追記値の重複照合に失敗したため適用を中止しました．") from None
+            if append_key is not None:
+                history, owner = self.append_history(plan.spreadsheet_id, append_key, legacy_append_key)
+                if new_append_after is not None:
+                    authorization = self.db.execute(
+                        "SELECT 1 FROM new_append_authorizations WHERE prior_attempt_id=? "
+                        "AND consumed_attempt_id=? AND book=? AND semantic_key=?",
+                        (new_append_after, attempt_id, plan.spreadsheet_id, append_key),
+                    ).fetchone()
+                    if not authorization or history != "applied" or owner != new_append_after:
+                        raise ReviewError("追記の再入力承認と対象が一致しません．")
+                elif history != "none" and not (retry_of and history == "rejected"):
+                    raise ReviewError("同一の追記または未確定の予約があります．履歴を照合してください．")
+            elif new_append_after is not None:
+                raise ReviewError("承認対象に追記がありません．")
+            reservation_digest = (digest if new_append_after is not None
+                                  or (retry_of and selected == retry_of) else selected)
+            if not self.reserve_owned(reservation_digest, attempt_id, proposal_ref, op_ids,
+                                      append_key=append_key, book=plan.spreadsheet_id,
+                                      legacy_append_key=legacy_append_key):
                 raise ReviewError("選択した変更は受付済みです．履歴とシートを確認してください．")
+            if append_key is not None and not self.db.execute(
+                    "INSERT INTO append_attempts VALUES(?,?,?,?)",
+                    (attempt_id, plan.spreadsheet_id, append_key, int(time.time())),
+            ).rowcount:
+                raise ReviewError("追記試行を記録できません．")
             self.db.execute("UPDATE jobs SET status=?, operations=? WHERE digest=?",
                             ("送信中・結果未確認", operations(plan), digest))
-            if attempt_id and not self.db.execute(
+            if not self.db.execute(
                     "UPDATE attempts SET state='DISPATCHING',selected_count=?,unselected_count=? "
                     "WHERE attempt_id=? AND state='REVIEW'",
                     (operation_count(plan), max((total_count or operation_count(plan))-operation_count(plan), 0),
                      attempt_id)).rowcount:
                 raise ReviewError("試行状態が変わったため送信を中止しました．")
 
-    def rejected(self, digest, plan, retry_of=None, attempt_id=None):
+    def rejected(self, digest, plan, retry_of, attempt_id):
         """Close a send that Sheets refused. Nothing was applied, so the selection may be retried."""
         selected = fingerprint(plan)
         with self.db:
@@ -381,16 +371,15 @@ class Store(access.Store):
                 (digest,)).rowcount
             # start_send reserved this selection itself; it raises instead when one already exists.
             if closed and selected not in (digest, retry_of):
-                if attempt_id:
-                    self.release_owned_reservation(selected, attempt_id)
-                else:
-                    self.db.execute("DELETE FROM reservations WHERE digest=?", (selected,))
-            if closed and attempt_id:
-                self.db.execute("UPDATE attempts SET state='REJECTED_NOT_APPLIED',effect='none' "
-                                "WHERE attempt_id=? AND state='DISPATCHING'", (attempt_id,))
+                self.release_owned_reservation(selected, attempt_id)
+            if closed:
+                if not self.db.execute(
+                        "UPDATE attempts SET state='REJECTED_NOT_APPLIED',effect='none' "
+                        "WHERE attempt_id=? AND state='DISPATCHING'", (attempt_id,)).rowcount:
+                    raise sqlite3.DatabaseError("拒否された試行状態を確認できません．")
                 self.release_append_reservation(attempt_id)
 
-    def sent(self, digest, plan, reviewed, gid, status, attempt_id=None):
+    def sent(self, digest, plan, reviewed, gid, status, attempt_id):
         book = plan.spreadsheet_id
         if reviewed.ticket is not None:
             requests = json.loads(reviewed.ticket.payload)["requests"]
@@ -406,12 +395,11 @@ class Store(access.Store):
                     props = req.get("deleteSheet") or req["updateSheetProperties"]["properties"]
                     self.db.execute("DELETE FROM managed WHERE book=? AND gid=?", (book, props["sheetId"]))
             self.db.execute("UPDATE jobs SET status=? WHERE digest=?", (status, digest))
-            if attempt_id and not self.db.execute(
+            if not self.db.execute(
                     "UPDATE attempts SET state='APPLIED',effect='applied' WHERE attempt_id=? AND state='DISPATCHING'",
                     (attempt_id,)).rowcount:
                 raise sqlite3.DatabaseError("試行履歴を確定できません．")
-            if attempt_id:
-                self.release_append_reservation(attempt_id)
+            self.release_append_reservation(attempt_id)
 
     def mark_applied_unrecorded(self, digest, attempt_id):
         """Persist an observed ACK as pending history without changing its known effect."""
@@ -661,8 +649,14 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
         session.policy_snapshot = store.snapshot_policy(plan.spreadsheet_id)
         decision = store.decide(plan)
         if decision == "禁止":
-            store.record(digest, "禁止")
-            store.transition(attempt_id, "PREPARED", "DECLINED", "none")
+            with store.db:
+                if not store.db.execute(
+                        "UPDATE attempts SET state='DECLINED',effect='none' "
+                        "WHERE attempt_id=? AND state='PREPARED'", (attempt_id,)).rowcount:
+                    raise sqlite3.DatabaseError("禁止された試行状態を確認できません．")
+                if not store.db.execute(
+                        "UPDATE jobs SET status='禁止' WHERE digest=?", (digest,)).rowcount:
+                    raise sqlite3.DatabaseError("禁止された受付記録を確認できません．")
             return result("rejected", "禁止")
         http = connect()
         if (isinstance(plan, ChangePlan) and (decision != "許可" or require_review)

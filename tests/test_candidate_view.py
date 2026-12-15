@@ -116,7 +116,7 @@ class CandidateViewTest(unittest.TestCase):
         self.assertNotIn("item249", preview.get("1.0", "end"))
         if __name__ == "__main__" and os.name == "nt":
             from tk_screenshot import capture_tk_window
-            capture_tk_window(root, Path("docs/developer/screens/gas-final.png"))
+            capture_tk_window(root, "gas-final.png")
         button = next(w for w in controls if isinstance(w, ttk.Button) and w.cget("text") == "次へ")
         button.invoke()
         self.assertIn("item110", preview.get("1.0", "end"))
