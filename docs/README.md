@@ -8,7 +8,7 @@
 | --- | --- |
 | Googleの認証・共有を設定する | [サービスアカウントの作成，鍵の管理，接続エラー](user/service-account.md) |
 | AI環境でspsheetを開く | [AIハーネスの導入と確認](user/agent-installation.md) |
-| 自分で取得・確認する | [構造の取得](user/getting-started.md#get) · [セルの選択](user/getting-started.md#cells) · [共有前の確認](user/getting-started.md#check-file) |
+| 自分で取得・確認する | [構造の取得](user/reference.md#structure) · [セルの選択](user/cells.md) · [共有前の確認](user/cells.md#check-file) |
 | GASを共有・変更する | [GASソースの共有と変更](user/gas.md) |
 | 変更案を確認・適用する | [変更案の確認と適用](user/write.md) |
 | 案件の保存先や出力を調べる | [読み取りリファレンス](user/reference.md) |

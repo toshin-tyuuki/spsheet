@@ -181,7 +181,20 @@ def python_facts(source):
             node = node.value
         return ".".join([node.id, *reversed(parts)]) if isinstance(node, ast.Name) else ""
 
-    modules, files, urls = set(), [], []
+    def argv(node):
+        """A literal command line: a list of strings, or one string split like a shell would."""
+        import shlex
+        if isinstance(node, (ast.List, ast.Tuple)):
+            words = [string(item) for item in node.elts]
+            return None if None in words else words
+        if (line := string(node)) is not None:
+            try:
+                return shlex.split(line)
+            except ValueError:
+                return None
+        return None
+
+    modules, files, urls, launched = set(), [], [], []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             modules.update(alias.name for alias in node.names)
@@ -216,4 +229,10 @@ def python_facts(source):
                 url = node.args[1] if method == "request" and len(node.args) > 1 else first
                 if value := string(url or keywords.get("url")):
                     urls.append(value)
-    return modules, files, urls
+            if name in LAUNCHERS and (words := argv(first or keywords.get("args"))):
+                launched.append(words)
+    return modules, files, urls, launched
+
+
+LAUNCHERS = {f"subprocess.{name}" for name in ("run", "call", "check_call", "check_output", "Popen")} | {
+    "os.system", "os.popen"}

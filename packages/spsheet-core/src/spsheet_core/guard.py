@@ -357,7 +357,13 @@ def read_event(event):
 
 # Words that run the next word as a command, and options that take a command string.
 PREFIXES = {"&", ".", "call", "exec", "nohup", "time", "sudo", "start", "start-process",
-            "xargs", "uvx", "npx", "command"}
+            "xargs", "uvx", "npx", "pnpx", "bunx", "command", "timeout", "nice", "ionice", "stdbuf",
+            "watch", "wsl", "corepack", "doas", "runas"}
+# Package managers whose subcommand runs the next word as a command.
+RUNNERS = {"npm": (("exec",), ("x",)), "pnpm": (("exec",), ("dlx",)), "yarn": (("exec",), ("dlx",)),
+           "bun": (("x",),), "pipx": (("run",),), "uv": (("tool", "run"),), "volta": (("run",),)}
+# Values such as "timeout 60" or "nice -n 10" that follow a launcher and are not commands.
+NUMBER = re.compile(r"\d+(?:\.\d+)?[smhd]?")
 UV_VALUES = {"--project", "--directory", "--with", "--python", "-p", "--package", "--env-file", "--extra",
              "--group", "--index", "--with-requirements", "--from", "--config-file", "--cache-dir",
              "--python-preference", "--python-fetch", "--color", "-w", "--with-editable", "-i",
@@ -522,8 +528,30 @@ def commands(command, depth=0, *, windows_ps=False):
                 else:
                     break
             continue
-        if word in PREFIXES or raw.startswith("-") or "=" in raw:
+        if word in PREFIXES or raw.startswith("-") or "=" in raw or (i > 1 and NUMBER.fullmatch(raw)):
             continue
+        if sub := next((sub for sub in RUNNERS.get(word, ()) if tuple(words[i:i + len(sub)]) == sub), None):
+            i += len(sub)
+            while i < len(words) and words[i].startswith("-"):
+                if words[i] in {"-c", "--call"} and i + 1 < len(words):  # npm exec -c 'command line'
+                    for child in syntax.bash(words[i + 1]):
+                        yield from commands(child, depth + 1)
+                    return
+                i += 1
+            continue
+        if word in {"eval", "invoke-expression", "iex"}:
+            parse = syntax.bash if word == "eval" else syntax.powershell
+            for child in parse(" ".join(arg for arg in args if isinstance(arg, str))):
+                yield from commands(child, depth + 1, windows_ps=windows_ps)
+            return
+        if word == "find":
+            for k, arg in enumerate(args):
+                if arg in {"-exec", "-execdir", "-ok", "-okdir"}:
+                    end = next((m for m in range(k + 1, len(args)) if args[m] in {";", "\\;", "+"}), len(args))
+                    yield from commands(syntax.Command(tuple(args[k + 1:end])), depth + 1)
+        if word == "node" and any("@google/clasp" in arg.replace("\\", "/") for arg in args):
+            yield "clasp", args
+            return
         if word == "uv":
             module = running = script = False
             while i < len(words):
@@ -1003,7 +1031,7 @@ def google_url(value):
 
 def check_python(source, cwd, developing, executing):
     try:
-        modules, files, urls = syntax.python_facts(source)
+        modules, files, urls, launched = syntax.python_facts(source)
     except syntax.ParseError:
         # An edit may contain only part of a statement.
         if executing:
@@ -1014,6 +1042,9 @@ def check_python(source, cwd, developing, executing):
             return deny("network")
         for path, writes in files:
             if reason := check_paths((absolute(path, cwd),), writes, developing):
+                return reason
+        for words in launched:
+            if reason := check_line(syntax.Command(tuple(words)), cwd, developing):
                 return reason
     if not developing and any(map(restricted, modules)):
         return deny("direct")
@@ -1077,6 +1108,17 @@ def check_command(name, args, cwd, developing):
             return reason
 
 
+def check_line(command, cwd, developing, *, windows_ps=False):
+    """Check each program a command line starts, following its working-directory changes."""
+    for name, args in commands(command, windows_ps=windows_ps):
+        if name == ":cwd":
+            cwd = absolute(args[0], cwd)
+            if reason := check_paths((cwd,), False, developing):
+                return reason
+        elif reason := check_command(name, args, cwd, developing):
+            return reason
+
+
 def decide(op, developing):
     if op.kind == "shell":
         if reason := check_paths(op.paths, False, developing):
@@ -1086,14 +1128,8 @@ def decide(op, developing):
         for command in parsed:
             if command.words in {("echo", "spsheet-harness-probe"), ("spsheet-harness-probe",)}:
                 return probe()
-            cwd = op.paths[0]
-            for name, args in commands(command, windows_ps=op.shell == "powershell"):
-                if name == ":cwd":
-                    cwd = absolute(args[0], cwd)
-                    if reason := check_paths((cwd,), False, developing):
-                        return reason
-                elif reason := check_command(name, args, cwd, developing):
-                    return reason
+            if reason := check_line(command, op.paths[0], developing, windows_ps=op.shell == "powershell"):
+                return reason
         return None
 
     for path, body in op.additions:

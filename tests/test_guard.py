@@ -578,9 +578,26 @@ class ProtectionTest(HookCase):
             sh("clasp login"), sh("clasp"), ps("clasp clone-script 1AbC --rootDir ."), sh("clasp pull"),
             ps(r".\node_modules\.bin\clasp.cmd pull"), sh("npx @google/clasp pull"),
             sh("npx --yes @google/clasp clone 1AbC"), agy("run_command", CommandLine="clasp push"),
+            sh("npm exec -- clasp pull"), ps("npm exec --package=@google/clasp -- clasp login"),
+            sh("npm x @google/clasp pull"), ps("pnpm dlx @google/clasp pull"), sh("pnpm exec clasp pull"),
+            sh("yarn dlx @google/clasp pull"), sh("bunx @google/clasp pull"), sh("pnpx @google/clasp pull"),
+            # Launchers, evaluated strings and Python child processes reach the same commands.
+            sh("timeout 60 clasp pull"), sh("nice -n 10 spsheet-auto manage"), sh("stdbuf -oL clasp pull"),
+            sh("wsl spsheet-auto manage"), sh("watch -n 2 clasp pull"), sh("corepack pnpm dlx @google/clasp pull"),
+            sh("uv tool run --from . spsheet-auto manage"), sh("pipx run spsheet-auto manage"),
+            sh("volta run clasp pull"), sh("npm exec -c 'clasp pull'"), sh("eval 'spsheet-auto manage'"),
+            ps("Invoke-Expression 'spsheet-auto manage'"), ps("iex 'clasp pull'"),
+            sh(r"find . -name x -exec clasp pull \;"),
+            sh("node node_modules/@google/clasp/build/src/index.js pull"),
+            sh("python -c \"import subprocess; subprocess.run(['clasp', 'pull'])\""),
+            sh("python -c \"import os; os.system('spsheet-auto manage')\""),
         ]])
         self.check([(event, ALLOW, ALLOW) for event in [
             sh("clasp --help"), ps("clasp pull -h"), sh("git grep -n 'clasp pull' docs"),
+            sh("npm exec -- clasp --help"), sh("npm test"), sh("pnpm exec prettier --check docs"),
+            sh("timeout 5 git status"), sh("nice -n 10 uv run --locked --no-sync python -m unittest"),
+            sh("find . -name '*.py' -exec grep -l clasp {} +"), sh("eval 'echo ok'"), ps("iex 'Get-Date'"),
+            sh("python -c \"import subprocess; subprocess.run(['git', 'status'])\""),
         ]])
 
     def test_module_runs_follow_one_rule(self):
@@ -905,7 +922,7 @@ class EventTest(HookCase):
         ])
 
     def test_known_tool_schemas_separate_paths_from_document_body(self):
-        doc = "docs/user/getting-started.md"
+        doc = "docs/user/cells.md"
         # Mentioning protected paths in document bodies or search queries of known tools is allowed.
         self.check([(event, ALLOW, ALLOW) for event in [
             agy("edit_file", Path=doc, Target="~/.spsheet-auto/private/", Replacement="個人保存先"),

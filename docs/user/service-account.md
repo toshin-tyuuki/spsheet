@@ -91,7 +91,7 @@ export SPSHEET_WRITE_KEY="$HOME/.config/gspread/spsheet-writer.json"
 
 `spsheet-auto check` はローカル環境だけを検査する．Googleへの接続は，機密情報を含まないテスト用のスプレッドシートを共有して確認する．
 
-- **読み取り**　[AIの動作確認](agent-installation.md#hooks)後にテスト用シートの構造取得を依頼する．人が直接確認する場合は[手動取得](getting-started.md#get)を使う．取得に成功したら対象とタブ数を確認する．
+- **読み取り**　[AIの動作確認](agent-installation.md#hooks)後にテスト用シートの構造取得を依頼する．人が直接確認する場合は[手動取得](reference.md#structure)を使う．取得に成功したら対象とタブ数を確認する．
 - **書き込み**　変更を行う場合だけ，テスト用シートに空のタブを1枚追加する案を確認画面から適用し，結果をシートで確認する．提案の作成だけでは編集権限を確認できない．
 
 | 症状 | 確認すること |

@@ -27,7 +27,7 @@
 | `spsheet_get` の純粋な解析モジュール（`formula`，`syntax`，`redact`，`compact`，`review_output`，`check`，`show`，`progress`）のimport | 許可 | 許可 |
 | Google・許可データに届くモジュール（`gspread`，`spsheet_core.google`・`access`・`permissions`・`receiver`，`spsheet_write`，`spsheet_auto`，上記以外の `spsheet_get`）を使うPython | 拒否 | 許可 |
 | テスト，ベンチマーク，プロファイリング，依存関係の更新 | 内容による | 許可 |
-| 人専用コマンド（`spsheet-read structure`・`review-cells`，`python -m`/`uv run -m` 経由の `spsheet_get.structure`・`review_cells`，`spsheet-write review`・`apply`・`retry`，`spsheet-auto manage`・`start`，`npx` 経由を含む `clasp` の全サブコマンド） | 拒否 | 拒否 |
+| 人専用コマンド（`spsheet-read structure`・`review-cells`，`python -m`/`uv run -m` 経由の `spsheet_get.structure`・`review_cells`，`spsheet-write review`・`apply`・`retry`，`spsheet-auto manage`・`start`，`npx`・`npm exec` などのパッケージ実行経由を含む `clasp` の全サブコマンド） | 拒否 | 拒否 |
 | 鍵（gspreadの保存場所，`service_account*.json`・`client_secret*.json` など，claspの `.clasprc.json`，`SPSHEET_WRITE_KEY` のファイル，`.pem`・`.key`） | 拒否 | 拒否 |
 | 許可・承認・履歴・個人保存（`~/.spsheet-auto`）と受信方式の通信設定（`.spsheet-receiver`） | 拒否 | 拒否 |
 | `reviewed/`・旧 `output/reviewed-cells*.json` | 拒否 | 拒否 |
@@ -44,7 +44,7 @@
 ## 判定の仕組み
 
 1. **イベントの解釈**　`read_event` が各エージェントの形式（`tool_name`/`tool_input`，Antigravityの `toolCall`）を `Operation`（種類，対象パス，コマンド行または書き込む内容）にする．Codex，Claude Code，Antigravity の既知の組込みツールは `TOOL_SCHEMAS` に定義した実際の引数スキーマに従ってパス引数・グロブ引数・本文／検索語引数を区別し，本文中のパス言及（`edit_file` の `Target` や `Edit` の `old_string` 等）をパスと誤認しない．未知のツールや既知ツールの想定外引数・MCPツールは保守的に扱い，パスらしいキー名や1行の値を場所の候補として検査する．パスは作業フォルダを基準に絶対パスにし，`~`，`$HOME`，`%APPDATA%` などを展開して `./` と `name/../` を畳む．形式が読めない，コマンドが文字列でない，必須のパス引数がない場合は拒否する．
-2. **構文と対象**　[guard_syntax.py](../../packages/spsheet-core/src/spsheet_core/guard_syntax.py) が Bash の構文木と [PowerShell の構文木](../../packages/spsheet-core/src/spsheet_core/guard_parser.ps1) からコマンド，引数，リダイレクト，変数操作を取り出す．引数配列は結合しない．`commands` は `uv run` や入れ子のシェルを展開し，`python -m` と `uv run -m` を同じモジュール実行にする．個々のコマンドの読み書きと出力先を別々に判定する．Pythonの `-c`，直接渡されたヒアドキュメント，PowerShellの単一引用符の文字列からのパイプは `ast.parse` で解析する．編集では新しい本文だけを，パッチではファイルごとの追加行だけを調べる．コメントや文字列に書かれたimportは実行と扱わない．
+2. **構文と対象**　[guard_syntax.py](../../packages/spsheet-core/src/spsheet_core/guard_syntax.py) が Bash の構文木と [PowerShell の構文木](../../packages/spsheet-core/src/spsheet_core/guard_parser.ps1) からコマンド，引数，リダイレクト，変数操作を取り出す．引数配列は結合しない．`commands` は `uv run`，入れ子のシェル，`eval`・`Invoke-Expression` の文字列，`timeout`・`nice`・`wsl` などの起動用コマンド，`npx`・`npm exec`（`-c` を含む）・`pnpm dlx`・`uv tool run`・`pipx run` などのパッケージ実行，`find -exec` の後続コマンドを展開し，`python -m` と `uv run -m` を同じモジュール実行にする．個々のコマンドの読み書きと出力先を別々に判定する．Pythonの `-c`，直接渡されたヒアドキュメント，PowerShellの単一引用符の文字列からのパイプは `ast.parse` で解析する．編集では新しい本文だけを，パッチではファイルごとの追加行だけを調べる．コメントや文字列に書かれたimportは実行と扱わない．Pythonの `subprocess`・`os.system` に定数で渡したコマンドも，シェルのコマンドと同じ規則で判定する．
 3. **方針**　`decide` が両モード共通の保護を先に判定し，通常モードだけの制限を後に判定する．
 4. **応答**　Claude CodeとCodexには `permissionDecision: deny`，Antigravityには `decision` を返す．想定外の例外も拒否として返す．入力の内容は応答に含めない．拒否理由は保護の種類を示し，人専用コマンドではコマンド名を示す．
 
@@ -182,7 +182,7 @@ PowerShell構文木のコマンド名だけを[標準エイリアスの定義](h
 
 - cmdletの短縮名は対応する値付きパラメーターの範囲で解釈する．全パラメーターセットの妥当性，プロバイダー固有の動作，暗黙のコピー先，既存ディレクトリ内の最終ファイル名は判定しない．変数や式は記述された範囲だけを検査する．実行時の展開結果やパイプラインから渡る対象は確定できない．重複や値の欠落を検出した場合は判定不能として拒否する．
 
-- 変数の値，ユーザー定義の別名，実行中の作業ディレクトリ変更，Gitの設定から呼ばれる外部プログラム，任意のオプション体系やデータの流れは復元しない．未知のコマンドは位置引数と `--名前=値` の値を変更対象の候補とし，保護対象に一致した場合に拒否する．パスはイベントの作業フォルダ基準で，対象のファイルは開かない．
+- 変数の値，ユーザー定義の別名，`npm run`・`make` などの定義ファイルから起動されるコマンド，実行中の作業ディレクトリ変更，Gitの設定から呼ばれる外部プログラム，任意のオプション体系やデータの流れは復元しない．未知のコマンドは位置引数と `--名前=値` の値を変更対象の候補とし，保護対象に一致した場合に拒否する．パスはイベントの作業フォルダ基準で，対象のファイルは開かない．
 - 通常モードではファイル編集イベントから取り出せた `.py` の新しい本文・置換部分・パッチ追加行を**書き込み時**に解析する．シェルの出力で作るファイルの内容や，後でスクリプトを実行するときのファイル内容は読まない．
 - 開発モードでは任意のコードを実行できる．鍵と許可・承認データは，[開発用の環境](README.md#開発用の環境)の運用条件で隔離する．
 - シンボリックリンクやジャンクションの先は解決しない．
