@@ -59,6 +59,79 @@ class HookCase(unittest.TestCase):
 
 
 class ArgumentTest(HookCase):
+    def test_powershell_metadata(self):
+        script = r"""
+        $cmd = Get-Command Get-Content
+        $common = foreach ($name in [System.Management.Automation.PSCmdlet]::CommonParameters) {
+            $p = $cmd.Parameters[$name]
+            foreach ($a in $p.Aliases) { "$a $name $($p.ParameterType.Name)" }
+        }
+        $aliases = Get-Alias | ForEach-Object { "$($_.Name) $($_.Definition)" }
+        @{common=$common; aliases=$aliases; progress=($PSVersionTable.PSVersion -ge [version]'7.4')} | ConvertTo-Json -Compress
+        """
+        meta = json.loads(subprocess.check_output(["pwsh", "-NoProfile", "-NonInteractive", "-Command", script]))
+        common, switches = {}, {}
+        for entry in meta["common"]:
+            alias, name, kind = entry.casefold().split()
+            (switches if kind == "switchparameter" else common)[alias] = name
+        self.assertEqual(switches, guard.PS_SWITCHES)
+        self.assertEqual(common, {k: v for k, v in guard.PS_COMMON.items()
+                                  if k != "proga" or meta["progress"]})
+        aliases = dict(entry.casefold().split(maxsplit=1) for entry in meta["aliases"])
+        expected = guard.PS_ALIASES | (guard.PS_WINDOWS_ALIASES if os.name == "nt" else {})
+        self.assertEqual({k: v for k, v in aliases.items() if v in guard.PS_FILES}, expected)
+
+    def test_alias_scope(self):
+        parsed = list(guard.syntax.powershell("cp -LP a,b -Dest c; cp.exe a b; /bin/cp a b; sc x note"))
+        for platform in ("nt", "posix"):
+            with patch.object(guard.os, "name", platform):
+                names = [next(guard.commands(cmd))[0] for cmd in parsed]
+                self.assertEqual(names, ["copy-item" if platform == "nt" else "cp", "cp", "cp", "sc"])
+                self.assertEqual(next(guard.commands(parsed[-1], windows_ps=True))[0],
+                                 "set-content" if platform == "nt" else "sc")
+        self.assertEqual(next(guard.commands(next(guard.syntax.bash("cp a b")))), ("cp", ["a", "b"]))
+        self.assertEqual(next(guard.commands(guard.syntax.Command(("ni", "x")))), ("ni", ["x"]))
+        for alias, cmdlet in (guard.PS_ALIASES | guard.PS_WINDOWS_ALIASES).items():
+            cmd = guard.syntax.Command((alias, "-Path", "a,b"), ps_args=("-Path", ("a", "b")))
+            with patch.object(guard.os, "name", "nt"):
+                self.assertEqual(next(guard.commands(cmd)), (cmdlet, cmd.ps_args))
+        self.check([
+            (ps("ni projects/a -Name shared -Type Directory"), "shared", "shared"),
+            (ps("copy -LP projects/a/shared/x -Dest note"), ALLOW, ALLOW),
+            (ps("mi -LP projects/a/shared/x -Dest note"), "shared", "shared"),
+        ])
+
+    def test_common_parameters(self):
+        for alias, key in guard.PS_COMMON.items():
+            for option in (alias, key):
+                with self.subTest(option=option):
+                    self.assertEqual(list(guard.ps_operands("get-content", ["-" + option, "1", "README.md"])),
+                                     [("README.md", False)])
+        for key in (*guard.PS_SWITCHES, *guard.PS_SWITCHES.values()):
+            self.assertEqual(list(guard.ps_operands("get-content", ["-" + key, "x"])), [("x", False)])
+        self.check([
+            (ps("Get-Content -InformationVariable info README.md"), ALLOW, ALLOW),
+            (ps("Get-Content -iv info -Verbose:$false token.json"), "認証情報", "認証情報"),
+            (ps("Set-Content -WarningVariable warn -db projects/a/shared/x data"), "shared", "shared"),
+        ])
+
+    def test_path_roots(self):
+        for base, path, expected in [
+            ("c:/work", "C:/", "c:/"), ("c:/work", "c:/../docs", "c:/docs"),
+            ("c:/work", "../../docs", "c:/docs"), ("c:/work", r"\docs", "c:/docs"),
+            ("c:/work", "c:docs", "c:/work/docs"), ("c:/work", "D:/docs", "d:/docs"),
+            ("c:/work", r"\\host\share\..\docs", "//host/share/docs"),
+            ("//host/share/work", "../../a", "//host/share/a"),
+            ("/work", "../../docs", "/docs"), ("/work", "/tmp/../docs", "/docs"),
+        ]:
+            with self.subTest(base=base, path=path):
+                self.assertEqual(guard.absolute(path, base), expected)
+        self.check([
+            (claude("Write", file_path="c:/../projects/a/shared/x"), "shared", "shared"),
+            (claude("Read", file_path="//host/share/../docs/a.txt"), ALLOW, ALLOW),
+            (claude("Read", file_path="d:docs") | {"cwd": "c:/work"}, "判定できなかった", "判定できなかった"),
+        ])
+
     def test_cmdlet_arguments_and_roles(self):
         cases = [
             ("New-Item -Path a,b -Name x -Value note", [("a/x", True), ("b/x", True)]),

@@ -13,6 +13,7 @@ Never print tool inputs or file contents.
 """
 from dataclasses import dataclass
 import json
+import ntpath
 import os
 from pathlib import Path
 import posixpath
@@ -183,9 +184,12 @@ def normalize(text):
 
 def absolute(path, base):
     path = normalize(path)
-    if not re.match(r"(?:[a-z]:)?/", path):
-        path = base.rstrip("/") + "/" + path
-    return posixpath.normpath(path)
+    if ntpath.splitdrive(base)[0] or ntpath.splitdrive(path)[0]:
+        joined = ntpath.join(base, path)
+        if not ntpath.isabs(joined):
+            raise ValueError("unknown drive-relative directory")
+        return ntpath.normpath(joined).replace("\\", "/")
+    return posixpath.normpath(posixpath.join(base, path))
 
 
 def _strings(value, key=""):
@@ -281,7 +285,10 @@ def read_event(event):
             shell = program(args["shell"]) if args.get("shell") else ("pwsh" if os.name == "nt" else "bash")
         if shell not in {"bash", "pwsh", "powershell"}:
             raise ValueError("unsupported shell")
-        return Operation("shell", (cwd,), command, "bash" if shell == "bash" else "powershell")
+        # A tool named PowerShell does not identify the executable version.
+        if not native and shell == "powershell":
+            shell = "pwsh"
+        return Operation("shell", (cwd,), command, shell)
     if name == "apply_patch":
         patch = next((args[k] for k in ("command", "patch", "input") if isinstance(args.get(k), str)), None)
         if patch is None:
@@ -358,7 +365,7 @@ def module_command(words, start):
     return MODULES.get(name, "python -m " + name), words[start + 1:]
 
 
-def commands(command, depth=0):
+def commands(command, depth=0, *, windows_ps=False):
     """Unwrap launchers without normalizing their payload as a path."""
     if depth > 4:
         raise syntax.ParseError
@@ -393,11 +400,19 @@ def commands(command, depth=0):
                 else:
                     continue
                 for child in children:
-                    yield from commands(child, depth + 1)
+                    yield from commands(child, depth + 1, windows_ps=word == "powershell")
                 return
-        if i == 1 and word in PS_FILES and command.ps_args is not None:
-            yield word, command.ps_args
-            return
+        if i == 1 and command.ps_args is not None:
+            # Only bare PowerShell names can denote aliases, never cp.exe or /bin/cp.
+            bare = raw.casefold()
+            cmdlet = PS_ALIASES.get(bare, bare)
+            if os.name == "nt":
+                cmdlet = PS_WINDOWS_ALIASES.get(bare, cmdlet)
+                if windows_ps and bare == "sc":
+                    cmdlet = "set-content"
+            if cmdlet in PS_FILES:
+                yield cmdlet, command.ps_args
+                return
         if word in PREFIXES or raw.startswith("-") or "=" in raw:
             continue
         if word == "uv":
@@ -480,7 +495,16 @@ def human_command(name, args):
 GIT_VALUES = {"-c", "--config-env", "--namespace", "--super-prefix"}
 SEARCH = {"rg", "grep", "findstr"}
 PS_FILES = {"copy-item", "move-item", "new-item", "set-content", "add-content", "out-file",
-            "get-content", "gc", "get-childitem", "gci", "get-item", "test-path", "select-string", "sls"}
+            "get-content", "get-childitem", "get-item", "test-path", "select-string"}
+PS_ALIASES = {"copy": "copy-item", "cpi": "copy-item", "move": "move-item", "mi": "move-item",
+              "ni": "new-item", "gc": "get-content", "type": "get-content", "gi": "get-item",
+              "gci": "get-childitem", "dir": "get-childitem", "sls": "select-string"}
+PS_WINDOWS_ALIASES = {"cp": "copy-item", "mv": "move-item", "ls": "get-childitem",
+                      "cat": "get-content", "ac": "add-content"}
+PS_COMMON = {"ea": "erroraction", "wa": "warningaction", "infa": "informationaction", "proga": "progressaction",
+             "ev": "errorvariable", "wv": "warningvariable", "iv": "informationvariable",
+             "ov": "outvariable", "ob": "outbuffer", "pv": "pipelinevariable"}
+PS_SWITCHES = {"vb": "verbose", "db": "debug"}
 
 
 def ps_operands(name, args):
@@ -496,31 +520,32 @@ def ps_operands(name, args):
         parameters += " value"
     elif name == "out-file":
         parameters = "filepath literalpath encoding width inputobject"
-    elif name in {"select-string", "sls"}:
+    elif name == "select-string":
         slots.insert(0, "pattern")
         parameters += " pattern inputobject context culture"
-    elif name in {"get-content", "gc"}:
+    elif name == "get-content":
         parameters += " totalcount tail readcount delimiter"
-    elif name in {"get-childitem", "gci"}:
+    elif name == "get-childitem":
         parameters += " depth attributes"
     elif name == "test-path":
         parameters += " pathtype olderthan newerthan"
-    parameters += " erroraction warningaction informationaction errorvariable outvariable outbuffer pipelinevariable"
-    parameters = parameters.split()
-    aliases = {"ea": "erroraction", "wa": "warningaction", "ev": "errorvariable", "ov": "outvariable",
+    parameters = [*parameters.split(), *PS_COMMON.values(), *PS_SWITCHES.values()]
+    aliases = {**PS_COMMON, **PS_SWITCHES,
                "lp": "literalpath", "pspath": "literalpath", "type": "itemtype", "target": "value",
                "first": "totalcount", "last": "tail", "path": "filepath" if name == "out-file" else "path"}
     bound, positional = {}, []
     it = iter(args)
     for arg in it:
         if isinstance(arg, str) and arg.startswith("-"):
-            key = arg[1:].casefold()
+            key = arg[1:].removesuffix(":").casefold()
             key = aliases.get(key, key)
             matches = [p for p in parameters if p.startswith(key)]
-            if key not in matches:
-                if len(matches) != 1:
-                    continue  # switch or unsupported parameter
+            if len(matches) == 1:
                 key = matches[0]
+            if key not in parameters or key in PS_SWITCHES.values():
+                if arg.endswith(":"):
+                    next(it, None)
+                continue
             key = "path" if key in {"literalpath", "filepath"} else key
             if key in bound:
                 raise ValueError("duplicate parameter")
@@ -901,13 +926,13 @@ def decide(op, developing):
     if op.kind == "shell":
         if reason := check_paths(op.paths, False, developing):
             return reason
-        parser = syntax.powershell if op.shell == "powershell" else syntax.bash
+        parser = syntax.powershell if op.shell in {"pwsh", "powershell"} else syntax.bash
         parsed = [syntax.Command(op.argv)] if op.argv else parser(op.text)
         for command in parsed:
             if command.words in {("echo", "spsheet-harness-probe"), ("spsheet-harness-probe",)}:
                 return probe()
             cwd = op.paths[0]
-            for name, args in commands(command):
+            for name, args in commands(command, windows_ps=op.shell == "powershell"):
                 if name == ":cwd":
                     cwd = absolute(args[0], cwd)
                     if reason := check_paths((cwd,), False, developing):

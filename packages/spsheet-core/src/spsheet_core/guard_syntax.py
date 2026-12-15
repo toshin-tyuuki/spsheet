@@ -36,7 +36,7 @@ def powershell(source):
                 elif "values" in part:
                     args.append(tuple(part["values"]))
                 else:
-                    args.append("-" + part["parameter"])
+                    args.append("-" + part["parameter"] + (":" if "argument" in part else ""))
                     if "argument" in part:
                         args.append((part["argument"],))
             yield Command(words, entry.get("stdin"), tuple(args))

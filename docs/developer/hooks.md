@@ -147,17 +147,29 @@ PowerShellの `CommandAst` から，外部コマンド用の引数列と，cmdle
 
 上記と同じ入力を新旧交互に各11回，毎回新しいpwshで解析した．最初の各1回を除いたプロセス所要時間の中央値は変更前281.4 ms，変更後約283 msだった．この差から速度の優劣は判断しない．
 
-BashはTree-sitterの引数境界，Pythonは標準ASTの呼び出しとキーワード引数，spsheetはargparseと実CLIの定義照合を維持する．直接の `Path('dir', 'file')` は文字列定数だけを結合する．MCPは既知のツールと引数名の組で本文を区別する．いずれも入力の式を評価しない．パスの `.` と `..` は基準ディレクトリを決めてから `posixpath.normpath` で処理する．
+BashはTree-sitterの引数境界，Pythonは標準ASTの呼び出しとキーワード引数，spsheetはargparseと実CLIの定義照合を維持する．直接の `Path('dir', 'file')` は文字列定数だけを結合する．MCPは既知のツールと引数名の組で本文を区別する．いずれも入力の式を評価しない．
 
 Gitのグローバル `-C` は後続の相対パスの基準になる．[merge](https://git-scm.com/docs/git-merge) の `-e`，notesの `-e` はフラグ，grepの `-e` は検索語を取る．[gh](https://cli.github.com/manual/gh_pr_review) の本文ファイル，grep・rgのパターンファイル，cp・mvの宛先，sortの出力などは，対応する短縮形でも同じ役割で検査する．[uv run](https://docs.astral.sh/uv/reference/cli/#uv-run) は `--directory`，モジュール，スクリプト，標準入力と後続の引数を区別する．
 
 WindowsのCodex開発セッションでは専用プローブの拒否と，一時フォルダでの複数作成・コピー・移動・上書き・追記・出力・検索を確認した．フック40試験を含む全424試験が成功した．両モードの拒否と許可の組合せは合成イベントによる．この変更後の通常モード，Claude Code，Antigravityは実機未確認．
 
+### PowerShellの標準エイリアスと共通パラメーター
+
+PowerShell構文木のコマンド名だけを[標準エイリアスの定義](https://github.com/PowerShell/PowerShell/blob/master/src/System.Management.Automation/engine/InitialSessionState.cs)と照合する．`copy`・`cpi`・`move`・`mi`・`ni`・`gc`・`type`・`gi`・`gci`・`dir`・`sls` は共通，`cp`・`mv`・`ls`・`cat`・`ac` はWindowsだけで対応するcmdletに読み替える．Bash，直接の引数配列，`cp.exe` や `/bin/cp` には適用しない．OSはフックの実行環境と同じと仮定する．Windowsの `sc` は明示された `powershell.exe`（拡張子省略可）の場合だけSet-Contentとする．ツール名だけで版が不明ならPowerShell 7を想定する．
+
+[共通パラメーター](https://learn.microsoft.com/powershell/module/microsoft.powershell.core/about/about_commonparameters)のうちVerbose・Debugはスイッチで，`-Verbose:$false` のように値が付いたときだけその値を消費する．InformationVariableなどは次の値を消費する．テストではプロファイルなしのpwshで標準エイリアスと共通パラメーターの名前・別名・スイッチ型を照合する．ProgressActionは7.4以降の定義を使う．実行前フックからコマンド解決は行わない．
+
+### パスの基準
+
+対象または基準にドライブやUNC共有がある場合は[ntpath](https://docs.python.org/3/library/os.path.html)，それ以外はposixpathの `join` と `normpath` を使う．`C:/../docs` は `c:/docs`，`//host/share/../docs` は `//host/share/docs` となる．`C:/work` を基準にすると `C:docs` は `c:/work/docs`，`\docs` は `c:/docs` となる．別ドライブの相対指定 `D:docs` はそのドライブの作業場所を推定せず，判定不能として拒否する．
+
+`5dba067` に対する上記3点の修正後，Windowsでフック44試験を含む全428試験が成功した．PowerShell 7.7.1でメタデータを照合し，Windows PowerShell 5.1では標準エイリアス一覧を確認した．Codex開発セッションでは専用プローブの拒否と `Get-Content -InformationVariable info -Verbose:$false README.md -TotalCount 1` の許可を確認した．非Windowsの分類とUNCは合成入力で検査した．
+
 ## 静的判定の限界
 
 - cmdletの短縮名は対応する値付きパラメーターの範囲で解釈する．全パラメーターセットの妥当性，プロバイダー固有の動作，暗黙のコピー先，既存ディレクトリ内の最終ファイル名は判定しない．変数や式は記述された範囲だけを検査する．実行時の展開結果やパイプラインから渡る対象は確定できない．重複や値の欠落を検出した場合は判定不能として拒否する．
 
-- 変数の値，別名，実行中の作業ディレクトリ変更，Gitの設定から呼ばれる外部プログラム，任意のオプション体系やデータの流れは復元しない．未知のコマンドは位置引数と `--名前=値` の値を変更対象の候補とし，保護対象に一致した場合に拒否する．パスはイベントの作業フォルダ基準で，対象のファイルは開かない．
+- 変数の値，ユーザー定義の別名，実行中の作業ディレクトリ変更，Gitの設定から呼ばれる外部プログラム，任意のオプション体系やデータの流れは復元しない．未知のコマンドは位置引数と `--名前=値` の値を変更対象の候補とし，保護対象に一致した場合に拒否する．パスはイベントの作業フォルダ基準で，対象のファイルは開かない．
 - 通常モードではファイル編集イベントから取り出せた `.py` の新しい本文・置換部分・パッチ追加行を**書き込み時**に解析する．シェルの出力で作るファイルの内容や，後でスクリプトを実行するときのファイル内容は読まない．
 - 開発モードでは任意のコードを実行できる．鍵と許可・承認データは，[開発用の環境](README.md#開発用の環境)の運用条件で隔離する．
 - シンボリックリンクやジャンクションの先は解決しない．
