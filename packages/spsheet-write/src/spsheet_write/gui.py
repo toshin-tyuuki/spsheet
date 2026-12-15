@@ -27,7 +27,8 @@ def permission_options(frame, plan, reviewed, store):
 
     def edit():
         nonlocal pending
-        pending = edit_permissions(panel, book, rules, future=True, title=reviewed.title if reviewed else "")
+        pending = edit_permissions(panel, book, rules, future=True, store=store,
+                                   title=reviewed.title if reviewed else "")
         option.set("custom" if pending else "once")
         custom.configure(text=f"詳細設定を保存（{len(pending)} 項目）" if pending else "詳細を設定する")
 

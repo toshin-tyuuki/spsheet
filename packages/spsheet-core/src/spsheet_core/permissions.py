@@ -267,8 +267,10 @@ class PermissionEditor(ttk.Frame):
         self.auto_load_scopes = auto_load_scopes
         self.scope_names = {t["id"]: t["name"] for t in self.cached_tabs}
         self.result = {}
+        self.conflict_snapshot = None
 
         if store is not None:
+            self.policy_snapshot = store.snapshot_policy(book)
             self.original_headers = set(store.headers(book))
             self.header_values = set(self.original_headers)
             self.original_appends = set(store.append_ids(book))
@@ -276,6 +278,7 @@ class PermissionEditor(ttk.Frame):
             self.original_disclosure = store.disclosure(book)
             self.original_auto_disclosure = store.auto_disclosure(book)
         else:
+            self.policy_snapshot = None
             self.original_headers = self.header_values = None
             self.original_appends = self.append_values = None
             self.original_disclosure = None
@@ -303,6 +306,8 @@ class PermissionEditor(ttk.Frame):
             ttk.Button(footer, text="キャンセル", command=self._cancel).pack(side="left")
         else:
             ttk.Button(footer, text="変更を戻す", command=self.reset_draft).pack(side="left")
+            self.conflict_button = ttk.Button(footer, text="競合の状態", command=self.show_conflict_details, state="disabled")
+            self.conflict_button.pack(side="left", padx=6)
         if not self.future:
             ttk.Button(footer, text="許可をすべて取り消す", command=lambda: self.save(True)).pack(side="left", padx=6)
         save_label = "変更を保存" if self.embedded else "設定を確認"
@@ -497,6 +502,10 @@ class PermissionEditor(ttk.Frame):
             self.original_appends = set(self.append_values)
             self.original_disclosure = self.store.disclosure(self.book)
             self.original_auto_disclosure = self.store.auto_disclosure(self.book)
+            self.policy_snapshot = self.store.snapshot_policy(self.book)
+            self.conflict_snapshot = None
+            if self.embedded:
+                self.conflict_button.configure(state="disabled")
             if self.disclosure_choice is not None:
                 self.disclosure_choice.set(_disclosure_label(self.original_disclosure))
                 self.auto_disclosure_choice.set(_disclosure_label(self.original_auto_disclosure))
@@ -509,6 +518,48 @@ class PermissionEditor(ttk.Frame):
             control.set(mode)
         self.duration.set("既存の期限を維持" if self.rules else "30日")
         self.status_var.set("変更を元に戻しました．")
+
+    def is_dirty(self):
+        for action, control in self.controls.items():
+            old, expires = self.rules.get(action, ("確認", 0))
+            shown = "確認" if (expires and expires <= time.time()) or (action in ALWAYS_REVIEWED and old == "許可") else old
+            if control.get() != shown:
+                return True
+            if control.get() == "許可" and self.duration.get() in DURATIONS and self.duration.get() != "既存の期限を維持":
+                return True
+        return bool(self.store is not None and (
+            self.header_values != self.original_headers or self.append_values != self.original_appends
+            or (self.disclosure_choice is not None and _disclosure_code(self.disclosure_choice.get()) != self.original_disclosure)
+            or (self.auto_disclosure_choice is not None and _disclosure_code(self.auto_disclosure_choice.get()) != self.original_auto_disclosure)
+        ))
+
+    def show_conflict(self, current):
+        self.conflict_snapshot = current
+        if self.embedded:
+            self.conflict_button.configure(state="normal")
+        self.status_var.set(
+            f"別の管理操作で設定が更新されました（画面 v{self.policy_snapshot.book_rev} → 現在 v{current.book_rev}）．"
+            "この画面の下書きは保持しています．"
+        )
+
+    def show_conflict_details(self):
+        if self.conflict_snapshot is None:
+            return
+        base, current = self.policy_snapshot, self.conflict_snapshot
+        before = {name: (mode, expiry) for name, mode, expiry in base.rules}
+        after = {name: (mode, expiry) for name, mode, expiry in current.rules}
+        changes = [name for name in sorted(before.keys() | after.keys()) if before.get(name) != after.get(name)]
+        details = "変更された許可項目　" + (", ".join(changes) if changes else "なし")
+        if base.ceiling != current.ceiling:
+            details += f"\n開示上限　{_disclosure_label(base.ceiling)} → {_disclosure_label(current.ceiling)}"
+        if base.auto != current.auto:
+            details += f"\n自動取得の既定　{_disclosure_label(base.auto)} → {_disclosure_label(current.auto)}"
+        if base.header_ranges != current.header_ranges:
+            details += "\n見出し範囲　変更あり"
+        if base.append_tabs != current.append_tabs:
+            details += "\n追記対象　変更あり"
+        details += "\n\nこの画面の下書きは未保存のまま保持されています．"
+        messagebox.showinfo("設定の競合", details, parent=self.winfo_toplevel())
 
     def _cancel(self):
         if self.on_cancel is not None:
@@ -554,21 +605,21 @@ class PermissionEditor(ttk.Frame):
         if self.store is not None and not revoke and self.controls["header"].get() == "許可" and not self.header_values:
             messagebox.showerror("範囲を指定してください", "見出しの自動取得を許可するには，対象範囲を登録してください．",
                                  parent=self.winfo_toplevel())
-            return
+            return False
         if self.store is not None and not revoke and self.controls["append"].get() == "許可" and not self.append_values:
             messagebox.showerror("範囲を指定してください", "追記を許可するには，対象タブを登録してください．",
                                  parent=self.winfo_toplevel())
-            return
+            return False
 
         has_changes = bool(proposed or scopes_changed or disclosure_changed or auto_disclosure_changed)
         if not has_changes:
             if self.embedded:
                 self.status_var.set("変更はありません．")
-                return
-            self.result = {"__changes__": {}}
+                return True
+            self.result = {"__changes__": {}, "__policy_snapshot__": self.policy_snapshot}
             if self.on_saved is not None:
-                self.on_saved(self.result)
-            return
+                return self.on_saved(self.result) is not False
+            return True
 
         # Confirm on modal dialogs, or when revoking all grants.
         if self.confirm_before_save or revoke:
@@ -591,9 +642,18 @@ class PermissionEditor(ttk.Frame):
             prompt = "今回の適用に成功した後，次の設定を保存しますか？" if self.future else "次の設定を保存しますか？"
             if not messagebox.askyesno("設定の確認", prompt + "\n\n" + "\n".join(lines),
                                        parent=self.winfo_toplevel(), default="no"):
-                return
+                return False
 
         payload = {"__changes__": proposed}
+        if self.policy_snapshot is not None:
+            payload["__policy_snapshot__"] = self.policy_snapshot
+            payload["__dirty_fields__"] = tuple(
+                name for name, changed in (
+                    ("rules", bool(proposed)), ("headers", scopes_changed and self.header_values != self.original_headers),
+                    ("append_tabs", scopes_changed and self.append_values != self.original_appends),
+                    ("ceiling", disclosure_changed), ("auto", auto_disclosure_changed),
+                ) if changed
+            )
         if scopes_changed:
             payload["__scopes__"] = (set(self.header_values), set(self.append_values))
         if disclosure_changed:
@@ -602,7 +662,8 @@ class PermissionEditor(ttk.Frame):
             payload["__auto_disclosure__"] = new_auto
         self.result = payload
         if self.on_saved is not None:
-            self.on_saved(payload)
+            return self.on_saved(payload) is not False
+        return True
 
 
 def permissions(parent, book, rules, *, future=False, store=None, title="", cached_tabs=None,

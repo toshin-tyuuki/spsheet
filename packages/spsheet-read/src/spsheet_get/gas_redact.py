@@ -78,6 +78,7 @@ CHAIN_METHODS = SHEET_PRODUCERS | {"getSheets", "getRange", "getRangeByName", "g
 ESCAPE = re.compile(r"\\(u\{[0-9a-fA-F]+\}|u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|\r\n|[\s\S])")
 SCRIPTLET = re.compile(r"<\?(=|!=)?([\s\S]*?)\?>")
 LIMIT = 1_000_000
+MAX_CHAIN_VISITS = 500_000
 
 _PARSER = None
 
@@ -393,6 +394,10 @@ class Redactor:
         self.references = [] if references is None else references
         self.line_offset = 0
         self.aliases = {}
+        self.chain_visits = 0
+        self._contexts = {}
+        self._roots = {}
+        self._secrets = {}
 
     # --- labels ------------------------------------------------------------------------------
     def alias(self, label: str, value: str) -> str:
@@ -491,10 +496,21 @@ class Redactor:
     def sensitive_context(self, node) -> bool:
         """The literal is assigned to, stored under, encoded into or sent as a credential."""
         child, parent = node, node.parent
+        path = []
         while parent is not None and parent.type in ("binary_expression", "parenthesized_expression",
                                                      "ternary_expression", "array", "template_substitution",
                                                      "template_string"):
+            if parent in self._contexts:
+                return self._contexts[parent]
+            path.append(parent)
             child, parent = parent, parent.parent
+        result = self._sensitive_parent(child, parent)
+        for part in path:
+            self._contexts[part] = result
+        return result
+
+    @staticmethod
+    def _sensitive_parent(child, parent):
         if parent is None:
             return False
         if parent.type == "variable_declarator":
@@ -521,14 +537,30 @@ class Redactor:
     def split_secret(self, node) -> bool:
         """A credential split into pieces: 'xoxb-' + '1234-...'. Checks the literal pieces of the whole + chain."""
         top = node
-        while top.parent is not None and (top.parent.type == "parenthesized_expression" or (
-                top.parent.type == "binary_expression" and text(top.parent.child_by_field_name("operator")) == "+")):
-            top = top.parent
+        path = []
+        while (parent := top.parent) is not None and (parent.type == "parenthesized_expression" or (
+                parent.type == "binary_expression" and text(parent.child_by_field_name("operator")) == "+")):
+            if parent in self._roots:
+                top = self._roots[parent]
+                break
+            path.append(parent)
+            top = parent
         if top is node:
             return False
-        pieces = [unescape(text(n)[1:-1]) for n in sorted(walk(top), key=lambda n: n.start_byte) if n.type == "string"]
-        whole = self.scripts.string(top)
-        return any(contains_secret(v) for v in (whole, "".join(pieces)) if v)
+        for part in path:
+            self._roots[part] = top
+        if top not in self._secrets:
+            pieces = []
+            for part in walk(top):
+                self.chain_visits += 1
+                if self.chain_visits > MAX_CHAIN_VISITS:
+                    raise Withheld("連結式の解析予算を超えたため，本文を共有しません．")
+                if part.type == "string":
+                    pieces.append(unescape(text(part)[1:-1]))
+            # walk uses a LIFO stack, so the literal leaves arrive in reverse source order.
+            whole = self.scripts.string(top)
+            self._secrets[top] = any(contains_secret(v) for v in (whole, "".join(reversed(pieces))) if v)
+        return self._secrets[top]
 
     def roles(self, node):
         """(method, receiver, argument index) for each use of this literal, directly or through its constant."""
@@ -658,6 +690,9 @@ class Redactor:
 
     # --- the walk ----------------------------------------------------------------------------
     def run(self, tree, source: bytes) -> str:
+        self._contexts.clear()
+        self._roots.clear()
+        self._secrets.clear()
         self.source, self.out, self.pos, self.pieces = source, [], 0, []
         self.emit(tree.root_node)
         self.gap(len(source))
@@ -776,6 +811,8 @@ def script(name: str, source: str, scripts: Scripts, tree=None, data=None) -> Re
         return Result(name, None, "構文を解析できないため，本文を共有しません．")
     try:
         body = redactor.run(tree, data)
+    except RecursionError:
+        return Result(name, None, "式の入れ子が深いため，本文を共有しません．")
     except Withheld as exc:
         return Result(name, None, str(exc))
     return Result(name, body, counts=redactor.counts, references=redactor.references,
@@ -979,7 +1016,7 @@ def process(files: dict[str, str], context: Context) -> list[Result]:
             trees[name] = parse(source)
     scripts = Scripts(context, [tree for tree, _ in trees.values()])
     for name, source in files.items():
-        if name.endswith((".html", ".htm")):
+        if len(source) <= LIMIT and name.endswith((".html", ".htm")):
             for match in SCRIPTLET.finditer(source):
                 tree, _ = parse(match.group(2))
                 if not tree.root_node.has_error:

@@ -7,6 +7,7 @@ import hmac
 import re
 
 from . import formula
+from .grid_read import GRID_EXTRACTION_STATES
 
 
 class Pseudonyms:
@@ -275,6 +276,12 @@ def limited(document: dict, dialects=(), pseudonyms: Pseudonyms | None = None) -
             if not isinstance(sheet, dict):
                 continue
             safe = {"name": sheet_names.get(sheet.get("name")) or f"シート{i}"}
+            if "grid_extraction" in sheet:
+                status = sheet["grid_extraction"]
+                safe["grid_extraction"] = ("metadata_only_unknown_type"
+                                            if status == "not available for this sheet type"
+                                            else status if status in GRID_EXTRACTION_STATES
+                                            else "unavailable_grid_state")
             for key in ("sheet_id", "rows", "cols", "hidden", "type", "frozen_rows", "frozen_cols"):
                 if key in sheet:
                     safe[key] = sheet[key]
@@ -291,7 +298,7 @@ def limited(document: dict, dialects=(), pseudonyms: Pseudonyms | None = None) -
                     if not isinstance(entry, dict):
                         continue
                     item = {}
-                    for field in ("count", "ranges", "ranges_omitted", "by_column", "type", "cell", "unparsed", "warnings", "formula"):
+                    for field in ("count", "ranges", "ranges_omitted", "by_column", "type", "cell", "unparsed", "warnings", "formula", "resolution", "classification"):
                         if field not in entry:
                             continue
                         val = entry[field]
@@ -301,6 +308,10 @@ def limited(document: dict, dialects=(), pseudonyms: Pseudonyms | None = None) -
                             val = [_ranges(x, sheet_names) for x in val]
                         elif field == "warnings":
                             val = ["解析情報" for _ in val] if isinstance(val, list) else []
+                        elif field == "resolution":
+                            val = val if val in {"Resolved", "Ambiguous", "Unresolved", "Dynamic"} else "Unresolved"
+                        elif field == "classification":
+                            val = val if val in {"parsed", "invalid", "unsupported", "ambiguous"} else "unsupported"
                         item[field] = val
                     if "reference" in entry:
                         ref = entry["reference"]
@@ -327,6 +338,12 @@ def limited(document: dict, dialects=(), pseudonyms: Pseudonyms | None = None) -
                                      if isinstance(ref, dict)],
                          "dynamic": bool(x.get("dependencies", {}).get("dynamic")),
                          "unparsed": bool(x.get("dependencies", {}).get("unparsed")),
+                         "resolution": (x.get("dependencies", {}).get("resolution")
+                                        if x.get("dependencies", {}).get("resolution")
+                                        in {"Resolved", "Ambiguous", "Unresolved", "Dynamic"} else "Unresolved"),
+                         "parse_status": (x.get("dependencies", {}).get("parse_status")
+                                          if x.get("dependencies", {}).get("parse_status")
+                                          in {"parsed", "invalid", "unsupported", "ambiguous"} else "unsupported"),
                      }}
                     for x in sheet["setting_dependencies"] if isinstance(x, dict) and isinstance(x.get("dependencies"), dict)]
             safe_sheets.append(safe)

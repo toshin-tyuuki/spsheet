@@ -34,7 +34,9 @@ class OverviewTest(unittest.TestCase):
         self.assertNotIn("refers_to", second)
 
     def test_flags_for_dynamic_and_unparsed_cells(self):
-        item = compact.overview_item({"name": "S", "dynamic_references": ["A1", "A2"], "formula_analysis_issues": [{"cell": "B1"}]})
+        item = compact.overview_item({"name": "S", "dynamic_references": ["A1", "A2"],
+                                      "formula_analysis_issues": [{"cell": "B1", "unparsed": False},
+                                                                  {"cell": "B2", "unparsed": True}]})
         self.assertEqual((item["dynamic_cells"], item["unparsed_cells"]), (2, 1))
 
 
@@ -58,6 +60,20 @@ class ShowCommandTest(unittest.TestCase):
             self.assertIn(expected, out)
         self.assertNotIn("VLOOKUP", out)  # the other sheet is not included
 
+    def test_grid_extraction_state_is_shown_without_echoing_unknown_text(self):
+        document = copy.deepcopy(self.document)
+        sheet = document["spreadsheets"][0]["sheets"][0]
+        sheet["grid_extraction"] = "metadata_only_data_source"
+        _, out, _ = run_show(document, "--sheet", "名簿")
+        self.assertIn("metadata_only_data_source", out)
+        sheet["grid_extraction"] = "private/path"
+        _, out, _ = run_show(document, "--sheet", "名簿")
+        self.assertNotIn("private/path", out)
+        self.assertIn("unavailable_grid_state", out)
+        _, out, _ = run_show(document, "--sheet", "名簿", "--json")
+        self.assertNotIn("private/path", out)
+        self.assertIn("unavailable_grid_state", out)
+
     def test_errors_show_the_omission_summary(self):
         document = copy.deepcopy(self.document)
         ranges = [f"G{row}" for row in range(1, 120, 2)]
@@ -76,6 +92,61 @@ class ShowCommandTest(unittest.TestCase):
         code, out, _ = run_show(self.document, "--sheet", "名簿", "--sheet", "評価_山田", "--json")
         self.assertEqual(code, 0)
         self.assertEqual([sheet["name"] for sheet in json.loads(out)], ["名簿", "評価_山田"])
+
+    def test_formula_groups_are_searched_paged_and_continued_with_a_fixed_version_cursor(self):
+        document = copy.deepcopy(self.document)
+        sheet = document["spreadsheets"][0]["sheets"][0]
+        sheet["formulas"] = [{"formula": f"=A{row}", "count": 1, "ranges": [f"A{row}"]}
+                              for row in range(1, 231)]
+        code, out, err = run_show(document, "--sheet", "名簿", "--offset", "100", "--limit", "100", "--json")
+        self.assertEqual((code, err), (0, ""))
+        first = json.loads(out)
+        self.assertEqual(first["page"]["total"], 230)
+        self.assertEqual(first["sheet"]["formulas"][0]["ranges"], ["A101"])
+        self.assertEqual(len(first["sheet"]["formulas"]), 100)
+        cursor = first["page"]["next_cursor"]
+        self.assertTrue(cursor)
+
+        code, out, err = run_show(document, "--sheet", "名簿", "--cursor", cursor, "--json")
+        self.assertEqual((code, err), (0, ""))
+        last = json.loads(out)
+        self.assertEqual(last["sheet"]["formulas"][0]["ranges"], ["A201"])
+        self.assertEqual(len(last["sheet"]["formulas"]), 30)
+        self.assertIsNone(last["page"]["next_cursor"])
+
+        changed = copy.deepcopy(document)
+        changed["spreadsheets"][0]["sheets"][0]["formulas"][0]["formula"] = "=B1"
+        code, out, err = run_show(changed, "--sheet", "名簿", "--cursor", cursor, "--json")
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("文書・シート・検索条件が変わった", err)
+
+    def test_section_page_is_bounded_and_cursor_cannot_switch_sections(self):
+        sheet = self.document["spreadsheets"][0]["sheets"][0]
+        sheet["errors"] = [{"type": "REF", "count": 1, "ranges": [f"A{i}"]} for i in range(1, 4)]
+        args = ("--sheet", "名簿", "--json", "--section", "errors", "--search", "ref")
+        code, out, err = run_show(self.document, *args, "--limit", "2")
+        self.assertEqual((code, err), (0, ""))
+        first = json.loads(out)
+        self.assertNotIn("formulas", first["sheet"])
+        self.assertEqual(len(first["sheet"]["errors"]), 2)
+        cursor = first["page"]["next_cursor"]
+        self.assertTrue(cursor)
+        code, out, err = run_show(self.document, *args, "--cursor", cursor)
+        self.assertEqual(json.loads(out)["sheet"]["errors"], sheet["errors"][2:])
+        code, out, err = run_show(self.document, "--sheet", "名簿", "--search", "ref", "--cursor", cursor)
+        self.assertEqual((code, out), (2, ""))
+
+    def test_formula_search_filters_before_paging(self):
+        document = copy.deepcopy(self.document)
+        document["spreadsheets"][0]["sheets"][0]["formulas"] = [
+            {"formula": f"=A{row}", "count": 1, "ranges": [f"A{row}"]} for row in range(1, 231)]
+        code, out, err = run_show(document, "--sheet", "名簿", "--search", "A2", "--limit", "5", "--json")
+        self.assertEqual((code, err), (0, ""))
+        result = json.loads(out)
+        self.assertEqual(result["page"]["total"], 42)
+        self.assertEqual(result["page"]["shown"], 5)
+        self.assertTrue(all("a2" in item["formula"].casefold() or "a2" in str(item["ranges"]).casefold()
+                            for item in result["sheet"]["formulas"]))
 
     def test_unknown_sheet_and_non_default_files_are_refused(self):
         code, out, err = run_show(self.document, "--sheet", "山田の秘密")

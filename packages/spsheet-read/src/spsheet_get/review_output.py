@@ -55,7 +55,7 @@ KNOWN_ITEM_KEYS = {
     "formulas": {"formula", "count", "ranges"},
     "errors": {"type", "count", "ranges", "ranges_omitted", "by_column"},
     "dependencies": {"reference", "ranges"},
-    "formula_analysis_issues": {"cell", "unparsed", "warnings"},
+    "formula_analysis_issues": {"cell", "unparsed", "warnings", "resolution", "classification"},
     "setting_dependencies": {"location", "dependencies"},
 }
 KNOWN_NAMED_RANGE_KEYS = {"namedRangeId", "name", "range"}

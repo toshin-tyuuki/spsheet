@@ -307,6 +307,7 @@ class ArgumentTest(HookCase):
         self.assertEqual(list(guard.operands("spsheet-write", plan)), [("p.json", True)])
         self.check([(codex("spsheet-write", *plan), ALLOW, ALLOW),
                     (sh("spsheet-read show input.json --sheet guard.py"), ALLOW, ALLOW),
+                    (sh("spsheet-read show input.json --sheet S --section errors --limit 2"), ALLOW, ALLOW),
                     (sh("spsheet-read show guard.py --sheet name"), "フック", ALLOW)])
 
     def test_aliases_and_repeated_values(self):
@@ -643,7 +644,7 @@ class ProtectionTest(HookCase):
         self.check([(event, "検索範囲", "検索範囲") for event in [
             claude("Grep", pattern="private_key", path=HOME), claude("Grep", pattern="x", path="~"),
             claude("Grep", pattern="x", path=HOME + "/AppData"), claude("Glob", pattern=HOME + "/**/*.json"),
-            claude("Glob", pattern="C:/**"), agy("list_dir", DirectoryPath=HOME),
+            claude("Glob", pattern=Path.home().anchor.replace("\\", "/") + "**"), agy("list_dir", DirectoryPath=HOME),
             agy("grep_search", SearchPath=HOME + "/AppData/Roaming", Query="x"),
         ]] + [(claude("Grep", pattern="x", glob="**/.spsheet-auto/**"), "許可・承認", "許可・承認")])
 

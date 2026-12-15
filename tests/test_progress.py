@@ -58,7 +58,7 @@ class TerminalTest(unittest.TestCase):
         self.assertIn("50%", drawn)
         self.assertIn("3/3枚", drawn)
         self.assertIn("残り約", drawn)
-        self.assertIn("名簿", drawn)
+        self.assertNotIn("名簿", drawn)
         self.assertNotIn("\n", drawn)
         progress.close(True)
         self.assertTrue(stream.getvalue().endswith("\n"))
@@ -92,7 +92,8 @@ class WidthTest(unittest.TestCase):
         wide = progress.shown
         progress.sheet(1, "a")
         redrawn = stream.getvalue().rsplit("\r", 1)[1]
-        self.assertGreater(wide, display_width(redrawn.rstrip()))
+        self.assertNotIn("あいう", stream.getvalue())
+        self.assertGreaterEqual(wide, display_width(redrawn.rstrip()))
         self.assertEqual(wide, display_width(redrawn))  # padded to the earlier width, in terminal columns
         self.assertEqual(display_width("経過あ1"), 7)
         progress.close(False)

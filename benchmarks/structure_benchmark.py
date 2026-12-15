@@ -68,12 +68,18 @@ class SyntheticClient:
                 row_data[i]["values"].append({"dataValidation": {
                     "condition": {"type": "ONE_OF_LIST", "values": [{"userEnteredValue": "red"}, {"userEnteredValue": "blue"}]},
                     "strict": True, "showCustomUi": True, "inputMessage": "synthetic help"}})
-            return {"sheets": [{"data": [{"startRow": 0, "startColumn": 0, "rowData": row_data}]}]}
+            return {"spreadsheetId": spreadsheet_id,
+                    "sheets": [{"properties": {"sheetId": 0, "title": "Summary", "sheetType": "GRID"},
+                                "data": [{"startRow": 0, "startColumn": 0, "rowData": row_data}]}]}
         if spreadsheet_id == ROOT_ID and title == "Data":
-            return {"sheets": [{"data": [{"startRow": 0, "startColumn": 0, "rowData": [
+            return {"spreadsheetId": spreadsheet_id,
+                    "sheets": [{"properties": {"sheetId": 1, "title": "Data", "sheetType": "GRID"},
+                                "data": [{"startRow": 0, "startColumn": 0, "rowData": [
                 {"values": [{"userEnteredValue": {"stringValue": "PRIVATE_CANARY"}}]}]}]}]}
         if spreadsheet_id == CHILD_ID and title == "Source":
-            return {"sheets": [{"data": [{"startRow": 0, "startColumn": 0, "rowData": [
+            return {"spreadsheetId": spreadsheet_id,
+                    "sheets": [{"properties": {"sheetId": 2, "title": "Source", "sheetType": "GRID"},
+                                "data": [{"startRow": 0, "startColumn": 0, "rowData": [
                 {"values": [{"userEnteredValue": {"formulaValue": "=1+1"}}]}]}]}]}
         raise AssertionError(f"unexpected grid request: {spreadsheet_id}, {params}")
 

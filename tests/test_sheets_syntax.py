@@ -127,7 +127,7 @@ class SheetsSyntaxTest(unittest.TestCase):
                         "properties": {"locale": "de_DE", "title": "PrivateBook"},
                         "namedRanges": [{"name": "PrivateRange", "range": {"sheetId": 1}}],
                         "sheets": [
-                            {"properties": {"sheetId": 0, "title": "PrivateReport", "gridProperties": {"rowCount": 1, "columnCount": 2}}},
+                            {"properties": {"sheetId": 0, "title": "PrivateReport", "sheetType": "GRID", "gridProperties": {"rowCount": 1, "columnCount": 2}}},
                             {"properties": {"sheetId": 1, "title": "PrivatePrices"}},
                             {"properties": {"sheetId": 2, "title": "PrivateTab"},
                              "tables": [{"name": "PrivateTable"}]},
@@ -135,7 +135,9 @@ class SheetsSyntaxTest(unittest.TestCase):
                     }
                 if "PrivateReport" not in params["ranges"]:
                     return {"sheets": []}
-                return {"sheets": [{"data": [{"rowData": [{"values": [{"userEnteredValue": {
+                return {"spreadsheetId": spreadsheet_id,
+                        "sheets": [{"properties": {"sheetId": 0, "title": "PrivateReport", "sheetType": "GRID"},
+                                    "data": [{"rowData": [{"values": [{"userEnteredValue": {
                     "formulaValue": "=IF(A2;1,5;PrivateRange+SUM(PrivateTable[PrivateLabel]))"
                 }}]}]}]}]}
 

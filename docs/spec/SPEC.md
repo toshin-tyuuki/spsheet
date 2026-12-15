@@ -196,7 +196,7 @@ spsheetは，依頼がどちらの方式で届いても同じ取得処理と変�
 | `plan --send`，`plan --send-for-review`，`apply` | 転送時は `write` に提案本体，`review` に確認の強制有無，`project` に案件名または空値 | `parse_plan` で復元し，`execute_local` から `engine.process` |
 | `spsheet-write retry` | 人が保存済みの案を指定．受信方式では受信側の端末で実行し，転送しない．受信側も `retry` を含む依頼を拒否する | `claim_retry` で履歴を確認し，許可と差分を再検査 |
 | `spsheet-auto check`，`check-receiver` | 前者はローカル診断，後者は `health` のみを送信 | 環境検査または認証付きの応答確認．Google接続なし |
-| `spsheet-auto manage` | 実行ユーザーの許可と直近200件の履歴 | `access.run(manage=True)` が実行ロックを取らずに管理画面を開く |
+| `spsheet-auto manage` | 実行ユーザーの許可と実行履歴と未解決試行 | `access.run(manage=True)` が実行ロックを取らずに管理画面を開く |
 
 ### 受信方式の通信仕様
 
@@ -217,6 +217,8 @@ spsheetは，依頼がどちらの方式で届いても同じ取得処理と変�
 ### 人が直接使う入口
 
 `spsheet-read structure` と `review-cells` は人が直接取得するための入口で，送信端末では使えない．`show`，`check`，`review-output` は保存済みの出力を扱う．`spsheet-write review` は提案をオフラインで確認し，`apply` は手動適用のために実行側へ渡す．〔コード: spsheet_get/cli.py，spsheet_write/cli.py〕
+
+`show` は既定構造出力の概要または一つのシートを表示する．大きな数式一覧は `--search`，`--offset`，`--limit` で最大100グループずつ取得できる．次ページの `--cursor` は文書内容，シート，検索条件に結び付き，内容が変わると拒否する．ページ指定を使わない既存の全件表示は維持する．
 
 ## 7. 外部との参照関係
 <!-- section: relations -->
@@ -283,7 +285,7 @@ spsheetの処理を変更するときは，各入口と次の判定箇所を合�
 
 - **共通処理**　`guard.inspect_event` はツール入力を解析し，既知のコマンドの引数を入力元・出力先・通信先・データに分けて判定する．Pythonではパスの生成とファイルの読み書きを区別する．[判定範囲](../developer/hooks.md#操作と引数の対応)外の動的な呼び出しは追跡しない．`protection.warning` は開発設定と保護対象の差分を検査する．`access.run` は実行ユーザーの保存領域を開く．検査に通ったことだけではフックの実発火を確認できない．〔コード: spsheet_core/guard.py，spsheet_core/guard_syntax.py，spsheet_core/protection.py，spsheet_core/access.py〕
 - **取得**　`structure.extract` は数式の相対参照をそろえ，エラー種別や設定をまとめる．集約・依存抽出・限定開示はLarkによる共通の数式解析結果を使う．`redact.limited` は名称・文字列・条件値を伏せ，未解析の数式は全文を伏せる．詳細開示や直接取得では入力規則の説明文を既定で伏せるが，数式内の文字列，条件値，シート名，参照先IDは残り得る．共有済みセルの結合は保存済みの値を使う．`check` は形式の検査であり，機密情報の有無を保証しない．〔コード: spsheet_get/structure.py，spsheet_get/formula.py，spsheet_get/check.py〕
-- **変更**　`Plan` はピボット用の新規タブ，`ChangePlan` は複数の変更を表す．`compile_changes` がリクエストを作り，`approval_groups` が一緒に選ぶ変更をまとめる．対象の再照合と送信は `apply_once` に集約する．[変更案の書式](../operator/write.md)を参照．`GasPlan` はGASの共有済みソースへの置換を表し，Googleに接続せず配置フォルダの原本に反映する（[設計](../developer/gas.md#変更の適用)）．〔コード: spsheet_write/plan.py，spsheet_write/changes.py，spsheet_write/cli.py，spsheet_write/gas.py〕
+- **変更**　`Plan` はピボット用の新規タブ，`ChangePlan` は複数の変更を表す．`compile_changes` がリクエストを作り，`approval_groups` が一緒に選ぶ変更をまとめる．対象の再照合と送信は `apply_once` に集約する．[変更案の書式](../operator/write.md)を参照．`GasPlan` はGASの共有済みソースへの置換を表し，Googleに接続せず実行者専用の候補に出力する（[設計](../developer/gas.md)）．〔コード: spsheet_write/plan.py，spsheet_write/changes.py，spsheet_write/cli.py，spsheet_write/gas.py〕
 - **管理・受信**　`dashboard` は履歴と許可を扱う．`server.dispatch` は取得か変更かを識別して検査し直し，許可設定を送信元から受け取らない．〔コード: spsheet_auto/cli.py，spsheet_auto/server.py〕
 
 ## 10. 画面仕様
@@ -343,7 +345,7 @@ spsheetでは，利用者がAIに依頼した範囲と，実行時に保存済�
 | BR-013 | 成否不明の変更は再送しない | 接続・認証時の通信待ちは各5秒，送信後の応答待ちは3,600秒．送信後の切断で受信側の処理は取り消されない．人が履歴と反映先を照合する．5xx応答も結果不明とする．400・401・403・404・429応答は未適用の「送信拒否」とし，その他の4xxは結果不明とする．見送り・禁止・適用前停止・送信拒否・中断だけが記録された案は人が `retry` で再確認できる．受信方式では受信側で実行する．禁止中は適用不可 | 実行・手順〔コード: spsheet_core/receiver.py，spsheet_write/engine.py〕〔資料: docs/user/auto.md，2026-12-14〕 |
 | BR-014 | 案件の保存先を限定する | 新規案件名は1〜100文字で禁止文字・予約名を検査．案件内のJSON名にディレクトリを指定できない．既存の同名結果は上書きしない | 実行 `project_name / json_path / save`〔コード: spsheet_core/projects.py，spsheet_get/structure.py，spsheet_write/changes.py〕 |
 | BR-015 | GASソースの共有は毎回人が決める | 原本は実行側の配置フォルダだけに置く．認証情報は開示レベルにかかわらず伏せ，限定開示では文字列・コメントも伏せる．構文を解析できないファイルは共有しない．確認画面で確定した内容だけを `sources/` に置き換える．禁止は管理画面で設定できる | 画面・実行 `gas.review / gas_redact.process`〔コード: spsheet_get/gas.py，spsheet_get/gas_redact.py〕 |
-| BR-016 | GASの変更は毎回人が決める | AIは共有済みソースへの置換だけを提案する．実行側は共有記録・原本・隠蔽し直した結果の一致を確かめ，字句の対応で原本に写像する．伏せた字句の一部だけを変える変更と，再共有で伏せた値の全部または一部が見える選択は拒否する．人が選んだ変更だけを，バックアップを取って原本に反映する．禁止は管理画面で設定できる | 実行 `spsheet_write.gas.process`〔コード: spsheet_write/gas.py〕 |
+| BR-016 | GASの変更は毎回人が決める | AIは共有済みソースへの置換だけを提案する．実行側は共有記録・原本・隠蔽し直した結果の一致を確かめ，字句の対応で原本に写像する．伏せた字句の一部だけを変える変更と，再共有で伏せた値の全部または一部が見える選択は拒否する．選択した最終合成差分を確認して非公開の候補を出力する．原本への取り込みと公開は別操作である．禁止は管理画面で設定できる | 実行 `spsheet_write.gas.process`〔コード: spsheet_write/gas.py〕 |
 
 ### 権限マトリクス
 

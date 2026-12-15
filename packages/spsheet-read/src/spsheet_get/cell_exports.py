@@ -3,6 +3,7 @@ from contextlib import closing
 import hashlib
 import json
 import os
+from pathlib import Path
 import secrets
 import sqlite3
 
@@ -73,6 +74,33 @@ def save_index(project, names):
 
 
 
+def gas_project_id(project):
+    root = projects.project(project.name)
+    if not project.samefile(root):
+        raise ValueError("案件フォルダが一致しません．")
+    path = os.path.normcase(str(root.resolve(strict=True)))
+    with _registry() as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS gas_projects (path TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL)")
+        db.execute("INSERT OR IGNORE INTO gas_projects VALUES (?,?)", (path, "project-" + secrets.token_hex(16)))
+        return projects.component(db.execute("SELECT id FROM gas_projects WHERE path=?", (path,)).fetchone()[0])
+
+
+def gas_source_id(project, sid, folder):
+    project_id = gas_project_id(project)
+    path = os.path.normcase(str(projects.direct(folder).resolve(strict=True)))
+    with _registry() as db, db:
+        db.execute("""CREATE TABLE IF NOT EXISTS gas_sources (
+            project TEXT, book TEXT, path TEXT UNIQUE NOT NULL, id TEXT UNIQUE NOT NULL,
+            PRIMARY KEY(project,book))""")
+        db.execute("INSERT OR IGNORE INTO gas_sources VALUES (?,?,?,?)",
+                   (project_id, sid or "", path, "source-" + secrets.token_hex(16)))
+        row = db.execute("SELECT id FROM gas_sources WHERE project=? AND book=? AND path=?",
+                         (project_id, sid or "", path)).fetchone()
+        if not row:
+            raise ValueError("GAS原本の登録先と一致しません．")
+        return row[0]
+
+
 def gas_receipt(folder, digest=None, originals=None):
     """The last confirmed manifest, bound to its destination outside the shared tree.
 
@@ -98,6 +126,65 @@ def gas_originals(folder):
         db.execute("CREATE TABLE IF NOT EXISTS gas_originals (path TEXT PRIMARY KEY, files TEXT)")
         row = db.execute("SELECT files FROM gas_originals WHERE path=?", (path,)).fetchone()
     return json.loads(row[0]) if row else None
+
+
+def gas_release(project, label, release_id, folder, digest, state, *, expected=None, activate=False):
+    """Persist an immutable GAS generation and optionally make a PUBLISHED one current."""
+    if (expected, state, activate) not in {
+            (None, "READY", False), ("READY", "VISIBLE_UNCONFIRMED", False),
+            ("VISIBLE_UNCONFIRMED", "PUBLISHED", True)}:
+        raise ValueError("GAS公開世代の遷移が不正です．")
+    identity = gas_project_id(project)
+    folder = projects.direct(Path(folder))
+    target = projects.project(project.name) / "sources" / projects.component(label) / "releases" / projects.component(release_id)
+    if folder.absolute() != target.absolute():
+        raise ValueError("GAS公開先が一致しません．")
+    path = os.path.normcase(str(folder.absolute()))
+    with _registry() as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS gas_release_generations (
+            project TEXT NOT NULL, label TEXT NOT NULL, release_id TEXT NOT NULL,
+            path TEXT NOT NULL, digest TEXT NOT NULL, state TEXT NOT NULL,
+            PRIMARY KEY(project,label,release_id))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS gas_active_releases (
+            project TEXT NOT NULL, label TEXT NOT NULL, release_id TEXT NOT NULL,
+            PRIMARY KEY(project,label))""")
+        with db:
+            if expected is None:
+                db.execute("BEGIN IMMEDIATE")
+                unresolved = db.execute("SELECT path,state FROM gas_release_generations "
+                                        "WHERE project=? AND label=? AND state!='PUBLISHED'", (identity, label))
+                if any(previous != "READY" or os.path.lexists(location) for location, previous in unresolved):
+                    raise ValueError("公開状態が未確定の世代があります．管理者に照合を依頼してください．")
+                db.execute("INSERT INTO gas_release_generations VALUES (?,?,?,?,?,?)",
+                           (identity, label, release_id, path, digest, state))
+            else:
+                changed = db.execute("UPDATE gas_release_generations SET state=? WHERE project=? AND label=? "
+                                     "AND release_id=? AND state=? AND path=? AND digest=?",
+                                     (state, identity, label, release_id, expected, path, digest)).rowcount
+                if changed != 1:
+                    raise ValueError("GAS公開世代の状態が変わりました．")
+            if activate:
+                if state != "PUBLISHED":
+                    raise ValueError("公開確定前の世代は有効化できません．")
+                db.execute("INSERT INTO gas_active_releases VALUES (?,?,?) ON CONFLICT(project,label) "
+                           "DO UPDATE SET release_id=excluded.release_id", (identity, label, release_id))
+
+
+def active_gas_release(project, label):
+    """Return only the generation selected by the private registry, never a discovered folder."""
+    identity = gas_project_id(project)
+    with _registry() as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gas_active_releases'").fetchone():
+            return None
+        row = db.execute("SELECT g.path,g.digest,g.state FROM gas_active_releases a "
+                         "JOIN gas_release_generations g USING(project,label,release_id) "
+                         "WHERE a.project=? AND a.label=?", (identity, label)).fetchone()
+    if not row or row[2] != "PUBLISHED":
+        return None
+    folder = projects.direct(Path(row[0]))
+    if not folder.is_dir() or gas_receipt(folder) != row[1]:
+        return None
+    return folder
 
 
 def publish(project, payload, *, name=None, prefix="cells"):

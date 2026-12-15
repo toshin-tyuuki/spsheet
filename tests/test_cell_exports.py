@@ -82,13 +82,19 @@ class PublicationTest(unittest.TestCase):
 
     def test_revocation_before_publication_leaves_no_export(self):
         def revoke(_args, **_):
-            with access.Store(self.home / "history.sqlite").db as db:
-                db.execute("INSERT INTO rules VALUES(?,?,?,?)", (SID, "cells", "禁止", 0))
-            db.close()
+            store = access.Store(self.home / "history.sqlite")
+            try:
+                store.update(SID, {"cells": ("禁止", 0)})
+                self.assertEqual(store.mode(SID, "cells"), "禁止")
+            finally:
+                store.db.close()
             return self.review
 
-        with patch.object(execution, "_review_cells", side_effect=revoke):
+        with patch.object(execution, "_review_cells", side_effect=revoke) as review, \
+                patch.object(access, "record_error") as errors:
             self.assertEqual(cli.main(self.request), 1)
+            review.assert_called_once()
+            errors.assert_not_called()
         self.assertFalse((self.project / "shared").exists())
         self.assertFalse((self.home / "releases.sqlite").exists())
 

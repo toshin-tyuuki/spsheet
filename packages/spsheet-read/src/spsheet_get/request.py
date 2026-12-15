@@ -1,7 +1,7 @@
 """On-demand reads with local permission checks and human review."""
 import sys
 
-from spsheet_core import receiver
+from spsheet_core import receiver, outcome
 from . import execution
 from .cli import command_help
 
@@ -19,6 +19,12 @@ def main(argv, prog):
     if {"-h", "--help"}.intersection(options):
         execution.request_parser(kind, prog).print_help()
         return 0
+    if outcome.json_requested(rest):
+        return outcome.run_json("read", lambda: _submit(kind, rest))
+    return _submit(kind, rest)
+
+
+def _submit(kind, rest):
     try:
         _sid, args = execution.read_request(kind, rest)
     except execution.Rejected as exc:

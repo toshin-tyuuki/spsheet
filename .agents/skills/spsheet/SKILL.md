@@ -5,6 +5,10 @@ description: Analyze Google Sheets, maintain analysis notes, and prepare or subm
 
 # spsheet
 
+依頼目的と鮮度を確認し，今回の共有結果か人が指定した共有済みの版を使えるか判断する．不足分だけを依頼し，変更案の作成と送信を区別する．GASの候補出力は原本の変更でも公開でもない．
+
+`request` と `plan` の機械可読結果が必要なら [結果仕様](../../../docs/user/results.md) に従い `--result-format=json` を指定する．旧受信側への自動切替は禁止．照合番号の不一致，未知の状態，切断，履歴未確定，重複停止は再送せず，人に照合を依頼する．旧形式の終了0だけで全件適用と断定しない．
+
 ## 実行前の確認
 
 本体の開発，テスト，文書の修正には [spsheet-dev](../spsheet-dev/SKILL.md) を使う．
@@ -34,7 +38,7 @@ description: Analyze Google Sheets, maintain analysis notes, and prepare or subm
 
 委任された実シートの取得には `spsheet-read request` だけを使う．人がフックの動作を確認した環境で実行する．既定ではコマンド内部で許可を判定し，必要なときだけ人の確認画面を開く．人が受信プロセスを起動し，AIの環境に `SPSHEET_RECEIVER=1` を設定している場合は，対象コマンドをその受信側へ転送する．AIは受信プロセスや鍵の起動・停止・設定をしない．
 
-スプレッドシートの数式・構造は，まず `request structure` で全シートを取得して分析する．参照先のスプレッドシートも必要なら，そのIDで別に依頼する．
+最新の数式・構造が必要で手元の許可済み結果では足りない場合は， `request structure` で全シートを取得して分析する．参照先のスプレッドシートも必要なら，そのIDで別に依頼する．
 
 スプレッドシートにGoogle Apps Script（GAS）があり，その処理も調べる必要がある場合は `request gas` を依頼する．人が原本を所定のフォルダに置き，隠蔽後の内容を確認して共有した `sources/` のファイルだけを使う．分析前に同じ依頼に `--verify` を付けて照合し，失敗した場合は分析を止める．原本や配置フォルダは探さない．
 

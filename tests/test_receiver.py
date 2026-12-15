@@ -133,7 +133,8 @@ execution.structure.extract = lambda *args, **kwargs: ('{}', 0)
 def process(store, proposal, writer, *, require_review, project, retry=False):
     assert require_review and project == 'demo'
     print('private-debug', flush=True)
-    return '確認して適用'
+    from spsheet_core.outcome import Outcome
+    return Outcome('applied', '確認して適用')
 engine.process = process
 with server.listen() as (listener, key):
     listener.settimeout(10)

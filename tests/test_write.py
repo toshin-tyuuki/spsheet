@@ -33,6 +33,15 @@ class WriteTest(unittest.TestCase):
         self.http = Mock()
         self.http.fetch_sheet_metadata.side_effect = lambda *a, **k: metadata()
 
+    def test_review_search_paginates_at_100_without_dropping_matches(self):
+        lines = [f"行 {i:03d}　旧{i} → 新{i}" for i in range(205)]
+        first, start, total, pages, page = cli.review_page(lines)
+        self.assertEqual((len(first), start, total, pages, page), (100, 0, 205, 3, 0))
+        last, start, total, pages, page = cli.review_page(lines, page=2)
+        self.assertEqual((len(last), start, total, pages, page), (5, 200, 205, 3, 2))
+        matched, start, total, pages, page = cli.review_page(lines, "行 104", page=9)
+        self.assertEqual((matched, start, total, pages, page), ([lines[104]], 0, 1, 1, 0))
+
     def test_read_exports_tab_id(self):
         meta = metadata()
         meta["sheets"][0]["properties"]["sheetId"] = 137
@@ -86,6 +95,23 @@ class WriteTest(unittest.TestCase):
         self.assertEqual(self.http.fetch_sheet_metadata.call_count, 2)
         self.assertNotIn("rowData", cli.FIELDS)
 
+    def test_pivot_id_collision_is_avoided_and_frozen_through_dispatch(self):
+        from spsheet_write import approval
+
+        meta = metadata()
+        meta["sheets"].append({"properties": {"sheetId": 1, "sheetType": "GRID", "title": "既存",
+                                                "gridProperties": {"rowCount": 10, "columnCount": 3}}})
+        # setUp installs a side_effect, which takes precedence over return_value in Mock.
+        self.http.fetch_sheet_metadata.side_effect = None
+        self.http.fetch_sheet_metadata.return_value = meta
+        with patch.object(approval.secrets, "randbelow", side_effect=[0, 1]) as allocate:
+            reviewed = cli.target(self.http, PLAN)
+            self.assertEqual(reviewed.ticket.allocation, 2)
+            cli.apply_once(self.http, PLAN, reviewed)
+        self.assertEqual(allocate.call_count, 2)
+        update = self.http.batch_update.call_args.args[1]["requests"][0]["addSheet"]
+        self.assertEqual(update["properties"]["sheetId"], 2)
+
     def test_timeout_does_not_retry_or_reload_plan(self):
         PLAN.save(self.file)
         reviewed_plan = cli.load_plan(self.file)
@@ -130,6 +156,7 @@ class WriteTest(unittest.TestCase):
         except tk.TclError:
             self.skipTest("no display")
         original = tk.Tk.mainloop
+        pending_close = [None]
 
         def click(root):
             def visit(parent, name):
@@ -137,6 +164,9 @@ class WriteTest(unittest.TestCase):
                     if isinstance(child, ttk.Button) and child.cget("text") == name and not child.instate(["disabled"]):
                         if name == "閉じる" and timeout is not None:
                             root.after_cancel(timeout)
+                            if pending_close[0] is not None:
+                                root.after_cancel(pending_close[0])
+                                pending_close[0] = None
                         child.invoke()
                         return True
                     if visit(child, name):
@@ -147,7 +177,7 @@ class WriteTest(unittest.TestCase):
             if button != "閉じる":
                 def close_when_ready():
                     if not visit(root, "閉じる"):
-                        root.after(20, close_when_ready)
+                        pending_close[0] = root.after(20, close_when_ready)
 
                 root.after(20, close_when_ready)
                 timeout = root.after(5000, root.destroy)
@@ -173,7 +203,9 @@ class WriteTest(unittest.TestCase):
                     cli, "choose_changes", return_value=[True]) as choose:
                 self.assertEqual(cli.review(proposal, self.http), 1)
                 self.http.batch_update.assert_not_called()
-                choose.assert_called_once_with(proposal, [[0]], [False], session=None, project=None)
+                choose.assert_called_once()
+                self.assertEqual(choose.call_args.args, (proposal, [[0]], [False]))
+                self.assertIsNotNone(choose.call_args.kwargs["shell"])
                 self.assertIn("2～2 列目", confirm.call_args.args[1])
                 confirm.return_value = True
                 self.assertEqual(cli.review(proposal, self.http), 0)
@@ -181,6 +213,7 @@ class WriteTest(unittest.TestCase):
 
     def test_shared_key_clients(self):
         from spsheet_core import google
+        from gspread.http_client import SPREADSHEET_BATCH_UPDATE_URL
         with patch("gspread.service_account") as auth:
             http = cli.writer()
             self.assertEqual(auth.call_args.kwargs, {"scopes": [google.EDIT]})
@@ -215,6 +248,55 @@ class WriteTest(unittest.TestCase):
         self.assertEqual(send.call_count, google.RETRIES + 1)
         self.assertLessEqual(max(call.args[0] for call in reader.sleep.call_args_list), google.MAX_WAIT)
 
+    def test_authorized_transport_no_replay_even_on_401_or_307(self):
+        from spsheet_core import google
+        from spsheet_write.changes import SendRejected
+
+        body = b'{"requests":[{"updateCells":{}}]}'
+        for status in (200, 401, 429, 500, 307, None):
+            with self.subTest(status=status), patch("gspread.service_account") as client:
+                http = google.HTTPClient.__new__(google.HTTPClient)
+                http.auth, http.session, http.timeout = Mock(), Mock(), None
+                client.return_value.http_client = http
+                http = google.writer()
+                self.addCleanup(http.session.close)
+                response = Mock(status_code=status)
+                response.json.return_value = {"spreadsheetId": SID, "replies": [{}],
+                                              "error": {"code": status, "message": "synthetic"}}
+                with patch("requests.Session.request", return_value=response,
+                           side_effect=None if status else TimeoutError) as send:
+                    if status == 200:
+                        cli.send_batch(http, SID, body)
+                    else:
+                        expected = SendRejected if status in (401, 429) else TimeoutError if not status else google.APIError
+                        with self.assertRaises(expected):
+                            cli.send_batch(http, SID, body)
+                    send.assert_called_once()
+                    self.assertIs(send.call_args.kwargs["data"], body)
+                    self.assertFalse(send.call_args.kwargs["allow_redirects"])
+                    http.auth.refresh.assert_not_called()
+
+    def test_approved_batch_bytes_are_sent_once_without_redirect_following(self):
+        from spsheet_core import google
+        from gspread.http_client import SPREADSHEET_BATCH_UPDATE_URL
+
+        body = b'{"requests":[{"addSheet":{"properties":{"sheetId":1,"title":"synthetic"}}}]}'
+        http = Mock(timeout=(10, 200))
+        response = Mock(ok=True, status_code=200)
+        response.json.return_value = {"spreadsheetId": SID, "replies": [{}]}
+        http.session.request.return_value = response
+        google.batch_update_bytes(http, SID, body)
+        http.session.request.assert_called_once_with(
+            method="post", url=SPREADSHEET_BATCH_UPDATE_URL % SID,
+            data=body, headers={"Content-Type": "application/json"}, timeout=(10, 200),
+            allow_redirects=False,
+        )
+        self.assertEqual(http.session.request.call_args.kwargs["data"], body)
+
+        response.json.return_value = {"spreadsheetId": SID, "replies": []}
+        with self.assertRaises(RuntimeError):
+            google.batch_update_bytes(http, SID, body)
+
     @unittest.skipIf(os.environ.get("SPSHEET_SKIP_GUI_TESTS"), "GUI disabled")
     def test_selection_screen(self):
         import tkinter as tk
@@ -240,7 +322,10 @@ class WriteTest(unittest.TestCase):
             # Bulk actions: select all, safe only, clear all
             next(w for w in widgets if isinstance(w, ttk.Button) and w.cget("text") == "すべて選択").invoke()
             self.assertEqual([b.instate(["selected"]) for b in boxes], [True, True])
-            next(w for w in widgets if isinstance(w, ttk.Button) and w.cget("text") == "安全な変更のみ選択").invoke()
+            self.assertTrue(any("既存値は次の画面で確認" in w.cget("text") for w in widgets
+                                if isinstance(w, ttk.Label)))
+            next(w for w in widgets if isinstance(w, ttk.Button)
+                 and w.cget("text") == "削除・消去を除いて選択").invoke()
             self.assertEqual([b.instate(["selected"]) for b in boxes], [True, False])
             proceed = next(w for w in widgets if isinstance(w, ttk.Button)
                            and w.cget("text").startswith("選択内容"))

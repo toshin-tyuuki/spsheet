@@ -7,6 +7,7 @@ import unittest
 
 from spsheet_get import structure as s
 from spsheet_get import formula
+from spsheet_get.grid_read import GridReadSpec, validate_grid_response
 
 
 class FakeHTTP:
@@ -17,9 +18,9 @@ class FakeHTTP:
         self.calls.append(params)
         fields = params["fields"]
         if fields == s.META_FIELDS:
-            return {"properties": {"title": "対象"}, "sheets": [{"properties": {"sheetId": 1, "title": "明細", "gridProperties": {"rowCount": 2, "columnCount": 2}}, "conditionalFormats": []}]}
+            return {"properties": {"title": "対象"}, "sheets": [{"properties": {"sheetId": 1, "title": "明細", "sheetType": "GRID", "gridProperties": {"rowCount": 2, "columnCount": 3}}, "conditionalFormats": []}]}
         if fields == s.GRID_FIELDS:
-            return {"sheets": [{"data": [{"rowData": [
+            return {"spreadsheetId": spreadsheet_id, "sheets": [{"properties": {"sheetId": 1, "title": "明細", "sheetType": "GRID"}, "data": [{"rowData": [
                 {"values": [{"userEnteredValue": {"formulaValue": "=B1+1"}, "effectiveValue": {"errorValue": {"type": "REF"}}}, {"dataValidation": {"condition": {"values": [{"userEnteredValue": "非公開"}]}}}]},
                 {"values": [{"userEnteredValue": {"formulaValue": "=B2+1"}}, {"effectiveValue": {"errorValue": {"type": "N_A"}}}]},
             ]}]}]}
@@ -42,13 +43,14 @@ class GridHTTP:
         self.title = title
         self.calls = []
         self.failed_large_once = False
+        self.response_sheet_id = 1
 
     def fetch_sheet_metadata(self, spreadsheet_id, params):
         self.calls.append(params)
         fields = params["fields"]
         if fields == s.META_FIELDS:
             return {"properties": {"title": "対象"}, "sheets": [{
-                "properties": {"sheetId": 1, "title": self.title, "gridProperties": {"rowCount": self.row_count, "columnCount": 2}},
+                "properties": {"sheetId": 1, "title": self.title, "sheetType": "GRID", "gridProperties": {"rowCount": self.row_count, "columnCount": 2}},
                 "conditionalFormats": [],
             }]}
         if fields != s.GRID_FIELDS:
@@ -67,7 +69,7 @@ class GridHTTP:
             if row == 2:
                 values.append({"effectiveValue": {"errorValue": {"type": "REF"}}})
             row_data.append({"values": values})
-        return {"sheets": [{"data": [{"startRow": first - 1, "rowData": row_data}]}]}
+        return {"spreadsheetId": spreadsheet_id, "sheets": [{"properties": {"sheetId": self.response_sheet_id, "title": self.title, "sheetType": "GRID"}, "data": [{"startRow": first - 1, "rowData": row_data}]}]}
 
 
 def fake_client(http):
@@ -75,17 +77,94 @@ def fake_client(http):
 
 
 class StructureTest(unittest.TestCase):
+    def test_validation_message_requires_explicit_full_projection(self):
+        class HelpHTTP(FakeHTTP):
+            def fetch_sheet_metadata(self, spreadsheet_id, params):
+                self.fields = params["fields"]
+                result = super().fetch_sheet_metadata(spreadsheet_id, dict(
+                    params, fields=self.fields.replace("dataValidation(inputMessage,", "dataValidation(")))
+                if "ranges" in params:
+                    row = result["sheets"][0]["data"][0]["rowData"][0]
+                    row["values"][1]["dataValidation"]["inputMessage"] = "private-canary"
+                return result
+
+        for mode, flag in (("limited", True), ("full", True), ("full", False)):
+            http = HelpHTTP()
+            args = argparse.Namespace(header=[], chunk_rows=None, disclosure=mode, include_setting_values=flag)
+            book, _ = s.inspect_one(fake_client(http), "abcdefghijklmnopqrstuv", args)
+            expected = mode == "full" and flag
+            self.assertEqual("inputMessage" in http.fields, expected)
+            self.assertEqual("private-canary" in str(book), expected)
+
+    def test_grid_validator_rejects_out_of_range_and_multiple_blocks(self):
+        spec = GridReadSpec("abcdefghijklmnopqrstuv", 1, "明細", (2, 0, 4, 2),
+                            ("formula",), "read-epoch")
+        identity = {"sheetId": 1, "title": "明細", "sheetType": "GRID"}
+        with self.assertRaisesRegex(ValueError, "outside request"):
+            validate_grid_response(spec, {"spreadsheetId": spec.book_id, "sheets": [{"properties": identity, "data": [
+                {"startRow": 1, "rowData": [{"values": [{}]}]}]}]})
+        with self.assertRaisesRegex(ValueError, "invalid grid response blocks"):
+            validate_grid_response(spec, {"spreadsheetId": spec.book_id, "sheets": [{"properties": identity, "data": [
+                {"startRow": 2, "rowData": [{"values": [{}]}]},
+                {"startRow": 2, "rowData": [{"values": [{}]}]}]}]})
+
+    def test_grid_validator_checks_book_sheet_types_and_requested_origin(self):
+        spec = GridReadSpec("abcdefghijklmnopqrstuv", 1, "明細", (2, 0, 4, 2),
+                            ("formula",), "read-epoch")
+        payload = {"spreadsheetId": spec.book_id, "sheets": [{"properties": {
+            "sheetId": 1, "title": "明細", "sheetType": "GRID"}, "data": [
+                {"startRow": 2, "rowData": [{"values": [{}]}]}]}]}
+        self.assertIs(validate_grid_response(spec, payload), payload)
+        with self.assertRaisesRegex(ValueError, "book does not match"):
+            validate_grid_response(spec, {**payload, "spreadsheetId": "another-book"})
+        wrong_id = {**payload, "sheets": [{**payload["sheets"][0], "properties": {
+            "sheetId": True, "title": "明細", "sheetType": "GRID"}}]}
+        with self.assertRaisesRegex(ValueError, "identity does not match"):
+            validate_grid_response(spec, wrong_id)
+        wrong_origin = {**payload, "sheets": [{**payload["sheets"][0], "data": [
+            {"startRow": 3, "rowData": [{"values": [{}]}]}]}]}
+        with self.assertRaisesRegex(ValueError, "outside request"):
+            validate_grid_response(spec, wrong_origin)
+
+    def test_non_grid_and_unknown_sheet_types_remain_metadata_only(self):
+        for sheet_type, expected in (("OBJECT", "metadata_only_object"),
+                                     ("DATA_SOURCE", "metadata_only_data_source"),
+                                     ("FUTURE_TYPE", "metadata_only_unknown_type"),
+                                     (None, "metadata_only_missing_type")):
+            class MetadataHTTP:
+                def fetch_sheet_metadata(self, spreadsheet_id, params):
+                    if params["fields"] != s.META_FIELDS:
+                        raise AssertionError("metadata-only sheet must not issue grid GET")
+                    props = {"sheetId": 7, "title": "対象"}
+                    if sheet_type is not None:
+                        props["sheetType"] = sheet_type
+                    return {"sheets": [{"properties": props}]}
+
+            args = argparse.Namespace(chunk_rows=None, include_setting_values=False, header=[])
+            result, _ = s.inspect_one(fake_client(MetadataHTTP()), "abcdefghijklmnopqrstuv", args)
+            self.assertEqual(result["sheets"][0]["grid_extraction"], expected)
+
+    def test_grid_response_with_different_sheet_id_is_rejected(self):
+        http = GridHTTP(2)
+        http.response_sheet_id = 2
+        args = argparse.Namespace(chunk_rows=None, include_setting_values=False, header=[])
+        with self.assertRaisesRegex(ValueError, "identity does not match"):
+            s.inspect_one(fake_client(http), "abcdefghijklmnopqrstuv", args)
+
     def test_failure_summary_reports_only_numeric_http_status(self):
         error = GridResponseError(403)
         error.response.url = "https://example.invalid/private?token=secret"
         error.response.text = "sensitive API response body"
-        self.assertEqual(s.failure_summary(error), "Extraction failed: GridResponseError (HTTP 403)")
+        self.assertEqual(s.failure_summary(error), "Extraction failed (HTTP 403)")
         self.assertNotIn("secret", s.failure_summary(error))
         self.assertNotIn("sensitive", s.failure_summary(error))
 
         malformed = RuntimeError("private response body")
         malformed.code = "not a status"
-        self.assertEqual(s.failure_summary(malformed), "Extraction failed: RuntimeError")
+        self.assertEqual(s.failure_summary(malformed), "Extraction failed")
+        canary = type("PrivateCanary", (ValueError,), {})("private-canary")
+        self.assertEqual(s.failure_summary(canary), "Extraction failed")
+        self.assertNotIn("canary", s.describe_error(canary).lower())
 
     def test_formula_only_fields_and_grouping(self):
         http = FakeHTTP()
@@ -103,6 +182,12 @@ class StructureTest(unittest.TestCase):
         self.assertNotIn("stringValue", http.calls[1]["fields"])
         self.assertEqual(result["sheets"][0]["errors"], [{"type": "N_A", "count": 1, "ranges": ["B2"]}, {"type": "REF", "count": 1, "ranges": ["A1"]}])
         self.assertIn("userEnteredValue(formulaValue)", http.calls[1]["fields"])
+
+    def test_unresolved_names_and_functions_are_not_grouped(self):
+        result = {}
+        s.formula_groups(result, [(1, 1, "=LocalName"), (2, 1, "=LocalName"),
+                                  (3, 1, "=CustomFunction(A1)"), (4, 1, "=CustomFunction(A1)")])
+        self.assertEqual([item["ranges"] for item in result["formulas"]], [["A1"], ["A2"], ["A3"], ["A4"]])
 
     def test_open_ended_ranges_and_import_url(self):
         self.assertEqual(formula.normalize_formula("=SUM(A1:B)", 2, 3), formula.normalize_formula("=SUM(A2:B)", 3, 3))
@@ -143,14 +228,15 @@ class StructureTest(unittest.TestCase):
         with mock.patch.object(s, "inspect_one", side_effect=inspect), mock.patch.object(s.google, "reader"), \
                 mock.patch.object(sys, "stdout", out), mock.patch.object(sys, "stderr", err):
             s.main([root, "--follow-id", child])  # exit code stays 0, so the warning is the signal
-        self.assertEqual(json.loads(out.getvalue())["failed_imports"], [{"spreadsheet_id": child, "error": "RuntimeError"}])
+        self.assertEqual(json.loads(out.getvalue())["failed_imports"], [{"spreadsheet_id": child, "error": "unavailable"}])
         self.assertIn("could not be read", err.getvalue())
 
     def test_unparsed_formula_is_reported(self):
         sheet = {}
-        with mock.patch.object(s, "dependencies", return_value={"sheets": [], "imports": [], "dynamic": False, "unparsed": True, "parse_warnings": ["unsupported_reference_syntax"]}):
-            s.formula_groups(sheet, [(1, 1, "=X")])
-        self.assertEqual(sheet["formula_analysis_issues"], [{"cell": "A1", "unparsed": True, "warnings": ["unsupported_reference_syntax"]}])
+        s.formula_groups(sheet, [(1, 1, "=R1C1")])
+        self.assertEqual(sheet["formula_analysis_issues"], [{"cell": "A1", "unparsed": True,
+                         "warnings": ["unsupported_reference_syntax"], "resolution": "Unresolved",
+                         "classification": "unsupported"}])
 
     def test_id_mask(self):
         sid = "abcdefghijklmnopqrstuv"

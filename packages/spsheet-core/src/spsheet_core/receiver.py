@@ -7,7 +7,7 @@ import secrets
 import socket
 import sys
 
-from . import projects, protection
+from . import outcome, projects, protection
 
 HOST = "127.0.0.1"
 FOLDER = Path(".spsheet-receiver")
@@ -106,15 +106,34 @@ def submit(request):
         if len(raw) + 1 > LIMIT:
             raise ValueError
         port, key = _session()
+        ref = outcome.request_ref.get()
+        if ref:
+            with socket.create_connection((HOST, port), timeout=5) as sock, sock.makefile("rb") as stream:
+                nonce = _authenticate(sock, stream, key)
+                if _exchange(sock, stream, key, nonce, encode({"capabilities": True}), 5) != (0, outcome.SCHEMA):
+                    return outcome.finish(outcome.Outcome("unsupported"))
+            raw = encode({"schema": outcome.SCHEMA, "request_ref": ref, "payload": request})
+            if len(raw) + 1 > LIMIT:
+                raise ValueError
         with socket.create_connection((HOST, port), timeout=5) as sock, sock.makefile("rb") as stream:
             nonce = _authenticate(sock, stream, key)
             sent = True
             code, message = _exchange(sock, stream, key, nonce, raw, 3600)
+            if ref:
+                result = json.loads(message)
+                if not isinstance(result, dict) or result.get("status") not in outcome.RESULTS:
+                    raise ValueError
+                value = outcome.Outcome(result["status"], selected_count=result.get("selected_count"),
+                                        unselected_count=result.get("unselected_count"),
+                                        grant_result=result.get("grant_result"), release_handle=result.get("release_handle"))
+                if value.code != code or value.project("read" if "read" in request else "write", ref) != result:
+                    raise ValueError
+                return outcome.finish(value)
             print(message, file=sys.stdout if code == 0 else sys.stderr)
             return code
     except (OSError, ValueError, TypeError, RecursionError, KeyboardInterrupt):
         if sent:
             print("受信側の結果を確認できません．再送せず，履歴と対象を確認してください．", file=sys.stderr)
             return 3
-        print("依頼は未送信です．受信側の設定と spsheet-auto start の起動状態を確認してください．", file=sys.stderr)
+        print("依頼は未送信です．受信側の状態を確認できません．処理中の可能性もあります．", file=sys.stderr)
         return 1

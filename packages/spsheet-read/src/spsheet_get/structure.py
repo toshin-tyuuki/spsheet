@@ -9,6 +9,7 @@ import re
 import socket
 import subprocess
 import sys
+from uuid import uuid4
 from collections import defaultdict, deque
 from datetime import datetime, timezone
 from pathlib import Path
@@ -17,12 +18,13 @@ from spsheet_core import google, projects, ID, cell, column_number
 
 from . import compact
 from . import redact
-from .formula import analyze, dependencies, normalize_formula, uses_decimal_comma, workbook_names
+from .formula import analyze, bind, derive, uses_decimal_comma, workbook_catalog, workbook_names
+from .grid_read import GridReadSpec, validate_grid_response
 from .progress import Progress
 
 READONLY = google.READONLY
 META_FIELDS = "properties(title,locale),namedRanges(namedRangeId,name,range),sheets(tables(name),properties(sheetId,title,index,hidden,sheetType,gridProperties(rowCount,columnCount,frozenRowCount,frozenColumnCount)),conditionalFormats)"
-GRID_FIELDS = "sheets(data(startRow,startColumn,rowData(values(userEnteredValue(formulaValue),effectiveValue(errorValue(type)),dataValidation(condition(type,values(userEnteredValue,relativeDate)),strict,showCustomUi)))))"
+GRID_FIELDS = "spreadsheetId,sheets(properties(sheetId,title,sheetType),data(startRow,startColumn,rowData(values(userEnteredValue(formulaValue),effectiveValue(errorValue(type)),dataValidation(condition(type,values(userEnteredValue,relativeDate)),strict,showCustomUi)))))"
 HEADER_FIELDS = "sheets(properties(title),data(startRow,startColumn,rowData(values(userEnteredValue(stringValue),effectiveValue(stringValue)))))"
 URL_ID = re.compile(r"(?<=/spreadsheets/d/)[a-zA-Z0-9_-]{20,}")
 DEFAULT_CHUNK_ROWS = 500
@@ -110,14 +112,21 @@ def is_splittable_grid_error(exc):
     return grid_error_status(exc) in (503, 504) or is_grid_timeout(exc)
 
 
-def grid_payloads(client, spreadsheet_id: str, title: str, row_count: int, chunk_rows: int | None):
+def grid_payloads(client, spec: GridReadSpec, chunk_rows: int | None):
     """Read a whole sheet once, splitting only after eligible large-range failures."""
+    row_count = spec.box[2] - spec.box[0]
     if row_count < 1:
         return
-    escaped_title = title.replace("'", "''")
+    escaped_title = spec.expected_title.replace("'", "''")
 
     def read(first: int, last: int):
-        return fetch(client, spreadsheet_id, GRID_FIELDS, f"'{escaped_title}'!{first}:{last}")
+        request = GridReadSpec(spec.book_id, spec.sheet_id, spec.expected_title,
+                               (first - 1, spec.box[1], last, spec.box[3]), spec.projection, spec.epoch)
+        fields = GRID_FIELDS
+        if "inputMessage" in spec.projection:
+            fields = fields.replace("dataValidation(", "dataValidation(inputMessage,")
+        payload = fetch(client, spec.book_id, fields, f"'{escaped_title}'!{first}:{last}")
+        return validate_grid_response(request, payload)
 
     if chunk_rows is not None:
         for first in range(1, row_count + 1, chunk_rows):
@@ -142,26 +151,32 @@ def grid_payloads(client, spreadsheet_id: str, title: str, row_count: int, chunk
         yield read(first, min(first + DEFAULT_CHUNK_ROWS - 1, row_count))
 
 
-def formula_groups(sheet, rows, names=None, decimal_comma=False):
+def formula_groups(sheet, rows, names=None, decimal_comma=False, *, catalog=None, sheet_id=None):
     grouped = {}
     links = []
     dynamic = []
     issues = []
     for row, col, formula in rows:
         analysis = analyze(formula, decimal_comma)
-        key = normalize_formula(formula, row, col, decimal_comma, _analysis=analysis)
+        bound = bind(formula, row, col, sheet_id=sheet_id, names=names,
+                     catalog=catalog, decimal_comma=decimal_comma, _analysis=analysis)
+        key = bound.normal_form
+        dep = derive(bound)
         shape = tuple(t.type for t in analysis.tokens)
-        group = grouped.setdefault((key, shape), {"formula": formula, "normalized": key, "cells": []})
+        group_key = (key, shape) if key is not None else (None, shape, row, col)
+        group = grouped.setdefault(group_key, {"formula": formula, "normalized": key, "cells": []})
         group["cells"].append((row, col))
-        dep = dependencies(formula, names, decimal_comma, _analysis=analysis)
         for ref in dep.get("sheets", []):
             links.append((ref, row, col))
         for item in dep.get("imports", []):
             links.append((item, row, col))
         if dep.get("dynamic"):
             dynamic.append(cell(row, col))
-        if dep.get("unparsed") or dep.get("parse_warnings"):
-            issues.append({"cell": cell(row, col), "unparsed": bool(dep.get("unparsed")), "warnings": dep.get("parse_warnings", [])})
+        if dep.get("parse_status") != "parsed" or dep.get("resolution") != "Resolved":
+            warnings = dep.get("parse_warnings") or dep.get("dynamic_references") or [dep["resolution"].casefold()]
+            issues.append({"cell": cell(row, col), "unparsed": bool(dep.get("unparsed")),
+                           "warnings": warnings, "resolution": dep["resolution"],
+                           "classification": dep["parse_status"]})
     sheet["formulas"] = [
         {"formula": item["formula"], "normalized": item["normalized"],
          "count": len(item["cells"]), "ranges": ranges(item["cells"])}
@@ -173,7 +188,10 @@ def formula_groups(sheet, rows, names=None, decimal_comma=False):
 
 def inspect_one(client, spreadsheet_id, args, progress=None):
     meta = fetch(client, spreadsheet_id, META_FIELDS)
+    include_help = args.include_setting_values and getattr(args, "disclosure", "full") == "full"
+    projection = ("formula", "error", "data_validation") + (("inputMessage",) if include_help else ())
     names = workbook_names(meta)
+    catalog = workbook_catalog(meta)
     decimal_comma = uses_decimal_comma(meta.get("properties", {}).get("locale", ""))
     if progress:
         progress.begin([info["properties"].get("gridProperties", {}).get("rowCount", 1) for info in meta.get("sheets", [])])
@@ -182,12 +200,14 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
     if decimal_comma is not False:
         result["_decimal_comma"] = decimal_comma  # True, or None for an unknown locale; extract removes it
     imports = set()
+    read_epoch = uuid4().hex
     for number, info in enumerate(meta.get("sheets", [])):
         props = info["properties"]
-        grid = props.get("gridProperties", {})
+        sheet_type = props.get("sheetType")
+        grid = props.get("gridProperties")
         if progress:
-            progress.sheet(number, props.get("title", ""))
-        sheet = {"properties": props, "conditional_formats": mask_settings(info.get("conditionalFormats", []), args.include_setting_values),
+            progress.sheet(number)
+        sheet = {"properties": props, "conditional_formats": mask_settings(info.get("conditionalFormats", []), include_help),
                  "data_validations": [], "dependencies": [], "dynamic_references": []}
         rows = []
         validations = {}
@@ -196,7 +216,8 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
 
         def record_setting_deps(rule, location):
             for formula in setting_formulas(rule):
-                dep = dependencies(formula, names, decimal_comma)
+                dep = derive(bind(formula, sheet_id=props.get("sheetId"), names=names,
+                                  catalog=catalog, decimal_comma=decimal_comma))
                 setting_deps.append({"location": location, "dependencies": dep})
                 for item in dep.get("imports", []):
                     if isinstance(item, dict) and item.get("spreadsheet_id"):
@@ -205,9 +226,30 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
         for i, rule in enumerate(info.get("conditionalFormats", [])):
             record_setting_deps(rule, {"conditional_format_index": i})
         title = props["title"]
-        for payload in grid_payloads(
-            client, spreadsheet_id, title, grid.get("rowCount", 0), args.chunk_rows
+        if sheet_type != "GRID":
+            kind = {"OBJECT": "object", "DATA_SOURCE": "data_source"}.get(sheet_type)
+            sheet["grid_extraction"] = f"metadata_only_{kind or ('unknown_type' if sheet_type else 'missing_type')}"
+            payloads = ()
+        elif not isinstance(grid, dict) or not all(
+            isinstance(grid.get(key), int) and not isinstance(grid.get(key), bool) and grid[key] >= 0
+            for key in ("rowCount", "columnCount")
         ):
+            sheet["grid_extraction"] = "unavailable_grid_dimensions"
+            payloads = ()
+        elif (isinstance(props.get("sheetId"), bool) or not isinstance(props.get("sheetId"), int)
+              or not isinstance(title, str) or not title):
+            sheet["grid_extraction"] = "unavailable_grid_identity"
+            payloads = ()
+        else:
+            sheet["grid_extraction"] = "complete"
+            if grid["rowCount"] and grid["columnCount"]:
+                spec = GridReadSpec(spreadsheet_id, props["sheetId"], title,
+                                    (0, 0, grid["rowCount"], grid["columnCount"]),
+                                    projection, read_epoch)
+                payloads = grid_payloads(client, spec, args.chunk_rows)
+            else:
+                payloads = ()
+        for payload in payloads:
             for block_sheet in payload.get("sheets", []):
                 for block in block_sheet.get("data", []):
                     row0 = block.get("startRow", 0)
@@ -225,12 +267,11 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
                                 key = json.dumps(raw_dv, ensure_ascii=False, sort_keys=True)
                                 entry = validations.get(key)
                                 if entry is None:
-                                    entry = {"raw": raw_dv, "rule": mask_settings(raw_dv, args.include_setting_values), "cells": []}
+                                    entry = {"raw": raw_dv, "rule": mask_settings(raw_dv, include_help), "cells": []}
                                     validations[key] = entry
                                 entry["cells"].append((y, x))
-        if not grid:
-            sheet["grid_extraction"] = "not available for this sheet type"
-        links, dynamic = formula_groups(sheet, rows, names, decimal_comma)
+        links, dynamic = formula_groups(sheet, rows, names, decimal_comma,
+                                        catalog=catalog, sheet_id=props.get("sheetId"))
         sheet["errors"] = [{"type": typ, "count": len(cells), "ranges": ranges(cells)} for typ, cells in sorted(errors.items())]
         sheet["data_validations"] = [{"rule": x["rule"], "ranges": ranges(x["cells"])} for x in validations.values()]
         for item in validations.values():
@@ -354,15 +395,18 @@ def positive_rows(value):
     return rows
 
 
-def build_parser(prog=None):
+def build_parser(prog=None, *, delegated=False):
     parser = argparse.ArgumentParser(prog=prog, description="通常のセル値を取得せず，数式と構造を抽出します．")
     projects.add_project_option(parser)
     parser.add_argument("spreadsheet_id")
-    parser.add_argument("-o", "--output", metavar="PATH", help="新しいファイルに保存します（上書き不可）．省略時は標準出力（--project 指定時は data/ に自動保存）")
-    parser.add_argument("--header", action="append", default=[], help="人が指定した見出し範囲（最初の文書のみ）")
-    parser.add_argument("--follow-id", action="append", default=[], help="人が追加取得を許可する参照先ID（複数可）")
+    if delegated:
+        parser.set_defaults(output=None, header=[], follow_id=[], include_setting_values=False)
+    else:
+        parser.add_argument("-o", "--output", metavar="PATH", help="新しいファイルに保存します（上書き不可）．省略時は標準出力（--project 指定時は data/ に自動保存）")
+        parser.add_argument("--header", action="append", default=[], help="人が指定した見出し範囲（最初の文書のみ）")
+        parser.add_argument("--follow-id", action="append", default=[], help="人が追加取得を許可する参照先ID（複数可）")
+        parser.add_argument("--include-setting-values", action="store_true", help="入力規則のヘルプテキストも出力します．条件値は指定がなくても出力します")
     parser.add_argument("--chunk-rows", type=positive_rows, help="一度に取得する行数．省略時はシート単位で取得し，必要に応じて分割")
-    parser.add_argument("--include-setting-values", action="store_true", help="入力規則のヘルプテキストも出力します．条件値は指定がなくても出力します")
     parser.add_argument("--mask-ids", action="store_true", help="出力のスプレッドシートIDを置き換える")
     parser.add_argument("--reviewed-cells", help="人が承認したファイルの全セルを追加（値の再取得なし）")
     return parser
@@ -437,7 +481,7 @@ def extract(client, args, reviewed_cells=None, titles=None):
             except Exception as exc:
                 if spreadsheet_id == args.spreadsheet_id:
                     raise
-                result.setdefault("failed_imports", []).append({"spreadsheet_id": spreadsheet_id, "error": type(exc).__name__})
+                result.setdefault("failed_imports", []).append({"spreadsheet_id": spreadsheet_id, "error": "unavailable"})
                 continue
             dialects.append(data.pop("_decimal_comma", False))
             if titles is not None:
@@ -491,13 +535,13 @@ def describe_error(exc: Exception) -> str:
         return f"Google側でエラーが発生しました（HTTP {status}）．時間をおいて，もう一度試してください"
     if isinstance(exc, PermissionError):
         return "ファイルへのアクセスが拒否されました．保存先と読み書きの権限を確認してください"
-    return f"処理できませんでした（{type(exc).__name__}）．接続と設定を確認し，解決しない場合は管理者に相談してください"
+    return "処理できませんでした．接続と設定を確認し，解決しない場合は管理者に相談してください"
 
 
 def failure_summary(exc: Exception) -> str:
     status = grid_error_status(exc)
     http_status = f" (HTTP {status})" if isinstance(status, int) and not isinstance(status, bool) and 100 <= status <= 599 else ""
-    return f"Extraction failed: {type(exc).__name__}{http_status}"
+    return f"Extraction failed{http_status}"
 
 
 def run(argv=None, prog=None) -> int:

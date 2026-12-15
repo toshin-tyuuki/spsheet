@@ -228,8 +228,10 @@ def overview_item(sheet: dict) -> dict:
         item["imports"] = imports
     if listed("dynamic_references"):
         item["dynamic_cells"] = len(listed("dynamic_references"))
-    if listed("formula_analysis_issues"):
-        item["unparsed_cells"] = len(listed("formula_analysis_issues"))
+    unparsed = [issue for issue in listed("formula_analysis_issues")
+                if isinstance(issue, dict) and issue.get("unparsed") is True]
+    if unparsed:
+        item["unparsed_cells"] = len(unparsed)
     return item
 
 

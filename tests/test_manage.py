@@ -178,6 +178,8 @@ class ManageTest(unittest.TestCase):
             self.skipTest("no display")
 
         self.store.log("synthetic-id", "取得", "構造")
+        self.store.create_attempt("synthetic-id", "sheets_write", request_ref="R-" + "a" * 32,
+                                  state="UNKNOWN", selected_count=3, unselected_count=1)
 
         def widgets(root):
             for child in root.winfo_children():
@@ -206,6 +208,17 @@ class ManageTest(unittest.TestCase):
             hist_btn = next(w for w in widgets(root)
                             if isinstance(w, ttk.Button) and w.cget("text") == "選択したファイルの権限を開く")
             self.assertTrue(hist_btn.winfo_ismapped())
+            table = next(w for w in widgets(root) if isinstance(w, ttk.Treeview)
+                         and "reference" in w.cget("columns"))
+            table.selection_set(next(i for i in table.get_children() if "結果未確認" in table.item(i, "values")))
+            root.update()
+            with patch("tkinter.messagebox.showinfo") as detail:
+                next(w for w in widgets(root) if isinstance(w, ttk.Button)
+                     and w.cget("text") == "試行状態").invoke()
+                detail.assert_called_once()
+                self.assertIn("UNKNOWN", detail.call_args.args[1])
+                self.assertIn("再送せず", detail.call_args.args[1])
+                self.assertIn("未選択　1件", detail.call_args.args[1])
             notebook.select(0)
             root.update()
             button = next(w for w in widgets(root)

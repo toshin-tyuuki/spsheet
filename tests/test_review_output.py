@@ -24,13 +24,13 @@ class RichHTTP:
                 "properties": {"title": "評価表_サンプル", "locale": "ja_JP"},
                 "namedRanges": [{"name": "対象者リスト", "range": {"sheetId": 1}}],
                 "sheets": [
-                    {"properties": {"sheetId": 1, "title": "名簿", "gridProperties": {"rowCount": 3, "columnCount": 3}},
+                    {"properties": {"sheetId": 1, "title": "名簿", "sheetType": "GRID", "gridProperties": {"rowCount": 3, "columnCount": 3}},
                      "conditionalFormats": [{
                          "ranges": [{"sheetId": 1}],
                          "booleanRule": {"condition": {"type": "TEXT_EQ", "values": [{"userEnteredValue": "サンプル花子"}]},
                                          "format": {"textFormat": {"bold": True}}},
                      }]},
-                    {"properties": {"sheetId": 2, "title": "評価_山田", "gridProperties": {"rowCount": 2, "columnCount": 2}},
+                    {"properties": {"sheetId": 2, "title": "評価_山田", "sheetType": "GRID", "gridProperties": {"rowCount": 2, "columnCount": 2}},
                      "conditionalFormats": []},
                 ],
             }
@@ -51,7 +51,10 @@ class RichHTTP:
                 ]
             else:
                 rows = [{"values": [{"userEnteredValue": {"formulaValue": '=VLOOKUP("090-1234-5678",A:B,2,FALSE)'}}]}]
-            return {"sheets": [{"data": [{"rowData": rows}]}]}
+            sheet_id = 1 if sheet_title == "名簿" else 2
+            return {"spreadsheetId": spreadsheet_id,
+                    "sheets": [{"properties": {"sheetId": sheet_id, "title": sheet_title, "sheetType": "GRID"},
+                                "data": [{"rowData": rows}]}]}
         raise AssertionError(fields)
 
 

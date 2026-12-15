@@ -4,11 +4,13 @@ spsheet本体はPythonのuvワークスペースである．開発では合成�
 
 ## 環境と検証
 
-必要な追加ツールはuvだけである．リポジトリのルートで依存関係をロックどおりに用意し，全テストを実行する．
+[監査への対応・測定結果・移行条件](integration.md)も参照する．uvとガード試験用のPowerShellを用意する．リポジトリのルートで依存関係をロックどおりに用意し，全テストを実行する．
 
 ```text
 uv sync --locked
 uv run --locked --no-sync python -m unittest discover -s tests -v
+uv audit --locked
+git diff --check
 ```
 
 GUIテストにはTkとデスクトップ環境が必要である．スキップされたテストがあれば，理由を確認して報告する．数式処理の性能やライブラリ比較は[測定資料](formula.md)，構文仕様の調査は[Sheets数式の資料](sheets-syntax.md)を参照する．
@@ -45,3 +47,5 @@ Python 3.14以降を使う．直接使うライブラリは該当パッケージ
 [文書案内](../README.md)から読者に合う資料を選ぶ．利用者向けの操作は `docs/user/`，実行AI向けの手順は `docs/operator/`，実装と保守の判断は `docs/developer/`，現行の全体仕様は `docs/spec/` に置く．過去の調査や監査の記録は現行手順から分離し，変更履歴は利用者に影響する移行情報を記す．
 
 [実行方式と許可判定](on-demand.md) · [ハーネスのフック設計](hooks.md) · [GAS設計](gas.md)
+
+[権限DB v4と未確定試行の移行・復旧](integration-db.md)

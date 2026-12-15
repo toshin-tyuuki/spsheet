@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import ctypes
 import hashlib
 import json
 import os
@@ -18,6 +19,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import unicodedata
 
 from spsheet_core import access, projects
 from . import cell_exports, gas_redact
@@ -94,7 +96,7 @@ class Bundle:
 
 def private_root(project) -> Path:
     home = projects.direct(access.home())
-    return projects.direct(projects.direct(home / "sources") / projects.component(project.name))
+    return projects.direct(projects.direct(home / "sources") / cell_exports.gas_project_id(project))
 
 
 def _metadata(folder):
@@ -145,9 +147,11 @@ def ensure_folder(project, spreadsheet_id=None, title=None) -> Path:
     projects.direct(root / STANDALONE).mkdir(mode=0o700, exist_ok=True)
     projects.direct(root / STANDALONE / "gas").mkdir(mode=0o700, exist_ok=True)
     if spreadsheet_id is None:
+        cell_exports.gas_source_id(project, None, root / STANDALONE)
         return root / STANDALONE
     existing = find(root, spreadsheet_id)
     if existing is not None:
+        cell_exports.gas_source_id(project, spreadsheet_id, existing)
         return existing
     base = folder_name(title, spreadsheet_id)
     folder, number = root / base, 1
@@ -158,6 +162,7 @@ def ensure_folder(project, spreadsheet_id=None, title=None) -> Path:
     (folder / "gas").mkdir(mode=0o700)
     with (folder / "spreadsheet.json").open("x", encoding="utf-8") as out:
         json.dump({"spreadsheet_id": spreadsheet_id, "title": title or ""}, out, ensure_ascii=False, indent=2)
+    cell_exports.gas_source_id(project, spreadsheet_id, folder)
     return folder
 
 
@@ -179,6 +184,7 @@ def read_sources(folder):
             elif path.is_file():
                 yield path
 
+    selected_names = []
     for path in candidates(gas, 1):
         name = path.relative_to(gas).as_posix()
         if path.name == ".clasp.json":
@@ -187,8 +193,9 @@ def read_sources(folder):
         if not (path.suffix.lower() in SOURCE_SUFFIXES or path.name == MANIFEST):
             skipped.append((name, "対象外のファイルです．"))
             continue
+        name_parts = path.relative_to(gas).parts
         try:
-            for part in path.relative_to(gas).parts:
+            for part in name_parts:
                 projects.component(part)
         except ValueError:
             skipped.append((name, "使えない文字を含むファイル名です．"))
@@ -206,11 +213,34 @@ def read_sources(folder):
             skipped.append((name, "大きすぎます．"))
             continue
         try:
+            remainder = data.replace(b"\r\n", b"")
+            if b"\r" in remainder or (b"\r\n" in data and b"\n" in remainder):
+                skipped.append((name, "改行コードが混在しているか，裸のCRが含まれています．"))
+                continue
             files[name] = data.decode("utf-8-sig").replace("\r\n", "\n")
+            selected_names.append(name)
             raw[name] = data
         except UnicodeDecodeError:
             skipped.append((name, "UTF-8として読めません．"))
+    validate_relative_names(selected_names)
     return files, skipped, raw
+
+
+def validate_relative_names(names):
+    """Reject portable-name collisions and file/directory prefix conflicts."""
+    normalized = []
+    for name in sorted(set(names)):
+        try:
+            parts = tuple(unicodedata.normalize("NFC", projects.component(part)).casefold()
+                          for part in name.split("/"))
+        except ValueError:
+            raise ValueError("GASの相対ファイル名を確認してください．") from None
+        if any(not part for part in parts):
+            raise ValueError("GASの相対ファイル名を確認してください．")
+        if any(parts == prior or parts[:len(prior)] == prior or prior[:len(parts)] == parts
+               for prior in normalized):
+            raise ValueError("GASの相対ファイル名が大小文字，Unicode正規化，または親子関係で衝突しています．")
+        normalized.append(parts)
 
 
 def digests(raw):
@@ -235,12 +265,15 @@ def prepare(project, spreadsheet_id, disclosure, pseudonyms, full_books=None) ->
 def _verify_tree(folder, digest):
     """Trust only the executor's digest. Never follow links or paths from an unchecked manifest."""
     manifest = projects.direct(folder / "manifest.json")
-    if not manifest.is_file():
+    if not manifest.is_file() or manifest.stat().st_nlink != 1:
         raise ValueError("共有一覧がありません．")
     raw = manifest.read_bytes()
     if hashlib.sha256(raw).hexdigest() != digest:
         raise ValueError("共有記録と一致しません．")
-    files = {item["name"]: item["sha256"] for item in json.loads(raw)["files"] if item["status"] == "shared"}
+    verified = {}
+    entries = [item for item in json.loads(raw)["files"] if item["status"] == "shared"]
+    validate_relative_names([item["name"] for item in entries])
+    files = {item["name"]: item["sha256"] for item in entries}
     dirs = {parent.as_posix() for name in files for parent in Path(name).parents if parent != Path(".")}
 
     def visit(root):
@@ -252,83 +285,236 @@ def _verify_tree(folder, digest):
             if name in dirs and path.is_dir():
                 dirs.remove(name)
                 visit(path)
-            elif name in files and path.is_file():
-                with path.open("rb") as stream:
-                    if hashlib.file_digest(stream, "sha256").hexdigest() != files.pop(name):
-                        raise ValueError("共有ファイルの内容が一致しません．")
+            elif name in files and path.is_file() and path.stat().st_nlink == 1:
+                data = path.read_bytes()
+                if hashlib.sha256(data).hexdigest() != files.pop(name):
+                    raise ValueError("共有ファイルの内容が一致しません．")
+                verified[name] = data
             else:
                 raise ValueError("共有対象外の項目があります．")
 
     visit(folder)
     if files or dirs:
         raise ValueError("共有ファイルが不足しています．")
+    return raw, verified
 
 
-def verify(project, sid, pseudonyms):
+def verify_release_acl(paths):
+    """Fail closed unless this user owns the tree and other principals cannot modify it."""
+    paths = [projects.direct(Path(path)) for path in paths]
+    if os.name != "nt":
+        owner = os.geteuid()
+        return all(path.exists() and not path.is_symlink() and path.stat().st_uid == owner
+                   and (not path.is_dir() or not path.stat().st_mode & 0o077) for path in paths)
+    try:
+        from ctypes import wintypes
+
+        advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        get_security = advapi.GetNamedSecurityInfoW
+        get_security.argtypes = [wintypes.LPWSTR, ctypes.c_int, wintypes.DWORD,
+                                 ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
+                                 ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
+                                 ctypes.POINTER(ctypes.c_void_p)]
+        get_security.restype = wintypes.DWORD
+        get_owner = advapi.GetSecurityDescriptorOwner
+        get_owner.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.BOOL)]
+        get_dacl = advapi.GetSecurityDescriptorDacl
+        get_dacl.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.BOOL),
+                             ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.BOOL)]
+        get_acl_info = advapi.GetAclInformation
+        get_acl_info.argtypes = [ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.c_int]
+        get_ace = advapi.GetAce
+        get_ace.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)]
+        sid_to_text = advapi.ConvertSidToStringSidW
+        sid_to_text.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR)]
+        local_free = kernel.LocalFree
+        local_free.argtypes = [ctypes.c_void_p]
+        get_username = advapi.GetUserNameW
+        get_username.argtypes = [wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+        lookup_name = advapi.LookupAccountNameW
+        lookup_name.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.c_void_p,
+                                ctypes.POINTER(wintypes.DWORD), wintypes.LPWSTR,
+                                ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.DWORD)]
+
+        def require(result):
+            if not result:
+                raise OSError(ctypes.get_last_error())
+
+        def sid_string(sid):
+            value = wintypes.LPWSTR()
+            require(sid_to_text(sid, ctypes.byref(value)))
+            try:
+                return value.value
+            finally:
+                local_free(ctypes.cast(value, ctypes.c_void_p))
+
+        username_length = wintypes.DWORD(256)
+        username = ctypes.create_unicode_buffer(username_length.value)
+        require(get_username(username, ctypes.byref(username_length)))
+        sid_length, domain_length, use = wintypes.DWORD(), wintypes.DWORD(), wintypes.DWORD()
+        lookup_name(None, username.value, None, ctypes.byref(sid_length), None,
+                    ctypes.byref(domain_length), ctypes.byref(use))
+        sid_buffer = ctypes.create_string_buffer(sid_length.value)
+        domain = ctypes.create_unicode_buffer(max(1, domain_length.value))
+        require(lookup_name(None, username.value, sid_buffer, ctypes.byref(sid_length), domain,
+                            ctypes.byref(domain_length), ctypes.byref(use)))
+        current_sid = sid_string(ctypes.cast(sid_buffer, ctypes.c_void_p))
+
+        class AclSizeInformation(ctypes.Structure):
+            _fields_ = [("AceCount", wintypes.DWORD), ("AclBytesInUse", wintypes.DWORD),
+                        ("AclBytesFree", wintypes.DWORD)]
+
+        class AceHeader(ctypes.Structure):
+            _fields_ = [("AceType", ctypes.c_ubyte), ("AceFlags", ctypes.c_ubyte),
+                        ("AceSize", wintypes.WORD)]
+
+        trusted = {current_sid, "S-1-5-18", "S-1-5-32-544", "S-1-3-4"}
+        allow_types = {0, 5, 9, 11}  # standard, object, callback and callback-object allow ACEs
+        non_allow_types = {1, 2, 3, 6, 7, 8, 10, 12, 13, 16, 17, 18, 19, 20, 21}
+        for path in paths:
+            if not path.exists() or path.is_symlink():
+                return False
+            owner_out, dacl_out, descriptor = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+            status = get_security(str(path), 1, 0x00000005, ctypes.byref(owner_out), None,
+                                  ctypes.byref(dacl_out), None, ctypes.byref(descriptor))
+            if status:
+                return False
+            try:
+                owner, owner_defaulted = ctypes.c_void_p(), wintypes.BOOL()
+                require(get_owner(descriptor, ctypes.byref(owner), ctypes.byref(owner_defaulted)))
+                present, dacl, dacl_defaulted = wintypes.BOOL(), ctypes.c_void_p(), wintypes.BOOL()
+                require(get_dacl(descriptor, ctypes.byref(present), ctypes.byref(dacl),
+                                 ctypes.byref(dacl_defaulted)))
+                if sid_string(owner) != current_sid or not present.value or not dacl.value:
+                    return False
+                info = AclSizeInformation()
+                require(get_acl_info(dacl, ctypes.byref(info), ctypes.sizeof(info), 2))
+                for index in range(info.AceCount):
+                    ace = ctypes.c_void_p()
+                    require(get_ace(dacl, index, ctypes.byref(ace)))
+                    header = ctypes.cast(ace, ctypes.POINTER(AceHeader)).contents
+                    if header.AceType in non_allow_types:
+                        continue
+                    if header.AceType not in allow_types:
+                        return False
+                    sid_offset = 8
+                    if header.AceType in (5, 11):
+                        flags = ctypes.cast(ace.value + 8, ctypes.POINTER(wintypes.DWORD)).contents.value
+                        sid_offset = 12 + (16 if flags & 1 else 0) + (16 if flags & 2 else 0)
+                    if sid_string(ctypes.c_void_p(ace.value + sid_offset)) not in trusted:
+                        return False
+            finally:
+                local_free(descriptor)
+        return True
+    except (AttributeError, OSError, TypeError, ValueError):
+        return False
+
+
+def verified_contents(project, sid, pseudonyms):
     label = pseudonyms.spreadsheet(sid)[1:-1] if sid else STANDALONE
-    base = projects.direct(projects.project(project.name) / "sources")
-    folder = projects.direct(projects.direct(base / projects.component(label)) / "gas")
+    folder = cell_exports.active_gas_release(project, label)
+    if folder is None:
+        raise ValueError("有効なGAS公開世代がありません．内容を確認して再共有してください．")
+    if not verify_release_acl((folder.parent.parent, folder.parent, folder, *folder.rglob("*"))):
+        raise ValueError("GAS公開世代のアクセス制限を確認できません．管理者に確認してください．")
     digest = cell_exports.gas_receipt(folder)
     if not digest:
         raise ValueError("共有記録がありません．")
-    _verify_tree(folder, digest)
-    return folder
+    raw, files = _verify_tree(folder, digest)
+    if json.loads(raw).get("release_id") != folder.name:
+        raise ValueError("公開世代と共有記録が一致しません．")
+    return folder, raw, files
 
 
-def publish(project, bundle, pseudonyms) -> Path:
-    """Replace the shared copy with exactly the confirmed bundle. Only processed text is written."""
+def verify(project, sid, pseudonyms):
+    return verified_contents(project, sid, pseudonyms)[0]
+
+
+class PublicationRejected(OSError):
+    """The release stayed private and was not made visible."""
+
+
+class PublicationUncertain(OSError):
+    """A generation became visible, but the active release was not confirmed."""
+
+
+def publish(project, bundle, pseudonyms, *, before_visible=None) -> Path:
+    """Publish one immutable generation and switch the private active pointer last."""
     root = projects.project(project.name)
     base = projects.direct(root / "sources")
     base.mkdir(mode=0o700, exist_ok=True)
     parent = projects.direct(base / projects.component(bundle.label))
     parent.mkdir(mode=0o700, exist_ok=True)
-    final = projects.direct(parent / "gas")
-    # A run stopped between the two renames leaves the previous copy aside: put it back first.
-    leftovers = [p for p in parent.glob(".gas-*")
-                 if re.fullmatch(r"\.gas-(?:old-)?[0-9a-f]{12}", p.name)
-                 and not p.is_symlink() and not p.is_junction() and p.is_dir()]
-    if not final.exists():
-        previous = [p for p in leftovers if p.name.startswith(".gas-old-")]
-        if len(previous) > 1:
-            raise ValueError("共有の復旧候補が複数あります．保存先を確認してください．")
-        if previous:
-            previous[0].rename(final)
-            leftovers.remove(previous[0])
-    for leftover in leftovers:
-        shutil.rmtree(leftover)
-    token = secrets.token_hex(6)
-    staging = parent / f".gas-{token}"
+    releases = projects.direct(parent / "releases")
+    releases.mkdir(mode=0o700, exist_ok=True)
+    private = projects.direct(private_root(project) / "release-staging")
+    private.mkdir(mode=0o700, parents=True, exist_ok=True)
+    token = secrets.token_hex(16)
+    release_id = f"rel-{token}"
+    staging = projects.direct(private / token)
+    final = projects.direct(releases / release_id)
+    if staging.parent.stat().st_dev != releases.stat().st_dev:
+        raise PublicationRejected("非公開ステージと公開先が同じボリュームではありません．")
+    if not verify_release_acl((parent, releases, private)):
+        raise PublicationRejected("この環境ではGAS公開先のアクセス制限を確認できないため，共有を中止しました．")
+    archive = projects.direct(private.parent / "archive")
+    archive.mkdir(mode=0o700, exist_ok=True)
+    if not verify_release_acl((archive,)):
+        raise PublicationRejected("非公開の世代保存先を確認してください．")
     staging.mkdir(mode=0o700)
-    old = None
+    visible = False
+    gate_error = False
     try:
+        validate_relative_names([result.name for result in bundle.shared])
         for result in bundle.shared:
             path = staging.joinpath(*result.name.split("/"))
             path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("x", encoding="utf-8", newline="\n") as out:
-                out.write(result.text)
-        raw = (json.dumps(bundle.manifest(pseudonyms), ensure_ascii=False, indent=2) + "\n").encode()
+            with path.open("xb") as out:
+                out.write(result.text.encode("utf-8"))
+                out.flush()
+                os.fsync(out.fileno())
+        manifest = dict(bundle.manifest(pseudonyms), release_id=release_id)
+        raw = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode()
         with (staging / "manifest.json").open("xb") as out:
             out.write(raw)
+            out.flush()
+            os.fsync(out.fileno())
         digest = hashlib.sha256(raw).hexdigest()
         _verify_tree(staging, digest)
-        if final.exists():
-            old = parent / f".gas-old-{token}"
-            final.rename(old)
+        if not verify_release_acl((parent, releases, private, staging,
+                                   *staging.rglob("*"))):
+            raise PublicationRejected("この環境ではGAS公開世代のアクセス制限を確認できないため，共有を中止しました．")
+        # An independent copy survives replacement or loss of the public directory.
+        retained = projects.direct(archive / release_id)
+        shutil.copytree(staging, retained, copy_function=shutil.copyfile)
+        _verify_tree(retained, digest)
+        cell_exports.gas_release(project, bundle.label, release_id, final, digest, "READY")
+        if before_visible is not None:
+            try:
+                before_visible()
+            except BaseException:
+                gate_error = True
+                raise
         staging.rename(final)
-        try:
-            _verify_tree(final, digest)
-            cell_exports.gas_receipt(final, digest, bundle.originals)
-        except BaseException:
-            final.rename(staging)
-            raise
-    except BaseException:
-        if old is not None and not final.exists():
-            old.rename(final)
-            old = None
-        shutil.rmtree(staging, ignore_errors=True)
-        raise
-    if old is not None:
-        shutil.rmtree(old, ignore_errors=True)
+        visible = True
+        if not verify_release_acl((parent, releases, final, *final.rglob("*"))):
+            raise PublicationUncertain("GAS公開先から見える可能性があります．アクセス制限を管理者が確認してください．")
+        cell_exports.gas_release(project, bundle.label, release_id, final, digest,
+                                 "VISIBLE_UNCONFIRMED", expected="READY")
+        _verify_tree(final, digest)
+        cell_exports.gas_receipt(final, digest, bundle.originals)
+        cell_exports.gas_release(project, bundle.label, release_id, final, digest,
+                                 "PUBLISHED", expected="VISIBLE_UNCONFIRMED", activate=True)
+    except BaseException as exc:
+        if not visible:
+            shutil.rmtree(staging, ignore_errors=True)
+            if gate_error:
+                raise
+            if isinstance(exc, PublicationRejected):
+                raise
+            raise PublicationRejected("GAS公開世代を確定できませんでした．公開内容は切り替えていません．") from None
+        raise PublicationUncertain("GAS公開先から見える可能性がありますが，有効世代は確定していません．") from None
     return final
 
 
@@ -632,22 +818,20 @@ class GasReview:
             return
         level = "詳細" if bundle.disclosure == "full" else "限定"
         if messagebox.askyesno("AIに共有", f"案件　{self.project.name}\n{len(bundle.shared)} ファイルを{level}開示でAIに共有します．"
-                               "同じ配置フォルダから以前に共有したGASソースは置き換えます．", parent=self.root):
+                               "新しい世代を公開します．以前に共有した世代も残ります．", parent=self.root):
             self.result = bundle
             self.root.destroy()
 
 
 def review(project, spreadsheet_id, maximum, pseudonyms, full_books=None, *, on_update_disclosure=None):
-    import tkinter as tk
+    from spsheet_core.task_shell import TaskReviewShell
 
-    root = tk.Tk()
+    shell = TaskReviewShell()
+    root = shell.root
     try:
         app = GasReview(root, project, spreadsheet_id, maximum, pseudonyms, full_books,
                         on_update_disclosure=on_update_disclosure)
         root.wait_window(root)
         return app.result
     finally:
-        try:
-            root.destroy()
-        except tk.TclError:
-            pass
+        shell.destroy()

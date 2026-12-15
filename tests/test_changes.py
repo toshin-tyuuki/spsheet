@@ -164,7 +164,7 @@ class ChangesTest(unittest.TestCase):
         proposal = plan(op("write", range="A1:E1", values=[[2, "保持", 4, 5, None]]))
         http = Mock()
         rich = {"userEnteredValue": {"stringValue": "保持"}, "textFormatRuns": [{"startIndex": 0}]}
-        data = {"sheets": [{"properties": {"title": "明細"}, "data": [{"rowData": [{"values": [
+        data = {"sheets": [{"properties": {"title": "明細", "sheetId": 0}, "data": [{"rowData": [{"values": [
             {}, rich, {}, rich, rich,
         ]}]}]}]}
         http.fetch_sheet_metadata.side_effect = [metadata(), data, metadata(), data]
@@ -191,27 +191,144 @@ class ChangesTest(unittest.TestCase):
         proposal = plan(ADD, op("delete"), op("write", "入力", range="A1", values=[["見出し"]]))
         http = Mock()
         http.fetch_sheet_metadata.return_value = metadata()
-        with patch.object(cli, "choose_changes", side_effect=lambda p, g, defaults, **kwargs: defaults) as choose, \
+        shell = Mock()
+        with patch.object(cli, "_new_task_review_shell", return_value=shell), \
+                patch.object(cli, "choose_changes", side_effect=lambda p, g, defaults, **kwargs: defaults) as choose, \
                 patch.object(cli, "review_details") as details:
             cli.review(proposal, http)
-        choose.assert_called_once_with(proposal, [[0, 2], [1]], [True, False], session=None, project=None)
+        choose.assert_called_once_with(proposal, [[0, 2], [1]], [True, False], session=None,
+                                       project=None, shell=shell)
+        self.assertIs(details.call_args.kwargs["shell"], shell)
+        self.assertTrue(shell.destroy.called)
         chosen = details.call_args.args[0]
-        self.assertEqual(chosen.tabs, {})
+        self.assertEqual(chosen.tabs, proposal.tabs)
         cli.apply_once(http, chosen, cli.target(http, chosen))
         self.assertEqual(http.fetch_sheet_metadata.call_count, 2)
         requests = http.batch_update.call_args.args[1]["requests"]
         self.assertEqual([next(iter(r)) for r in requests], ["addSheet", "updateCells"])
+
+    def test_new_named_ranges_and_reference_groups(self):
+        for name in ("A1", "R1C1", "123abc", "A B", "false", "TRUE_value", "x" * 251):
+            with self.subTest(name=name), self.assertRaises(ReviewError):
+                plan(op("name", name=name, range="A1"))
+        for name in ("合計額", "_total", "x" * 250):
+            plan(op("name", name=name, range="A1"))
+        for formula, groups in [('="入力!A1"', [[0], [1]]), ('=INDIRECT(A1)', [[0, 1]])]:
+            proposal = plan(ADD, op("write", range="A1", values=[[{"formula": formula}]]))
+            self.assertEqual(cli.approval_groups(proposal), groups)
 
     def test_group_dependencies(self):
         proposal = plan(ADD, op("write", range="B2", values=[[{"formula": "='入力'!B1"}]]))
         self.assertEqual(cli.approval_groups(proposal), [[0, 1]])
         proposal = plan(dict(ADD, group="組"), op("write", range="B2", values=[[None]], group="組"))
         self.assertEqual(cli.approval_groups(proposal), [[0, 1]])
-        with patch.object(cli, "choose_changes", return_value=None) as choose:
+        shell = Mock()
+        with patch.object(cli, "_new_task_review_shell", return_value=shell), \
+                patch.object(cli, "choose_changes", return_value=None) as choose:
             http = Mock()
             self.assertEqual(cli.review(proposal, http), 1)
-            choose.assert_called_once_with(proposal, [[0, 1]], [False], session=None, project=None)
+            choose.assert_called_once_with(proposal, [[0, 1]], [False], session=None,
+                                           project=None, shell=shell)
             http.fetch_sheet_metadata.assert_not_called()
+
+    def test_append_cannot_mix_with_fixed_operations_in_either_order(self):
+        append = op("append", values=[["追加"]])
+        write = op("write", range="A1", values=[["固定"]])
+        for changes in ((append, write), (write, append)):
+            with self.subTest(changes=changes), self.assertRaises(ReviewError):
+                compile_changes(plan(*changes))
+        self.assertEqual(len(compile_changes(plan(append, op("append", values=[["次"]]))).requests), 2)
+
+    def test_overwrite_count_includes_false_and_zero_and_excludes_empty(self):
+        from spsheet_write.changes import Batch, changed_runs
+
+        update = {"range": {"sheetId": 0, "startRowIndex": 0, "endRowIndex": 1,
+                            "startColumnIndex": 0, "endColumnIndex": 5},
+                  "rows": [{"values": [{"userEnteredValue": {"numberValue": 1}},
+                                         {"userEnteredValue": {"boolValue": True}},
+                                         {"userEnteredValue": {"stringValue": "x"}},
+                                         {"userEnteredValue": {"numberValue": 2}},
+                                         {"userEnteredValue": {"numberValue": 3}}]}]}
+        previous = {(0, 0, 0): {"userEnteredValue": {"numberValue": 0}},
+                    (0, 0, 1): {"userEnteredValue": {"boolValue": False}},
+                    (0, 0, 2): {"userEnteredValue": {"stringValue": ""}},
+                    (0, 0, 3): {}}
+        batch = Batch()
+        list(changed_runs(update, previous, "明細", batch))
+        self.assertEqual(batch.overwrites, 3)
+
+    def test_review_ticket_freezes_proposal_and_payload(self):
+        from dataclasses import replace
+        from spsheet_write.approval import approve, validate
+
+        proposal = plan(op("write", range="A1", values=[["approved"]]))
+        http = Mock()
+        http.fetch_sheet_metadata.side_effect = [metadata(), {"properties": {"title": "合成データ"},
+            "sheets": [{"properties": {"sheetId": 0, "title": "明細"}, "data": [
+                {"startRow": 0, "startColumn": 0, "rowData": [{"values": [{}]}]}]}]}]
+        reviewed = cli.target(http, proposal)
+        ticket = reviewed.ticket
+        payload = validate(approve(ticket), proposal, reviewed)
+        self.assertIn(b"approved", payload)
+        with self.assertRaises(ValueError):
+            validate(approve(replace(ticket, payload=b'{"requests":[]}')), proposal, reviewed)
+        reviewed.batch.requests[0]["updateCells"]["rows"][0]["values"][0]["userEnteredValue"]["stringValue"] = "changed"
+        self.assertEqual(validate(approve(ticket), proposal, reviewed), payload)
+        proposal.changes[0]["values"][0][0] = "changed"
+        with self.assertRaises(ValueError):
+            validate(approve(ticket), proposal, reviewed)
+
+    def test_send_uses_ticket_bytes_after_mutable_preview_changes(self):
+        proposal = plan(ADD)
+        http = Mock()
+        http.fetch_sheet_metadata.return_value = metadata()
+        reviewed = cli.target(http, proposal)
+        approved = reviewed.ticket.payload
+        reviewed.batch.requests[0]["addSheet"]["properties"]["title"] = "preview mutation"
+        cli.apply_once(http, proposal, reviewed)
+        import json
+        sent = json.dumps(http.batch_update.call_args.args[1], ensure_ascii=False,
+                          sort_keys=True, separators=(",", ":")).encode()
+        self.assertEqual(sent, approved)
+
+    def test_compiled_batch_obeys_two_megabyte_budget(self):
+        oversized = [op("write", range=f"A{i}", values=[["x" * 50000]]) for i in range(1, 42)]
+        with self.assertRaisesRegex(ReviewError, "2,000,000 B"):
+            plan(*oversized)
+
+    def test_range_deletion_stops_when_it_intersects_a_chart_anchor(self):
+        from spsheet_write.changes import validate_destructive_structure
+
+        meta = metadata()
+        meta["sheets"][0]["charts"] = [{"position": {"overlayPosition": {"anchorCell": {
+            "sheetId": 0, "rowIndex": 1, "columnIndex": 2}}}}]
+        batch = compile_changes(plan(op("remove", axis="ROWS", start=2, count=1)), meta)
+        with self.assertRaisesRegex(ReviewError, "グラフ"):
+            validate_destructive_structure(meta, batch)
+
+    def test_cell_projection_detects_pivot_and_validation_in_deleted_rows(self):
+        for artifact in ("pivotTable", "dataValidation"):
+            proposal = plan(op("remove", axis="ROWS", start=1, count=1))
+            http = Mock()
+            http.fetch_sheet_metadata.side_effect = [metadata(), {"sheets": [{
+                "properties": {"sheetId": 0, "title": "明細"},
+                "data": [{"startRow": 0, "startColumn": 0,
+                          "rowData": [{"values": [{artifact: {"synthetic": True}}]}]}],
+            }]}]
+            with self.subTest(artifact=artifact), self.assertRaises(ReviewError):
+                cli.target(http, proposal)
+
+    def test_multiple_new_tab_ids_are_frozen_independently(self):
+        proposal = plan(ADD, op("add", "別入力", rows=20, cols=5))
+        http = Mock()
+        http.fetch_sheet_metadata.return_value = metadata()
+        reviewed = cli.target(http, proposal)
+        self.assertEqual({name for name, _ in reviewed.ticket.allocations}, {"入力", "別入力"})
+        ids = [gid for _, gid in reviewed.ticket.allocations]
+        self.assertEqual(len(ids), len(set(ids)))
+        cli.apply_once(http, proposal, reviewed)
+        sent = http.batch_update.call_args.args[1]["requests"]
+        self.assertEqual([r["addSheet"]["properties"]["sheetId"] for r in sent], ids)
 
 
     def test_explicit_groups_can_split_existing_tab_but_not_creation(self):
@@ -222,6 +339,12 @@ class ChangesTest(unittest.TestCase):
         self.assertEqual(groups, [[0], [1], [2, 3]])
         selected = cli.selected_plan(proposal, groups, [False, True, False])
         self.assertEqual(selected.changes, [proposal.changes[1]])
+        self.assertEqual(selected._op_ids, (1,))
+        for invalid, choices in [([[0], [1], [2], [3]], [False, False, True, False]),
+                                 ([[0], [1], [2, 2]], [True, False, False]),
+                                 (groups, [False, 1, False])]:
+            with self.assertRaises(ValueError):
+                cli.selected_plan(proposal, invalid, choices)
 
     def test_large_deletion_is_read_in_bands_and_every_cell_is_rechecked(self):
         import re
@@ -276,7 +399,7 @@ class ChangesTest(unittest.TestCase):
         http = Mock()
 
         def note(text):
-            return {"sheets": [{"properties": {"title": "明細"}, "data": [
+            return {"sheets": [{"properties": {"title": "明細", "sheetId": 0}, "data": [
                 {"rowData": [{"values": [{"note": text}]}]}
             ]}]}
         http.fetch_sheet_metadata.side_effect = [metadata(), note("確認中"), metadata(), note("変更")]

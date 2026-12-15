@@ -146,7 +146,8 @@ class OutputOptionTest(unittest.TestCase):
                 code, _, err = run_cli("structure", SID, "-o", str(path))
             self.assertFalse(path.exists())
         self.assertEqual(code, 1)
-        self.assertIn("Extraction failed: RuntimeError", err)
+        self.assertIn("Extraction failed", err)
+        self.assertNotIn("RuntimeError", err)
         self.assertIn("管理者", err)
         self.assertNotIn("boom", err)
 

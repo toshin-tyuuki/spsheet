@@ -3,19 +3,21 @@
 import tkinter as tk
 from tkinter import font as tkfont, ttk
 
-INK = "#1b2939"
-MUTED = "#536478"
-LINE = "#dce2e8"
+INK = "#182926"
+MUTED = "#465955"
+LINE = "#c2cfca"
+BORDER = "#627a72"
+FOCUS = "#174bbd"
 PAPER = "#ffffff"
-SUBTLE = "#f3f6f8"
-BLUE = "#2055a4"
-TINT = "#e8f1ff"
+SUBTLE = "#f3f6f5"
+BLUE = "#005b50"
+TINT = "#d9f1e9"
 
-WARN_BG = "#fff7e6"
-WARN_FG = "#7c4a03"
+WARN_BG = "#fff1d9"
+WARN_FG = "#783c08"
 WARN_BORDER = "#ecc67d"
-DANGER_BG = "#fdecec"
-DANGER_FG = "#a4262c"
+DANGER_BG = "#fff0f1"
+DANGER_FG = "#932535"
 DANGER_BORDER = "#e7a4a8"
 OK_BG = "#eaf6ef"
 OK_FG = "#155845"
@@ -31,11 +33,14 @@ def configure(root):
     family = next((f for f in ("Yu Gothic UI", "Hiragino Sans", "Noto Sans CJK JP", "Meiryo UI")
                    if f in families), base.actual("family"))
     for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont"):
-        tkfont.nametofont(name, root).configure(family=family, size=10)
+        tkfont.nametofont(name, root).configure(family=family, size=11)
+    fixed = tkfont.nametofont("TkFixedFont", root)
+    fixed.configure(family=next((f for f in ("Cascadia Mono", "Consolas", "Noto Sans Mono CJK JP")
+                                 if f in families), fixed.actual("family")), size=11)
     root.option_add("*TCombobox*Listbox.font", "TkDefaultFont")
     root.configure(background=PAPER)
     style.configure(".", background=PAPER, foreground=INK, font="TkDefaultFont",
-                    bordercolor=LINE, lightcolor=PAPER, darkcolor=PAPER, focuscolor=BLUE)
+                    bordercolor=LINE, lightcolor=PAPER, darkcolor=PAPER, focuscolor=FOCUS, focusthickness=2)
     style.configure("TFrame", background=PAPER)
     style.configure("Card.TFrame", background=SUBTLE, relief="solid", borderwidth=1, bordercolor=LINE)
     style.configure("CardRow.TFrame", background=SUBTLE, relief="flat", borderwidth=0)
@@ -49,8 +54,8 @@ def configure(root):
     style.configure("Hint.TLabel", foreground=MUTED, font=(family, 9))
     style.configure("Status.TLabel", foreground=MUTED, font=(family, 9))
     style.configure("Strong.TLabel", font=(family, 10, "bold"))
-    style.configure("Subtitle.TLabel", font=(family, 11, "bold"))
-    style.configure("Title.TLabel", font=(family, 14, "bold"))
+    style.configure("Subtitle.TLabel", font=(family, 12, "bold"))
+    style.configure("Title.TLabel", font=(family, 16, "bold"))
     style.configure("Step.TLabel", foreground=MUTED, font=(family, 10))
     style.configure("Current.Step.TLabel", foreground=BLUE, font=(family, 10, "bold"))
     style.configure("Proposal.TLabel", foreground=BLUE, font=(family, 10, "bold"))
@@ -78,21 +83,21 @@ def configure(root):
     for name, bg, fg, hover in (
         ("TButton", SUBTLE, INK, "#e5ebf1"),
         ("Plain.TButton", PAPER, MUTED, SUBTLE),
-        ("Primary.TButton", BLUE, PAPER, "#153f81"),
-        ("Soft.TButton", TINT, BLUE, "#d8e8ff"),
+        ("Primary.TButton", BLUE, PAPER, "#00473f"),
+        ("Soft.TButton", TINT, BLUE, "#c2e4d9"),
         ("Danger.TButton", DANGER_BG, DANGER_FG, "#f9d6d6"),
     ):
         style.configure(name, background=bg, foreground=fg, relief="flat", borderwidth=0,
-                        padding=(10, 5), width=0,
+                        padding=(12, 6), width=0, bordercolor=BORDER,
                         font=(family, 10, "bold" if name in ("Primary.TButton", "Danger.TButton") else "normal"))
         style.map(name, background=[("disabled", SUBTLE), ("pressed", hover), ("active", hover)],
-                  foreground=[("disabled", "#788493")], focuscolor=[("focus", fg)])
+                  foreground=[("disabled", "#788493")], focuscolor=[("focus", PAPER if name == "Primary.TButton" else FOCUS)])
 
     for name in ("TEntry", "TCombobox"):
         style.configure(name, padding=(6, 4), borderwidth=1, relief="flat", arrowsize=13,
-                        fieldbackground=PAPER, bordercolor="#c6d0da", arrowcolor=MUTED)
+                        fieldbackground=PAPER, bordercolor=BORDER, arrowcolor=MUTED)
         style.map(name, fieldbackground=[("readonly", PAPER)], background=[("readonly", SUBTLE)],
-                  bordercolor=[("focus", BLUE), ("active", "#91a8c4")])
+                  bordercolor=[("focus", FOCUS), ("active", BORDER)])
     style.configure("Loaded.TEntry", foreground=MUTED, borderwidth=0)
     style.map("Loaded.TEntry", bordercolor=[("readonly", PAPER)])
 
@@ -100,13 +105,13 @@ def configure(root):
         name = axis + ".TScrollbar"
         style.layout(name, [(name + ".trough", {"sticky": "nswe", "children": [
             (name + ".thumb", {"sticky": "nswe", "expand": True})]})])
-        style.configure(name, troughcolor="#f3f5f7", background="#c3ccd6", gripcount=0,
-                        relief="flat", borderwidth=0, arrowsize=10, width=10,
-                        lightcolor="#c3ccd6", darkcolor="#c3ccd6", bordercolor=SUBTLE)
-        style.map(name, background=[("active", "#94a3b4")])
+        style.configure(name, troughcolor=SUBTLE, background=BORDER, gripcount=0,
+                        relief="flat", borderwidth=0, arrowsize=16, width=16,
+                        lightcolor=BORDER, darkcolor=BORDER, bordercolor=SUBTLE)
+        style.map(name, background=[("active", MUTED)])
 
     style.configure("Treeview", fieldbackground=PAPER, background=PAPER, borderwidth=0,
-                    rowheight=base.metrics("linespace") + 13)
+                    rowheight=max(28, base.metrics("linespace") + 8))
     style.map("Treeview", background=[("selected", TINT)], foreground=[("selected", INK)])
     style.configure("Treeview.Heading", background=SUBTLE, foreground=MUTED, relief="flat",
                     borderwidth=0, padding=(4, 7), font=(family, 10, "bold"))
@@ -120,8 +125,8 @@ def configure(root):
 
 def fit_window(window, width, height, *, min_width=None, min_height=None):
     """Clamp initial geometry and minsize to the visible screen so footers stay reachable."""
-    screen_w = max(640, window.winfo_screenwidth() - 60)
-    screen_h = max(440, window.winfo_screenheight() - 100)
+    screen_w = max(1, window.winfo_screenwidth() - 24)
+    screen_h = max(1, window.winfo_screenheight() - 80)
     w = min(width, screen_w)
     h = min(height, screen_h)
     window.geometry(f"{w}x{h}")
@@ -161,6 +166,20 @@ def scroll_when_needed(widget, axis="y"):
     return scrollbar
 
 
+def bind_wheel(widget, handler, *, shift=False):
+    prefix = "Shift-" if shift else ""
+    legacy = widget.tk.call("tk", "windowingsystem") == "x11" and tk.TkVersion < 9
+    for event in ("Button-4", "Button-5") if legacy else ("MouseWheel",):
+        widget.bind(f"<{prefix}{event}>", handler, add="+")
+
+
+def wheel_step(event):
+    number = getattr(event, "num", None)
+    if number in (4, 5):
+        return 1 if number == 5 else -1
+    return 1 if event.delta < 0 else -1
+
+
 class ScrollableFrame(ttk.Frame):
     """Vertically scrollable container whose inner frame tracks the viewport width."""
 
@@ -178,10 +197,11 @@ class ScrollableFrame(ttk.Frame):
         self.inner.bind("<Configure>", self._sync_region)
         self.canvas.bind("<Configure>", self._sync_width)
         ScrollableFrame._instances.append(self)
+        self.bind("<Destroy>", self._forget_destroyed, add="+")
         top = self.winfo_toplevel()
         if not getattr(top, "_spsheet_scroll_bound", False):
             top._spsheet_scroll_bound = True
-            top.bind("<MouseWheel>", ScrollableFrame._dispatch_wheel, add="+")
+            bind_wheel(top, ScrollableFrame._dispatch_wheel)
 
     def _on_scroll(self, first, last):
         if float(first) <= 0 and float(last) >= 1:
@@ -195,6 +215,10 @@ class ScrollableFrame(ttk.Frame):
 
     def _sync_width(self, event):
         self.canvas.itemconfigure(self._window, width=event.width)
+
+    def _forget_destroyed(self, event):
+        if event.widget is self and self in ScrollableFrame._instances:
+            ScrollableFrame._instances.remove(self)
 
     @classmethod
     def _dispatch_wheel(cls, event):
@@ -218,7 +242,7 @@ class ScrollableFrame(ttk.Frame):
                     break
                 w = getattr(w, "master", None)
         if target is not None and target.scrollbar.winfo_manager():
-            step = 1 if event.delta < 0 else -1
+            step = wheel_step(event)
             target.canvas.yview_scroll(step * 3, "units")
             return "break"
         return None

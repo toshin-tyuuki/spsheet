@@ -1,7 +1,7 @@
 """Progress for a long extraction, written to standard error.
 
 At a terminal: one line that is redrawn in place (bar, percent, sheets done,
-elapsed time, estimated time left, current sheet), refreshed every second so a
+elapsed time, estimated time left), refreshed every second so a
 single huge sheet still shows that the run is alive. Anywhere else (an AI
 tool, a pipe, a log): two short lines only, one at the start and one at the
 end, so the output stays small. Progress never stops an extraction: if the
@@ -16,7 +16,6 @@ import time
 import unicodedata
 
 BAR_WIDTH = 24
-NAME_WIDTH = 24
 TICK_SECONDS = 1.0
 
 
@@ -40,7 +39,6 @@ class Progress:
         self.stop = threading.Event()
         self.rows: list[int] = []
         self.index = 0
-        self.name = ""
         self.sheets_total = 0
         self.phase_started = self.started
         self.done_rows = 0
@@ -63,7 +61,7 @@ class Progress:
         with self.lock:  # the ticker may be drawing the previous spreadsheet
             self.rows = [max(1, int(r)) for r in rows]
             self.sheets_total += len(self.rows)
-            self.index, self.done_rows, self.name, self.rate = 0, 0, "", None
+            self.index, self.done_rows, self.rate = 0, 0, None
             self.phase_started = time.monotonic()
         if not self.tty:
             self._write(f"取得開始: シート {len(self.rows)} 枚\n")
@@ -71,10 +69,10 @@ class Progress:
             self.ticker = threading.Thread(target=self._tick, daemon=True)
             self.ticker.start()
 
-    def sheet(self, index: int, name: str) -> None:
+    def sheet(self, index: int, name=None) -> None:
         """Sheet number `index` (from 0) of the current spreadsheet is about to be read."""
         with self.lock:
-            self.index, self.name = index, name
+            self.index = int(index)
             self.done_rows = sum(self.rows[:index])
             self.sheet_started = time.monotonic()
             # seconds per row so far; the estimate is fixed per sheet, so it counts down instead of growing on a slow sheet
@@ -97,9 +95,8 @@ class Progress:
         remaining = self.rate * (total - self.done_rows) - (now - self.sheet_started) if self.rate else 0
         left = f"  残り約{format_seconds(remaining)}" if remaining >= 1 else ""
         filled = int(BAR_WIDTH * share)
-        name = "".join(c if c.isprintable() else " " for c in self.name)[:NAME_WIDTH]
         line = (f"[{'#' * filled}{'-' * (BAR_WIDTH - filled)}] {share:4.0%}  {self.index + 1}/{len(self.rows)}枚"
-                f"  経過{format_seconds(time.monotonic() - self.started)}{left}  {name}")
+                f"  経過{format_seconds(time.monotonic() - self.started)}{left}")
         width = display_width(line)
         self._write("\r" + line + " " * max(0, self.shown - width))
         self.shown = width

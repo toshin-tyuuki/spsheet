@@ -1,4 +1,4 @@
-"""Changes to Apps Script sources, written against the shared copy and applied to the originals.
+"""Changes to Apps Script sources, exported as private candidates for human incorporation.
 
 The AI sees only the redacted copy in sources/. Each edit replaces text that occurs exactly once in a
 shared file. The executor maps the edit back onto the original through the token map the redaction
@@ -13,8 +13,8 @@ produced, and refuses whatever it cannot place exactly:
 - Existing HTML and appsscript.json are rebuilt by the redaction and have no token map: only new
   files of those kinds can be added.
 
-The person sees the originals before and after, chooses the edits, and only then are the files
-replaced, with a copy of the previous bytes kept beside the drop folder. Nothing here contacts Google.
+The person sees the originals before and after, chooses the edits, and receives a private candidate.
+Nothing here changes the originals or contacts Google.
 """
 from bisect import bisect_right
 from dataclasses import dataclass, replace
@@ -23,6 +23,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 
 from spsheet_core import access, projects
@@ -38,8 +39,7 @@ STANDALONE = share.STANDALONE
 MARKER = re.compile(r"〈[^〉\n]{0,80}〉|<spreadsheet-[0-9a-f]{6,}>|(?:シート|名前付き範囲)_[0-9a-f]{12,}")
 TOKENS = re.compile(MARKER.pattern + r"|\w+|\s+|[^\w\s]")
 UNSAFE = re.compile(r"[\\'\"`\n\r  ]|\$\{")
-APPLYING = "適用中・結果未確認"
-REVEALS = ("この選択を適用して共有すると，伏せていた値やその伏せ方がAIに見える形で変わります．"
+REVEALS = ("この候補を後で共有すると，伏せていた値やその伏せ方がAIに見える形で変わります．"
            "選択を見直すか，原本を直接編集してください．")
 
 
@@ -57,11 +57,16 @@ class GasPlan:
         check(isinstance(self.manifest, str) and re.fullmatch(r"(?:[0-9a-f]{64})?", self.manifest))
         check(isinstance(self.edits, list) and 0 < len(self.edits) <= MAX_EDITS,
               f"edits に1～{MAX_EDITS}件の変更を指定してください．")
+        self.edits = [dict(edit) if isinstance(edit, dict) else edit for edit in self.edits]
         added = set()
         for number, edit in enumerate(self.edits, 1):
             check(isinstance(edit, dict) and set(edit) in ({"file", "old", "new"}, {"file", "new"})
                   and all(isinstance(v, str) for v in edit.values()),
                   f"変更{number}：file・old・new（新規ファイルは file・new）を文字列で指定してください．")
+            for field in ("old", "new"):
+                if field in edit:
+                    edit[field] = edit[field].replace("\r\n", "\n")
+                    check("\r" not in edit[field], "裸のCRを含む変更案は使用できません．")
             name = edit["file"]
             try:
                 parts = [projects.component(part) for part in name.split("/")]
@@ -77,6 +82,7 @@ class GasPlan:
                 check(name.endswith(ADDABLE) and name not in added and edit["new"].strip(),
                       f"変更{number}：追加できるのは内容のある .gs・.js・.html を各1件です．")
                 added.add(name)
+        share.validate_relative_names([edit["file"] for edit in self.edits])
 
     def save(self, path):
         data = show(vars(self)).encode("utf-8")
@@ -85,7 +91,7 @@ class GasPlan:
             f.write(data)
 
     def summary(self):
-        lines = [f"目的　{self.purpose}", f"共有元　sources/{self.gas}/gas/"]
+        lines = [f"目的　{self.purpose}", f"共有元　sources/{self.gas}/releases/（照合済み世代）"]
         for number, edit in enumerate(self.edits, 1):
             lines.append(f"変更{number}　{edit['file']}（{'変更' if 'old' in edit else '新規'}）")
             lines += ["- " + line for line in edit.get("old", "").splitlines()]
@@ -94,12 +100,18 @@ class GasPlan:
 
 
 def _folder(project_root, name):
-    base = projects.direct(projects.direct(project_root / "sources") / projects.component(name))
-    return projects.direct(base / "gas")
+    project = projects.project(project_root.name)
+    pseudonyms = cell_exports.project_pseudonyms(project)
+    sid = share.spreadsheet_of(project, name, pseudonyms)
+    return share.verified_contents(project, sid, pseudonyms)
 
 
 def locate(plan, texts, names):
     """(file, start, end, new) for each edit, in the shared text's coordinates."""
+    try:
+        share.validate_relative_names(set(names) | {edit["file"] for edit in plan.edits})
+    except ValueError as exc:
+        raise ReviewError(str(exc)) from None
     spans, located = {}, []
     for number, edit in enumerate(plan.edits, 1):
         name = edit["file"]
@@ -123,20 +135,12 @@ def locate(plan, texts, names):
 
 def with_base(project_root, plan):
     """Check a draft against the current shared copy and record which release it is written against."""
-    folder = _folder(project_root, plan.gas)
     try:
-        raw = (folder / "manifest.json").read_bytes()
-        manifest = json.loads(raw)
-        texts = {}
-        for item in manifest["files"]:
-            if item["status"] == "shared":
-                data = projects.direct(folder.joinpath(*item["name"].split("/"))).read_bytes()
-                if hashlib.sha256(data).hexdigest() != item["sha256"]:
-                    raise ValueError
-                texts[item["name"]] = data.decode("utf-8")
+        _, raw, files = _folder(project_root, plan.gas)
+        texts = {name: data.decode("utf-8") for name, data in files.items()}
     except (OSError, ValueError, KeyError, TypeError):
         raise ReviewError("共有済みのGASを読めません．gas のフォルダ名を確認し，必要なら再共有を依頼してください．") from None
-    locate(plan, texts, {item["name"] for item in manifest["files"]})
+    locate(plan, texts, {item["name"] for item in json.loads(raw)["files"]})
     return replace(plan, manifest=hashlib.sha256(raw).hexdigest())
 
 
@@ -175,6 +179,29 @@ class Edit:
     secrets_removed: int = 0    # ...credentials
 
 
+@dataclass(frozen=True)
+class GasReviewVM:
+    manifest: str
+    selection: tuple[int, ...]
+    files: tuple[tuple[str, bytes], ...]
+
+    def lines(self, original):
+        for name, data in self.files:
+            before = original.get(name, b"")
+            yield f"◆ {name}　{len(data):,} B"
+            yield "  " + encoding_label(before) + " → " + encoding_label(data)
+            old, new = (raw.decode("utf-8-sig").splitlines() for raw in (before, data))
+            yield from difflib.unified_diff(old, new, fromfile=f"before/{name}",
+                                            tofile=f"candidate/{name}", lineterm="")
+
+
+def encoding_label(data):
+    bom = "BOMあり" if data.startswith(b"\xef\xbb\xbf") else "BOMなし"
+    ending = "CRLF" if b"\r\n" in data else "LF" if b"\n" in data else "改行なし"
+    last = "末尾改行あり" if data.endswith(b"\n") else "末尾改行なし"
+    return f"UTF-8 {bom}　{ending}　{last}"
+
+
 class Change:
     """A verified proposal: where each edit goes in the originals, and the state it relies on."""
 
@@ -185,8 +212,10 @@ class Change:
         except (OSError, ValueError):
             raise ReviewError("共有元のスプレッドシートを特定できません．gas のフォルダ名を確認してください．") from None
         self.folder = share.ensure_folder(project_root, self.sid)
+        self.source_id = cell_exports.gas_source_id(project_root, self.sid, self.folder)
         self.title = share._metadata(self.folder).get("title", "") if self.sid else STANDALONE
         manifest, self.files, self.raw = self.current()
+        self.release_id = manifest["release_id"]
         self.disclosure = manifest["disclosure"]
         names = set(self.files) | {name for name, _ in self.skipped}
         context = gas_redact.Context(pseudonyms, self.disclosure, self.sid, execution._FullBooks(store))
@@ -224,8 +253,7 @@ class Change:
     def current(self):
         """(manifest, original texts, original bytes) after checking the release record and the originals."""
         try:
-            shared = share.verify(self.project, self.sid, self.pseudonyms)
-            raw = (shared / "manifest.json").read_bytes()
+            shared, raw, _ = share.verified_contents(self.project, self.sid, self.pseudonyms)
             recorded = cell_exports.gas_originals(shared)
         except (OSError, ValueError):
             raise ReviewError("共有記録と照合できません．人にGASの再共有を依頼してください．") from None
@@ -338,12 +366,16 @@ class Change:
         return True
 
     def compose(self, selected):
-        """{file: new original text} for the selected edits.
+        """Freeze the selected edits as the exact bytes the person will review.
 
         Refuses a selection that does not parse, or whose redaction would show the AI a value it
         has only seen hidden: a label put where text is kept, or a hidden constant given a new role.
         """
         by_file = {}
+        self.composed = None
+        check(selected and all(type(n) is int and 1 <= n <= len(self.edits) for n in selected),
+              "候補に含める変更を確認してください．")
+        selection = tuple(sorted(number - 1 for number in selected))
         for edit in self.edits:
             if edit.number in selected:
                 check(edit.problem is None, f"変更{edit.number}：{edit.problem}")
@@ -366,16 +398,16 @@ class Change:
                 check(self._keeps_hidden(result.name, result.pieces, layout[result.name]), REVEALS)
         if self.sid and self.disclosure == "full":
             context.reveals(self.sid)  # as share.prepare does, for the manifest
-        # What reshare publishes: exactly this checked redaction, if the originals still read as texts.
-        self.verified = texts, results, frozenset(context.revealed)
-        return {name: texts[name] for name in by_file}
+        files = tuple((name, self.encode(name, texts[name])) for name in sorted(by_file))
+        self.composed = GasReviewVM(self.plan.manifest, selection, files)
+        return self.composed
 
     def preview(self, edit):
         """A unified diff of the originals for one edit, for the person only."""
         before = self.files.get(edit.file, "")
         after, _ = self._apply(before, edit.hunks)
         lines = difflib.unified_diff(before.splitlines(), after.splitlines(), lineterm="", n=2)
-        return [line for line in lines if not line.startswith(("---", "+++"))]
+        return [line for index, line in enumerate(lines) if index >= 2]
 
     def encode(self, name, text):
         data = self.raw.get(name)
@@ -386,94 +418,141 @@ class Change:
         body = (text.replace("\n", "\r\n") if crlf else text).encode("utf-8")
         return (b"\xef\xbb\xbf" if data.startswith(b"\xef\xbb\xbf") else b"") + body
 
-    def apply(self, changed):
-        """Replace the chosen files, keeping the previous bytes. Put everything back if one replace fails."""
+    def export_candidate(self, changed):
+        """Write an immutable private candidate without modifying the source or published copy."""
         self.current()  # the release and the originals are still those the person reviewed
-        data ={name: self.encode(name, text) for name, text in changed.items()}
-        backups = projects.direct(self.folder / "backups")
-        backups.mkdir(mode=0o700, exist_ok=True)
-        backup = backups / projects.timestamp()
-        backup.mkdir(mode=0o700)
-        gas = projects.direct(self.folder / "gas")
-        # What a person needs to undo the change by hand if the process stops part way.
-        added = sorted(name for name in data if name not in self.raw)
-        (backup / "changes.json").write_text(json.dumps(
-            {"modified": sorted(name for name in data if name in self.raw), "added": added},
-            ensure_ascii=False, indent=2), encoding="utf-8")
-        for name in data:
-            if name in self.raw:
-                path = backup.joinpath("gas", *name.split("/"))
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(self.raw[name])
-        staged = {}
-        for name, body in data.items():
-            path = backup.joinpath("new", *name.split("/"))
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("xb") as out:
-                out.write(body)
+        check(changed is self.composed and changed.manifest == self.plan.manifest,
+              "候補が変わりました．最終差分を確認し直してください．")
+        check(cell_exports.gas_source_id(self.project, self.sid, self.folder) == self.source_id,
+              "原本の登録が変更されました．")
+        data = dict(changed.files)
+        root = projects.direct(share.private_root(self.project) / "candidates")
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        candidate_id = secrets.token_hex(16)
+        stage = projects.direct(root / f".stage-{candidate_id}")
+        final = projects.direct(root / candidate_id)
+        stage.mkdir(mode=0o700)
+        try:
+            for name, body in data.items():
+                target = stage.joinpath(*name.split("/"))
+                target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                with target.open("xb") as out:
+                    out.write(body)
+                    out.flush()
+                    os.fsync(out.fileno())
+            manifest = {
+                "format": "spsheet-gas-candidate-v1",
+                "candidate_id": candidate_id,
+                "project_id": cell_exports.gas_project_id(self.project),
+                "source_id": self.source_id,
+                "release_id": self.release_id,
+                "base_manifest_sha256": self.plan.manifest,
+                "selected_edit_ids": list(changed.selection),
+                "original_sha256": {name: hashlib.sha256(self.raw[name]).hexdigest()
+                                    for name in sorted(data) if name in self.raw},
+                "candidate_sha256": {name: hashlib.sha256(data[name]).hexdigest()
+                                     for name in sorted(data)},
+            }
+            with (stage / "manifest.json").open("xb") as out:
+                out.write((json.dumps(manifest, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode())
                 out.flush()
                 os.fsync(out.fileno())
-            staged[name] = path
-        done, created = [], []
-        try:
-            for name in data:
-                target = gas
-                for part in name.split("/")[:-1]:
-                    target = projects.direct(target / part)
-                    if not target.exists():
-                        target.mkdir(mode=0o700)
-                        created.append(target)
-                target = projects.direct(target / name.rsplit("/", 1)[-1])
-                if name not in self.raw and target.exists():
-                    raise ReviewError(f"{name} が確認中に作成されました．")
-                os.replace(staged[name], target)
-                done.append((name, target))
-        except BaseException as exc:
-            # If putting a file back fails too, that error propagates: the result is then unknown.
-            for name, target in reversed(done):
-                if name in self.raw:
-                    restore = backup / "restore.tmp"
-                    restore.write_bytes(self.raw[name])
-                    os.replace(restore, target)
-                else:
-                    target.unlink()
-            for folder in reversed(created):
-                folder.rmdir()
-            if isinstance(exc, Exception) and not isinstance(exc, ReviewError):
-                access.record_error(exc)
-                raise ReviewError("原本を書き換えられなかったため，変更前の状態に戻しました．") from None
+            os.rename(stage, final)
+        except BaseException:
+            shutil.rmtree(stage, ignore_errors=True)
             raise
-        shutil.rmtree(backup / "new", ignore_errors=True)
-        return backup
+        return candidate_id
 
-    def reshare(self):
-        """Publish the redaction compose checked, not a new one, with the same checks as request gas.
+def diff_view(dialog, lines, ui):
+    import tkinter as tk
+    from tkinter import ttk
 
-        The originals are read again and must be exactly the texts compose redacted; their bytes
-        become the release record. Permission and limits are checked now, just before publishing.
-        """
-        texts, results, revealed = self.verified
-        files, skipped, raw = share.read_sources(self.folder)
-        if files != texts:
-            raise ValueError("適用後の原本が確認した内容と一致しません．")
-        if self.sid and self.store.mode(self.sid, "gas") == "禁止":
-            raise ValueError("GASソースの共有が禁止されています．")
-        bundle = share.Bundle(self.sid, self.title, self.folder, self.disclosure, self.plan.gas, results, skipped,
-                              revealed, share.digests(raw))
-        return execution.publish_gas(self.store, self.project, bundle, self.pseudonyms)
+    tools = ttk.Frame(dialog, padding=(12, 4))
+    tools.pack(fill="x")
+    ttk.Label(tools, text="差分を検索").pack(side="left")
+    query = tk.StringVar(dialog)
+    entry = ttk.Entry(tools, textvariable=query, width=22)
+    entry.pack(side="left", padx=6)
+    changes_only = tk.BooleanVar(dialog)
+    ttk.Checkbutton(tools, text="変更行のみ", variable=changes_only,
+                    command=lambda: render(0)).pack(side="left")
+    following = ttk.Button(tools, text="次へ", command=lambda: render(page + 1))
+    following.pack(side="right")
+    previous = ttk.Button(tools, text="前へ", command=lambda: render(page - 1))
+    previous.pack(side="right")
+    count = ttk.Label(tools)
+    count.pack(side="right", padx=6)
+    pane = ttk.Frame(dialog, padding=(12, 0))
+    pane.pack(fill="both", expand=True)
+    preview = tk.Text(pane, wrap="none", font="TkFixedFont", width=80, height=12,
+                      padx=8, pady=6, relief="flat", background=ui.SUBTLE, foreground=ui.INK)
+    ui.scroll_when_needed(preview)
+    ui.scroll_when_needed(preview, "x")
+    preview.pack(fill="both", expand=True)
+    preview.tag_configure("+", background=ui.OK_BG, foreground=ui.OK_FG)
+    preview.tag_configure("-", background=ui.DANGER_BG, foreground=ui.DANGER_FG)
+    preview.tag_configure("◆", foreground=ui.BLUE)
+    page = 0
+    pending = None
+
+    def render(index):
+        nonlocal page, pending
+        if pending:
+            dialog.after_cancel(pending)
+            pending = None
+        needle = query.get().casefold()
+        only = changes_only.get()
+        matches = []
+        heading = ""
+        for line in lines:
+            if line.startswith("◆ "):
+                heading = line
+            if only and not line.startswith(("+", "-")):
+                continue
+            if not needle or needle in line.casefold() or needle in heading.casefold():
+                matches.append((heading, line))
+        last = max(0, (len(matches) - 1) // 100)
+        page = max(0, min(index, last))
+        previous.configure(state="normal" if page else "disabled")
+        following.configure(state="normal" if page < last else "disabled")
+        count.configure(text=f"{len(matches):,} 行　{page + 1}/{last + 1}")
+        preview.configure(state="normal")
+        preview.delete("1.0", "end")
+        current = None
+        for heading, line in matches[page * 100:page * 100 + 100]:
+            if current != heading and line != heading:
+                preview.insert("end", heading + "\n", "◆")
+            current = heading
+            preview.insert("end", line + "\n", line[:1] if line.startswith(("+", "-", "◆")) else ())
+        preview.configure(state="disabled")
+        preview.yview_moveto(0)
+
+    def search(*_):
+        nonlocal pending
+        if pending:
+            dialog.after_cancel(pending)
+        pending = dialog.after(180, render, 0)
+
+    query.trace_add("write", search)
+    entry.bind("<Return>", lambda _: render(0))
+    dialog.bind("<Control-f>", lambda _: entry.focus_set())
+    render(0)
+    entry.focus_set()
 
 
-def review(change, on_apply, on_failure=None):
-    """The person checks the originals before and after, chooses edits and applies them.
+def review(change, on_export, on_failure=None):
+    """The person reviews the final composed result and exports a private candidate.
 
     on_failure(): an unexpected error in the window, so that closing it is not recorded as declined.
     """
     import tkinter as tk
-    from tkinter import messagebox, ttk
+    from tkinter import ttk
     from spsheet_core import review_style as ui
 
-    root = tk.Tk()
-    root.title("GASの変更を確認  |  spsheet")
+    from spsheet_core.task_shell import TaskReviewShell
+    shell = TaskReviewShell()
+    root = shell.root
+    root.title("GAS候補の作成  |  spsheet")
     ui.configure(root)
     ui.fit_window(root, 1080, 720, min_width=760, min_height=480)
 
@@ -489,22 +568,18 @@ def review(change, on_apply, on_failure=None):
 
     footer = ttk.Frame(frame)
     footer.pack(side="bottom", fill="x", pady=(10, 0))
-    status = tk.StringVar(root, value="原本の変更前後を確認し，適用する変更を選んでください．閉じると何も変更しません．")
+    status = tk.StringVar(root, value="候補に含める変更を選んでください．原本と共有済み内容は変更しません．")
     ttk.Label(frame, textvariable=status, wraplength=1000).pack(side="bottom", anchor="w", pady=(6, 0))
-    level = "詳細" if change.disclosure == "full" else "限定"
-    reshare = tk.BooleanVar(root, value=True)
-    ttk.Checkbutton(frame, variable=reshare, text=f"適用後，変更後のGASを同じ開示レベル（{level}）でAIに再共有する").pack(
-        side="bottom", anchor="w", pady=(6, 0))
     ui.divider(frame, side="bottom", pady=(8, 0))
 
-    ttk.Label(frame, text="GASの変更を確認", style="Title.TLabel").pack(anchor="w")
+    ttk.Label(frame, text="GAS変更候補を確認", style="Title.TLabel").pack(anchor="w")
     card = ttk.Frame(frame, style="Card.TFrame", padding=(12, 8))
     card.pack(fill="x", pady=(8, 8))
     target = f"{change.title or 'スプレッドシート'}（{change.sid}）" if change.sid else STANDALONE
     ttk.Label(card, text=f"案件　{change.project.name}　｜　対象　{target}", style="CardStrong.TLabel",
               wraplength=1000).pack(anchor="w")
     ttk.Label(card, text=f"目的（AIの記載）　{change.plan.purpose}", style="Card.TLabel", wraplength=1000).pack(anchor="w")
-    ttk.Label(card, text=f"原本　{change.folder / 'gas'}　変更前のファイルは backups/ に保存します．",
+    ttk.Label(card, text="出力先　実行ユーザーの非公開候補フォルダ．原本への取り込みと公開は別操作です．",
               style="CardHint.TLabel", wraplength=1000).pack(anchor="w")
 
     body = ttk.PanedWindow(frame, orient="horizontal")
@@ -554,8 +629,9 @@ def review(change, on_apply, on_failure=None):
         return {number for number, var in selected.items() if var.get()}
 
     def refresh():
+        change.composed = None
         count = len(chosen())
-        apply_button.configure(state="normal" if count else "disabled", text=f"選択した変更を適用（{count} 件）")
+        apply_button.configure(state="normal" if count else "disabled", text=f"選択した変更を確認（{count} 件）")
 
     def submit():
         numbers = chosen()
@@ -564,12 +640,32 @@ def review(change, on_apply, on_failure=None):
         except ReviewError as exc:
             status.set(str(exc))
             return
-        if not messagebox.askyesno("GASの変更を適用", f"{len(numbers)} 件の変更で {len(changed)} ファイルの原本を書き換えます．"
-                                   "変更前のファイルは backups/ に保存します．適用しますか？", parent=root, default="no"):
-            return
-        status.set(on_apply(changed, reshare.get()))
-        apply_button.destroy()
-        close.configure(text="閉じる")
+        diff = tuple(changed.lines(change.raw))
+        dialog = tk.Toplevel(root)
+        dialog.title("GAS候補の最終差分を確認")
+        dialog.transient(root)
+        ui.fit_window(dialog, 920, 560, min_width=640, min_height=420)
+        dialog.grab_set()
+        dialog.bind("<Escape>", lambda _event: dialog.destroy())
+        ttk.Label(dialog, text=f"{len(numbers)} 件の選択，{len(changed.files)} ファイル．この内容を非公開候補に出力します．",
+                  wraplength=760).pack(fill="x", padx=12, pady=10)
+        buttons = ttk.Frame(dialog, padding=12)
+        buttons.pack(side="bottom", fill="x")
+        diff_view(dialog, diff, ui)
+        ttk.Button(buttons, text="戻る", command=dialog.destroy).pack(side="left")
+        def export():
+            try:
+                status.set(on_export(changed, len(numbers)))
+            except Exception as exc:
+                access.record_error(exc)
+                status.set("候補を出力できませんでした．原本と共有済み内容は変更していません．")
+                if on_failure:
+                    on_failure()
+            dialog.destroy()
+            apply_button.destroy()
+            close.configure(text="閉じる")
+            root.quit()
+        ttk.Button(buttons, text="この差分を候補に出力", style="Primary.TButton", command=export).pack(side="right")
 
     close = ttk.Button(footer, text="今回は見送る", command=root.destroy)
     close.pack(side="left")
@@ -577,85 +673,123 @@ def review(change, on_apply, on_failure=None):
     apply_button.pack(side="right")
     refresh()
     root.bind("<Escape>", lambda _e: root.destroy())
-    root.mainloop()
+    try:
+        shell.wait()
+    finally:
+        shell.destroy()
 
 
 def process(store, plan, project, *, retry=False):
-    """Verify, ask the person, apply and record. Messages never include original text."""
+    """Verify, review the final diff, export a private candidate and record the result."""
+    from spsheet_core.outcome import Outcome
     if project is None:
-        return "適用前に停止　GASの変更案は案件の changes/ に保存したものを指定してください．"
+        return Outcome("invalid", "GASの変更案は案件の changes/ に保存してください．")
     root = projects.project(project)
     pseudonyms = cell_exports.project_pseudonyms(root)
     try:
         sid = share.spreadsheet_of(root, plan.gas, pseudonyms)
     except (OSError, ValueError):
-        return "適用前に停止　共有元のスプレッドシートを特定できません．"
+        return Outcome("invalid", "共有元を特定できません．")
     book = sid or STANDALONE
     digest = store.claim_retry(plan, book) if retry else store.claim(plan, book)
     if not digest:
-        return "前回の状態を確認できないため，再確認できません" if retry else "受付済み"
-    outcome = {"status": "見送り"}
+        return Outcome("duplicate", "受付済み")
+    attempt_id = store.attempt_for(digest)
+    state = {"status": "declined", "candidate_id": None, "selected": 0}
 
     def allowed():
         return not sid or store.mode(sid, "gas_edit") != "禁止"
 
-    def on_apply(changed, reshare):
+    def on_export(changed, selected_count):
+        candidate_id = None
         try:
-            check(allowed(), "許可が変更されました．適用を中止しました．")
-            store.record(digest, APPLYING)
-            outcome["status"] = APPLYING
-            change.apply(changed)
-        except ReviewError as exc:  # raised before any replace, or after putting every file back
-            outcome["status"] = "適用前に停止"
-            outcome["reason"] = str(exc)
-            store.record(digest, "適用前に停止")
-            return f"適用を中止しました．{exc}"
+            check(selected_count == len(changed.selection), "選択件数が一致しません．")
+            check(allowed(), "許可が変更されました．候補の出力を中止しました．")
+            if attempt_id:
+                check(store.update_attempt_selection(attempt_id, selected_count, len(plan.edits) - selected_count),
+                      "試行の選択件数を確定できません．")
+                check(store.transition_attempt(attempt_id, "REVIEW", "READY"), "試行状態を確認できません．")
+                check(store.transition_attempt(attempt_id, "READY", "DISPATCHING"), "試行状態を確認できません．")
+            candidate_id = change.export_candidate(changed)
+        except ReviewError as exc:
+            state.update(status="rejected", message=str(exc))
+            store.record(digest, "候補出力前に拒否")
+            if attempt_id:
+                state_name = "DISPATCHING" if store.attempt(attempt_id)[6] == "DISPATCHING" else "REVIEW"
+                store.transition_attempt(attempt_id, state_name, "REJECTED_NOT_APPLIED", effect="none")
+            return f"候補を出力できませんでした．{exc}"
         except Exception as exc:
             access.record_error(exc)
-            outcome["status"] = "結果未確認"
-            store.record(digest, "結果未確認")
-            return "適用結果を確認できません．配置フォルダと backups/ を確認してください．"
-        store.record(digest, "確認して適用")
-        outcome["status"] = "確認して適用"
-        outcome["files"] = sorted(changed)
-        if not reshare:
-            return "原本に適用しました．AIに見せるには再共有してください．"
+            state.update(status="rejected", message="候補を確定できませんでした．原本と共有済み内容は変更していません．")
+            try:
+                store.record(digest, "候補出力前に停止")
+                if attempt_id:
+                    store.transition_attempt(attempt_id, "DISPATCHING", "REJECTED_NOT_APPLIED", effect="none")
+            except Exception:
+                pass
+            return state["message"]
+        state.update(status="gas_candidate_exported", candidate_id=candidate_id,
+                     selected=selected_count, unselected=len(plan.edits) - selected_count)
         try:
-            outcome["shared"] = change.reshare()
-            return "原本に適用し，変更後のGASをAIに再共有しました．"
-        except (ValueError, OSError) as exc:
+            store.record(digest, "候補出力済み")
+            if attempt_id:
+                check(store.transition_attempt(attempt_id, "DISPATCHING", "EXPORTED", effect="exported"),
+                      "候補は出力されましたが，試行履歴を確定できません．")
+        except Exception as exc:
             access.record_error(exc)
-            outcome["shared"] = None
-            return "原本に適用しました．再共有はできませんでした．GASの共有をやり直してください．"
+            state["status"] = "exported_unrecorded"
+            try:
+                if attempt_id and store.attempt(attempt_id)[6] == "DISPATCHING":
+                    store.transition_attempt(attempt_id, "DISPATCHING", "HISTORY_PENDING", effect="exported")
+            except Exception:
+                pass
+            return "候補を出力しましたが，履歴を確定できませんでした．再実行せず履歴を確認してください．"
+        return f"非公開候補を出力しました（識別子 {candidate_id}）．原本への取り込みと公開は別操作です．"
 
     def on_failure():
-        # Only before anything was replaced: on_apply records its own outcome first.
-        if outcome["status"] == "見送り":
-            outcome.update(status="適用前に停止", reason="変更内容を検査できませんでした．原本は変更していません．",
-                           unrecorded=True)
+        # Export callbacks record their own outcome; this covers errors before export begins.
+        if state["status"] == "declined":
+            state.update(status="rejected", message="候補出力前に停止しました．")
+            store.record(digest, "候補出力前に停止")
+            if attempt_id:
+                store.transition_attempt(attempt_id, "REVIEW", "REJECTED_NOT_APPLIED", effect="none")
 
     try:
         if not allowed():
             store.record(digest, "禁止")
-            return "禁止"
+            if attempt_id:
+                store.transition_attempt(attempt_id, "PREPARED", "REJECTED_NOT_APPLIED", effect="none")
+            return Outcome("rejected", "GASの変更は許可されていません．")
+        if attempt_id:
+            check(store.transition_attempt(attempt_id, "PREPARED", "REVIEW"), "試行状態を確認できません．")
         change = Change(store, root, plan, pseudonyms)
-        review(change, on_apply, on_failure)
+        review(change, on_export, on_failure)
     except ReviewError as exc:
-        store.record(digest, "適用前に停止")
-        return f"適用前に停止　{exc}"
+        store.record(digest, "候補出力前に拒否")
+        if attempt_id:
+            row = store.attempt(attempt_id)
+            if row and row[6] in ("PREPARED", "REVIEW", "READY"):
+                store.transition_attempt(attempt_id, row[6], "REJECTED_NOT_APPLIED", effect="none")
+        return Outcome("rejected", f"候補出力前に停止しました．{exc}", attempt_id=attempt_id)
     except Exception as exc:
-        if outcome["status"] != "見送り":
+        if state["status"] not in ("declined", "rejected"):
             raise
         access.record_error(exc)
-        store.record(digest, "適用前に停止")
-        return "適用前に停止　変更案を確認できませんでした．"
-    status = outcome["status"]
-    if status == "見送り" or (status == "適用前に停止" and outcome.get("unrecorded")):
-        store.record(digest, status)
-    if status == "確認して適用":
-        status += "　" + "・".join(outcome["files"])
-        if "shared" in outcome:
-            status += f"　sources/{plan.gas}/gas/ を再共有しました" if outcome["shared"] else "　再共有できませんでした"
-    elif status == "適用前に停止":
-        status += "　" + outcome["reason"]
-    return status
+        store.record(digest, "候補出力前に停止")
+        if attempt_id:
+            row = store.attempt(attempt_id)
+            if row and row[6] in ("PREPARED", "REVIEW", "READY"):
+                store.transition_attempt(attempt_id, row[6], "REJECTED_NOT_APPLIED", effect="none")
+        return Outcome("rejected", "候補出力前に停止しました．", attempt_id=attempt_id)
+    if state["status"] == "declined":
+        store.record(digest, "見送り")
+        if attempt_id:
+            store.transition_attempt(attempt_id, "REVIEW", "DECLINED", effect="none")
+        return Outcome("declined", "見送りました．原本と共有済み内容は変更していません．", attempt_id=attempt_id)
+    if state["status"] == "rejected":
+        return Outcome("rejected", "候補出力前に停止しました．", attempt_id=attempt_id)
+    message = ("非公開候補を出力しました．原本への取り込みと公開は別操作です．"
+               if state["status"] == "gas_candidate_exported" else
+               "候補を出力しましたが，履歴を確定できませんでした．再実行せず履歴を確認してください．")
+    return Outcome(state["status"], message, selected_count=state["selected"],
+                   unselected_count=state.get("unselected", 0), attempt_id=attempt_id)

@@ -1,12 +1,14 @@
 """Google clients for approved requests and human-only direct commands."""
 import os
+import json
 from pathlib import Path
 import random
 import time
 
 import gspread
+from google.auth.transport.requests import AuthorizedSession, Request
 from gspread.exceptions import APIError
-from gspread.http_client import HTTPClient
+from gspread.http_client import HTTPClient, SPREADSHEET_BATCH_UPDATE_URL
 
 READONLY = "https://www.googleapis.com/auth/spreadsheets.readonly"
 EDIT = "https://www.googleapis.com/auth/spreadsheets"
@@ -47,6 +49,34 @@ def rejected_status(exc):
     return code if type(code) is int and code in NOT_APPLIED else None
 
 
+def batch_update_bytes(http, spreadsheet_id, body):
+    """Send the reviewed UTF-8 JSON body once and accept only a complete matching ACK."""
+    expected = json.loads(body)
+    response = http.session.request(
+        method="post", url=SPREADSHEET_BATCH_UPDATE_URL % spreadsheet_id,
+        data=body, headers={"Content-Type": "application/json"},
+        timeout=http.timeout, allow_redirects=False,
+    )
+    if not 200 <= response.status_code < 300:
+        raise APIError(response)
+    try:
+        result = response.json()
+    except (ValueError, TypeError):
+        raise RuntimeError("送信結果を確認できません．") from None
+    if (not isinstance(result, dict) or result.get("spreadsheetId") != spreadsheet_id
+            or not isinstance(result.get("replies"), list)
+            or len(result["replies"]) != len(expected["requests"])
+            or not all(isinstance(reply, dict) for reply in result["replies"])):
+        raise RuntimeError("送信結果を確認できません．")
+    return result
+
+
+def prepare_write(http, spreadsheet_id):
+    """Complete any necessary credential refresh before reserving dispatch."""
+    if isinstance(http, HTTPClient):
+        http.auth.before_request(Request(), "POST", SPREADSHEET_BATCH_UPDATE_URL % spreadsheet_id, {})
+
+
 def require_local():
     if "SPSHEET_RECEIVER" in os.environ:
         raise RuntimeError("受信側でのみ接続できます．")
@@ -67,5 +97,7 @@ def writer():
         raise ValueError("書き込み用の鍵には絶対パスを指定してください．")
     options = {} if filename is None else {"filename": filename}
     http = gspread.service_account(scopes=[EDIT], **options).http_client
+    http.session.close()
+    http.session = AuthorizedSession(http.auth, max_refresh_attempts=0)
     http.set_timeout(TIMEOUT)
     return http

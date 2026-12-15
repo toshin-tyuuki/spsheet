@@ -26,6 +26,17 @@ class Analysis:
     attributes: frozenset[int] = frozenset()
     warnings: tuple[str, ...] = ()
 
+    @property
+    def status(self):
+        if not self.warnings:
+            return "parsed"
+        if any(item.startswith("ambiguous") for item in self.warnings):
+            return "ambiguous"
+        if any(item.startswith("unsupported") or item in {"invalid_chip", "invalid_invocation"}
+               for item in self.warnings):
+            return "unsupported"
+        return "invalid"
+
     def signature(self):
         """What two readings of one source must share to mean the same: token kinds and
         extents, call arities and omitted arguments, scopes, tables and attributes."""

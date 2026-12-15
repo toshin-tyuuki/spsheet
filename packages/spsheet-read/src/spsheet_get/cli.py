@@ -47,6 +47,10 @@ def main(argv=None, *, name="spsheet-get") -> int:
     if command == "request":
         from . import request
         return request.main(rest, prog)
+    if command in ("structure", "review-cells") and rest in (["--help"], ["-h"]):
+        from . import cell_args, structure
+        (structure if command == "structure" else cell_args).build_parser(prog).print_help()
+        return 0
     if command in ("structure", "review-cells") and "SPSHEET_RECEIVER" in os.environ:
         print("この端末では直接取得できません．spsheet-read request を使ってください．", file=sys.stderr)
         return 1

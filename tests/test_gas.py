@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -71,6 +72,42 @@ def processed(disclosure, key=b"k" * 32, files=None):
 
 
 class RedactionTest(unittest.TestCase):
+    def test_release_acl_accepts_private_owner_fixture(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            nested = root / "fixture" / "nested"
+            nested.mkdir(parents=True)
+            sample = nested / "sample.txt"
+            sample.write_text("synthetic", encoding="utf-8")
+            if os.name != "nt":
+                for path in (root, root / "fixture", nested):
+                    path.chmod(0o700)
+                sample.chmod(0o600)
+            self.assertTrue(gas.verify_release_acl((root, root / "fixture", nested, sample)))
+
+    def test_release_acl_rejects_another_principals_allow_ace(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            nested = root / "fixture" / "nested"
+            nested.mkdir(parents=True)
+            sample = nested / "sample.txt"
+            sample.write_text("synthetic", encoding="utf-8")
+            if os.name == "nt":
+                result = subprocess.run(
+                    ["icacls.exe", str(root), "/grant", "*S-1-1-0:(OI)(CI)(F)"],
+                    capture_output=True, text=True, timeout=10,
+                )
+                self.assertEqual(result.returncode, 0)
+            else:
+                root.chmod(0o755)
+            self.assertFalse(gas.verify_release_acl((root, root / "fixture", nested, sample)))
+
+    def test_release_relative_names_reject_portability_and_prefix_collisions(self):
+        for names in (("Code.gs", "code.GS"), ("é.gs", "e\u0301.gs"),
+                      ("lib", "lib/Code.gs"), ("a.gs/b.js", "A.GS")):
+            with self.subTest(names=names), self.assertRaises(ValueError):
+                gas.validate_relative_names(names)
+
     def test_limited_hides_credentials_and_business_text_but_keeps_structure(self):
         results = processed("limited")
         output = "".join(r.text for r in results.values())
@@ -355,7 +392,7 @@ class FolderTest(unittest.TestCase):
         code, _ = self.request("--id", BOUND, review=self.confirm())
         self.assertEqual(code, 0, self.err.getvalue())
         label = cell_exports.project_pseudonyms(self.project).spreadsheet(BOUND)[1:-1]
-        shared = self.project / "sources" / label / "gas"
+        shared = gas.verify(self.project, BOUND, cell_exports.project_pseudonyms(self.project))
         self.assertEqual({p.relative_to(shared).as_posix() for p in shared.rglob("*") if p.is_file()},
                          {"Code.gs", "index.html", "appsscript.json", "lib/Util.gs", "manifest.json"})
         everything = "".join(p.read_text(encoding="utf-8") for p in shared.rglob("*") if p.is_file())
@@ -367,14 +404,21 @@ class FolderTest(unittest.TestCase):
         self.assertEqual(manifest["skipped_files"], 2)
         self.assertEqual({f["name"]: f["status"] for f in manifest["files"]}["Broken.gs"], "withheld")
         self.assertTrue(any(r["api"] == "getSheetByName" and not r["resolved"] for r in manifest["references"]))
-        self.assertIn(f"sources/{label}/gas/", self.out.getvalue())
-        # Re-import: removed files disappear, labels stay the same, nothing else is left behind.
+        self.assertIn(f"sources/{label}/releases/", self.out.getvalue())
+        previous = shared
+        previous_bytes = {p.relative_to(previous).as_posix(): p.read_bytes()
+                          for p in previous.rglob("*") if p.is_file()}
+        # Re-import creates a new immutable generation and leaves the old release intact.
         (folder / "gas" / "index.html").unlink()
         self.assertEqual(self.request("--id", BOUND, review=self.confirm())[0], 0)
-        self.assertFalse((shared / "index.html").exists())
+        current = gas.verify(self.project, BOUND, cell_exports.project_pseudonyms(self.project))
+        self.assertNotEqual(previous, current)
+        self.assertTrue((previous / "index.html").exists())
+        self.assertEqual({p.relative_to(previous).as_posix(): p.read_bytes()
+                          for p in previous.rglob("*") if p.is_file()}, previous_bytes)
+        self.assertFalse((current / "index.html").exists())
         self.assertIn(cell_exports.project_pseudonyms(self.project).sheet(BOUND, "売上明細"),
-                      (shared / "Code.gs").read_text(encoding="utf-8"))
-        self.assertEqual([p.name for p in shared.parent.iterdir()], ["gas"])
+                      (current / "Code.gs").read_text(encoding="utf-8"))
 
     def test_source_limits_before_loading_contents(self):
         folder = gas.ensure_folder(self.project, BOUND, "売上")
@@ -474,35 +518,31 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
         self.place(folder, {"Code.gs": CODE, "lib/Util.gs": "function util() {}"})
         self.assertEqual(self.request("--id", BOUND, review=self.confirm())[0], 0)
         label = cell_exports.project_pseudonyms(self.project).spreadsheet(BOUND)[1:-1]
-        shared = self.project / "sources" / label / "gas"
+        shared = gas.verify(self.project, BOUND, cell_exports.project_pseudonyms(self.project))
         manifest = json.loads((shared / "manifest.json").read_text(encoding="utf-8"))
         for entry in manifest["files"]:
             self.assertEqual(hashlib.sha256((shared / entry["name"]).read_bytes()).hexdigest(), entry["sha256"])
         before = {p: p.read_bytes() for p in shared.rglob("*") if p.is_file()}
         self.place(folder, {"Code.gs": "function changed() {}"})
-        real_rename = Path.rename
-
-        def fail_second(path, target):
-            if path.name.startswith(".gas-") and not path.name.startswith(".gas-old-"):
-                raise OSError("synthetic")
-            return real_rename(path, target)
-        with patch.object(Path, "rename", fail_second):
-            self.assertEqual(self.request("--id", BOUND, review=self.confirm())[0], 1)
-        self.assertEqual({p: p.read_bytes() for p in shared.rglob("*") if p.is_file()}, before)
-        # A run killed between the renames leaves the old copy aside; the next run puts it back first.
-        unrelated = shared.parent / ".gas-notes"
-        unrelated.mkdir()
-        aside = shared.parent / ".gas-old-0123456789ab"
-        shared.rename(aside)
+        def fail_gate():
+            self.assertFalse((shared.parent / "releases" / "rel-does-not-exist").exists())
+            raise RuntimeError("synthetic gate failure")
         pseudonyms = cell_exports.project_pseudonyms(self.project)
-        with patch.object(Path, "rename", fail_second):
-            with self.assertRaises(OSError):
-                gas.publish(self.project, gas.prepare(self.project, BOUND, "limited", pseudonyms), pseudonyms)
+        bundle = gas.prepare(self.project, BOUND, "limited", pseudonyms)
+        with self.assertRaisesRegex(RuntimeError, "synthetic gate failure"):
+            gas.publish(self.project, bundle, pseudonyms, before_visible=fail_gate)
         self.assertEqual({p: p.read_bytes() for p in shared.rglob("*") if p.is_file()}, before)
-        gas.publish(self.project, gas.prepare(self.project, BOUND, "limited", pseudonyms), pseudonyms)
-        self.assertFalse(aside.exists())
-        self.assertTrue(unrelated.is_dir())
-        self.assertIn("changed", (shared / "Code.gs").read_text(encoding="utf-8"))
+        self.assertEqual(gas.verify(self.project, BOUND, pseudonyms), shared)
+
+        real_release = cell_exports.gas_release
+        def fail_active(project, label, release_id, path, digest, state, **kwargs):
+            if state == "PUBLISHED":
+                raise OSError("synthetic journal failure")
+            return real_release(project, label, release_id, path, digest, state, **kwargs)
+        with patch.object(cell_exports, "gas_release", side_effect=fail_active):
+            with self.assertRaises(gas.PublicationUncertain):
+                gas.publish(self.project, gas.prepare(self.project, BOUND, "limited", pseudonyms), pseudonyms)
+        self.assertEqual(gas.verify(self.project, BOUND, pseudonyms), shared)
 
     def test_a_limit_lowered_during_review_stops_detailed_sharing(self):
         folder = gas.ensure_folder(self.project, BOUND, "売上")
@@ -521,7 +561,7 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
         store.update(MASTER, {}, disclosure="full")
         self.assertEqual(self.request("--id", BOUND, review=self.confirm("full"))[0], 0)
         label = cell_exports.project_pseudonyms(self.project).spreadsheet(BOUND)[1:-1]
-        body = (self.project / "sources" / label / "gas" / "Code.gs").read_text(encoding="utf-8")
+        body = (gas.verify(self.project, BOUND, cell_exports.project_pseudonyms(self.project)) / "Code.gs").read_text(encoding="utf-8")
         self.assertIn("顧客台帳", body)
 
     def test_declining_or_prohibiting_shares_nothing(self):
@@ -553,8 +593,8 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
                                        "SpreadsheetApp.getActiveSpreadsheet(); }" % MASTER})
         code, store = self.request("--standalone", review=self.confirm())
         self.assertEqual(code, 0, self.err.getvalue())
-        shared = self.project / "sources" / gas.STANDALONE / "gas"
         names = cell_exports.project_pseudonyms(self.project)
+        shared = gas.verify(self.project, None, names)
         body = (shared / "Main.gs").read_text(encoding="utf-8")
         self.assertIn(names.sheet(MASTER, "顧客台帳"), body)
         manifest = json.loads((shared / "manifest.json").read_text(encoding="utf-8"))

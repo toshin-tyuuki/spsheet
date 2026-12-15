@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from spsheet_core import access, projects
 from spsheet_get import cli as read
-from spsheet_get import execution
+from spsheet_get import execution, review_cells
 from spsheet_write import cli as write, engine
 from test_changes import ADD, plan, op
 from test_write import SID, metadata
@@ -82,9 +82,9 @@ class OnDemandTest(unittest.TestCase):
         self.reader.assert_not_called()
 
     def test_downgrade_during_fetch_discards_full_output(self):
-        self.store.update(SID, {"structure": ("許可", 0)}, disclosure="full")
+        self.store.update(SID, {"structure": ("許可", 0)}, disclosure="full", auto_disclosure="full")
 
-        def downgrade(_client, args, _reviewed):
+        def downgrade(_client, args, _reviewed, *, titles):
             self.assertEqual(args.disclosure, "full")
             self.store.update(SID, {}, disclosure="limited")
             return "private-canary", 0
@@ -92,6 +92,8 @@ class OnDemandTest(unittest.TestCase):
         with patch.object(execution.structure, "extract", side_effect=downgrade) as extract:
             self.assertEqual(read.main(self.request), 1)
             extract.assert_called_once()
+        self.assertEqual(self.store.disclosure(SID), "limited")
+        self.assertEqual(self.store.history()[0][2], "取得中止")
         self.assertNotIn("private-canary", self.out.getvalue() + self.err.getvalue())
         self.assertFalse(list(Path("projects/demo/data").iterdir()))
 
@@ -121,7 +123,11 @@ class OnDemandTest(unittest.TestCase):
             "sheets": [{"properties": {"sheetId": 0, "title": "Tab", "sheetType": "GRID",
                                        "gridProperties": {"rowCount": 5, "columnCount": 3}}}],
         }
-        original = execution.review_cells.CellReview
+        # A pre-existing interpreter must not capture the request's entry variables.
+        other = tk.Tk()
+        other.withdraw()
+        self.addCleanup(other.destroy)
+        original = review_cells.CellReview
         observed = []
 
         def build(root, **kwargs):
@@ -132,7 +138,7 @@ class OnDemandTest(unittest.TestCase):
             root.after(150, dismiss)
             return app
 
-        with patch.object(execution.review_cells, "CellReview", build):
+        with patch.object(review_cells, "CellReview", build):
             self.assertEqual(read.main(["request", "cells", "--project", "demo",
                                         "--id", SID, "--suggest", "Tab!A1"]), 1)
         self.assertEqual(observed[0][:2], (SID, True))
@@ -184,7 +190,7 @@ class OnDemandTest(unittest.TestCase):
         self.assertEqual(seen, ["limited", "full", "limited", "full"])
 
     @unittest.skipIf(os.environ.get("SPSHEET_SKIP_GUI_TESTS"), "GUI disabled")
-    def test_structure_dialog_allows_switching_to_full_even_when_limit_is_limited(self):
+    def test_structure_dialog_full_choice_is_one_time_by_default(self):
         import tkinter as tk
         from tkinter import ttk
         try:
@@ -214,10 +220,10 @@ class OnDemandTest(unittest.TestCase):
             )
         self.assertIsInstance(result, dict)
         self.assertEqual(result["disclosure"], "full")
-        self.assertEqual(result["update_limit"], "full")
+        self.assertIsNone(result["update_limit"])
 
     @unittest.skipIf(os.environ.get("SPSHEET_SKIP_GUI_TESTS"), "GUI disabled")
-    def test_structure_dialog_unchecking_update_limit_keeps_auto_default_limited(self):
+    def test_structure_dialog_saving_full_limit_requires_explicit_checkbox(self):
         import tkinter as tk
         from tkinter import ttk
         try:
@@ -235,9 +241,37 @@ class OnDemandTest(unittest.TestCase):
             radios = [w for w in widgets(root) if isinstance(w, ttk.Radiobutton)]
             next(r for r in radios if r.cget("value") == "full").invoke()
             root.update()
-            # Uncheck "update limit to full" -> one-time full only.
             checks = [w for w in widgets(root) if isinstance(w, ttk.Checkbutton)]
+            self.assertFalse(checks[0].instate(["selected"]))
             checks[0].invoke()
+            next(w for w in widgets(root) if isinstance(w, ttk.Button) and w.cget("text") == "この範囲で取得").invoke()
+
+        with patch.object(tk.Tk, "mainloop", drive):
+            result = execution._choose_structure_disclosure(
+                "demo", SID, "limited", title="合成台帳", allow_manage=True, auto_fetch_title=False,
+            )
+        self.assertEqual(result["disclosure"], "full")
+        self.assertEqual(result["update_limit"], "full")
+
+    @unittest.skipIf(os.environ.get("SPSHEET_SKIP_GUI_TESTS"), "GUI disabled")
+    def test_structure_dialog_one_time_full_with_auto_grant_keeps_limited_default(self):
+        import tkinter as tk
+        from tkinter import ttk
+        try:
+            tk.Tk().destroy()
+        except tk.TclError:
+            self.skipTest("no display")
+
+        def widgets(w):
+            yield w
+            for c in w.winfo_children():
+                yield from widgets(c)
+
+        def drive(root):
+            root.update()
+            radios = [w for w in widgets(root) if isinstance(w, ttk.Radiobutton)]
+            next(r for r in radios if r.cget("value") == "full").invoke()
+            root.update()
             # Enable future auto-allow -> auto default must remain clamped to limited.
             next(r for r in radios if r.cget("value") == "allow").invoke()
             root.update()

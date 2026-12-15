@@ -183,6 +183,55 @@ class FormulaLimitsTest(unittest.TestCase):
         for text in (f"={name}a!A1", f"='{name}a'!A1"):
             self.assertTrue(formula.dependencies(text)["unparsed"])
 
+
+class FormulaBindingTest(unittest.TestCase):
+    def test_binding_uses_sheet_and_named_range_ids_and_relative_anchors(self):
+        meta = {"sheets": [
+            {"properties": {"sheetId": 3, "title": "Rates"}},
+            {"properties": {"sheetId": 8, "title": "Sales"}, "tables": [{"name": "orders"}]},
+        ], "namedRanges": [{"namedRangeId": "nr-rate", "name": "Rate", "range": {"sheetId": 3}}]}
+        bound = formula.bind("=Rate+A1+Sales!B3+orders[amount]", 2, 2, sheet_id=8,
+                             names=formula.workbook_names(meta), catalog=formula.workbook_catalog(meta))
+        self.assertEqual(bound.resolution, formula.Resolution.RESOLVED)
+        self.assertEqual(bound.normal_form, "=Rate+R[-1]C[-1]+Sales!R[1]C[0]+orders[amount]")
+        self.assertIn(("named_range", "nr-rate"), [item.identity for item in bound.references])
+        self.assertIn(("sheet", 8), [item.identity for item in bound.references])
+        self.assertIn(("table", "8:orders"), [item.identity for item in bound.references])
+        self.assertIn((-1, -1), [item.relative_anchor for item in bound.references])
+        self.assertEqual(formula.derive(bound)["sheets"], ["Rates", "Sales"])
+        cells = formula.bind("=Sales!B3:C4+A1", 2, 2, sheet_id=3, catalog=formula.workbook_catalog(meta))
+        self.assertEqual([item.identity for item in cells.references if item.kind == "cell"],
+                         [("sheet", 8), ("sheet", 8), ("sheet", 3)])
+
+    def test_ambiguous_unresolved_and_dynamic_references_do_not_get_normal_forms(self):
+        ambiguous = formula.workbook_catalog({"sheets": [], "namedRanges": [
+            {"namedRangeId": "one", "name": "Tax", "range": {"sheetId": 1}},
+            {"namedRangeId": "two", "name": "Tax", "range": {"sheetId": 2}},
+        ]})
+        bound = formula.bind("=Tax+A1", 1, 1, catalog=ambiguous)
+        self.assertEqual(bound.resolution, formula.Resolution.AMBIGUOUS)
+        self.assertIsNone(bound.normal_form)
+        unknown = formula.bind("=UnknownName+A1")
+        self.assertEqual(unknown.resolution, formula.Resolution.UNRESOLVED)
+        self.assertIsNone(unknown.normal_form)
+        dynamic = formula.bind("=OFFSET(A1,1,0)")
+        self.assertEqual(dynamic.resolution, formula.Resolution.DYNAMIC)
+        self.assertIsNone(dynamic.normal_form)
+        column_name_catalog = formula.workbook_catalog({"sheets": [], "namedRanges": [
+            {"namedRangeId": "column-or-name", "name": "A", "range": {"sheetId": 1}},
+        ]})
+        column_name = formula.bind("=A:A", catalog=column_name_catalog)
+        self.assertEqual(column_name.resolution, formula.Resolution.AMBIGUOUS)
+        # Ambiguous syntax must not be reported as a runtime-dynamic reference.
+        self.assertEqual(formula.derive(column_name)["dynamic_references"], [])
+        self.assertIsNone(column_name.normal_form)
+
+    def test_parse_results_keep_invalid_unsupported_and_ambiguous_distinct(self):
+        self.assertEqual(formula.analyze("=SUM(A1+)").status, "invalid")
+        self.assertEqual(formula.analyze("=SUM(A1:2.5)").status, "invalid")
+        self.assertEqual(formula.analyze("=SUM(1,5)", None).status, "ambiguous")
+        self.assertEqual(formula.bind("=A1", mode="R1C1").analysis.status, "unsupported")
+
     def test_pathological_formulas_scale_linearly_even_without_the_cap(self):
         # Before the sheet-name bound, each of these took quadratic time
         # (tens of seconds at this size). The margin below is intentionally wide.

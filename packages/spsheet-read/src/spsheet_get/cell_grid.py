@@ -64,6 +64,10 @@ class GridView(ttk.Frame):
         self.drag_prev: dict[tuple[str, int, int], tuple[bool, str | None]] = {}
         self._last_header_col: int | None = None
         self._last_header_row: int | None = None
+        self._shift_anchor: tuple[int, int] | None = None
+        self._shift_keys: set[tuple[str, int, int]] = set()
+        self._shift_states: dict[tuple[str, int, int], tuple[bool, str | None]] = {}
+        self._shift_paint = False
         self._resizing_col: int | None = None
         self._resize_start_x: float = 0.0
         self._resize_start_w: int = self.default_cell_w
@@ -105,8 +109,8 @@ class GridView(ttk.Frame):
         self.body.bind("<space>", lambda _e: self.toggle_focused() or "break")
         self.body.bind("<Control-a>", lambda _e: self._corner_click() or "break")
         self.body.bind("<Control-A>", lambda _e: self._corner_click() or "break")
-        self.body.bind("<MouseWheel>", lambda e: self._wheel(e, False))
-        self.body.bind("<Shift-MouseWheel>", lambda e: self._wheel(e, True))
+        ui.bind_wheel(self.body, lambda e: self._wheel(e, False))
+        ui.bind_wheel(self.body, lambda e: self._wheel(e, True), shift=True)
         self.body.bind("<Next>", lambda _e: self._page(1, 0))
         self.body.bind("<Prior>", lambda _e: self._page(-1, 0))
         self.body.bind("<Shift-Next>", lambda _e: self._page(0, 1))
@@ -181,6 +185,9 @@ class GridView(ttk.Frame):
         self.sheet = None
         self.focus_pos = None
         self.anchor = None
+        self._shift_anchor = None
+        self._shift_keys.clear()
+        self._shift_states.clear()
         self.paint_state = None
         self.drag_prev = {}
         self._last_view = None
@@ -193,6 +200,9 @@ class GridView(ttk.Frame):
     def set_sheet(self, sheet: SheetInfo, start: tuple[int, int] = (1, 1), highlight: CellRange | None = None) -> None:
         self.sheet = sheet
         self.anchor = None
+        self._shift_anchor = None
+        self._shift_keys.clear()
+        self._shift_states.clear()
         self.paint_state = None
         self.drag_prev = {}
         self._last_view = None
@@ -488,7 +498,9 @@ class GridView(ttk.Frame):
         self.drag_prev = {}
         self.last_range = CellRange(self.sheet.title, *pos, *pos)
         if getattr(event, "state", 0) & 0x1 and self.focus_pos is not None:
-            self.anchor, self.paint_state = self.focus_pos, True
+            self.anchor, self.paint_state = self._shift_anchor or self.focus_pos, True
+            if self._shift_anchor is None:
+                self._shift_anchor = self.anchor
             first_row, last_row = min(self.anchor[0], pos[0]), max(self.anchor[0], pos[0])
             first_col, last_col = min(self.anchor[1], pos[1]), max(self.anchor[1], pos[1])
             has_unloaded = any(
@@ -498,12 +510,16 @@ class GridView(ttk.Frame):
             )
             if self.on_before_change:
                 self.on_before_change()
-            self._paint(self.anchor, pos)
-            self._set_focus(pos)
+            self._shift_paint = True
+            self._set_shift_range(pos)
             if has_unloaded and self.on_notice is not None:
                 self.on_notice("まだ読み込んでいないセルは選択されません．範囲を表示して読み込んでから選んでください")
             return
         self.anchor = pos
+        self._shift_paint = False
+        self._shift_anchor = None
+        self._shift_keys.clear()
+        self._shift_states.clear()
         key = self._selectable(*pos)
         self.paint_state = None if key is None else not self.is_selected(key)
         self._set_focus(pos)
@@ -518,13 +534,18 @@ class GridView(ttk.Frame):
         pos = self._pos(event)
         if pos is None or self.anchor is None or pos == self.focus_pos:
             return
-        if self.paint_state is not None:
+        if self._shift_paint:
+            self._set_shift_range(pos)
+        elif self.paint_state is not None:
             self._paint(self.anchor, pos)
-        self._set_focus(pos)
+            self._set_focus(pos)
+        else:
+            self._set_focus(pos)
 
     def _release(self, _event) -> None:
         had_paint = self.paint_state is not None
         self.anchor = None
+        self._shift_paint = False
         self.paint_state = None
         self.drag_prev = {}
         if had_paint and self.on_after_change:
@@ -554,6 +575,24 @@ class GridView(ttk.Frame):
             self.drag_prev.setdefault(key, (self.is_selected(key), self.group_for(key)))
         self.on_toggle(keys, bool(self.paint_state))
 
+    def _set_shift_range(self, pos) -> None:
+        start = self._shift_anchor
+        keys = self._keys(range(min(start[0], pos[0]), max(start[0], pos[0]) + 1),
+                          range(min(start[1], pos[1]), max(start[1], pos[1]) + 1))
+        next_keys = set(keys)
+        affected = self._shift_keys | next_keys
+        for key in affected:
+            self._shift_states.setdefault(key, (self.is_selected(key), self.group_for(key)))
+        self.on_restore([(key, *self._shift_states[key]) for key in affected])
+        self._shift_keys = next_keys
+        self.last_range = CellRange(self.sheet.title, min(start[0], pos[0]), min(start[1], pos[1]),
+                                    max(start[0], pos[0]), max(start[1], pos[1]))
+        self._set_focus(pos)
+        self._see(*pos)
+        if keys:
+            self.on_toggle(keys, True)
+        self.refresh()
+
     def toggle_focused(self) -> bool:
         if self.sheet is None or self.focus_pos is None:
             return False
@@ -567,7 +606,7 @@ class GridView(ttk.Frame):
         return True
 
     def _wheel(self, event, horizontal: bool) -> str:
-        step = 1 if event.delta < 0 else -1
+        step = ui.wheel_step(event)
         if horizontal:
             self.body.xview_scroll(2 * step, "units")
         else:
@@ -580,6 +619,9 @@ class GridView(ttk.Frame):
         row = min(max(self.focus_pos[0] + d_row, 1), self.n_rows)
         col = min(max(self.focus_pos[1] + d_col, 1), self.n_cols)
         if (row, col) != self.focus_pos:
+            self._shift_anchor = None
+            self._shift_keys.clear()
+            self._shift_states.clear()
             self._set_focus((row, col))
             self._see(row, col)
             self.refresh()
@@ -588,37 +630,27 @@ class GridView(ttk.Frame):
     def _shift_move(self, d_row: int, d_col: int) -> str:
         if self.sheet is None or self.focus_pos is None:
             return "break"
-        start = self.focus_pos
-        row = min(max(start[0] + d_row, 1), self.n_rows)
-        col = min(max(start[1] + d_col, 1), self.n_cols)
-        if (row, col) == start:
+        focus = self.focus_pos
+        row = min(max(focus[0] + d_row, 1), self.n_rows)
+        col = min(max(focus[1] + d_col, 1), self.n_cols)
+        if (row, col) == focus:
             return "break"
+        if self._shift_anchor is None:
+            self._shift_anchor = focus
         if self.on_before_change:
             self.on_before_change()
-        keys = self._keys(
-            range(min(start[0], row), max(start[0], row) + 1),
-            range(min(start[1], col), max(start[1], col) + 1),
-        )
-        self.last_range = CellRange(
-            self.sheet.title, min(start[0], row), min(start[1], col),
-            max(start[0], row), max(start[1], col),
-        )
-        self._set_focus((row, col))
-        self._see(row, col)
-        if keys:
-            self.on_toggle(keys, True)
-            if self.on_after_change:
-                self.on_after_change()
-        else:
-            if self.on_after_change:
-                self.on_after_change()
-            self.refresh()
+        self._set_shift_range((row, col))
+        if self.on_after_change:
+            self.on_after_change()
         return "break"
 
     def _page(self, d_row: int, d_col: int) -> str:
         window = self.window()
         if window is None or self.focus_pos is None:
             return "break"
+        self._shift_anchor = None
+        self._shift_keys.clear()
+        self._shift_states.clear()
         step_rows, step_cols = max(1, window[1] - window[0]), max(1, window[3] - window[2])
         self.body.yview_scroll(d_row * step_rows, "units")
         self.body.xview_scroll(d_col * step_cols, "units")

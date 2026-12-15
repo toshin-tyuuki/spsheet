@@ -407,6 +407,7 @@ name = "spsheet-core"
 version = "0.1.1"
 source = { editable = "packages/spsheet-core" }
 dependencies = [
+    { name = "google-auth" },
     { name = "gspread" },
     { name = "tree-sitter" },
     { name = "tree-sitter-bash" },
@@ -414,6 +415,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "google-auth", specifier = ">=2.63.5" },
     { name = "gspread", specifier = ">=6.2.1" },
     { name = "tree-sitter", specifier = ">=0.27.0" },
     { name = "tree-sitter-bash", specifier = ">=0.25.1" },

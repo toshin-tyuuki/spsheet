@@ -7,7 +7,7 @@ import socket
 import sqlite3
 import sys
 
-from spsheet_core import access, projects, protection, receiver
+from spsheet_core import access, outcome, projects, protection, receiver
 from spsheet_get import execution
 from spsheet_write import cli, changes
 
@@ -16,6 +16,24 @@ def dispatch(request):
     # Return only explicit command results. Never forward process output or tracebacks.
     if type(request) is dict and set(request) == {"health"} and request["health"] is True:
         return 0, "受信側は応答しています．"
+    if type(request) is dict and set(request) == {"capabilities"} and request["capabilities"] is True:
+        return 0, outcome.SCHEMA
+    if type(request) is dict and set(request) == {"schema", "request_ref", "payload"}:
+        ref, payload = request["request_ref"], request["payload"]
+        if request["schema"] != outcome.SCHEMA or type(payload) is not dict or set(payload) not in (
+                {"read", "args"}, {"write", "review", "project"}):
+            raise ValueError
+        command = "read" if "read" in payload else "write"
+        outcome.Outcome("invalid").project(command, ref)  # Validate before executing.
+        token = outcome.request_ref.set(ref)
+        previous = outcome.current.set(None)
+        try:
+            code, _ = dispatch(payload)
+            result = outcome.resolved(code)
+            return result.code, receiver.encode(result.project(command, ref)).decode()
+        finally:
+            outcome.current.reset(previous)
+            outcome.request_ref.reset(token)
     messages = []
 
     def report(message, **kwargs):

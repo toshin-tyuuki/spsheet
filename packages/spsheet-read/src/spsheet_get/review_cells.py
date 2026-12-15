@@ -9,7 +9,6 @@ AI proposals, undo/redo, right-click actions, and a searchable final confirmatio
 
 from __future__ import annotations
 
-import argparse
 import json
 import math
 import queue
@@ -17,11 +16,13 @@ import re
 import sys
 import threading
 import tkinter as tk
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from spsheet_core import extract_id, google, projects, review_style as ui
+from spsheet_core import google, projects, review_style as ui
+from .cell_args import (MAX_REASON, MAX_SUGGESTIONS, Suggestion, build_parser,
+                        extract_spreadsheet_id, group_name, suggestion_from_args)
 from . import cell_exports, structure
 from .cell_grid import GridView, MASKED_FG
 from .cell_selection import (
@@ -29,6 +30,7 @@ from .cell_selection import (
     Candidate, CellRange, SheetInfo, SelectionStore, approved_payload, cell,
     column_label, column_number, parse_range, parse_user_ranges, split_cell,
 )
+from .grid_read import GridReadSpec, validate_grid_response
 
 DETAIL_HINT = "✓ 元の値で保存　　〈仮名〉仮名で保存　　クリック・ドラッグ・Shift拡張・右クリック・Ctrl+A 全選択・Ctrl+Z 戻す"
 
@@ -37,7 +39,7 @@ LARGE_LOAD_CONFIRM = 12_000  # ask before fetching more than this many unread ce
 MAX_UNDO = 50
 MAX_UNDO_ENTRIES = 50_000  # cap total stored delta entries across the undo stack
 FIELDS = (
-    "sheets(properties(sheetId,title),data(startRow,startColumn,rowData(values("
+    "spreadsheetId,sheets(properties(sheetId,title,sheetType),data(startRow,startColumn,rowData(values("
     "userEnteredValue(stringValue,numberValue,boolValue,formulaValue),"
     "effectiveValue(stringValue,numberValue,boolValue,errorValue(type)),formattedValue))))"
 )
@@ -113,11 +115,22 @@ def candidates_from_response(response: dict, requested: CellRange, expected_gid:
     return candidates
 
 
-def fetch_candidates(client, spreadsheet_id: str, requested: CellRange, *, expected_gid: int | None = None) -> list[Candidate]:
+def fetch_candidates(client, spreadsheet_id: str, requested: CellRange, *, expected_gid: int | None = None,
+                     epoch: str | None = None) -> list[Candidate]:
+    if requested.size > MAX_FETCH_CELLS:
+        raise ValueError(f"一度に取得できる上限は{MAX_FETCH_CELLS:,}セルです")
+    if epoch is not None and expected_gid is None:
+        raise ValueError("取得対象のタブIDを確認できません")
     response = client.http_client.fetch_sheet_metadata(
         spreadsheet_id,
         params={"ranges": requested.a1, "includeGridData": True, "fields": FIELDS},
     )
+    if expected_gid is not None and epoch is not None:
+        spec = GridReadSpec(spreadsheet_id, expected_gid, requested.sheet,
+                            (requested.first_row - 1, requested.first_col - 1,
+                             requested.last_row, requested.last_col),
+                            ("userEnteredValue", "effectiveValue", "formattedValue"), epoch)
+        response = validate_grid_response(spec, response)
     return candidates_from_response(response, requested, expected_gid)
 
 
@@ -153,126 +166,6 @@ def fetch_book_sheets(client, spreadsheet_id: str) -> tuple[str, list[SheetInfo]
     if not isinstance(title, str):
         title = ""
     return title, _sheets_from_response(response)
-
-
-def extract_spreadsheet_id(text: str) -> str | None:
-    """Accept a bare spreadsheet ID or a spreadsheet URL."""
-    return extract_id(text.strip())
-
-
-MAX_SUGGESTIONS = 12
-MAX_REASON = 600
-SAFE_SAVE_AS = re.compile(r"[\w .\-/\\:~]+")
-
-
-@dataclass(frozen=True)
-class Suggestion:
-    """What the AI proposes on the command line. It only pre-fills the screen: the person selects and confirms."""
-
-    spreadsheet_id: str | None = None
-    ranges: tuple[CellRange, ...] = ()
-    reason: str = ""
-    save_as: Path | None = None
-    purpose: str = ""
-    notes: tuple[tuple[CellRange, str], ...] = ()
-    groups: tuple[tuple[CellRange, str], ...] = ()
-    project: Path | None = field(default=None, compare=False)
-
-    def description(self) -> str:
-        lines = []
-        if self.purpose:
-            lines.append(f"目的　{self.purpose}")
-        if self.reason:
-            lines.append(f"理由　{self.reason}")
-        for area, note in self.notes:
-            lines.append(f"{area.a1}　{note}")
-        for group in dict.fromkeys(name for _, name in self.groups):
-            areas = " ↔ ".join(area.a1 for area, name in self.groups if name == group)
-            lines.append(f"仮名化の提案　{group}　{areas}")
-        return "\n".join(lines)
-
-
-def group_name(text: str) -> str:
-    name = " ".join(text.split())
-    if not 1 <= len(name) <= 40:
-        raise ValueError("グループ名は1〜40文字で入力してください")
-    return name
-
-
-def build_parser(prog=None) -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog=prog,
-        description="共有するセルを画面で選んで保存します．IDを指定すると起動時にシートを読み込みます．",
-    )
-    projects.add_project_option(parser)
-    parser.add_argument("--id", dest="spreadsheet_id", metavar="ID_OR_URL",
-                        help="スプレッドシートのIDまたはURL")
-    parser.add_argument("--suggest", action="append", default=[], metavar="RANGE",
-                        help="確認を提案する範囲　例 \"'Sheet1'!A1:D1\" （複数可）")
-    parser.add_argument("--purpose", default="", help="調査の目的（100文字まで）")
-    parser.add_argument("--range-note", nargs=2, action="append", default=[], metavar=("RANGE", "TEXT"),
-                        help="提案した範囲ごとの用途（200文字まで）")
-    parser.add_argument("--mask-group", nargs=2, action="append", default=[], metavar=("NAME", "RANGE"),
-                        help="同じ仮名を使うグループ名と提案内の範囲（複数可）")
-    parser.add_argument("--reason", default="", help=f"範囲を確認する理由（{MAX_REASON}文字まで）")
-    parser.add_argument("--save-as", metavar="PATH",
-                        help="保存先の候補（保存時に変更可能）")
-    return parser
-
-
-def suggestion_from_args(parser: argparse.ArgumentParser, args: argparse.Namespace, *, share=False) -> Suggestion:
-    spreadsheet_id = None
-    if args.spreadsheet_id is not None:
-        spreadsheet_id = extract_spreadsheet_id(args.spreadsheet_id)
-        if spreadsheet_id is None:
-            parser.error("--id: IDまたはURLの形式が正しくありません")
-    if len(args.suggest) > MAX_SUGGESTIONS:
-        parser.error(f"--suggest は{MAX_SUGGESTIONS}個までです")
-    ranges = []
-    for text in args.suggest:
-        try:
-            ranges.append(parse_range(text))
-        except ValueError as exc:
-            parser.error(f"--suggest {text!r}: {exc}")
-    reason = re.sub(r"\s+", " ", args.reason).strip()
-    if len(reason) > MAX_REASON:
-        parser.error(f"--reason は{MAX_REASON}文字までです")
-    if args.save_as and not args.project and not SAFE_SAVE_AS.fullmatch(args.save_as):
-        parser.error("--save-as: 使える文字は，文字・数字・空白と . - _ / \\ : ~ です")
-    purpose = " ".join(args.purpose.split())
-    if len(purpose) > 100:
-        parser.error("--purpose は100文字までです")
-    notes, groups = {}, []
-    assigned = {}
-    try:
-        for text, note in args.range_note:
-            area = parse_range(text)
-            note = " ".join(note.split())
-            if area not in ranges or area in notes or not 1 <= len(note) <= 200:
-                parser.error("--range-note は --suggest と同じ範囲に1件，1〜200文字で指定してください")
-            notes[area] = note
-        for name, text in args.mask_group:
-            area, name = parse_range(text), group_name(name)
-            if not any(r.contains((area.sheet, area.first_row, area.first_col))
-                       and r.contains((area.sheet, area.last_row, area.last_col)) for r in ranges):
-                parser.error("--mask-group は --suggest の範囲内で指定してください")
-            for row in range(area.first_row, area.last_row + 1):
-                for col in range(area.first_col, area.last_col + 1):
-                    key = (area.sheet, row, col)
-                    if assigned.setdefault(key, name) != name:
-                        parser.error("同じセルに異なる仮名グループは指定できません")
-            if (area, name) not in groups:
-                groups.append((area, name))
-    except ValueError as exc:
-        parser.error(str(exc))
-    if args.project and args.save_as:
-        try:
-            args.save_as = (cell_exports.shared_path(args.project, args.save_as) if share
-                            else projects.json_path(args.project, "reviewed", args.save_as))
-        except (OSError, ValueError) as exc:
-            parser.error(str(exc))
-    return Suggestion(spreadsheet_id, tuple(ranges), reason, Path(args.save_as) if args.save_as else None,
-                      purpose, tuple(notes.items()), tuple(groups), args.project)
 
 
 describe_error = structure.describe_error
@@ -626,6 +519,8 @@ class CellReview:
         self.sheets: list[SheetInfo] = []
         self.current: SheetInfo | None = None
         self.request_id = 0
+        self.read_epoch = ""
+        self.loading_epoch = None
         self.saved_keys: frozenset = frozenset()
         self.saves: list[tuple[str, frozenset]] = []
         self.share = share
@@ -638,15 +533,16 @@ class CellReview:
         self._batch_token = 0
         self._prefetch_queue: list[CellRange] = []
 
-        self.id_text = tk.StringVar()
-        self.range_text = tk.StringVar()
-        self.status = tk.StringVar(value="共有するセルは自分で選びます．確定するまでAIに共有されません．")
-        self.count_text = tk.StringVar(value="選択中 0 件")
+        self.id_text = tk.StringVar(root)
+        self.range_text = tk.StringVar(root)
+        self.viewport_text = tk.StringVar(root, value="表示範囲 —")
+        self.status = tk.StringVar(root, value="共有するセルは自分で選びます．確定するまでAIに共有されません．")
+        self.count_text = tk.StringVar(root, value="選択中 0 件")
         self.detail_key = None
         self.failed_box = None
         self.loading_box = None
         self.retry_id = None
-        self.detail_text = tk.StringVar(value="")
+        self.detail_text = tk.StringVar(root, value="")
         self._build()
 
     # --- layout ----------------------------------------------------------
@@ -737,6 +633,7 @@ class CellReview:
 
         ttk.Button(sel_bar, text="シート全体", command=self.toggle_current_sheet).pack(side="left", padx=2)
         ttk.Button(sel_bar, text="シート解除", style="Plain.TButton", command=self.clear_current_sheet).pack(side="left", padx=2)
+        ttk.Label(sel_bar, textvariable=self.viewport_text, style="Hint.TLabel").pack(side="right", padx=(4, 8))
 
         self.redo_button = ttk.Button(sel_bar, text="やり直し", style="Plain.TButton", command=self.redo, state="disabled")
         self.redo_button.pack(side="right", padx=(2, 0))
@@ -1194,7 +1091,12 @@ class CellReview:
                 self.on_title(title)
             except Exception:
                 pass
-        self.store.reset(spreadsheet_id, [sheet.title for sheet in sheets])
+        self.read_epoch = str(token)
+        self.fetching = False
+        self.loading_box = None
+        self.loading_epoch = None
+        self.store.reset(spreadsheet_id, [sheet.title for sheet in sheets], epoch=self.read_epoch,
+                         sheet_ids={sheet.title: sheet.id for sheet in sheets if sheet.id >= 0})
         self._undo_stack.clear()
         self._redo_stack.clear()
         self._sync_undo_buttons()
@@ -1501,15 +1403,10 @@ class CellReview:
 
     # --- view & background fetch -----------------------------------------
     def on_view(self, window: CellRange) -> None:
-        try:
-            typing = self.root.focus_get() is self.range_entry
-        except (KeyError, tk.TclError):
-            typing = False
         if self.detail_key and not window.contains(self.detail_key):
             self.detail_key = None
             self.detail_text.set(DETAIL_HINT)
-        if not typing:
-            self.range_text.set(window.cells_a1)
+        self.viewport_text.set(f"表示 {window.cells_a1}")
         if self.view_timer is not None:
             self.root.after_cancel(self.view_timer)
         self.view_timer = self.root.after(self.fetch_delay, self._fetch_view)
@@ -1575,19 +1472,30 @@ class CellReview:
     def _read_box(self, spreadsheet_id, box, *, progress: str | None = None) -> None:
         self.fetching = True
         self.loading_box = box
+        epoch = getattr(self, "read_epoch", "") or self.store.epoch or str(self.request_id)
+        self.loading_epoch = epoch
         self.refresh_detail()
         self.set_retry(False)
         self._busy(progress or f"{box.sheet} の {box.cells_a1} を読み込み中…")
         sheet = self._sheet_by_title(box.sheet)
         expected_gid = sheet.id if sheet and sheet.id >= 0 else None
         self.worker.submit(
-            lambda: fetch_candidates(self._client(), spreadsheet_id, box, expected_gid=expected_gid),
-            lambda result, exc: self._box_loaded(spreadsheet_id, box, result, exc),
+            lambda: fetch_candidates(self._client(), spreadsheet_id, box, expected_gid=expected_gid, epoch=epoch),
+            lambda result, exc: self._box_loaded(spreadsheet_id, box, result, exc, epoch=epoch),
         )
 
-    def _box_loaded(self, spreadsheet_id: str, box: CellRange, candidates, exc) -> None:
+    def _box_loaded(self, spreadsheet_id: str, box: CellRange, candidates, exc, *, epoch: str | None = None) -> None:
+        current_epoch = getattr(self, "read_epoch", "")
+        if epoch is not None and current_epoch and epoch != current_epoch:
+            if getattr(self, "loading_epoch", None) == epoch:
+                self.fetching = False
+                self.loading_box = None
+                self.loading_epoch = None
+                self._fetch_view()
+            return
         self.fetching = False
         self.loading_box = None
+        self.loading_epoch = None
         if spreadsheet_id != self.store.spreadsheet_id:
             self.cancel_batch_load(quiet=True)
             self._fetch_view()
@@ -1970,6 +1878,12 @@ class CellReview:
         CommandDialog(self.root, saved, len(payload["cells"]), follow_up_command(spreadsheet_id, saved, self.project))
 
     def confirm_release(self, payload: dict) -> None:
+        cells = payload.get("cells") if isinstance(payload, dict) else None
+        if (not isinstance(cells, list) or not cells or
+                any(not isinstance(item, dict) or item.get("value_type") not in ("string", "number", "boolean")
+                    for item in cells)):
+            self.status.set("共有できるセルがありません．適格な値を選び直してください．")
+            return
         sid = payload["spreadsheet_id"]
         if not self.project or sid != self.suggestion.spreadsheet_id or sid != self.store.spreadsheet_id:
             self.status.set("案件または対象IDが一致しません．共有を中止しました．")

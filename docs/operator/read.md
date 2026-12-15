@@ -6,7 +6,7 @@
 uv run --locked --no-sync spsheet-read request structure SPREADSHEET_ID --project "案件名"
 ```
 
-確認画面では，そのファイルの管理画面で設定した開示上限内で「限定」または「詳細」を選ぶ．既定の選択は「限定」である．上限が「限定」の場合は「詳細」を選べない．自動許可済みの取得では確認画面を出さず，ファイルに保存された上限を適用する．取得中に上限が引き下げられた場合は，保存直前にも再確認して取得を中止する．
+構造の確認画面では，人が今回だけ詳細にすることもできる．自動取得は管理上限内の自動既定に従い，既定が未設定なら限定となる．取得中に設定が変わると保存前の照合で停止する．GASの詳細開示には管理上限の詳細設定が必要である．
 
 - 案件名とIDは依頼に合わせて置き換える．取得結果は案件の `data/` に新規保存され，保存先が表示される．
 - 未設定は確認として扱う．「見送り」や「禁止」と表示されたら，別の手段で取得しない．理由を人に尋ねる．
@@ -25,7 +25,9 @@ uv run --locked --no-sync spsheet-read request structure SPREADSHEET_ID --projec
 
 実際の参照先のスプレッドシート（`unfollowed_import_ids`）も調べる必要があれば，そのIDで別に `request structure` を依頼する．人が `--follow-id` を付けて実行した出力では，参照先の取得だけが失敗しても終了コードは0である．出力の `failed_imports` で確認する．
 
-大きいJSONは先頭から通読せず，`uv run --locked --no-sync spsheet-read show FILE` でシートの一覧（概要）を見てから，必要なシートだけ `--sheet "シート名"` で読む．`show` は既定出力だけを表示する．
+大きいJSONは先頭から通読せず，`uv run --locked --no-sync spsheet-read show FILE` でシートの一覧（概要）を見てから，必要なシートだけ `--sheet "シート名"` で読む．数式グループが多いシートは `--search`，`--offset`，`--limit` を使い，次のページが表示されたときは同じ内容の文書・シート・検索条件で `--cursor` を続けて指定する．カーソルは文書内容に結び付き，内容が変わると無効になる．`show` は既定出力だけを表示する．
+
+`--section` で `formulas`，`errors`，`formula_analysis_issues`，`data_validations`，`conditional_formats`，`setting_dependencies` から一つ選べる．ページ指定時は対象の節だけを返す（既定は数式）．例えば `--sheet 名簿 --section errors --limit 20` で先頭20件を確認する．続きには同じ節・検索条件と `--cursor` を指定し，`--offset` と `--limit` は外す．
 
 出力は `format_version: 2` で，各スプレッドシートの先頭に `overview`（シートごとの大きさ，数式とエラーの数，参照先）がある．該当がないセクションは省略され，限定開示では情報保護のために省略される項目もある．`errors` は，範囲が多い種別を主な20範囲に絞り，省いた範囲の数を `ranges_omitted` に，そのエラー種別の全セルの列別件数を `by_column` に示す．`by_column` には表示した範囲の件数も含まれるので，表示した範囲の件数に足さない．`count` は全体の件数である．
 
