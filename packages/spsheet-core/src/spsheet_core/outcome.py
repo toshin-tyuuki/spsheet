@@ -138,15 +138,20 @@ def run_json(command, invoke):
     ref = "R-" + secrets.token_hex(16)
     token = request_ref.set(ref)
     previous = current.set(None)
+    err = StringIO()
     try:
         print(ref, file=sys.stderr, flush=True)
-        with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+        with redirect_stdout(StringIO()), redirect_stderr(err):
             try:
                 result = resolved(invoke())
             except SystemExit as exc:
                 result = resolved(exc.code)
             except (Exception, KeyboardInterrupt):
                 result = Outcome("unknown")
+        if result.status == "invalid":
+            lines = [line.strip() for line in err.getvalue().splitlines() if line.strip()]
+            if lines:
+                print(lines[-1], file=sys.stderr, flush=True)
         schema = SCHEMA_V2 if (result.public_artifact_ref is not None or result.status in (
             "connection_unconfirmed", "not_sent")) else SCHEMA
         print(json.dumps(result.project(command, ref, schema=schema), separators=(",", ":")))

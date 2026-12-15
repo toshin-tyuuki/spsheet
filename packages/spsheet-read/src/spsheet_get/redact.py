@@ -259,7 +259,10 @@ def limited(document: dict, dialects=(), pseudonyms: Pseudonyms | None = None) -
             for i, item in enumerate(spreadsheet["overview"], 1):
                 if not isinstance(item, dict):
                     continue
-                row = {k: item[k] for k in ("rows", "cols", "formula_groups", "formula_cells", "error_cells", "imports", "dynamic_cells", "unparsed_cells") if k in item}
+                row = {k: item[k] for k in (
+                    "rows", "cols", "formula_groups", "formula_cells", "error_cells", "imports",
+                    "dynamic_cells", "unparsed_cells", "unresolved_cells", "ambiguous_cells"
+                ) if k in item}
                 row["sheet"] = sheet_names.get(item.get("sheet")) or f"シート{i}"
                 if isinstance(item.get("refers_to"), list):
                     row["refers_to"] = [sheet_names.get(x) or "sheet_ref" for x in item["refers_to"]]

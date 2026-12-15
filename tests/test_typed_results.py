@@ -174,12 +174,22 @@ else:
     def test_invalid_json_arguments_keep_the_typed_result_shape(self):
         self.assertEqual(cli.main(["request", "unknown", "--result-format=json"]), 2)
         self.result("invalid")
+        self.assertIn("依頼の種類", self.errors.getvalue())
         self.output.seek(0)
         self.output.truncate()
         self.errors.seek(0)
         self.errors.truncate()
         self.assertEqual(writer.main(["plan", "--result-format=json"]), 2)
         self.result("invalid")
+        self.assertIn("-o/--output", self.errors.getvalue())
+        self.output.seek(0)
+        self.output.truncate()
+        self.errors.seek(0)
+        self.errors.truncate()
+        with patch.object(projects, "json_path", side_effect=OSError(f"cannot access {self.root}")):
+            self.assertEqual(cli.main(self.args), 2)
+        self.result("invalid")
+        self.assertIn("保存先", self.errors.getvalue())
 
     def test_no_business_send_before_authenticated_capabilities(self):
         with patch.dict(receiver.os.environ, {"SPSHEET_RECEIVER": "1"}), \
@@ -301,3 +311,47 @@ else:
                     self.assertEqual(cli.main(self.args), 3)
                     self.assertEqual(call.call_count, 3)
                 self.result("unknown")
+
+    def test_receiver_pre_execution_validation_returns_invalid_not_unknown(self):
+        for payload in (
+            {"read": "structure", "args": [SID, "--project", "missing-project"]},
+            {"read": "structure", "args": [SID, "--project", "demo", "--output", "x.json"]},
+            {"write": {}, "review": False, "project": "demo"},
+            {"write": {"spreadsheet_id": SID}, "review": "no", "project": "demo"},
+        ):
+            with self.subTest(payload=payload):
+                self.output.seek(0)
+                self.output.truncate()
+                self.errors.seek(0)
+                self.errors.truncate()
+                with patch.object(receiver, "enabled", return_value=True), \
+                        patch.dict(receiver.os.environ, {"SPSHEET_RECEIVER": "1"}), \
+                        server.listen() as (listener, key), ThreadPoolExecutor() as pool:
+                    listener.settimeout(3)
+                    task = pool.submit(lambda: [server.serve_one(listener, key) for _ in range(3)])
+                    code = outcome.run_json("read" if "read" in payload else "write",
+                                            lambda p=payload: receiver.submit(p))
+                    task.result()
+                self.assertEqual(code, 2)
+                data = self.result("invalid")
+                self.assertEqual(data["effect"], "none")
+                self.assertEqual(data["safe_next"], "ask_human_review")
+
+    def test_gas_publication_uncertain_returns_publication_unknown(self):
+        from spsheet_get import gas
+        releases = Path("projects/demo/sources/standalone/releases")
+        releases.mkdir(parents=True, exist_ok=True)
+        bundle = gas.Bundle(spreadsheet_id=None, title="standalone", folder=self.root,
+                            disclosure="limited", label="standalone", results=[], skipped=[])
+
+        def uncertain(_store, _project, _bundle, _pseudonyms, *, publisher=None):
+            publisher(releases / ("rel-" + "a" * 32), "b" * 64, lambda: None)
+            raise gas.PublicationUncertain("uncertain")
+
+        with patch.object(gas, "review", return_value=bundle), \
+                patch.object(execution, "publish_gas", side_effect=uncertain):
+            code = cli.main(["request", "gas", "--project", "demo", "--standalone", "--result-format=json"])
+        self.assertEqual(code, 3)
+        data = self.result("publication_unknown")
+        self.assertEqual(data["effect"], "possibly_visible")
+        self.assertEqual(data["safe_next"], "ask_human_reconcile")

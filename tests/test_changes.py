@@ -521,3 +521,19 @@ class ChangesTest(unittest.TestCase):
         with self.assertRaises(ReviewError):
             cli.apply_once(http, proposal, reviewed)
         http.batch_update.assert_not_called()
+
+    def test_proto3_default_sheet_id_zero_named_range_blocks_removal(self):
+        from spsheet_write import changes
+
+        proposal = plan(op("remove", axis="ROWS", start=1, count=1))
+        for named_range in ({}, {"startRowIndex": 0, "endRowIndex": 2}):
+            with self.subTest(named_range=named_range):
+                meta = {
+                    "properties": {"title": "売上表"},
+                    "sheets": [{"properties": {"title": "明細", "sheetType": "GRID",
+                                               "gridProperties": {"rowCount": 5, "columnCount": 5}}}],
+                    "namedRanges": [{"namedRangeId": "nr-0", "name": "AllZero", "range": named_range}],
+                }
+                batch = compile_changes(proposal, meta)
+                with self.assertRaises(ReviewError):
+                    changes.validate_destructive_structure(meta, batch)

@@ -33,6 +33,15 @@ complex と malformed は --count 2000，long は --count 4，repetitive は --c
 
 出力ではグループ化，限定開示，合計時間，式数，出力バイト数と tracemalloc による単一実行のピーク割当を区別する．この値はプロセス全体のRSSではない．通常プロファイルの構造抽出時間はモックAPIの測定であり，通信時間を含まない．入力件数・環境・実行条件が異なる結果を絶対時間だけで比較しない．
 
+`benchmarks/` には現行の性能・構文評価に使う次の4本を置く（いずれも `--locked` で外部接続なしに実行できる）．
+
+| スクリプト | 用途 |
+| --- | --- |
+| [formula_pipeline_benchmark.py](../../benchmarks/formula_pipeline_benchmark.py) | 5プロファイルの数式グループ化・限定開示・モック構造抽出の総合測定 |
+| [structure_benchmark.py](../../benchmarks/structure_benchmark.py) | モックAPIによる構造抽出パイプラインの測定（テスト・総合測定と共用） |
+| [formula_catalog.py](../../benchmarks/formula_catalog.py) | 多数のタブ・名前付き範囲を持つカタログ束縛の測定 |
+| [gsformula_compare.py](../../benchmarks/gsformula_compare.py) | オフライン構文コーパスに対する受理・拒否・正規化の照合 |
+
 ## 関数一覧の更新
 
 開示可能な組込み関数名は [functions.txt](../../packages/spsheet-read/src/spsheet_get/functions.txt) で管理する．更新時はGoogle公式の[関数一覧](https://support.google.com/docs/table/25273?hl=en)を確認し，tests/test_sheets_syntax.py の登録一覧テストを実行する．一覧にない名前は独自関数等と区別できないため，登録しない．組込み名の開示判定と静的参照を決められるかどうかは別に扱う．

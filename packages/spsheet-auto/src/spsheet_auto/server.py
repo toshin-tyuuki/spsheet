@@ -12,6 +12,10 @@ from spsheet_get import execution
 from spsheet_write import cli, changes
 
 
+class _InvalidRequest(ValueError):
+    """Validation error before any store, network, or filesystem side effect."""
+
+
 def dispatch(request):
     # Return only explicit command results. Never forward process output or tracebacks.
     if type(request) is dict and set(request) == {"health"} and request["health"] is True:
@@ -34,10 +38,12 @@ def dispatch(request):
         try:
             code, _ = dispatch(payload)
             result = outcome.resolved(code)
-            return result.code, receiver.encode(result.project(command, ref, schema=schema)).decode()
+        except _InvalidRequest:
+            result = outcome.Outcome("invalid")
         finally:
             outcome.current.reset(previous)
             outcome.request_ref.reset(token)
+        return result.code, receiver.encode(result.project(command, ref, schema=schema)).decode()
     messages = []
 
     def report(message, **kwargs):
@@ -45,19 +51,25 @@ def dispatch(request):
 
     if isinstance(request, dict) and set(request) == {"read", "args"}:
         kind = request["read"]
-        _, args = execution.read_request(kind, request["args"])
+        try:
+            _, args = execution.read_request(kind, request["args"])
+        except (ValueError, TypeError, RecursionError, KeyError, OSError) as exc:
+            raise _InvalidRequest from exc
         code = access.run(lambda store: execution.execute(store, kind, args, report=report), report=report)
     elif isinstance(request, dict) and set(request) == {"write", "review", "project", "retry"}:
         # The sender's session key is readable by the AI, so a forwarded flag cannot prove that a
         # human asked. Re-examining a declined proposal is a human action on this side, like manage.
         return 1, cli.RETRY_ON_RECEIVER
     elif isinstance(request, dict) and set(request) == {"write", "review", "project"}:
-        project = request["project"]
-        if project is not None:
-            projects.project_name(project)
-        if type(request["review"]) is not bool:
-            raise ValueError
-        proposal = changes.plan_from_obj(request["write"])
+        try:
+            project = request["project"]
+            if project is not None:
+                projects.project_name(project)
+            if type(request["review"]) is not bool:
+                raise ValueError
+            proposal = changes.plan_from_obj(request["write"])
+        except (ValueError, TypeError, RecursionError, KeyError, OSError) as exc:
+            raise _InvalidRequest from exc
         code = cli.execute_local(proposal, require_review=request["review"],
                                  project=project, report=report)
     else:
@@ -79,9 +91,12 @@ def handle(sock, key):
             return
         try:
             request = json.loads(raw.decode(), object_pairs_hook=changes.unique)
-            print("依頼を処理しています．終了までお待ちください．", flush=True)
+            probe_req = type(request) is dict and ("health" in request or "capabilities" in request)
+            if not probe_req:
+                print("依頼を処理しています．終了までお待ちください．", flush=True)
             result = dispatch(request)
-            print(f"処理終了（終了コード {result[0]}）", flush=True)
+            if not probe_req:
+                print(f"処理終了（終了コード {result[0]}）", flush=True)
         except (ValueError, TypeError, RecursionError, KeyError, OSError):
             print("依頼を受け付けられませんでした．", file=sys.stderr)
             result = (1, "依頼の形式，案件名，保存先を確認してください．")

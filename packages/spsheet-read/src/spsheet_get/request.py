@@ -28,6 +28,7 @@ def main(argv, prog):
 
 def _submit(kind, rest):
     if kind not in execution.KINDS:
+        print("依頼の種類は structure，header，cells，gas のいずれかを指定してください．", file=sys.stderr)
         return outcome.finish(outcome.Outcome("invalid"))
     try:
         _sid, args = execution.read_request(kind, rest)

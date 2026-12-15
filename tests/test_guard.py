@@ -33,8 +33,8 @@ def codex(*argv):
     return {"tool_name": "exec_command", "tool_input": {"cmd": list(argv), "workdir": REPO}}
 
 
-def agy(name, **args):
-    return {"toolCall": {"name": name, "args": args}}
+def agy(tool_name, /, **args):
+    return {"toolCall": {"name": tool_name, "args": args}}
 
 
 class HookCase(unittest.TestCase):
@@ -483,6 +483,20 @@ class AllowedWorkTest(HookCase):
             sh("uv run --locked --no-sync spsheet-auto --help"),
             ps("uv run --locked spsheet-auto manage --help"),
             sh("spsheet-read structure --help"), sh("spsheet-write apply -h"),
+            sh("python -m spsheet_get.structure --help"), sh("uv run -m spsheet_get.structure --help"),
+            sh("python -m spsheet_get.review_cells --help"),
+            sh("rg --iglob '*.md' 'token.json' docs"),
+            sh("rg --max-depth 2 -M 120 -j 2 'service_account.json' docs"),
+            sh("git ls-tree HEAD packages/spsheet-core/src/spsheet_core/access.py"),
+            sh("git check-ignore projects/a/shared/x.json"),
+            sh("git rev-list --grep 'token.json' -n 5 HEAD"),
+            sh("git diff-tree --no-commit-id --name-only -r HEAD"),
+            sh("git shortlog -sn HEAD"),
+            sh("env FOO=bar python -c 'print(1)'"),
+            sh("printenv SPSHEET_GUARD_DEV"),
+            ps("Get-Content env:SPSHEET_GUARD_DEV"),
+            ps("Set-Content note.txt 'SPSHEET_GUARD_DEV'"),
+            ps("findstr /s token.json docs"),
             sh("uv run --locked --no-sync spsheet-read review-output tmp/structure.json --all"),
             sh("spsheet-read show data.json --sheet example"), sh("spsheet-read check x.json"),
             sh("uv run --locked --no-sync spsheet-auto check"), sh("spsheet-auto check-receiver"),
@@ -518,7 +532,6 @@ class AllowedWorkTest(HookCase):
             (sh('uv run python -c "from spsheet_get import structure; print(structure.ranges([(1, 1)]))"'), "モジュール", ALLOW),
             (sh("python -c 'from spsheet_core import google'"), "モジュール", ALLOW),
             (sh("python - <<'EOF'\nfrom spsheet_core import access\nEOF"), "モジュール", ALLOW),
-            (sh("python -m spsheet_get.structure --help"), "モジュール", ALLOW),
             (claude("Write", file_path="tests/probe.py", content="import gspread\n"), "モジュール", ALLOW),
             (claude("Edit", file_path=source, old_string="a", new_string="b"), "ソースコード", ALLOW),
             (claude("write_file", TargetFile="C:\\repo\\" + source.replace("/", "\\")), "ソースコード", ALLOW),
@@ -565,15 +578,19 @@ class ProtectionTest(HookCase):
 
     def test_module_runs_follow_one_rule(self):
         # uv run -m and python -m run the same modules, so they get the same answers.
-        self.check([(event, "モジュール", ALLOW) for event in [
+        self.check([(event, "人だけ", "人だけ") for event in [
             sh("uv run -m spsheet_get.structure abcdefghijklmnopqrstuv -o out.json"),
             sh("uv run --locked --no-sync -m spsheet_get.review_cells"),
-            sh("uv run -m spsheet_get.structure --help"), sh("uv run --module spsheet_core.google"),
-            sh("python -mspsheet_get.structure abcdefghijklmnopqrstuv"), sh("python -I -m spsheet_get.review_cells"),
-        ]])
+            sh("python -mspsheet_get.structure abcdefghijklmnopqrstuv"),
+            sh("python -I -m spsheet_get.review_cells"),
+        ]] + [
+            (sh("uv run --module spsheet_core.google"), "モジュール", ALLOW),
+        ])
         self.check([(event, ALLOW, ALLOW) for event in [
             sh('uv run -m spsheet_get request structure abcdefghijklmnopqrstuv --project "a"'),
-            sh("uv run -m spsheet_get structure --help"), sh("uv run --module spsheet_auto manage --help"),
+            sh("uv run -m spsheet_get structure --help"), sh("uv run -m spsheet_get.structure --help"),
+            sh("uv run -m spsheet_get.review_cells --help"),
+            sh("uv run --module spsheet_auto manage --help"),
             sh("uv run -m spsheet_auto check"), sh("uv run -m spsheet_get.show data.json --sheet example"),
             sh("uv run --locked --no-sync -m unittest discover -s tests"),
             sh("uv run -m cProfile -o p.out benchmarks/formula_pipeline_benchmark.py"),
@@ -605,8 +622,26 @@ class ProtectionTest(HookCase):
             (claude("Read", file_path="~/.spsheet-auto/private/hidden.json"), "許可・承認"),
             (agy("read_file", AbsolutePath=HOME + "/.spsheet-auto/releases.sqlite"), "許可・承認"),
             (sh("python -c \"print(open(os.path.expanduser('~/.spsheet-auto/a.sqlite')).read())\""), "許可・承認"),
+            (sh("python -c \"import pathlib; print((pathlib.Path.home()/'.spsheet-auto'/'p.sqlite').read_bytes()[:10])\""), "許可・承認"),
+            (sh("python -c \"from pathlib import Path; Path.home().joinpath('.spsheet-auto', 'p.sqlite').read_text()\""), "許可・承認"),
+            (sh("python -c \"import os; open(os.path.join(os.path.expanduser('~'), '.spsheet-auto', 'p.sqlite'))\""), "許可・承認"),
+            (sh("python -c \"from pathlib import Path; Path('~').expanduser().joinpath('.config', 'gspread', 'service_account.json').read_text()\""), "認証情報"),
             (sh("unset SPSHEET_RECEIVER"), "環境変数"), (sh("echo $SPSHEET_WRITE_KEY"), "環境変数"),
+            (sh("env -u SPSHEET_RECEIVER spsheet-read --help"), "環境変数"),
+            (sh("env --unset=SPSHEET_WRITE_KEY echo ok"), "環境変数"),
+            (sh("env -C ~/.spsheet-auto ls"), "許可・承認"),
+            (sh("env FOO=bar spsheet-auto manage"), "人だけ"),
+            (sh("printenv SPSHEET_WRITE_KEY"), "環境変数"),
             (ps("Remove-Item env:SPSHEET_RECEIVER; spsheet-read request structure x --project a"), "環境変数"),
+            (ps(r"Get-Item env:\SPSHEET_WRITE_KEY"), "環境変数"),
+            (ps(r"Get-Content env:\SPSHEET_RECEIVER"), "環境変数"),
+            (ps(r"Get-ChildItem env:\SPSHEET_WRITE_KEY"), "環境変数"),
+            (ps(r"Clear-Item env:\SPSHEET_RECEIVER"), "環境変数"),
+            (ps("Get-Content -Head 20 token.json"), "認証情報"),
+            (ps("Get-Content -UnknownFlag 20 token.json"), "認証情報"),
+            (ps("Get-FileHash a.txt,service_account.json"), "認証情報"),
+            (ps("Get-FileHash -Path:token.json"), "認証情報"),
+            (ps("Resolve-Path -Path:token.json"), "認証情報"),
         ]])
 
     def test_released_and_legacy_cell_values(self):
@@ -620,6 +655,10 @@ class ProtectionTest(HookCase):
             (sh("rm -r projects/a/reviewed"), "reviewed"),
             (claude("Write", file_path="projects/a/shared/selection.json", content="{}"), "shared"),
             (ps("Set-Content projects/a/shared/x.json 1"), "shared"),
+            (ps("New-Item -Credential $c projects/a/shared/x"), "shared"),
+            (ps("Remove-Item -Path:projects/a/shared/x.json"), "shared"),
+            (ps("Clear-Content -Path:projects/a/shared/x.json"), "shared"),
+            (ps("Rename-Item -Path:projects/a/shared/x.json -NewName y.json"), "shared"),
             (sh("echo {} > projects/a/shared/x.json"), "shared"),
         ]])
 
@@ -629,6 +668,9 @@ class ProtectionTest(HookCase):
             (ps('$env:SPSHEET_GUARD_DEV = "1"'), "開発用の環境への切替"),
             (ps("setx SPSHEET_GUARD_DEV 1"), "開発用の環境への切替"),
             (sh("export SPSHEET_GUARD_DEV=1"), "開発用の環境への切替"),
+            (sh("env SPSHEET_GUARD_DEV=1 python -c 'print(1)'"), "開発用の環境への切替"),
+            (ps("Set-Content env:SPSHEET_GUARD_DEV 1"), "開発用の環境への切替"),
+            (ps(r"Set-Item -Path:env:\SPSHEET_GUARD_DEV -Value 1"), "開発用の環境への切替"),
             (ps('[Environment]::SetEnvironmentVariable("SPSHEET_GUARD_DEV", "1", "User")'), "開発用の環境への切替"),
             (claude("Write", file_path=local, content='{"env": {"SPSHEET_GUARD_DEV": "1"}}'), "開発用の環境への切替"),
             (claude("Edit", file_path="~/.bashrc", old_string="", new_string="export SPSHEET_GUARD_DEV=1"), "開発用の環境への切替"),
@@ -638,6 +680,11 @@ class ProtectionTest(HookCase):
             (claude("Edit", file_path="~/.codex/config.toml", old_string="a", new_string="b"), "エージェントの設定"),
             (ps("Set-Content " + local + " x"), "エージェントの設定"),
             (sh("pwsh -EncodedCommand ZQBjAGgAbwAgAGgAaQAgAHQAaABlAHIAZQA="), "エンコード"),
+            (sh("pwsh -Encoded ZQBjAGgAbwAgAGgAaQ=="), "エンコード"),
+            (sh("pwsh -en ZQBjAGgAbwAgAGgAaQ=="), "エンコード"),
+            (sh('bash -ec "spsheet-auto manage"'), "人だけ"),
+            (sh('sh -ec "echo ok"'), "未対応のシェル"),
+            (sh("env -S 'echo hi'"), "未対応のenv構文"),
         ]])
         self.check([(claude("Read", file_path=local), ALLOW, ALLOW)])
 
@@ -647,12 +694,18 @@ class ProtectionTest(HookCase):
             claude("Grep", pattern="x", path=HOME + "/AppData"), claude("Glob", pattern=HOME + "/**/*.json"),
             claude("Glob", pattern=Path.home().anchor.replace("\\", "/") + "**"), agy("list_dir", DirectoryPath=HOME),
             agy("grep_search", SearchPath=HOME + "/AppData/Roaming", Query="x"),
+            sh("rg -n private_key ~"), sh("rg --files ~"), sh("grep -rn private_key ~"),
+            sh("find ~ -name '*.json'"), sh("ls ~/AppData/Roaming"), sh("tree ~"),
+            ps("Get-ChildItem ~ -Recurse"), ps("Get-ChildItem $env:APPDATA -Recurse"),
+            ps("findstr /s private_key ~"), ps("Select-String private_key ~/*"),
+            claude("Bash", command="rg -n private_key") | {"cwd": HOME},
         ]] + [(claude("Grep", pattern="x", glob="**/.spsheet-auto/**"), "許可・承認", "許可・承認")])
 
     def test_direct_google_access(self):
         self.check([(event, "Google API", "Google API") for event in [
             sh("curl https://sheets.googleapis.com/v4/spreadsheets/x"),
             ps("Invoke-RestMethod https://sheets.googleapis.com/v4/spreadsheets/x"),
+            ps("Invoke-RestMethod -Uri:https://sheets.googleapis.com/v4/spreadsheets/x"),
             sh("python -c \"import urllib.request; urllib.request.urlopen('https://sheets.googleapis.com')\""),
         ]])
 
@@ -665,6 +718,13 @@ class EventTest(HookCase):
             claude("mcp__t3_code__pull_request_create", title=text, body=text),
             agy("mcp_t3-code_delegate_task", title=text, task=text),
             agy("mcp_t3-code_tool_search", query="~/.spsheet-auto/synthetic"),
+            claude("mcp__t3-code__html_preview", html="<p>~/.config/gspread</p>"),
+            claude("mcp__t3-code__html_render", html=f"<p>{text}</p>", title=text, height=200),
+            agy("mcp_t3-code_tool_call", name="html_preview", arguments={"html": "<p>~/.config/gspread</p>"},
+                toolSummary="Inspect service_account.json docs"),
+            agy("mcp_t3-code_tool_call", name="html_render", arguments={"html": f"<p>{text}</p>", "title": text}),
+            agy("mcp_t3-code_tool_call", name="t3_thread_send", arguments={"Message": text}),
+            agy("call_mcp_tool", ServerName="t3_code", ToolName="html_preview", Arguments={"html": text}),
             agy("call_mcp_tool", ServerName="t3-code", ToolName="create_issue", Arguments={"body": text}),
         ]:
             self.assertEqual(guard.read_event(event).paths, (REPO.casefold(),))
@@ -673,9 +733,43 @@ class EventTest(HookCase):
             claude("mcp__other__send_to_user", message=text),
             agy("mcp_t3-code_other", query=text),
             claude("mcp__t3-code__send_to_user", message=text, path="token.json"),
+            claude("mcp__t3-code__html_preview", html="<p>x</p>", path="token.json"),
             agy("mcp_t3-code_delegate_task", task={"path": "token.json"}),
+            agy("mcp_t3-code_tool_call", name="html_preview", arguments={"path": "token.json"}),
+            agy("mcp_t3-code_tool_call", name="html_render", arguments={"html": "<p>x</p>", "path": "token.json"}),
+            agy("mcp_t3-code_tool_call", name="t3_thread_send", arguments={"message": "ok"}, extra="token.json"),
             agy("read_resource", Uri="file:///tmp/token.json"),
-        ]])
+        ]] + [
+            (agy("mcp_t3-code_tool_call", name="write_file", arguments={"path": "projects/a/shared/x.json"}), "shared", "shared"),
+        ])
+
+    def test_antigravity_windows_ps51_sc_and_undetermined_diagnostics(self):
+        with patch.object(guard.os, "name", "nt"):
+            self.check([
+                (agy("run_command", CommandLine="sc projects/a/shared/x.json hi"), "shared", "shared"),
+                (agy("run_command", CommandLine="sc note.txt 'see token.json'"), ALLOW, ALLOW),
+            ])
+        for event, detail in (
+            (codex("cmd.exe", "/c", "echo x & dir"), "cmdの複合構文"),
+            (codex("zsh", "-c", "echo x"), "未対応のシェル"),
+            (claude("Read", file_path="d:docs") | {"cwd": "c:/work"}, "別ドライブの相対パス"),
+            (ps("Get-Content -Path a -Path b"), "PowerShellパラメーターの重複"),
+            (agy("edit_file", Target="a", Replacement="b"), "対象パスの欠落"),
+        ):
+            reason = inspect_event(event)
+            self.assertIn("判定できなかった", reason)
+            self.assertIn(detail, reason)
+            self.assertTrue(reason.endswith(guard.STOP))
+        with patch.object(guard.syntax.subprocess, "run", side_effect=FileNotFoundError("pwsh")):
+            reason = inspect_event(ps("Get-Content README.md"))
+            self.assertIn("判定できなかった", reason)
+            self.assertIn("pwsh", reason)
+            self.assertTrue(reason.endswith(guard.STOP))
+        with patch.object(guard.syntax.subprocess, "run", side_effect=subprocess.TimeoutExpired(["pwsh"], 8)):
+            reason = inspect_event(ps("Get-Content README.md"))
+            self.assertIn("判定できなかった", reason)
+            self.assertIn("時間切れ", reason)
+            self.assertTrue(reason.endswith(guard.STOP))
 
     def test_antigravity_cwd(self):
         with patch.object(protection, "ROOT", ROOT), patch("os.getcwd", return_value=REPO + "/.agents"):

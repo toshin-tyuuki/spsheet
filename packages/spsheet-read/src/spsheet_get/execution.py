@@ -96,8 +96,10 @@ def structure_paths(args):
         args.output = projects.json_path(args.project, "data", f"structure-{projects.timestamp()}.json")
         if args.reviewed_cells:
             args.reviewed_cells = cell_exports.shared_path(args.project, args.reviewed_cells)
-    except (OSError, ValueError) as exc:
+    except ValueError as exc:
         raise Rejected(str(exc)) from None
+    except OSError:
+        raise Rejected("案件または共有ファイルの保存先を確認してください．") from None
 
 
 def fetch_structure(args, *, check=None, on_title=None, before_publish=None):
@@ -657,12 +659,12 @@ def execute(store, kind, args, *, report=print):
         status = "取得中止"
     except Exception as exc:
         access.record_error(exc)
+        if isinstance(exc, gas.PublicationUncertain):
+            report("公開状態不明です．共有先から読める可能性があります．再送せず照合してください．", file=sys.stderr)
+            return outcome.finish(outcome.Outcome("publication_unknown", attempt_id=attempt, backend=kind))
         if publication.visible:
             report("公開先に配置済みです．履歴と有効版を照合し，再送しないでください．", file=sys.stderr)
             return outcome.finish(outcome.Outcome("published_unrecorded", attempt_id=attempt, backend=kind))
-        if isinstance(exc, gas.PublicationUncertain):
-            report("公開状態不明です．共有先から読める可能性があります．再送せず照合してください．", file=sys.stderr)
-            return outcome.finish(outcome.Outcome("publication_unknown", attempt_id=attempt))
         result = {"ok": False, "status": "取得できませんでした．接続と設定を確認してください．"}
         status = "取得失敗"
     verdict = "verified" if kind == "gas" and args.verify else "artifact_released"

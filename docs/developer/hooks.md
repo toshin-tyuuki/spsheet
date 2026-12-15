@@ -123,7 +123,7 @@ CodexとClaude Codeは `mcp__.*`，Antigravityは `call_mcp_tool`（`ToolName` �
 | --- | --- | --- |
 | [Git](https://git-scm.com/docs/git) | [commit](https://git-scm.com/docs/git-commit) の `-F` と [grep](https://git-scm.com/docs/git-grep) の `-f` は入力．`diff --output` は出力．グローバルの `-C` は作業ディレクトリ指定 | `grep` と [log](https://git-scm.com/docs/git-log) の `-F` は値を取らない．`commit -C` はコミット，`grep -C` は行数，`commit -m` は本文 |
 | コピー・検索 | コピー元は入力，宛先は出力．検索の対象ファイル，パターンファイルは入力 | 検索語，glob，PowerShellの `Set-Content -Value` |
-| [Python](https://docs.python.org/3.14/using/cmdline.html) | `-c` はコード，`-m` はモジュール，`-` は標準入力，ファイル名はスクリプトを選ぶ．`--` はオプションを終える．`open` と直接の `Path(...).open` はモードで読み書きを区別する | 標準入力・コード・ファイル名の後にあるプログラム引数．モジュールの引数は対応するCLIだけを解析する |
+| [Python](https://docs.python.org/3.14/using/cmdline.html) | `-c` はコード，`-m` はモジュール，`-` は標準入力，ファイル名はスクリプトを選ぶ．`--` はオプションを終える．`open` と直接の `Path(...).open` はモードで読み書きを区別し，`Path.home()`，`/`，`.joinpath()`，`.expanduser()`，`os.path.join()` の定数結合も解決する | 標準入力・コード・ファイル名の後にあるプログラム引数．モジュールの引数は対応するCLIだけを解析する |
 | uv・spsheet | `uv run` の実行先，`--changes`・`--reviewed-cells` の入力，`-o` の出力 | `--project`（spsheetの案件名），`--suggest`，`--reason` |
 
 Gitはグローバルオプションを先に消費し，サブコマンドごとに値の有無と用途を決める．`grep` は検索語または `-e`・`-f` の後の `--` からパス指定を取り出す．区切りのないリビジョンとパスの曖昧さはGitに問い合わせて解決しない．
@@ -136,7 +136,7 @@ spsheetの引数は，コマンドごとに `CLI_ARGS` に定義し，標準の 
 
 [Codex](https://developers.openai.com/codex/hooks/)の `turn_id` はイベントの識別に使う．シェル名を示すフィールドではない．[Claude Code](https://code.claude.com/docs/en/hooks)の Bash / PowerShell はツール名に従う．[Antigravity](https://antigravity.google/docs/hooks/) の `CommandLine` などネイティブシェルの文字列入力は，明示された `shell` があれば優先する．なければ，WindowsではAntigravityの `run_command` をWindows PowerShell 5.1，その他をPowerShell 7とし，Windows以外ではBashと仮定する．配列形式は引数をそのまま使う．
 
-入れ子の [Bash](https://www.gnu.org/software/bash/manual/html_node/Invoking-Bash.html) は `-c` 直後の1引数だけを解析する．[pwsh -Command](https://learn.microsoft.com/powershell/module/microsoft.powershell.core/about/about_pwsh) は後続をコマンドとして扱う．`cmd /c`・`/k` は引数に分かれた単純な呼び出しだけ扱い，複合構文は判定不能として拒否する．未対応の明示シェル，`sh -c`，`zsh -c` も判定不能とする．
+入れ子の [Bash](https://www.gnu.org/software/bash/manual/html_node/Invoking-Bash.html) は `-c`（`-ec` 等の複合フラグを含む）直後の1引数だけを解析する．[pwsh -Command](https://learn.microsoft.com/powershell/module/microsoft.powershell.core/about/about_pwsh) は後続をコマンドとして扱い，`-Encoded` 等の短縮形はエンコード形式として拒否する．`env` は `VAR=val`・`-u`/`--unset`・`-C`/`--chdir` を検査してから後続コマンドを展開し，`-S` は判定不能とする．`cmd /c`・`/k` は引数に分かれた単純な呼び出しだけ扱い，複合構文は判定不能として拒否する．未対応の明示シェル，`sh -c`，`zsh -c` も判定不能とする．
 
 ## PowerShellの負荷
 
