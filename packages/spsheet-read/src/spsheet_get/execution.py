@@ -544,20 +544,14 @@ def _perform(store, kind, args, mode, before_publish, policy):
         pseudonyms = cell_exports.project_pseudonyms(args.project)
         if args.verify:
             try:
-                folder, raw, _ = gas.verified_contents(args.project, sid, pseudonyms)
+                folder, raw, _ = gas.verified_contents(args.project, sid, pseudonyms, store=store)
                 check()
-                project_id = cell_exports.gas_project_id(args.project)
                 locator = folder.absolute().relative_to(args.project.absolute()).as_posix()
-                receipt = store.db.execute(
-                    "SELECT digest,state FROM publication_intents WHERE project_id=? AND locator=?",
-                    (project_id, locator)).fetchone()
-                if receipt and receipt != (hashlib.sha256(raw).hexdigest(), "CONFIRMED"):
-                    raise Rejected("GAS公開履歴が未確定です．")
                 before_publish.ref = dict(project=args.project.name, scope="gas",
                                           locator=locator,
                                           sha256=hashlib.sha256(raw).hexdigest())
             except (OSError, ValueError):
-                raise Rejected("GAS共有記録と照合できません．分析を中止し，再共有を依頼してください．") from None
+                raise Rejected("GAS共有記録と照合できません．再公開せず管理者に照合を依頼してください．") from None
             return {"ok": True, "release_handle": folder.name,
                     "status": f"GAS共有記録と一致しました　{folder.absolute().relative_to(args.project.absolute()).as_posix()}/"}
         # Detail about any spreadsheet the script touches follows that spreadsheet's own limit.
@@ -591,6 +585,9 @@ def _perform(store, kind, args, mode, before_publish, policy):
             f"GASソースを共有しました　{folder.absolute().relative_to(args.project.absolute()).as_posix()}/　{len(bundle.shared)} ファイル"
             + (f"（解析できず共有しなかったファイル {withheld} 件）" if withheld else ""))}
 
+    header_name = args.save_as.name if kind == "header" and args.save_as else None
+    if header_name and not outcome.HEADER_NAME.fullmatch(header_name):
+        raise Rejected("見出しの共有名を結果に表示できません．--save-as を省くか，見出しの正規名を指定してください．")
     if kind == "header" and mode == "許可":
         from . import review_cells
         client = google.reader()
@@ -620,7 +617,7 @@ def _perform(store, kind, args, mode, before_publish, policy):
                 raise Rejected("見出しの許可範囲が変更されました．")
             if not payload["cells"]:
                 raise Rejected("共有できる見出しがありません．")
-            path = cell_exports.publish(args.project, payload, prefix="header", publisher=before_publish)
+            path = cell_exports.publish(args.project, payload, name=header_name, prefix="header", publisher=before_publish)
             return {"ok": True, "status": f"見出し行 {len(payload['cells'])} セルを保存しました　shared/{path.name}"}
 
     check()
@@ -631,7 +628,7 @@ def _perform(store, kind, args, mode, before_publish, policy):
         if payload["spreadsheet_id"] != sid or not payload["cells"]:
             raise Rejected("共有対象が依頼と一致しません．")
         try:
-            path = cell_exports.publish(args.project, payload, name=name, publisher=before_publish)
+            path = cell_exports.publish(args.project, payload, name=name, prefix=kind, publisher=before_publish)
         except FileExistsError:
             raise Rejected("この名前は使用済みです．別のファイル名を指定してください．") from None
         return {"ok": True, "status": f"共有済み　shared/{path.name}　{len(payload['cells'])} セル"}
@@ -684,10 +681,18 @@ def execute(store, kind, args, *, report=print):
             if grant != "saved":
                 result["status"] += "　今後の許可は未保存です．再送しないでください．"
         report(result["status"], file=sys.stdout if result["ok"] else sys.stderr)
-    return outcome.finish(outcome.Outcome(verdict, grant_result=grant,
-                                          attempt_id=attempt, backend=kind,
-                                          public_artifact_ref=publication.ref if verdict in ("verified", "artifact_released") else None,
-                                          release_handle=result.get("release_handle") if verdict in ("verified", "artifact_released") else None))
+    success = verdict in ("verified", "artifact_released")
+    try:
+        result_code = outcome.Outcome(verdict, grant_result=grant, attempt_id=attempt, backend=kind,
+                                      public_artifact_ref=publication.ref if success else None,
+                                      release_handle=result.get("release_handle") if success else None)
+    except ValueError:
+        if not publication.visible or verdict != "artifact_released":
+            raise
+        # The confirmed receipt remains authoritative if the handoff cannot be encoded.
+        result_code = outcome.Outcome(verdict, attempt_id=attempt, backend=kind)
+        report("公開済みです．再送せず，履歴の公開証跡を確認してください．", file=sys.stderr)
+    return outcome.finish(result_code)
 
 
 def run(kind, args):

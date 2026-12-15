@@ -13,6 +13,7 @@ from spsheet_get.grid_read import GridReadSpec, validate_grid_response
 class FakeHTTP:
     def __init__(self):
         self.calls = []
+        self.header_response = None
 
     def fetch_sheet_metadata(self, spreadsheet_id, params):
         self.calls.append(params)
@@ -25,7 +26,12 @@ class FakeHTTP:
                 {"values": [{"userEnteredValue": {"formulaValue": "=B2+1"}}, {"effectiveValue": {"errorValue": {"type": "N_A"}}}]},
             ]}]}]}
         if fields == s.HEADER_FIELDS:
-            return {"sheets": [{"properties": {"title": "明細"}, "data": [{"startRow": 1, "rowData": [{"values": [{"effectiveValue": {"stringValue": "見出し"}}]}]}]}]}
+            if self.header_response is not None:
+                return self.header_response
+            return {"spreadsheetId": spreadsheet_id, "sheets": [{"properties": {
+                "sheetId": 1, "title": "明細", "sheetType": "GRID"}, "data": [{
+                    "startRow": 1, "startColumn": 0, "rowData": [{"values": [
+                        {"effectiveValue": {"stringValue": "見出し"}}]}]}]}]}
         raise AssertionError(fields)
 
 
@@ -203,6 +209,29 @@ class StructureTest(unittest.TestCase):
         self.assertEqual(result["headers"], [{"sheet": "明細", "cell": "A2", "value": "見出し"}])
         self.assertIn("effectiveValue(stringValue)", http.calls[-1]["fields"])
         self.assertTrue(all("effectiveValue(stringValue)" not in call["fields"] for call in http.calls[:-1]))
+
+    def test_explicit_header_rejects_replaced_tab_or_shifted_range(self):
+        for changes in (
+            {"spreadsheetId": "z" * 24},
+            {"properties": {"sheetId": 9, "title": "明細", "sheetType": "GRID"}},
+            {"properties": {"sheetId": 1, "title": "別の同名タブ", "sheetType": "GRID"}},
+            {"properties": {"sheetId": 1, "title": "明細", "sheetType": "OBJECT"}},
+            {"shift": True},
+        ):
+            http = FakeHTTP()
+            base = http.fetch_sheet_metadata("abcdefghijklmnopqrstuv", {"fields": s.HEADER_FIELDS})
+            if "spreadsheetId" in changes:
+                base["spreadsheetId"] = changes["spreadsheetId"]
+            elif "properties" in changes:
+                base["sheets"][0]["properties"] = changes["properties"]
+            if changes.get("shift"):
+                base["sheets"][0]["data"][0]["startRow"] = 2
+            http.header_response = base
+            client = type("Client", (), {"http_client": http})()
+            args = argparse.Namespace(chunk_rows=500, include_setting_values=False,
+                                      header=["'明細'!A2:A2"])
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                s.inspect_one(client, "abcdefghijklmnopqrstuv", args)
 
     def test_broken_reference_not_sheet(self):
         self.assertEqual(formula.dependencies('=IFERROR(Sheet1!A1,#REF!)')["sheets"], ["Sheet1"])

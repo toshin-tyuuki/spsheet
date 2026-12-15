@@ -259,7 +259,38 @@ class ManageTest(unittest.TestCase):
             root.update()
             button = next(w for w in widgets(root)
                           if isinstance(w, ttk.Button) and w.cget("text") == "自動実行を一時停止")
-            button.invoke()
+            cells = next(w for w in widgets(root) if isinstance(w, ttk.Combobox)
+                         and tuple(w.cget("values")) == ("確認", "禁止"))
+            cells.set("禁止")
+            cells.event_generate("<<ComboboxSelected>>")
+            root.update()
+
+            def choose_draft(label):
+                dialog = next(w for w in root.winfo_children()
+                              if isinstance(w, tk.Toplevel) and w.title() == "未保存の変更")
+                next(w for w in widgets(dialog)
+                     if isinstance(w, ttk.Button) and w.cget("text") == label).invoke()
+
+            root.after(20, lambda: choose_draft("続ける"))
+            with patch("tkinter.messagebox.askyesno", return_value=True) as confirm_pause:
+                button.invoke()
+                self.assertFalse(self.store.paused())
+                confirm_pause.assert_not_called()
+
+            cells.set("禁止")
+            cells.event_generate("<<ComboboxSelected>>")
+            root.update()
+            root.after(20, lambda: choose_draft("保存"))
+            observed_before_pause = []
+
+            def confirm_after_save(*_args, **_kwargs):
+                observed_before_pause.append(self.store.rules(new_id)["cells"])
+                return True
+
+            with patch("tkinter.messagebox.askyesno", side_effect=confirm_after_save) as confirm_pause:
+                button.invoke()
+                self.assertEqual(observed_before_pause, [("禁止", 0)])
+                confirm_pause.assert_called_once()
             self.assertTrue(self.store.paused())
             button = next(w for w in widgets(root)
                           if isinstance(w, ttk.Button) and w.cget("text") == "自動実行を再開")

@@ -79,6 +79,37 @@ class PolicyEditorTest(unittest.TestCase):
         self.assertEqual(mode, "許可")
         self.assertGreater(expiry, int(time.time()))
 
+    def test_expiry_label_refreshes_and_explicit_permanent_grant_saves(self):
+        now = int(time.time())
+        expires = now - 60
+        self.store.update("synthetic-book", {"structure": ("許可", expires)})
+        saved = {}
+        editor, _root = self.editor(lambda payload: saved.update(payload) or True)
+        label = editor.expiry_labels["structure"]
+        self.assertIn("期限切れ", label.cget("text"))
+        control = editor.controls["structure"]
+        control.set("許可")
+        control.event_generate("<<ComboboxSelected>>")
+        editor.duration.set("無期限")
+        self.assertTrue(editor.save())
+        self.assertEqual(saved["__changes__"], {"structure": ("許可", 0)})
+        result = self.store.compare_update(
+            "synthetic-book", saved["__policy_snapshot__"], saved["__dirty_fields__"],
+            saved["__changes__"],
+        )
+        self.assertIsInstance(result, access.PolicyUpdated)
+        self.assertEqual(result.snapshot.mode("structure"), "許可")
+
+    def test_expiry_label_updates_when_open_editor_is_reset_after_expiry(self):
+        expires = int(time.time()) + 60
+        self.store.update("synthetic-book", {"structure": ("許可", expires)})
+        editor, _root = self.editor(lambda payload: True)
+        label = editor.expiry_labels["structure"]
+        self.assertNotIn("期限切れ", label.cget("text"))
+        with patch("spsheet_core.permissions.time.time", return_value=expires + 1):
+            editor.reset_draft()
+        self.assertIn("期限切れ", label.cget("text"))
+
 
 if __name__ == "__main__":
     unittest.main()

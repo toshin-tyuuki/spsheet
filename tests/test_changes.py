@@ -123,6 +123,40 @@ class ChangesTest(unittest.TestCase):
         with self.assertRaises(ReviewError):
             compile_changes(plan(op("delete")), meta)
 
+    def test_conflicting_named_range_changes_and_formula_references_stop(self):
+        meta = metadata()
+        meta["namedRanges"] = [{"namedRangeId": "abc", "range": {"sheetId": 0}, "name": "単価"}]
+        redefine = op("redefine", range="A2:B4", name="単価", id="abc")
+        unname = op("unname", name="単価", id="abc")
+        formula = op("write", range="A1", values=[[{"formula": "=単価"}]])
+        with self.assertRaisesRegex(ReviewError, "名前付き範囲"):
+            compile_changes(plan(unname, formula), meta)
+        create = op("name", range="A2:B4", name="単価")
+        for pair in ((redefine, redefine), (create, unname), (unname, create), (create, create)):
+            with self.subTest(pair=pair), self.assertRaisesRegex(ReviewError, "複数回"):
+                compile_changes(plan(*pair), meta)
+
+    def test_comment_anchor_range_is_checked_directly(self):
+        from spsheet_write.changes import validate_destructive_structure
+
+        proposal = plan(op("remove", axis="ROWS", start=2, count=1))
+        batch = compile_changes(proposal, metadata())
+        meta = metadata()
+        meta["sheets"][0]["commentAnchors"] = [
+            {"range": {"sheetId": 0, "startRowIndex": 8, "endRowIndex": 9,
+                       "startColumnIndex": 0, "endColumnIndex": 1}},
+        ]
+        validate_destructive_structure(meta, batch)
+        meta["sheets"][0]["commentAnchors"][0]["range"]["startRowIndex"] = 1
+        meta["sheets"][0]["commentAnchors"][0]["range"]["endRowIndex"] = 2
+        with self.assertRaisesRegex(ReviewError, "コメント"):
+            validate_destructive_structure(meta, batch)
+        meta["sheets"][0]["commentAnchors"][0]["range"]["sheetId"] = 9
+        validate_destructive_structure(meta, batch)
+        meta["sheets"][0]["commentAnchors"][0]["range"] = None
+        with self.assertRaisesRegex(ReviewError, "影響範囲"):
+            validate_destructive_structure(meta, batch)
+
     def test_pivot_and_chart_together(self):
         proposal = plan(ADD, op("pivot", "入力", source="明細", area="B1:F", groups=["C"],
                                metrics=[["SUM", "F", "金額"]]),

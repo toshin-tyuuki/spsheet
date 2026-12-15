@@ -380,6 +380,33 @@ def compile_changes(plan, meta=None, *, allocations=None):
         except (ValueError, TypeError, KeyError, OverflowError) as exc:
             reason = str(exc) if isinstance(exc, ReviewError) else "変更の種類と指定値を確認してください．"
             raise ReviewError(f"{index} 件目　{reason}") from None
+    named_changes = [item for item in changes if item["op"] in ("name", "redefine", "unname")]
+    if named_changes:
+        from spsheet_get.formula import normalized_name
+
+        names = {normalized_name(item["name"]) for item in named_changes}
+        ids = [item["id"] for item in named_changes if "id" in item]
+        check(len(names) == len(named_changes) and len(set(ids)) == len(ids),
+              "同じ名前付き範囲を複数回変更する案は分けてください．")
+        named_changes = [item for item in named_changes if item["op"] != "name"]
+    if named_changes and batch.formulas:
+        from spsheet_get.formula import analyze, roles
+
+        changed_names = {normalized_name(item["name"]) for item in named_changes}
+        uncertain = False
+        referenced_names = set()
+        for item in changes:
+            expressions = ([item["formula"]] if "formula" in item else
+                           [value["formula"] for row in item.get("values", [])
+                            for value in row if isinstance(value, dict)])
+            for expression in expressions:
+                analysis = analyze(expression, decimal_comma=None)
+                uncertain |= bool(analysis.warnings)
+                for token, role, _ in roles(analysis):
+                    if role in ("name", "function", "unknown"):
+                        referenced_names.add(normalized_name(token))
+        check(not uncertain and not changed_names & referenced_names,
+              "名前付き範囲の変更と数式入力が競合するため，別の変更案に分けてください．")
     # The initial catalog cannot bind references across a tab removal or rename.
     check(not batch.formulas or not any(i["op"] in ("delete", "rename") for i in changes),
           "タブの削除・改名と数式の入力は別の変更案に分け，変更後の参照を確認してください．")
@@ -726,12 +753,20 @@ def snapshot(http, plan, fields, *, allocations=None):
 
 
 def _intersects(a, b, gid, size):
-    if a.get("sheetId", gid) != gid:
+    if not isinstance(a, dict):
+        raise ReviewError("構成物の影響範囲を判定できません．手動で確認してください．")
+    observed_gid = a.get("sheetId", gid)
+    if isinstance(observed_gid, bool) or not isinstance(observed_gid, int):
+        raise ReviewError("構成物の対象タブを判定できません．手動で確認してください．")
+    if observed_gid != gid:
         return False
     top = a.get("startRowIndex", 0)
     left = a.get("startColumnIndex", 0)
     bottom = a.get("endRowIndex", size[0])
     right = a.get("endColumnIndex", size[1])
+    if any(isinstance(value, bool) or not isinstance(value, int) or value < 0
+           for value in (top, left, bottom, right)) or bottom < top or right < left:
+        raise ReviewError("構成物の影響範囲を判定できません．手動で確認してください．")
     return (top < b["endRowIndex"] and b["startRowIndex"] < bottom
             and left < b["endColumnIndex"] and b["startColumnIndex"] < right)
 
@@ -784,8 +819,9 @@ def validate_destructive_structure(meta, batch):
             structures.extend(("グラフ", _anchor_range(obj, sheet_id)) for obj in sheet.get("charts", []))
             structures.extend(("スライサー", _anchor_range(obj, sheet_id)) for obj in sheet.get("slicers", []))
             structures.extend(("図形・画像", _anchor_range(obj, sheet_id))
-                              for key in ("drawings", "embeddedImages", "commentAnchors")
+                              for key in ("drawings", "embeddedImages")
                               for obj in sheet.get(key, []))
+            structures.extend(("コメント", obj.get("range")) for obj in sheet.get("commentAnchors", []))
             for label, area in structures:
                 if area is None:
                     raise ReviewError(f"{number} 件目　{label}の影響範囲を判定できません．手動で確認してください．")

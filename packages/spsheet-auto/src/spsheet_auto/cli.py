@@ -378,6 +378,7 @@ def dashboard(store, *, auto_fetch=True):
             return False
         if choice == "save":
             return editor.save() is not False
+        editor.reset_draft()
         return True
 
     def open_book(book, *, force=False):
@@ -681,6 +682,9 @@ def dashboard(store, *, auto_fetch=True):
         refresh(select_book=book)
 
     def toggle_pause():
+        editor = state["editor"]
+        if editor is not None and editor.is_dirty() and not resolve_editor_draft("一時停止・再開"):
+            return
         try:
             pause = not store.paused()
         except sqlite3.Error:

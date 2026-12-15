@@ -51,6 +51,12 @@ class FormulaParserTest(unittest.TestCase):
                 self.assertFalse(deps["dynamic"])
                 self.assertEqual(deps["dynamic_references"], [])
                 self.assertEqual(deps["sheets"], sheets)
+                if sheets:
+                    self.assertEqual(formula.bind(source).resolution, formula.Resolution.UNRESOLVED)
+                catalog = formula.workbook_catalog({"sheets": [
+                    {"properties": {"sheetId": 1, "title": title}} for title in sheets
+                ]})
+                self.assertEqual(formula.bind(source, catalog=catalog).sheet_dependencies, tuple(sheets))
         for source in ('=INDIRECT("A"&1)', '=INDIRECT("A1")+INDIRECT(B1)', '=INDIRECT(IF(A1,"B1","C1"))'):
             self.assertEqual(formula.dependencies(source)["dynamic_references"], ["INDIRECT"])
 
@@ -185,6 +191,53 @@ class FormulaLimitsTest(unittest.TestCase):
 
 
 class FormulaBindingTest(unittest.TestCase):
+    def test_table_indirect_and_let_references_keep_conservative_meaning(self):
+        meta = {"sheets": [
+            {"properties": {"sheetId": 0, "title": "Main"}},
+            {"properties": {"sheetId": 8, "title": "Sales"}, "tables": [{"name": "orders"}]},
+        ], "namedRanges": [{"name": "Tax", "namedRangeId": "tax", "range": {"sheetId": 8}}]}
+        catalog, names = formula.workbook_catalog(meta), formula.workbook_names(meta)
+        table = formula.bind("=SUM(orders)", catalog=catalog, names=names, sheet_id=0)
+        self.assertEqual(table.resolution, formula.Resolution.RESOLVED)
+        self.assertEqual(table.sheet_dependencies, ("Sales",))
+        missing = formula.bind('=INDIRECT("Missing!A1")', catalog=catalog, names=names, sheet_id=0)
+        self.assertEqual(missing.resolution, formula.Resolution.UNRESOLVED)
+        self.assertIsNone(missing.normal_form)
+        mixed = formula.bind('=INDIRECT("Sales!A1")+INDIRECT("Missing!A1")',
+                             catalog=catalog, names=names, sheet_id=0)
+        self.assertEqual(mixed.resolution, formula.Resolution.UNRESOLVED)
+        self.assertEqual([ref.resolution for ref in mixed.references if ref.kind == "dynamic"],
+                         [formula.Resolution.UNRESOLVED])
+        local = formula.bind("=LET(Tax,B2,SUM(A1:Tax))", catalog=catalog, names=names, sheet_id=0)
+        self.assertEqual(local.resolution, formula.Resolution.RESOLVED)
+        self.assertEqual(local.sheet_dependencies, ())
+        collision_meta = {**meta, "namedRanges": [
+            {"name": "orders", "namedRangeId": "nr-orders", "range": {"sheetId": 0}},
+        ]}
+        collision = formula.bind("=orders", catalog=formula.workbook_catalog(collision_meta),
+                                 names=formula.workbook_names(collision_meta), sheet_id=0)
+        self.assertEqual(collision.resolution, formula.Resolution.AMBIGUOUS)
+        missing_sheet = {**meta, "namedRanges": [
+            {"name": "Tax", "namedRangeId": "tax", "range": {"sheetId": 77}},
+        ]}
+        unresolved = formula.bind("=Tax", catalog=formula.workbook_catalog(missing_sheet),
+                                  names=formula.workbook_names(missing_sheet), sheet_id=0)
+        self.assertEqual(unresolved.resolution, formula.Resolution.UNRESOLVED)
+
+    def test_formula_groups_include_bound_reference_identity(self):
+        from spsheet_get import structure
+
+        meta = {"sheets": [{"properties": {"sheetId": 0, "title": "Main"}}],
+                "namedRanges": [
+                    {"name": "Tax", "namedRangeId": "one", "range": {"sheetId": 0}},
+                    {"name": "Tay", "namedRangeId": "two", "range": {"sheetId": 0}},
+                ]}
+        formulas = [(1, 2, "=SUM(A1:Tax)"), (1, 3, "=SUM(B1:Tay)")]
+        sheet = {}
+        structure.formula_groups(sheet, formulas, formula.workbook_names(meta),
+                                 catalog=formula.workbook_catalog(meta), sheet_id=0)
+        self.assertEqual([item["count"] for item in sheet["formulas"]], [1, 1])
+
     def test_catalog_index_is_reused_without_cross_catalog_name_leakage(self):
         def catalog(sid):
             return formula.workbook_catalog({

@@ -1199,6 +1199,7 @@ class CellReview:
         self._focus_area_start(areas[0])
 
         if not select:
+            self.cancel_batch_load(quiet=True)
             self._begin_undo()
             keys = [k for area in areas for k in self.store.selectable_keys_in(area)]
             removed = self.store.set_selected(keys, False)
@@ -1288,6 +1289,7 @@ class CellReview:
         )
 
     def clear_current_sheet(self) -> None:
+        self.cancel_batch_load(quiet=True)
         if self.current is None:
             return
         sheet_title = self.current.title
@@ -1765,6 +1767,7 @@ class CellReview:
                     self.sheet_list.see(index)
 
     def clear_all(self) -> None:
+        self.cancel_batch_load(quiet=True)
         if not self.store.count:
             return
         self._begin_undo()

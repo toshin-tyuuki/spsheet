@@ -85,6 +85,39 @@ class Store(access.Store):
             WHERE NOT EXISTS (SELECT 1 FROM jobs WHERE digest=?)
         """, (digest, digest)).rowcount == 1
 
+    def append_history(self, book, key, legacy_key):
+        """Match v4 reservations and subsequent dispatches under the same write lock."""
+        prior = set()
+        for stored_key, owner, recorded_book, actual_book, state, effect in self.db.execute(
+            "SELECT r.semantic_key,r.owner_attempt,r.book,a.book,a.state,a.effect FROM append_reservations r "
+            "LEFT JOIN attempts a ON a.attempt_id=r.owner_attempt WHERE r.semantic_key IN (?,?)",
+            (key, legacy_key),
+        ):
+            if not recorded_book or recorded_book != actual_book:
+                return "unknown", None
+            if recorded_book != book:
+                if stored_key == legacy_key:  # v1 did not include the book.
+                    continue
+                return "unknown", None
+            prior.add((state, effect, owner))
+        if len(prior) > 1:
+            return "unknown", None
+        # An unresolved legacy owner must never be superseded by a newer row.
+        latest = ("none", None)
+        for rows in (prior, self.db.execute(
+            "SELECT t.state,t.effect,a.attempt_id FROM append_attempts a "
+            "LEFT JOIN attempts t ON t.attempt_id=a.attempt_id AND t.book=a.book "
+            "WHERE a.book=? AND a.semantic_key=? ORDER BY a.rowid", (book, key),
+        )):
+            for state, effect, owner in rows:
+                if (state, effect) == ("APPLIED", "applied"):
+                    latest = "applied", owner
+                elif state == "REJECTED_NOT_APPLIED" and effect in ("none", ""):
+                    latest = "rejected", owner
+                else:
+                    return "unknown", None
+        return latest
+
     def _bind_legacy(self, legacy, digest):
         # Preserve the old digest as evidence while pinning the matching canonical digest.
         # The alias is only made when a caller presents the corresponding old form.
@@ -230,20 +263,8 @@ class Store(access.Store):
         proposal_ref = fingerprint(plan)
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            prior = self.db.execute(
-                "SELECT book,state,effect FROM attempts WHERE attempt_id=?", (prior_attempt_id,)
-            ).fetchone()
-            latest = self.db.execute(
-                "SELECT a.attempt_id,t.state FROM append_attempts a JOIN attempts t USING(attempt_id) "
-                "WHERE a.book=? AND a.semantic_key=? "
-                "ORDER BY a.rowid DESC LIMIT 1", (book, semantic_key)
-            ).fetchone()
-            if (prior is None or prior != (book, "APPLIED", "applied")
-                    or latest != (prior_attempt_id, "APPLIED")):
-                return None
-            if self.db.execute(
-                    "SELECT 1 FROM append_reservations WHERE semantic_key IN (?,?) LIMIT 1",
-                    (semantic_key, append_semantic_key(plan, legacy=True))).fetchone():
+            history, latest = self.append_history(book, semantic_key, append_semantic_key(plan, legacy=True))
+            if history != "applied" or latest != prior_attempt_id:
                 return None
             attempt_id = self.create_attempt(
                 book, "write", request_ref=outcome.request_ref.get() or "R-" + secrets.token_hex(16),
@@ -316,22 +337,17 @@ class Store(access.Store):
                 except (ValueError, OverflowError):
                     raise ReviewError("追記値の重複照合に失敗したため適用を中止しました．") from None
                 if append_key is not None:
-                    latest_append = self.db.execute(
-                        "SELECT a.attempt_id,t.state FROM append_attempts a JOIN attempts t USING(attempt_id) "
-                        "WHERE a.book=? AND a.semantic_key=? "
-                        "ORDER BY a.rowid DESC LIMIT 1", (plan.spreadsheet_id, append_key)
-                    ).fetchone()
+                    history, owner = self.append_history(plan.spreadsheet_id, append_key, legacy_append_key)
                     if new_append_after is not None:
                         authorization = self.db.execute(
                             "SELECT 1 FROM new_append_authorizations WHERE prior_attempt_id=? "
                             "AND consumed_attempt_id=? AND book=? AND semantic_key=?",
                             (new_append_after, attempt_id, plan.spreadsheet_id, append_key),
                         ).fetchone()
-                        if not authorization or latest_append != (new_append_after, "APPLIED"):
+                        if not authorization or history != "applied" or owner != new_append_after:
                             raise ReviewError("追記の再入力承認と対象が一致しません．")
-                    elif latest_append and not (
-                            retry_of is not None and latest_append[1] == "REJECTED_NOT_APPLIED"):
-                        raise ReviewError("同一の追記は新しい人手承認が必要です．")
+                    elif history != "none" and not (retry_of and history == "rejected"):
+                        raise ReviewError("同一の追記または未確定の予約があります．履歴を照合してください．")
                 elif new_append_after is not None:
                     raise ReviewError("承認対象に追記がありません．")
                 reservation_digest = (digest if new_append_after is not None

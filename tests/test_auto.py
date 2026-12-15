@@ -432,6 +432,72 @@ class AutoTest(unittest.TestCase):
         self.assertEqual(reused.status, "duplicate")
         self.assertEqual(self.http.batch_update.call_count, 2)
 
+    def test_migrated_v1_append_history_blocks_alias_but_keeps_book_scope_and_reentry(self):
+        append = lambda book, value: ChangePlan(
+            book, "合成追記", {"明細": 0},
+            [{"op": "append", "sheet": "明細", "values": [[value]]}],
+        )
+        self.store.update(SID, {"append": ("許可", 0)}, append_ids=[0])
+
+        def approve(proposal, http, *, session=None, project=None):
+            reviewed = cli.target(http, proposal)
+            gid = cli.apply_once(http, proposal, reviewed, before_send=session.before_send)
+            session.applied(gid)
+            return 0
+
+        old = append(SID, 1)
+        with patch.object(cli, "review", side_effect=approve):
+            applied = self.process(old)
+        self.assertEqual(applied.status, "applied")
+        legacy_key = engine.append_semantic_key(old, legacy=True)
+        digest = engine.fingerprint(old)
+        with self.store.db:
+            self.store.db.execute("DELETE FROM append_attempts")
+            self.store.db.execute("INSERT INTO append_reservations "
+                                  "(semantic_key,owner_attempt,proposal_ref,digest,selected_op_ids,book) "
+                                  "VALUES(?,?,?,?,?,?)",
+                                  (legacy_key, applied.attempt_id, digest, digest, '["0"]', SID))
+            self.store.db.execute("ALTER TABLE append_reservations DROP COLUMN book")
+            self.store.db.execute("DROP TABLE append_attempts")
+            self.store.db.execute("PRAGMA user_version=4")
+        self.store.db.close()
+        self.store = engine.Store(self.home / "history.sqlite")
+        self.addCleanup(self.store.db.close)
+        self.assertEqual(self.store.db.execute("PRAGMA user_version").fetchone(), (5,))
+        self.assertEqual(self.store.db.execute(
+            "SELECT book FROM append_reservations WHERE semantic_key=?", (legacy_key,)
+        ).fetchone(), (SID,))
+
+        before = self.http.batch_update.call_count
+        self.assertEqual(self.process(append(SID, 1)).status, "duplicate")
+        self.assertEqual(self.process(append(SID, 1.0)).status, "rejected")
+        self.assertEqual(self.http.batch_update.call_count, before)
+
+        other = "B" * 24
+        self.store.update(other, {"append": ("許可", 0)}, append_ids=[0])
+        with patch.object(cli, "review", side_effect=approve):
+            other_applied = self.process(append(other, 1))
+        self.assertEqual(other_applied.status, "applied")
+        self.assertEqual(self.http.batch_update.call_count, before + 1)
+
+        with patch.object(cli, "review", side_effect=approve):
+            explicit = engine.process(self.store, append(SID, 1.0), self.connect,
+                                      new_append_after=applied.attempt_id)
+        self.assertEqual(explicit.status, "applied")
+        self.assertEqual(self.http.batch_update.call_count, before + 2)
+
+        unknown = self.store.create_attempt(SID, "write", state="UNKNOWN")
+        ambiguous = append(SID, 9)
+        self.store.db.execute(
+            "INSERT INTO append_reservations "
+            "(semantic_key,owner_attempt,proposal_ref,digest,selected_op_ids,book) VALUES(?,?,?,?,?,?)",
+            (engine.append_semantic_key(ambiguous, legacy=True), unknown, "f" * 64, "e" * 64,
+             '["0"]', SID),
+        )
+        self.assertEqual(self.process(ambiguous).status, "rejected")
+        self.assertIsNone(self.store.claim_new_append(ambiguous, unknown))
+        self.assertEqual(self.http.batch_update.call_count, before + 2)
+
     def test_new_append_authorization_rejects_partial_or_nonappend_send(self):
         self.allow("append")
         append = op("append", values=[[1]])

@@ -115,6 +115,18 @@ class GasChangeTest(unittest.TestCase):
         for value in CANARIES:
             self.assertNotIn(value, visible)
 
+    def test_active_generation_needs_a_confirmed_receipt_for_plan_and_candidate(self):
+        path = self.plan([{"file": "Code.gs", "old": "getRange('A2:F')", "new": "getRange('A2:G')"}])
+        store = self.history()
+        with store.db:
+            self.assertEqual(store.db.execute("UPDATE publication_intents SET state='PENDING'").rowcount, 1)
+        with self.assertRaisesRegex(ValueError, "未確定"):
+            gas._folder(self.project, self.label)
+        code, seen = self.apply(path)
+        self.assertNotEqual(code, 0)
+        self.assertEqual(seen, {})
+        self.assertEqual(self.candidates(), [])
+
     def test_an_edit_exports_private_candidate_without_changing_original_or_shared_copy(self):
         text = self.shared_text()
         sheet_line = next(line for line in text.splitlines() if "const SHEET" in line)
@@ -320,7 +332,7 @@ class GasChangeTest(unittest.TestCase):
         path = self.plan([{"file": "lib/Util.gs", "old": "return 1;", "new": "return 2;"}])
         original_export = gas.Change.export_candidate
 
-        def inspect_intent_before_output(change, changed, candidate_id, expected_digest=None):
+        def inspect_intent_before_output(change, changed, candidate_id, expected_digest=None, *, on_placed=None):
             store = self.history()
             intent = store.gas_candidate_intent(store.db.execute(
                 "SELECT attempt_id FROM attempts WHERE action='gas'").fetchone()[0])
@@ -328,7 +340,7 @@ class GasChangeTest(unittest.TestCase):
             self.assertEqual(store.db.execute("SELECT state FROM attempts WHERE action='gas'").fetchone()[0],
                              "DISPATCHING")
             self.assertEqual(self.candidates(), [])
-            return original_export(change, changed, candidate_id, expected_digest)
+            return original_export(change, changed, candidate_id, expected_digest, on_placed=on_placed)
 
         with (patch.object(gas.Change, "export_candidate", new=inspect_intent_before_output),
               patch.object(access.Store, "finish_gas_candidate_intent", side_effect=OSError("synthetic"))):
@@ -342,6 +354,72 @@ class GasChangeTest(unittest.TestCase):
         with patch.object(gas, "review", side_effect=AssertionError):
             self.assertEqual(self.apply(path)[0], 1)
         self.assertEqual(len(self.candidates()), 1)
+
+    def test_unshared_unparseable_source_does_not_block_shared_edit(self):
+        self.place({"Unshared.gs": "function unfinished("})
+        self.share()
+        path = self.plan([{"file": "lib/Util.gs", "old": "return 1;", "new": "return 2;"}])
+        code, _ = self.apply(path)
+        self.assertEqual(code, 0, self.out.getvalue() + self.err.getvalue())
+        self.assertEqual(len(self.candidates()), 1)
+
+    def test_post_placement_read_failure_keeps_candidate_effect_after_restart(self):
+        import sqlite3
+        path = self.plan([{"file": "lib/Util.gs", "old": "return 1;", "new": "return 2;"}])
+        with patch.object(gas, "_candidate_tree_digest", side_effect=OSError("synthetic read fault")), \
+                patch.object(access.Store, "gas_candidate_intent",
+                             side_effect=sqlite3.OperationalError("synthetic ledger read fault")):
+            code, seen = self.apply(path)
+        self.assertEqual(code, 3)
+        self.assertIn("配置されました", seen["message"])
+        self.assert_one_candidate_after_restart(path)
+
+    def test_rename_error_after_placement_is_not_reported_as_rejection(self):
+        path = self.plan([{"file": "lib/Util.gs", "old": "return 1;", "new": "return 2;"}])
+        rename = os.rename
+
+        def place_then_fail(source, target):
+            rename(source, target)
+            raise OSError("synthetic post-placement error")
+
+        with patch.object(gas.os, "rename", side_effect=place_then_fail):
+            code, seen = self.apply(path)
+        self.assertEqual(code, 3)
+        self.assertIn("配置されました", seen["message"])
+        self.assert_one_candidate_after_restart(path)
+
+    def assert_one_candidate_after_restart(self, path):
+        self.assertEqual(len(self.candidates()), 1)
+        self.assertEqual(self.history().db.execute(
+            "SELECT state FROM attempts WHERE action='gas'").fetchone(), ("DISPATCHING",))
+        state = self.history()
+        attempt, = state.db.execute("SELECT attempt_id FROM attempts WHERE action='gas'").fetchone()
+        self.assertEqual(state.gas_candidate_intent(attempt)[3], "INTENT")
+        state.db.close()
+        restarted = engine.Store(self.home / "history.sqlite")
+        self.addCleanup(restarted.db.close)
+        self.assertEqual(gas.process(restarted, write.load_plan(path), self.project.name, retry=True).status,
+                         "duplicate")
+        self.assertEqual(len(self.candidates()), 1)
+
+    def test_rename_error_with_unverifiable_placement_remains_unknown(self):
+        path = self.plan([{"file": "lib/Util.gs", "old": "return 1;", "new": "return 2;"}])
+        rename = os.rename
+
+        def place_then_fail(source, target):
+            rename(source, target)
+            raise OSError("synthetic post-placement error")
+
+        with patch.object(gas.os, "rename", side_effect=place_then_fail), \
+                patch.object(gas, "_candidate_tree_digest", side_effect=OSError("synthetic read fault")):
+            code, seen = self.apply(path)
+        self.assertEqual(code, 3)
+        self.assertEqual(len(self.candidates()), 1)
+        self.assertIn("照合できません", seen["message"])
+        state = self.history()
+        attempt, = state.db.execute("SELECT attempt_id FROM attempts WHERE action='gas'").fetchone()
+        self.assertEqual(state.gas_candidate_intent(attempt)[3], "INTENT")
+        state.db.close()
 
     @unittest.skipIf(os.name == "nt", "POSIX mode checks require Linux")
     def test_private_candidate_modes_hold_under_umask_022_and_077(self):

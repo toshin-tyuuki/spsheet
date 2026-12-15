@@ -46,6 +46,51 @@ class ImmediateWorker:
 
 
 class CellReviewTest(unittest.TestCase):
+    def test_deselect_cancels_pending_range_selection_before_late_cells_arrive(self):
+        book = SID
+        initial = CellRange("S", 1, 1, 20, 10)
+        pending = CellRange("S", 1, 1, 40, 10)
+        later = CellRange("S", 21, 1, 40, 10)
+        for action in ("range", "sheet", "all"):
+            app = object.__new__(CellReview)
+            app.store = SelectionStore()
+            app.store.reset(book, ["S"], epoch="epoch", sheet_ids={"S": 8})
+            app.store.mark_loaded(initial)
+            item = Candidate("S", "A1", "input", "number", 1, "1")
+            app.store.update(initial, [item])
+            app.store.set_selected([("S", 1, 1)], True)
+            app.current = SheetInfo("S", 40, 10, id=8)
+            app.grid = mock.Mock()
+            app.status = mock.Mock()
+            app._begin_undo = mock.Mock()
+            app._commit_undo = mock.Mock()
+            app.refresh_selection = mock.Mock()
+            app._show_cancel_load = mock.Mock()
+            app.set_retry = mock.Mock()
+            app._idle = mock.Mock()
+            app._fetch_view = mock.Mock()
+            app.read_epoch = app.loading_epoch = "epoch"
+            app.fetching, app.loading_box = True, later
+            app.failed_box = app.retry_id = None
+            app._batch_token = 1
+            resumed = []
+            app._batch_job = {"token": 1, "spreadsheet_id": book, "areas": [pending],
+                              "on_complete": lambda: resumed.append(
+                                  app.store.set_selected(app.store.selectable_keys_in(pending), True))}
+            if action == "range":
+                app._parse_range_entry = mock.Mock(return_value=[(pending, False)])
+                app._focus_area_start = mock.Mock()
+                app.select_range_input(select=False)
+            elif action == "sheet":
+                CellReview.clear_current_sheet(app)
+            else:
+                CellReview.clear_all(app)
+            self.assertIsNone(app._batch_job, action)
+            app._box_loaded(book, later, [Candidate("S", "A21", "input", "number", 2, "2")],
+                            None, epoch="epoch")
+            self.assertEqual(resumed, [], action)
+            self.assertEqual(app.store.selected_keys(), frozenset(), action)
+
     def test_parse_explicit_range_and_quote_sheet(self):
         parsed = parse_range("'A!B O''Brien'!$B$2:D4")
         self.assertEqual(parsed, CellRange("A!B O'Brien", 2, 2, 4, 4))

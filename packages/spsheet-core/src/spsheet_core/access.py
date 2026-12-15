@@ -331,12 +331,9 @@ class Store:
                 global_rev = self.global_revision()
                 if (current_rev, global_rev) != (expected_rev, expected_global_rev):
                     raise PolicyConflictError
-                current_rules = self.rules(book)
                 now = time.time()
-                for action, (mode, expiry) in changes.items():
-                    old_mode, old_expiry = current_rules.get(action, ("確認", 0))
-                    if old_mode == "許可" and old_expiry and old_expiry <= now and mode == "許可" and expiry <= old_expiry:
-                        raise PolicyExpiredError
+                if any(mode == "許可" and expiry and expiry <= now for mode, expiry in changes.values()):
+                    raise PolicyExpiredError
             before = self._policy_fingerprint(book)
             if disclosure is not None:
                 if disclosure not in {"limited", "full"}:

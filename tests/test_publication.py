@@ -21,7 +21,7 @@ class PublicationTest(unittest.TestCase):
         self.enterContext(chdir(root))
         self.enterContext(patch.object(access, "home", return_value=root / "private"))
         self.project = projects.project("demo", create=True)
-        self.path = self.project / "data" / "structure.json"
+        self.path = self.project / "data" / "structure-20261215-123456-123456.json"
         self.store = access.Store(root / "history.sqlite")
         self.other = access.Store(root / "history.sqlite")
         for store in (self.store, self.other):
@@ -71,8 +71,55 @@ class PublicationTest(unittest.TestCase):
         self.gate.complete("PUBLISHED", "published")
         self.assertEqual(self.path.read_bytes(), b"{}")
         self.assertEqual(self.other.publication_receipt(self.attempt),
-                         ("demo", "structure", "data/structure.json",
+                         ("demo", "structure", "data/" + self.path.name,
                           hashlib.sha256(b"{}").hexdigest(), "CONFIRMED"))
+
+    def test_manual_header_is_representable_before_publication(self):
+        book = "A" * 30
+        home = access.home()
+        home.mkdir(exist_ok=True)
+        store = access.Store(home / "history.sqlite")
+        self.addCleanup(store.db.close)
+        self.enterContext(patch.object(access.protection, "warning", return_value=None))
+        payload = {"spreadsheet_id": book, "cells": [{"cell": "A1", "value": "synthetic"}]}
+        args = ["request", "header", "--project", "demo", "--id", book,
+                "--suggest", "Tab!A1", "--result-format=json"]
+        for name in (None, "manual.json", "header-20261215-123456-123456-abcdef1234.json"):
+            output = io.StringIO()
+            with self.subTest(name=name), patch.object(execution, "_review_cells",
+                    return_value={"ok": True, "release": (payload, name)}), \
+                    redirect_stdout(output), redirect_stderr(io.StringIO()):
+                code = cli.main(args + (["--save-as", name] if name else []))
+                result = json.loads(output.getvalue())
+                attempt = store.find_attempt(result["request_ref"])
+                receipt = store.publication_receipt(attempt[0])
+                if name == "manual.json":
+                    self.assertEqual(code, 1)
+                    self.assertIsNone(receipt)
+                    self.assertFalse((self.project / "shared" / name).exists())
+                    continue
+                self.assertEqual(code, 0, result)
+                ref = result["public_artifact_ref"]
+                self.assertEqual((ref["scope"], ref["locator"]), ("header", receipt[2]))
+                self.assertEqual(receipt[-1], "CONFIRMED")
+                self.assertEqual(hashlib.sha256((self.project / receipt[2]).read_bytes()).hexdigest(), ref["sha256"])
+                if name:
+                    self.assertEqual(ref["locator"], "shared/" + name)
+
+        original = Publication.complete
+
+        def corrupt_handoff(gate, state, effect):
+            original(gate, state, effect)
+            gate.ref["locator"] = "invalid"
+
+        output = io.StringIO()
+        with patch.object(execution, "_review_cells", return_value={"ok": True, "release": (payload, None)}), \
+                patch.object(Publication, "complete", corrupt_handoff), redirect_stdout(output), redirect_stderr(io.StringIO()):
+            code = cli.main(args)
+        result = json.loads(output.getvalue())
+        self.assertEqual((code, result["effect"]), (0, "published"))
+        self.assertNotIn("public_artifact_ref", result)
+        self.assertEqual(store.publication_receipt(store.find_attempt(result["request_ref"])[0])[-1], "CONFIRMED")
 
     def test_json_handoff_for_each_scope(self):
         book = "A" * 30

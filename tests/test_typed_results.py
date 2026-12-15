@@ -39,6 +39,27 @@ class TypedResults(unittest.TestCase):
             self.assertNotIn(private, self.output.getvalue() + self.errors.getvalue())
         return data
 
+    def test_manual_header_receipt_matches_both_wire_versions(self):
+        payload = {"spreadsheet_id": SID, "cells": [{"cell": "A1", "value": "private-canary"}]}
+        args = ["--project", "demo", "--id", SID, "--suggest", "Tab!A1", "--result-format=json"]
+        for version, schema in enumerate((outcome.SCHEMA, outcome.SCHEMA_V2), 1):
+            ref = "R-" + str(version) * 32
+            with patch.object(execution, "_review_cells", return_value={"ok": True, "release": (payload, None)}):
+                code, text = server.dispatch(dict(schema=schema, request_ref=ref,
+                                                  payload={"read": "header", "args": args}))
+            self.assertEqual(code, 0, text)
+            data = json.loads(text)
+            self.assertEqual((data["request_ref"], data["effect"]), (ref, "published"))
+            self.assertNotIn("private-canary", text)
+            store = access.Store(self.root / "history.sqlite")
+            self.addCleanup(store.db.close)
+            receipt = store.publication_receipt(store.find_attempt(ref)[0])
+            self.assertEqual(receipt[-1], "CONFIRMED")
+            if version == 1:
+                self.assertNotIn("public_artifact_ref", data)
+            else:
+                self.assertEqual(data["public_artifact_ref"]["locator"], receipt[2])
+
     def test_help_without_tk_or_receiver(self):
         script = """
 import sys

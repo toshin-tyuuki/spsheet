@@ -153,7 +153,7 @@ def with_base(project_root, plan):
         _, raw, files = _folder(project_root, plan.gas)
         texts = {name: data.decode("utf-8") for name, data in files.items()}
     except (OSError, ValueError, KeyError, TypeError):
-        raise ReviewError("共有済みのGASを読めません．gas のフォルダ名を確認し，必要なら再共有を依頼してください．") from None
+        raise ReviewError("共有済みのGASを読めません．gas のフォルダ名を確認し，管理者に公開履歴の照合を依頼してください．") from None
     locate(plan, texts, {item["name"] for item in json.loads(raw)["files"]})
     return replace(plan, manifest=hashlib.sha256(raw).hexdigest())
 
@@ -235,8 +235,8 @@ class Change:
         context = gas_redact.Context(pseudonyms, self.disclosure, self.sid, execution._FullBooks(store))
         results = {r.name: r for r in gas_redact.process(self.files, context)}
         expected = {f["name"]: f.get("sha256") for f in manifest["files"]}
-        found = {name: hashlib.sha256(r.text.encode()).hexdigest() if r.text is not None else None
-                 for name, r in results.items()}
+        found = {name: hashlib.sha256(r.text.encode()).hexdigest()
+                 for name, r in results.items() if r.text is not None}
         check(found == expected, "共有時の隠蔽結果を再現できません．開示上限の変更のほか，共有後に構造を再取得して"
               "タブ名・名前付き範囲の仮名が変わった場合（タブの追加・改名など）にも起こります．"
               "人にGASの再共有を依頼し，最新の共有から変更案を作り直してください．")
@@ -267,10 +267,10 @@ class Change:
     def current(self):
         """(manifest, original texts, original bytes) after checking the release record and the originals."""
         try:
-            shared, raw, _ = share.verified_contents(self.project, self.sid, self.pseudonyms)
+            shared, raw, _ = share.verified_contents(self.project, self.sid, self.pseudonyms, store=self.store)
             recorded = cell_exports.gas_originals(shared)
         except (OSError, ValueError):
-            raise ReviewError("共有記録と照合できません．人にGASの再共有を依頼してください．") from None
+            raise ReviewError("共有記録と照合できません．再公開せず管理者に公開履歴の照合を依頼してください．") from None
         check(hashlib.sha256(raw).hexdigest() == self.plan.manifest,
               "変更案の作成後にGASが再共有されています．最新の共有から変更案を作り直してください．")
         files, self.skipped, originals = share.read_sources(self.folder)
@@ -463,7 +463,7 @@ class Change:
             digest.update(body)
         return data, manifest_bytes, digest.hexdigest()
 
-    def export_candidate(self, changed, candidate_id=None, expected_digest=None):
+    def export_candidate(self, changed, candidate_id=None, expected_digest=None, *, on_placed=None):
         """Write an immutable private candidate without modifying the source or published copy."""
         candidate_id = candidate_id or secrets.token_hex(16)
         check(re.fullmatch(r"[0-9a-f]{32}", candidate_id), "候補識別子を確認してください．")
@@ -502,6 +502,8 @@ class Change:
             if not share.verify_release_acl((home, sources, private, root, stage, *tree)):
                 raise ReviewError("候補のファイル権限を安全に確認できません．")
             os.rename(stage, final)
+            if on_placed:
+                on_placed()
         except BaseException:
             shutil.rmtree(stage, ignore_errors=True)
             raise
@@ -774,8 +776,13 @@ def process(store, plan, project, *, retry=False):
                 attempt_id, digest, candidate_id, candidate_digest, change.release_id,
                 selected_count, len(plan.edits) - selected_count)
             intent_created = True
-            change.export_candidate(changed, candidate_id, candidate_digest)
+            change.export_candidate(changed, candidate_id, candidate_digest,
+                                    on_placed=lambda: state.update(placed=True))
         except ReviewError as exc:
+            if state.get("placed"):
+                state.update(status="exported_unrecorded", candidate_id=candidate_id,
+                             selected=selected_count, unselected=len(plan.edits) - selected_count)
+                return "候補は配置されましたが，照合または履歴の確認に失敗しました．再出力せず履歴を確認してください．"
             state.update(status="rejected", message=str(exc))
             if intent_created:
                 try:
@@ -792,6 +799,29 @@ def process(store, plan, project, *, retry=False):
             return f"候補を出力できませんでした．{exc}"
         except Exception as exc:
             access.record_error(exc)
+            if state.get("placed"):
+                state.update(status="exported_unrecorded", candidate_id=candidate_id,
+                             selected=selected_count, unselected=len(plan.edits) - selected_count)
+                return "候補は配置されましたが，照合または履歴の確認に失敗しました．再出力せず履歴を確認してください．"
+            final = share.private_root(root) / "candidates" / candidate_id
+            try:
+                final.lstat()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                state.update(status="unknown", message="候補の配置状態を確認できません．再出力せず履歴を確認してください．")
+                return state["message"]
+            else:
+                try:
+                    placed_matches = _candidate_tree_digest(final) == candidate_digest
+                except Exception:
+                    placed_matches = False
+                if placed_matches:
+                    state.update(status="exported_unrecorded", candidate_id=candidate_id,
+                                 selected=selected_count, unselected=len(plan.edits) - selected_count)
+                    return "候補は配置されましたが，照合または履歴の確認に失敗しました．再出力せず履歴を確認してください．"
+                state.update(status="unknown", message="候補の配置状態を照合できません．再出力せず履歴を確認してください．")
+                return state["message"]
             # If a commit failed after SQLite may have committed, consult the durable
             # intent before deciding whether the filesystem effect is safe to abort.
             intent = None
@@ -800,15 +830,6 @@ def process(store, plan, project, *, retry=False):
             except Exception:
                 pass
             if intent and intent[0] == candidate_id:
-                final = share.private_root(root) / "candidates" / candidate_id
-                try:
-                    visible = final.is_dir() and _candidate_tree_digest(final) == intent[1]
-                except OSError:
-                    visible = False
-                if visible:
-                    state.update(status="exported_unrecorded", candidate_id=candidate_id,
-                                 selected=selected_count, unselected=len(plan.edits) - selected_count)
-                    return "候補を出力しましたが，履歴を確定できませんでした．再実行せず履歴を確認してください．"
                 try:
                     abort_candidate_intent()
                     state.update(status="rejected", message="候補を確定できませんでした．原本と共有済み内容は変更していません．")

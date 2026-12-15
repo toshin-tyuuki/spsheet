@@ -7,6 +7,7 @@ sources/ folder, under the spreadsheet's project label. Nothing here contacts Go
 """
 from __future__ import annotations
 
+from contextlib import closing, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import ctypes
@@ -17,6 +18,7 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import sqlite3
 import subprocess
 import sys
 import unicodedata
@@ -426,7 +428,7 @@ def verify_release_acl(paths):
         return False
 
 
-def verified_contents(project, sid, pseudonyms):
+def verified_contents(project, sid, pseudonyms, *, store=None):
     label = pseudonyms.spreadsheet(sid)[1:-1] if sid else STANDALONE
     folder = cell_exports.active_gas_release(project, label)
     if folder is None:
@@ -439,6 +441,19 @@ def verified_contents(project, sid, pseudonyms):
     digest = cell_exports.gas_receipt(folder)
     if not digest:
         raise ValueError("共有記録がありません．")
+    # Registry activation can precede the main ledger commit. Offline planning
+    # must not initialize or migrate the ledger when checking that commit.
+    locator = folder.absolute().relative_to(project.absolute()).as_posix()
+    try:
+        history = access.runtime_database(access.home()).absolute().as_uri()
+        with (nullcontext(store.db) if store else closing(sqlite3.connect(history + "?mode=ro", uri=True))) as db:
+            receipts = db.execute(
+                "SELECT digest,state FROM publication_intents WHERE project_id=? AND scope='gas' AND locator=?",
+                (cell_exports.gas_project_id(project), locator)).fetchall()
+    except sqlite3.Error:
+        raise ValueError("GAS公開履歴を照合できません．") from None
+    if receipts != [(digest, "CONFIRMED")]:
+        raise ValueError("GAS公開履歴が未確定です．再公開せず管理者に照合を依頼してください．")
     raw, files = _verify_tree(folder, digest)
     if json.loads(raw).get("release_id") != folder.name:
         raise ValueError("公開世代と共有記録が一致しません．")

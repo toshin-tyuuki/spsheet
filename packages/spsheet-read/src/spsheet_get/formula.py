@@ -346,17 +346,22 @@ def bind(source, row=1, col=1, *, sheet_id=None, names=None,
     # shortcut: full-expression R1C1 parsing is unsupported, upgrade when the input contract accepts R1C1 formulas.
     if mode == "R1C1" and not analysis.warnings:
         analysis = Analysis(warnings=("unsupported_reference_mode",))
+    catalog_observed = catalog is not None
     catalog = catalog or WorkbookCatalog((), (), (), "")
     index = catalog_index(catalog)
     named_indexes = (index.named_ranges, names[0] if names else {})
     role_by_pos = {token.start_pos: (token, role, key) for token, role, key in roles(analysis)}
-    named_endpoints = _named_range_endpoints(analysis, index, names)
+    named_endpoints = {
+        start: endpoint for start, endpoint in _named_range_endpoints(analysis, index, names).items()
+        if role_by_pos.get(start, (None, None, None))[1] != "variable"
+    }
     references = []
     sheet_dependencies, dynamic_references, imports = set(), set(), []
     pending_sheet = None
     pending_sheet_end = None
     prior_reference_end = None
     prior_reference_identity = None
+    call_resolutions = {}
     calls = {token.start_pos: (token, args) for token, args in analysis.calls}
     for token in analysis.tokens:
         item = role_by_pos.get(token.start_pos, (token, "syntax", None))
@@ -408,17 +413,21 @@ def bind(source, row=1, col=1, *, sheet_id=None, names=None,
         elif role == "name":
             exact = index.named(str(token))
             identities = list(dict.fromkeys(item[1] for item in exact))
-            if len(identities) == 1:
+            table_matches = index.table(str(token))
+            if len(identities) == 1 and table_matches:
+                identity, resolution = None, Resolution.AMBIGUOUS
+            elif len(identities) == 1 and len(exact) == 1 and exact[0][2] in index.sheet_titles:
                 identity, resolution = ("named_range", identities[0]), Resolution.RESOLVED
-                for item in exact:
-                    if item[1] == identities[0] and item[2] in index.sheet_titles:
-                        sheet_dependencies.add(index.sheet_titles[item[2]])
+                sheet_dependencies.add(index.sheet_titles[exact[0][2]])
             elif len(identities) > 1:
                 identity, resolution = None, Resolution.AMBIGUOUS
+            elif len(identities) == 1:
+                identity, resolution = ("named_range", identities[0]), Resolution.UNRESOLVED
             else:
                 target = _target(names[0], token) if names and normalized_name(token) in names[0] else None
-                table_matches = index.table(str(token))
-                if not isinstance(target, str) and table_matches:
+                if isinstance(target, str) and table_matches:
+                    identity, resolution, target = None, Resolution.AMBIGUOUS, None
+                elif not isinstance(target, str) and table_matches:
                     table_ids = {item[1] for item in table_matches}
                     if len(table_ids) == 1:
                         sid = next(iter(table_ids))
@@ -430,13 +439,13 @@ def bind(source, row=1, col=1, *, sheet_id=None, names=None,
                         identity, resolution, target = None, Resolution.AMBIGUOUS, None
                 elif not isinstance(target, str):
                     target = _target(names[1], token) if names and normalized_name(token) in names[1] else None
-                if isinstance(target, str):
+                if not table_matches and isinstance(target, str):
                     ids = index.sheet_ids(target)
                     identity, resolution = (("sheet", ids[0]), Resolution.RESOLVED) if len(ids) == 1 else (
                         ("sheet", target), Resolution.RESOLVED)
-                else:
+                elif not table_matches:
                     identity, resolution = None, Resolution.UNRESOLVED
-                if isinstance(target, str):
+                if not table_matches and isinstance(target, str):
                     sheet_dependencies.add(target)
             if resolution is Resolution.UNRESOLVED:
                 dynamic_references.add("UNRESOLVED_NAME")
@@ -467,13 +476,16 @@ def bind(source, row=1, col=1, *, sheet_id=None, names=None,
             references.append(FormulaReference((start, end), "named_range_or_column", None, None,
                                                 Resolution.AMBIGUOUS))
         elif role == "syntax" and start in calls:
-            _builtin_call(token.upper(), calls[start][1], sheet_dependencies, dynamic_references, imports)
+            status = _builtin_call(token.upper(), calls[start][1], sheet_dependencies,
+                                   dynamic_references, imports, index, catalog_observed)
+            if status is not None:
+                call_resolutions[start] = status
         pending_sheet = None
         pending_sheet_end = None
     for token, _ in analysis.calls:
-        if token.upper() in DYNAMIC and token.upper() in dynamic_references:
-            references.append(FormulaReference((token.start_pos, token.end_pos), "dynamic", None, None,
-                                                Resolution.DYNAMIC))
+        status = call_resolutions.get(token.start_pos)
+        if status is not None:
+            references.append(FormulaReference((token.start_pos, token.end_pos), "dynamic", None, None, status))
     normalized = None
     if analysis.status == "parsed" and all(ref.resolution is Resolution.RESOLVED for ref in references):
         normalized = _normalize_analysis(source, analysis, row, col)
@@ -487,7 +499,8 @@ def derive(bound: BoundFormula) -> dict:
     """Return stable dependency facts derived from one bound formula."""
     return {"sheets": list(bound.sheet_dependencies),
             "imports": [{"spreadsheet_id": ident, "resolved": resolved} for ident, resolved in bound.imports],
-            "dynamic": bool(bound.dynamic_references),
+            "dynamic": any(ref.kind == "dynamic" and ref.resolution is Resolution.DYNAMIC
+                           for ref in bound.references),
             "dynamic_references": list(bound.dynamic_references),
             "unresolved_importrange_count": sum(not resolved for _, resolved in bound.imports),
             "unparsed": bool(bound.analysis.warnings),
@@ -503,16 +516,16 @@ def dependencies(formula, names=None, decimal_comma=False, *, _analysis=None):
                                           "unresolved_importrange_count", "unparsed", "parse_warnings")}
 
 
-def _builtin_call(name, args, sheets, dynamic, imports):
+def _builtin_call(name, args, sheets, dynamic, imports, index, catalog_observed=True):
     """Record what a built-in call refers to: a constant IMPORTRANGE or INDIRECT target, or a dynamic one."""
     if name not in DYNAMIC:
-        return
+        return None
     value = _literal(args[0].children[0]) if args and args[0].data == "string" else None
     if name == "IMPORTRANGE":
         candidate = extract_id(value) if len(args) == 2 and args[1].data != "omitted" else None
         imports.append({"spreadsheet_id": candidate, "resolved": candidate is not None})
         if candidate:
-            return
+            return None
     elif name == "INDIRECT":
         mode = "TRUE" if len(args) == 1 else None
         if len(args) == 2 and args[1].data == "name":
@@ -521,6 +534,15 @@ def _builtin_call(name, args, sheets, dynamic, imports):
             valid, title = indirect_sheet(value, mode == "FALSE")
             if valid:
                 if title:
-                    sheets.add(title)
-                return
+                    ids = index.sheet_ids(title)
+                    if len(ids) == 1:
+                        sheets.add(index.sheet_titles[ids[0]])
+                        return None
+                    if not catalog_observed:
+                        sheets.add(title)  # Preserve the literal spelling without claiming a binding.
+                        return Resolution.UNRESOLVED
+                    dynamic.add("AMBIGUOUS_INDIRECT_TARGET" if ids else "UNRESOLVED_INDIRECT_TARGET")
+                    return Resolution.AMBIGUOUS if ids else Resolution.UNRESOLVED
+                return None
     dynamic.add(name)
+    return Resolution.DYNAMIC

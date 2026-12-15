@@ -19,13 +19,14 @@ from spsheet_core import google, projects, ID, cell, column_number
 from . import compact
 from . import redact
 from .formula import analyze, bind, derive, uses_decimal_comma, workbook_catalog, workbook_names
+from .cell_selection import parse_range
 from .grid_read import GridReadSpec, validate_grid_response
 from .progress import Progress
 
 READONLY = google.READONLY
 META_FIELDS = "properties(title,locale),namedRanges(namedRangeId,name,range),sheets(tables(name),properties(sheetId,title,index,hidden,sheetType,gridProperties(rowCount,columnCount,frozenRowCount,frozenColumnCount)),conditionalFormats)"
 GRID_FIELDS = "spreadsheetId,sheets(properties(sheetId,title,sheetType),data(startRow,startColumn,rowData(values(userEnteredValue(formulaValue),effectiveValue(errorValue(type)),dataValidation(condition(type,values(userEnteredValue,relativeDate)),strict,showCustomUi)))))"
-HEADER_FIELDS = "sheets(properties(title),data(startRow,startColumn,rowData(values(userEnteredValue(stringValue),effectiveValue(stringValue)))))"
+HEADER_FIELDS = "spreadsheetId,sheets(properties(sheetId,title,sheetType),data(startRow,startColumn,rowData(values(userEnteredValue(stringValue),effectiveValue(stringValue)))))"
 URL_ID = re.compile(r"(?<=/spreadsheets/d/)[a-zA-Z0-9_-]{20,}")
 DEFAULT_CHUNK_ROWS = 500
 
@@ -163,7 +164,9 @@ def formula_groups(sheet, rows, names=None, decimal_comma=False, *, catalog=None
         key = bound.normal_form
         dep = derive(bound)
         shape = tuple(t.type for t in analysis.tokens)
-        group_key = (key, shape) if key is not None else (None, shape, row, col)
+        refs = tuple((ref.kind, ref.identity, ref.relative_anchor, ref.resolution)
+                     for ref in bound.references)
+        group_key = (key, shape, refs) if key is not None else (None, shape, row, col)
         group = grouped.setdefault(group_key, {"formula": formula, "normalized": key, "cells": []})
         group["cells"].append((row, col))
         for ref in dep.get("sheets", []):
@@ -290,7 +293,22 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
     if args.header:
         result["headers"] = []
         for a1 in args.header:
+            area = parse_range(a1)
+            matches = [info["properties"] for info in meta.get("sheets", [])
+                       if info.get("properties", {}).get("title") == area.sheet]
+            if len(matches) != 1:
+                raise ValueError("見出し取得の対象タブを一意に確認できません")
+            props = matches[0]
+            gid = props.get("sheetId")
+            if (props.get("sheetType") != "GRID" or isinstance(gid, bool)
+                    or not isinstance(gid, int) or gid < 0):
+                raise ValueError("見出し取得の対象タブIDを確認できません")
+            spec = GridReadSpec(spreadsheet_id, gid, area.sheet,
+                                (area.first_row - 1, area.first_col - 1,
+                                 area.last_row, area.last_col),
+                                ("userEnteredValue", "effectiveValue"), read_epoch)
             response = fetch(client, spreadsheet_id, HEADER_FIELDS, a1)
+            response = validate_grid_response(spec, response)
             for sh in response.get("sheets", []):
                 for block in sh.get("data", []):
                     for y, row_data in enumerate(block.get("rowData", []), block.get("startRow", 0) + 1):

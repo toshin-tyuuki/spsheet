@@ -9,6 +9,7 @@ from . import projects
 
 SCHEMA = "spsheet.result/1"
 SCHEMA_V2 = "spsheet.result/2"
+HEADER_NAME = re.compile(r"header-\d{8}-\d{6}-\d{6}-[0-9a-f]{10}\.json")
 request_ref = ContextVar("request_ref", default=None)
 current = ContextVar("current", default=None)
 # Exit code, effect. Unknown status is a protocol error, never a success.
@@ -59,8 +60,7 @@ class Outcome(str):
                            and re.fullmatch(r"structure-\d{8}-\d{6}-\d{6}\.json", parts[1]) is not None)
             elif scope == "header":
                 path_ok = (len(parts) == 2 and parts[0] == "shared"
-                           and re.fullmatch(r"header-\d{8}-\d{6}-\d{6}-[0-9a-f]{10}\.json",
-                                            parts[1]) is not None)
+                           and HEADER_NAME.fullmatch(parts[1]) is not None)
             elif scope == "cells":
                 path_ok = len(parts) == 2 and parts[0] == "shared" and parts[1].endswith(".json")
             elif scope == "gas":

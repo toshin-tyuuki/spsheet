@@ -269,6 +269,7 @@ class PermissionEditor(ttk.Frame):
         self.result = {}
         self.conflict_snapshot = None
         self.rule_touched = set()
+        self.expiry_labels = {}
 
         if store is not None:
             self.policy_snapshot = store.snapshot_policy(book)
@@ -407,10 +408,9 @@ class PermissionEditor(ttk.Frame):
                         lambda _event, name=action: self.rule_touched.add(name))
             if self.store is None and action in {"header", "append"}:
                 choice.configure(state="disabled")
-            exp_text = (date(until) if until else "無期限") if mode == "許可" else ""
-            if exp_text:
-                ttk.Label(row, text=exp_text, style="Hint.TLabel").pack(side="right", padx=8)
+            self.expiry_labels[action] = ttk.Label(row, style="Hint.TLabel")
             self.controls[action] = choice
+        self._show_expiries()
 
         # Duration row
         dur_box = ttk.Frame(box)
@@ -499,10 +499,23 @@ class PermissionEditor(ttk.Frame):
         if self.on_tabs_loaded is not None:
             self.on_tabs_loaded(tabs)
 
+    def _show_expiries(self):
+        now = self.policy_snapshot.checked_at if self.policy_snapshot else time.time()
+        for action, label in self.expiry_labels.items():
+            mode, expires = self.rules.get(action, ("確認", 0))
+            if mode != "許可":
+                label.configure(text="")
+                label.pack_forget()
+                continue
+            text = date(expires) if expires else "無期限"
+            label.configure(text=f"期限切れ（{text}）" if expires and expires <= now else text)
+            label.pack(side="right", padx=8)
+
     def reset_draft(self):
         if self.store is not None:
             self.policy_snapshot = self.store.snapshot_policy(self.book)
             self.rules = {action: (mode, expires) for action, mode, expires in self.policy_snapshot.rules}
+            self._show_expiries()
             self.rule_touched.clear()
             self.header_values = set(self.policy_snapshot.header_ranges)
             self.append_values = set(self.policy_snapshot.append_tabs)

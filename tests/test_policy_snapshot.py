@@ -82,6 +82,21 @@ class PolicySnapshotTest(unittest.TestCase):
         self.store.set_paused(True)
         self.assertEqual(self.store.snapshot_policy("book", now=119).mode("structure"), "確認")
 
+    def test_expired_permission_can_be_explicitly_set_permanent(self):
+        self.store.update("book", {"structure": ("許可", 120)})
+        expected = self.store.snapshot_policy("book", now=121)
+        result = self.store.compare_update("book", expected, {"rules.structure"},
+                                           {"structure": ("許可", 0)})
+        self.assertIsInstance(result, access.PolicyUpdated)
+        self.assertEqual(self.store.rules("book")["structure"], ("許可", 0))
+        self.assertEqual(result.snapshot.mode("structure"), "許可")
+
+    def test_explicit_finite_permission_must_expire_in_the_future(self):
+        expected = self.store.snapshot_policy("book", now=100)
+        result = self.store.compare_update("book", expected, {"rules.structure"},
+                                           {"structure": ("許可", 100)})
+        self.assertIsInstance(result, access.PolicyExpired)
+
 
 if __name__ == "__main__":
     unittest.main()

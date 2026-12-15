@@ -3,7 +3,7 @@ import json
 import os
 import sqlite3
 
-from spsheet_core import projects
+from spsheet_core import outcome, projects
 from . import cell_exports
 
 
@@ -40,6 +40,8 @@ class Publication:
 
     def __call__(self, path, digest, expose):
         locator = self._validate(path)
+        ref = dict(project=self.project.name, scope=self.scope, locator=locator, sha256=digest)
+        outcome.Outcome("artifact_released", public_artifact_ref=ref)
         parent = path.parent.stat()
         project_id = cell_exports.gas_project_id(self.project)
         db = self.store.db
@@ -63,7 +65,7 @@ class Publication:
             self.check()
             expose()
             self.visible = True
-        self.ref = dict(project=self.project.name, scope=self.scope, locator=locator, sha256=digest)
+        self.ref = ref
 
     def complete(self, state, effect):
         db = self.store.db
