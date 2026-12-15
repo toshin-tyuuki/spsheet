@@ -66,7 +66,7 @@ def probe():
                               if isinstance(item, tk.Toplevel) and item.title() == "spsheet-test-permissions-dirty")
                 capture_tk_window(dialog, "permissions-dirty-refresh.png")
                 next(item for item in widgets(dialog)
-                     if isinstance(item, ttk.Button) and item.cget("text") == "続ける").invoke()
+                     if isinstance(item, ttk.Button) and item.cget("text") == "編集に戻る").invoke()
 
             root.after(150, continue_dialog)
             root.event_generate("<F5>")
@@ -119,7 +119,7 @@ def probe():
             history.selection_set(history.get_children()[0])
             root.update()
             next(item for item in widgets(root) if isinstance(item, ttk.Button)
-                 and item.cget("text") == "試行状態").invoke()
+                 and item.cget("text") == "試行の詳細").invoke()
             notebook.select(0)
             root.update()
             editor = next(item for item in widgets(root) if isinstance(item, PermissionEditor))
@@ -130,7 +130,7 @@ def probe():
                               if isinstance(item, tk.Toplevel) and item.title() == "spsheet-test-permissions-dirty")
                 capture_tk_window(dialog, "permissions-dirty-close.png")
                 next(item for item in widgets(dialog)
-                     if isinstance(item, ttk.Button) and item.cget("text") == "破棄").invoke()
+                     if isinstance(item, ttk.Button) and item.cget("text") == "変更を破棄").invoke()
 
             root.after(120, discard_on_close)
             next(item for item in widgets(root) if isinstance(item, ttk.Button)

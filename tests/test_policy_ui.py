@@ -123,6 +123,29 @@ class PolicyEditorTest(unittest.TestCase):
         self.assertEqual(reset.call_count, 1)
         self.assertFalse(editor.is_dirty())
 
+    def test_embedded_expiry_only_change_explains_that_nothing_was_saved(self):
+        self.store.update("synthetic-book", {"structure": ("許可", int(time.time()) + 600)})
+        saved = []
+        editor, _root = self.editor(lambda payload: saved.append(payload) or True, embedded=True)
+        editor.duration.set("7日")
+        self.assertTrue(editor.save())
+        self.assertEqual(saved, [])
+        self.assertIn("期限だけでは保存しません", editor.status_var.get())
+        self.assertEqual(editor.duration.get(), "7日")
+
+    def test_conflict_names_changed_rules_and_expiry_has_its_own_message(self):
+        editor, root = self.editor(lambda payload: True, embedded=True)
+        self.store.update("synthetic-book", {"cells": ("禁止", 0)})
+        editor.show_conflict(self.store.snapshot_policy("synthetic-book"))
+        self.assertIn("「競合の内容」", editor.status_var.get())
+        self.assertNotIn(" v", editor.status_var.get())
+        with patch("spsheet_core.permissions.messagebox.showinfo") as shown:
+            editor.show_conflict_details()
+        self.assertIn(permissions.LABELS["cells"], shown.call_args.args[1])
+        self.assertNotIn("cells", shown.call_args.args[1])
+        editor.show_conflict(self.store.snapshot_policy("synthetic-book"), expired=True)
+        self.assertIn("期限が切れた許可", editor.status_var.get())
+
     def test_zero_difference_modal_save_returns_empty_result_without_policy_write(self):
         saved = []
         editor, _root = self.editor(lambda payload: saved.append(payload) or True)

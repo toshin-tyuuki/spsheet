@@ -15,20 +15,47 @@ RECOVERY = {
     "HISTORY_PENDING": "外部の処理は成功しました．再実行せず，保存先と履歴DBの状態を確認してください．",
     "VISIBLE_UNCONFIRMED": "すでに公開された可能性があります．再公開せず，公開先のファイルと共有記録を照合してください．",
 }
+# Display names for recorded codes. The code itself stays visible where people reconcile records.
+ATTEMPT_STATES = {
+    "DISPATCHING": "送信中・要照合", "UNKNOWN": "結果未確認", "VISIBLE_UNCONFIRMED": "公開状態未確定",
+    "APPLIED": "適用済み", "REJECTED_NOT_APPLIED": "送信拒否", "ABORTED_PRE_SEND": "適用前に停止",
+    "NOOP": "変更なし", "DECLINED": "見送り", "EXPORTED": "候補出力済み",
+    "PRIVATE_STAGE": "非公開で準備中", "READY": "公開準備済み", "PUBLISHED": "公開済み",
+    "PREPARED": "準備中", "REVIEW": "確認中",
+}
+ATTEMPT_ACTIONS = {"sheets_write": "Sheets変更", "pivot_create": "ピボット作成",
+                   "read": "データ取得", "gas": "GAS候補", "release": "公開"}
+EFFECTS = {"none": "反映なし", "applied": "適用済み", "unknown": "不明", "exported": "候補出力済み",
+           "published": "公開済み", "possibly_visible": "公開された可能性あり"}
+RESOLUTIONS = {"unresolved": "未照合", "verified_applied": "適用を確認済み",
+               "verified_not_applied": "未適用を確認済み", "manual_review": "人が照合中"}
+PHASES = {"INTENT": "出力前の記録", "EXPORTED": "出力済み", "ABORTED": "中止",
+          "PENDING": "未確定", "CONFIRMED": "確定"}
+
+
+def labelled(names, code):
+    return f"{names[code]}（{code}）" if code in names else code
+
+
+def attempt_state(state, effect):
+    if state == "HISTORY_PENDING":
+        return "未適用・履歴未確定" if effect == "none" else "処理済み・履歴未確定"
+    return ATTEMPT_STATES.get(state, "状態確認が必要")
 
 
 def attempt_evidence(store, attempt_id, state):
     candidate = store.gas_candidate_intent(attempt_id)
     if candidate:
         ident, digest, base, phase = candidate
-        return (f"\n\n候補記録（{phase}）\n候補ID　{ident}\n基準世代　{base}\nSHA-256　{digest}"
+        return (f"\n\nGAS候補の記録　{labelled(PHASES, phase)}\n候補ID　{ident}\n基準世代　{base}\nSHA-256　{digest}"
                 + ("\n出力の有無と内容を照合し，再出力しないでください．" if phase == "INTENT" else ""))
     receipt = store.publication_receipt(attempt_id)
     if not receipt:
         return ""
     project, scope, locator, digest, phase = receipt
     if state == "PUBLISHED" and phase == "CONFIRMED":
-        return f"\n\n公開証跡（{phase}）\n案件　{project}\n範囲　{scope}\n保存先　{locator}\nSHA-256　{digest}"
+        return (f"\n\n公開の記録　{labelled(PHASES, phase)}\n案件　{project}\n範囲　{scope}\n"
+                f"保存先　{locator}\nSHA-256　{digest}")
     if phase == "PENDING":
         return f"\n\n公開状態未確定\n案件　{project}\n範囲　{scope}\n照合先　{locator}\nSHA-256　{digest}"
     return ""
@@ -212,7 +239,7 @@ def dashboard(store, *, auto_fetch=True):
     copy_reference.pack(side="left")
     open_from_hist = ttk.Button(hist_actions, text="選択したファイルの権限を開く", style="Soft.TButton", state="disabled")
     open_from_hist.pack(side="right", padx=(6, 0))
-    attempt_details = ttk.Button(hist_actions, text="試行状態", state="disabled")
+    attempt_details = ttk.Button(hist_actions, text="試行の詳細", state="disabled")
     attempt_details.pack(side="right")
 
     hist_frame = ttk.Frame(hist_tab)
@@ -334,13 +361,13 @@ def dashboard(store, *, auto_fetch=True):
             editor = state["editor"]
             if editor is not None and editor.book == book:
                 editor.show_conflict(result.current)
-            footer_status.set("編集中に設定が変わりました．下書きは残っています．「競合の状態」で変更点を確認してください．")
+            footer_status.set("編集中に設定が変わったため保存していません．")
             return False
         if expected is not None and isinstance(result, access.PolicyExpired):
             editor = state["editor"]
             if editor is not None and editor.book == book:
-                editor.show_conflict(result.current)
-            footer_status.set("期限切れの許可は再付与していません．下書きを確認してください．")
+                editor.show_conflict(result.current, expired=True)
+            footer_status.set("期限が切れた許可を含むため保存していません．")
             return False
         footer_status.set(f"設定を保存しました（{store.book_title(book) or _short_id(book)}）")
         editor = state["editor"]
@@ -354,18 +381,26 @@ def dashboard(store, *, auto_fetch=True):
         dialog.title("未保存の変更")
         dialog.transient(root)
         dialog.resizable(False, False)
-        ui.fit_window(dialog, 460, 170, min_width=420, min_height=150)
+        ui.fit_window(dialog, 480, 180, min_width=440, min_height=160)
         body = ttk.Frame(dialog, padding=16)
         body.pack(fill="both", expand=True)
-        ttk.Label(body, text=f"権限設定に未保存の変更があります．\n{reason}の前に処理を選んでください．",
-                  style="Hint.TLabel", justify="left").pack(anchor="w", fill="x", expand=True)
+        ttk.Label(body, text=f"権限設定に未保存の変更があります．\n{reason}の前に，変更を保存するか破棄してください．",
+                  justify="left").pack(anchor="w", fill="x", expand=True)
+        # Closing the dialog in any way keeps the draft and returns to editing.
         result = ["continue"]
         buttons = ttk.Frame(body)
         buttons.pack(side="bottom", fill="x", pady=(14, 0))
-        for label, value in (("保存", "save"), ("破棄", "discard"), ("続ける", "continue")):
-            ttk.Button(buttons, text=label, command=lambda v=value: (result.__setitem__(0, v), dialog.destroy())).pack(
-                side="left", expand=True, fill="x", padx=(0, 6))
+        back = None
+        for label, value, style, side in (("編集に戻る", "continue", "TButton", "left"),
+                                          ("保存", "save", "Primary.TButton", "right"),
+                                          ("変更を破棄", "discard", "TButton", "right")):
+            button = ttk.Button(buttons, text=label, style=style,
+                                command=lambda v=value: (result.__setitem__(0, v), dialog.destroy()))
+            button.pack(side=side, padx=(0, 0) if side == "left" else (6, 0))
+            back = back or button
         dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
+        dialog.bind("<Escape>", lambda _e: dialog.destroy())
+        back.focus_set()
         dialog.grab_set()
         dialog.wait_window()
         return result[0]
@@ -391,7 +426,7 @@ def dashboard(store, *, auto_fetch=True):
         if not force and editor is not None and editor.book != book and editor.is_dirty():
             state["switching_book"] = True
             try:
-                if not resolve_editor_draft("対象ファイルを切り替える"):
+                if not resolve_editor_draft("対象ファイルの切り替え"):
                     if state["selected_book"]:
                         book_table.selection_set(state["selected_book"])
                     return
@@ -470,18 +505,9 @@ def dashboard(store, *, auto_fetch=True):
         for idx, item in enumerate(rows):
             if item[0] == "attempt":
                 _, created, book, raw_state, action, attempt_id, request_ref, selected, unselected, effect, *_ = item
-                status_text = {
-                    "DISPATCHING": "送信中・要照合", "UNKNOWN": "結果未確認",
-                    "HISTORY_PENDING": "未適用・履歴未確定" if effect == "none" else "処理済み・履歴未確定",
-                    "VISIBLE_UNCONFIRMED": "公開状態未確定", "APPLIED": "適用済み",
-                    "REJECTED_NOT_APPLIED": "送信拒否", "ABORTED_PRE_SEND": "適用前に停止",
-                    "NOOP": "変更なし", "DECLINED": "見送り", "EXPORTED": "候補出力済み",
-                    "PRIVATE_STAGE": "非公開で準備中", "READY": "公開準備済み", "PUBLISHED": "公開済み",
-                    "PREPARED": "準備中", "REVIEW": "レビュー中",
-                }.get(raw_state, "状態確認が必要")
+                status_text = attempt_state(raw_state, effect)
                 count = f"{selected}選択・{unselected}未選択" if selected or unselected else ""
-                ops = {"sheets_write": "Sheets変更", "pivot_create": "ピボット作成",
-                       "read": "データ取得", "gas": "GAS候補", "release": "公開"}.get(action, "操作")
+                ops = ATTEMPT_ACTIONS.get(action, "操作")
                 if count:
                     ops += f"（{count}）"
                 reference = _short_id(attempt_id) + (f"　{_short_id(request_ref)}" if request_ref else "")
@@ -511,7 +537,7 @@ def dashboard(store, *, auto_fetch=True):
             state["history_copy_refs"][iid] = copy_refs
             if item[0] == "attempt":
                 state["history_attempt_ids"][iid] = attempt_id
-        open_from_hist.configure(state="disabled")
+        on_hist_select()
 
     def refresh_lists_only():
         try:
@@ -550,7 +576,7 @@ def dashboard(store, *, auto_fetch=True):
         render_history()
 
     def refresh(*, select_book=None):
-        if not resolve_editor_draft("最新状態に更新する"):
+        if not resolve_editor_draft("最新の状態への更新"):
             return
         try:
             ids = managed_books(store)
@@ -643,12 +669,12 @@ def dashboard(store, *, auto_fetch=True):
         if row:
             evidence = attempt_evidence(store, attempt_id, row[6])
             messagebox.showinfo(
-                "試行状態",
-                f"状態　{row[6]}\n照合番号　{row[1] or '未設定'}\n"
-                f"試行ID　{row[0]}\n操作　{row[5]}\n"
+                "試行の詳細",
+                f"状態　{attempt_state(row[6], row[9])}（{row[6]}）\n照合番号　{row[1] or '未設定'}\n"
+                f"試行ID　{row[0]}\n操作　{labelled(ATTEMPT_ACTIONS, row[5])}\n"
                 f"選択　{row[7]}件\n未選択　{row[8]}件\n"
-                f"処理結果　{row[9] or '未確定'}"
-                + (f"\n復旧確認　{row[10]}" if row[10] else "")
+                f"処理結果　{labelled(EFFECTS, row[9]) if row[9] else '未確定'}"
+                + (f"\n照合結果　{labelled(RESOLUTIONS, row[10])}" if row[10] else "")
                 + ("\n\n送信は拒否されました．再送せず，履歴DBを確認してください．"
                    if row[6] == "HISTORY_PENDING" and row[9] == "none"
                    else f"\n\n{RECOVERY[row[6]]}" if row[6] in RECOVERY else "")
@@ -669,7 +695,7 @@ def dashboard(store, *, auto_fetch=True):
 
     def toggle_pause():
         editor = state["editor"]
-        if editor is not None and editor.is_dirty() and not resolve_editor_draft("一時停止・再開"):
+        if editor is not None and editor.is_dirty() and not resolve_editor_draft("自動実行の一時停止・再開"):
             return
         try:
             pause = not store.paused()
@@ -719,7 +745,7 @@ def dashboard(store, *, auto_fetch=True):
             poll_after[0] = None
 
     def cleanup():
-        if not resolve_editor_draft("管理画面を閉じる"):
+        if not resolve_editor_draft("管理画面の終了"):
             return
         _cancel_poll()
         root.destroy()

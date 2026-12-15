@@ -74,25 +74,42 @@ Codex CLI 0.177.4 の [設定スキーマ](https://github.com/openai/codex/blob/
 
 [Claude CodeのMonitor](https://code.claude.com/docs/en/hooks#match-monitor-commands)のシェル実行は対応版で既存のBashマッチャーに届く．WebSocket監視や作業ツリーの切替は個別のファイル操作として扱わない．Antigravityの実機一覧には `run_workflow` と `manage_task` があった．前者は実行内容がフックに渡る保証がなく，後者の `send_input` は受け手の状態に依存する．状態照会まで拒否する一括登録はせず，どちらも検査対象外とする．対話入力やワークフローの内部操作が検査されると仮定しない．
 
-### Windows開発モードでの実機確認
+Claude Codeのマッチャーは正規表現の部分一致なので，`Read` は `ReadMcpResourceTool` など名前に `Read` を含むツールにも一致する．これらは未知のツールとして保守的に検査する．
 
-Codexでは専用プローブの拒否と設定を含む複合閲覧を確認した．2026-12-15の独立検証（`1fde630`）ではClaude Codeで閲覧・編集・検索・PowerShell・並列操作と全415試験，Antigravityでファイル操作・コマンド・リソース参照・合成JSONの表示と検査・オフラインの変更案作成を確認した．Claude Codeでは `commit -am`，`Write-Host`，T3の通知，AntigravityではT3のツール検索で誤拒否があった．後者の環境では完了通知と `manage_task` が使え，`command_status` はなかった．
+### 実機での確認
 
-修正後はCodex開発モードで専用プローブの拒否，保護名を説明する `Write-Host` と `git commit --dry-run -am` の許可，`request` 全4種類のヘルプ表示，全420試験の成功を確認した．修正後のClaude Code・Antigravityと全ハーネスの通常モードは[実機確認](../user/agent-installation.md#hooks)が必要．`tests/test_guard.py` は配布コマンドを含め合成イベントで検査する．
+`tests/test_guard.py` は配布コマンドを含めて合成イベントで両モードを検査する．実際のハーネスでフックが呼ばれることは，各環境で確認する．
+
+| ハーネス | 確認日 | モード | 確認した内容 |
+| --- | --- | --- | --- |
+| Codex（Windows） | 2026-12-15 | 開発 | プローブの拒否，フック設定を含む閲覧，一時フォルダでの作成・コピー・移動・出力・検索，`Get-Content` の共通パラメーター |
+| Claude Code（Windows） | 2026-12-16 | 開発 | プローブの拒否，`git grep`・`git commit --dry-run -am`・各CLIのヘルプ・Read・Grep・Glob の許可 |
+| Antigravity（Windows） | 2026-12-16 | 開発 | プローブの拒否，各CLIのヘルプ，合成JSONに対する `show`・`check`・`review-output`，オフラインの `plan` |
+
+通常モードはどのハーネスでも未確認である．
+
+#### 保守後の確認手順
+
+Codex，Claude Code，Antigravityの各環境で，通常用と[開発用](README.md#開発用の環境)を分けて確認する．
+
+1. [利用者向けの手順](../user/agent-installation.md#hooks)のプローブを実行する．
+2. `git status` が通ること，`spsheet-auto manage` を検索語にした `git grep` が実行扱いされないことを確認する．
+3. 開発用ではフック設定の閲覧も確認する．実際の鍵や人専用コマンドは試さない．
+4. 確認日，製品の版，モード，ツール名，結果を上の表に記録する．
 
 ## MCPツール
 
 CodexとClaude Codeは `mcp__.*`，Antigravityは `call_mcp_tool`（`ToolName` と `Arguments`），`mcp_.*` と `read_resource` を検査する．組込み用のファイル権限だけでは外部ツールを制限できない．
 
-- T3のサーバー名とツール名が一致するときだけ，`T3_TEXT` に列挙した通知・スレッド送信の `message`，検索の `query`，委譲の `task`・`title`，Issue・PRの `title`・`body` などの文字列を本文として扱う．
+- T3のサーバー名とツール名が一致するときだけ，`T3_TEXT` に列挙した通知・スレッド送信の `message`，検索の `query`，委譲の `task`・`title`，Issue・PRの `title`・`body`，HTML表示の `html` などの文字列を本文として扱う．
 - 未知のツール，追加の引数，想定外の型は再帰的にたどり，パスらしいキーの文字列と，その他の4096文字以内の1行の値を場所の候補とする．本文で誤拒否された場合も[拒否時の手順](../../AGENTS.md#実行前フックが操作を拒否したとき)に従う．
 - 書き込みはツール名から推定する．`shared/` と `sources/` への書き込みを拒否するが，独自の操作名，サーバー内部で選ぶ保存先，ディレクトリ列挙の範囲までは判定できない．
 
 ## 設計判断と検証範囲
 
-0.1.0のシェル判定は引用符の解釈前に分割し，コマンド列全体に同じ書き込み判定を適用していた．そのため，設定の閲覧と無関係な変更を組み合わせると設定変更になり，解析器の本文に含まれるURLと別の実行名が通信と判定された．テストではこの2例に加え，実際に設定を書き換える場合やURLを通信関数に渡す場合を区別する．
+シェルは構文木からコマンドごとに読み書きを判定し，コマンド列全体に同じ判定を適用しない．全体に適用すると，設定の閲覧と無関係な変更の組合せが設定変更に，解析器の本文に含まれるURLが通信に見えるためである．テストでは，これらと，実際に設定を書き換える場合やURLを通信関数に渡す場合を区別する．
 
-取り消された `7dc8f30` のリンク数検査は明示パスに限られ，無関係なハードリンクやUNCパスも拒否する．`4c038c3` は特定の動的importを検出するが，文字列やテストデータにも一致する．どちらも復活させない．別名の追跡や動的コードの評価は行わず，秘密情報の隔離はOSの権限で担う．
+ファイルのリンク数の検査と，特定の動的importの検出は採用しない．前者は無関係なハードリンクやUNCパスも拒否し，後者は文字列やテストデータにも一致するためである．別名の追跡や動的コードの評価も行わず，秘密情報の隔離はOSの権限で担う．
 
 - [tree-sitter-bash 0.25.1](https://pypi.org/project/tree-sitter-bash/0.25.1/)（MIT）は既存のTree-sitter基盤を共用する．Windows，Linux，macOS向けのwheelがある．PowerShellは `pwsh` をプロファイルなしで起動し，標準入力を [Parser.ParseInput](https://learn.microsoft.com/dotnet/api/system.management.automation.language.parser.parseinput) に渡す．対象コードは実行しない．Windowsでの `python -m spsheet_core.guard` 相当の一時コピー起動は5回の中央値でRead 83 ms，Bash 100 ms，PowerShell 507 ms（uv・ハーネスを除く）．常駐プロセスは使わない．
 - 公式文書の例と配布設定を照合し，Codexの `turn_id` と `tool_input.command`，Claude Codeの `old_string` と `new_string`，Antigravityの `toolCall.args.CommandLine` を合成イベントで検査する．WindowsのCodex（`turn_id` 付きBash）とネイティブシェルはPowerShellと推定する．実際の既定シェルが異なる場合や，別のシェル方言では誤判定し得る．
@@ -132,7 +149,7 @@ Windows，PowerShell 7.7.1で `Get-Content README.md -First 3; git diff --stat; 
 
 別に初回を除く5回で測った変更後のプロセス全体はPython起動込み377 ms，配布時のuv起動込み436 ms．PowerShellイベントが直列に10回続けば約4.4秒，50回で約22秒に相当する．実利用の頻度分布は未計測．ファイルツールとBashはpwshを必要としない．入力を保持するキャッシュや常駐プロセスは，効果を裏付ける再利用率が不明で，入力の保持やプロセス管理も必要になるため導入しない．
 
-## 引数の構造を保つための選択（f5f7d0bからの変更）
+## PowerShellの引数の扱い
 
 PowerShellの `CommandAst` から，外部コマンド用の引数列と，cmdlet用のパラメーター名・値の組を取り出す．後者では `a,b` は位置を1つ占める2要素，`'a,b'` は単一の値，`'-First'` は文字列になる．`ps_operands` は名前付き引数を先に対応付けてから，空いている位置に値を割り当てる．
 
@@ -143,15 +160,11 @@ PowerShellの `CommandAst` から，外部コマンド用の引数列と，cmdle
 | Set-Content / Add-Content / Out-File | ファイル名が出力．Value・InputObject・Encodingはデータ |
 | Get-Content / Get-ChildItem / Get-Item / Test-Path / Select-String | 指定されたパスが入力．フィルター・検索語・入力文字列はパスに含めない |
 
-[StaticParameterBinder.BindCommand](https://learn.microsoft.com/dotnet/api/system.management.automation.language.staticparameterbinder.bindcommand?view=powershellsdk-7.6.0) は採用しなかった．PowerShell 7.7.1でコマンドを実行せずに合成した構文木を渡すと，解決ありでは位置，短縮名，別名，排他的なPathとLiteralPathを識別できた．変数と式はASTのまま残る．新規プロセスでManagement，Utilityモジュールが読み込まれ，最初のバインドにそれぞれ約150 ms，40 msを要した（単回観測）．解決なしでは位置は番号，別名は入力どおりで対応付けが残る．フック内でコマンド解決やモジュールの自動読込みを行わない．Windows PowerShell 5.1ではAPIの存在とNew-Itemの構文を確認した．実行ポリシーにより計測用スクリプトは実行できず，バインド結果や速度の同等性は未確認．解析プロセスには従来どおりpwshを使う．
-
-上記と同じ入力を新旧交互に各11回，毎回新しいpwshで解析した．最初の各1回を除いたプロセス所要時間の中央値は変更前281.4 ms，変更後約283 msだった．この差から速度の優劣は判断しない．
+[StaticParameterBinder.BindCommand](https://learn.microsoft.com/dotnet/api/system.management.automation.language.staticparameterbinder.bindcommand?view=powershellsdk-7.6.0) は採用しなかった．PowerShell 7.7.1でコマンドを実行せずに合成した構文木を渡すと，解決ありでは位置，短縮名，別名，排他的なPathとLiteralPathを識別できた．変数と式はASTのまま残る．新規プロセスでManagement，Utilityモジュールが読み込まれ，最初のバインドにそれぞれ約150 ms，40 msを要した（単回観測）．解決なしでは位置は番号，別名は入力どおりで対応付けが残る．フック内でコマンド解決やモジュールの自動読込みを行わない．Windows PowerShell 5.1ではAPIの存在とNew-Itemの構文を確認した．実行ポリシーにより計測用スクリプトは実行できず，バインド結果や速度の同等性は未確認．解析プロセスにはpwshを使う．
 
 BashはTree-sitterの引数境界，Pythonは標準ASTの呼び出しとキーワード引数，spsheetはargparseと実CLIの定義照合を維持する．直接の `Path('dir', 'file')` は文字列定数だけを結合する．MCPは既知のツールと引数名の組で本文を区別する．いずれも入力の式を評価しない．
 
 Gitのグローバル `-C` は後続の相対パスの基準になる．[merge](https://git-scm.com/docs/git-merge) の `-e`，notesの `-e` はフラグ，grepの `-e` は検索語を取る．[gh](https://cli.github.com/manual/gh_pr_review) の本文ファイル，grep・rgのパターンファイル，cp・mvの宛先，sortの出力などは，対応する短縮形でも同じ役割で検査する．[uv run](https://docs.astral.sh/uv/reference/cli/#uv-run) は `--directory`，モジュール，スクリプト，標準入力と後続の引数を区別する．
-
-WindowsのCodex開発セッションでは専用プローブの拒否と，一時フォルダでの複数作成・コピー・移動・上書き・追記・出力・検索を確認した．フック40試験を含む全424試験が成功した．両モードの拒否と許可の組合せは合成イベントによる．この変更後の通常モード，Claude Code，Antigravityは実機未確認．
 
 ### PowerShellの標準エイリアスと共通パラメーター
 
@@ -163,7 +176,7 @@ PowerShell構文木のコマンド名だけを[標準エイリアスの定義](h
 
 対象または基準にドライブやUNC共有がある場合は[ntpath](https://docs.python.org/3/library/os.path.html)，それ以外はposixpathの `join` と `normpath` を使う．`C:/../docs` は `c:/docs`，`//host/share/../docs` は `//host/share/docs` となる．`C:/work` を基準にすると `C:docs` は `c:/work/docs`，`\docs` は `c:/docs` となる．別ドライブの相対指定 `D:docs` はそのドライブの作業場所を推定せず，判定不能として拒否する．
 
-`5dba067` に対する上記3点の修正後，Windowsでフック44試験を含む全428試験が成功した．PowerShell 7.7.1でメタデータを照合し，Windows PowerShell 5.1では標準エイリアス一覧を確認した．Codex開発セッションでは専用プローブの拒否と `Get-Content -InformationVariable info -Verbose:$false README.md -TotalCount 1` の許可を確認した．非Windowsの分類とUNCは合成入力で検査した．
+エイリアスと共通パラメーターはPowerShell 7.7.1のメタデータと照合し，Windows PowerShell 5.1では標準エイリアス一覧を確認した．非Windowsの分類とUNCは合成入力で検査する．
 
 ## 静的判定の限界
 

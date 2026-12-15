@@ -663,6 +663,8 @@ class EventTest(HookCase):
         for event in [
             claude("mcp__t3-code__send_to_user", message=text),
             claude("mcp__t3_code__pull_request_create", title=text, body=text),
+            claude("mcp__t3-code__html_preview", html=f"<p>{text}</p>"),
+            claude("mcp__t3-code__html_render", html=f"<p>{text}</p>", title=text, height=200),
             agy("mcp_t3-code_delegate_task", title=text, task=text),
             agy("mcp_t3-code_tool_search", query="~/.spsheet-auto/synthetic"),
             agy("call_mcp_tool", ServerName="t3-code", ToolName="create_issue", Arguments={"body": text}),
@@ -673,6 +675,7 @@ class EventTest(HookCase):
             claude("mcp__other__send_to_user", message=text),
             agy("mcp_t3-code_other", query=text),
             claude("mcp__t3-code__send_to_user", message=text, path="token.json"),
+            claude("mcp__t3-code__html_preview", html="<p>x</p>", path="token.json"),
             agy("mcp_t3-code_delegate_task", task={"path": "token.json"}),
             agy("read_resource", Uri="file:///tmp/token.json"),
         ]])

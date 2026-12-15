@@ -191,6 +191,8 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
         text=f"現在の管理設定　開示上限：{limit_label}　／　自動取得時の既定：{auto_label}",
         style="CardHint.TLabel", wraplength=540,
     ).pack(anchor="w", pady=(4, 0))
+    for label in card.winfo_children():
+        ui.wrap_to(label, card, 28)
 
     # Disclosure level for THIS run (always allows choosing either limited or full)
     level_box = ttk.LabelFrame(frame, text="今回の取得でAIに渡す範囲", padding=(12, 8))
@@ -212,6 +214,7 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
     banner_text = tk.StringVar(root)
     banner_label = ttk.Label(banner, textvariable=banner_text, style="CardHint.TLabel", wraplength=520)
     banner_label.pack(anchor="w")
+    ui.wrap_to(banner_label, banner, 24)
 
     # Separate management-level policy controls (optional)
     update_limit_var = tk.BooleanVar(root, value=False)

@@ -11,7 +11,7 @@ description: Develop, review, test or document the spsheet repository, its CLI, 
 
 1. リポジトリのルートで `git status --short` を確認する．既存の変更や未追跡の資料を保つ．
 2. 対象の実装とテストを読む．実行AI向けのコマンド例は仕様の確認に使う．実際の調査依頼として実行しない．
-3. 本体の開発では実案件の `projects/` や `output/` を探索しない．テスト用の分析プロジェクトは一時フォルダ内で作る．実シートの調査も依頼された場合は，その作業に限り [spsheet](../spsheet/SKILL.md) に切り替える．
+3. 本体の開発では実案件の `projects/` や `output/` を探索しない．テスト用の案件は一時フォルダ内で作る．実シートの調査も依頼された場合は，その作業に限り [spsheet](../spsheet/SKILL.md) に切り替える．
 
 `packages/*/src/` とフック本体・設定の変更は，明示的な開発依頼があり，人が[開発用の環境](../../../docs/developer/README.md#開発用の環境)を用意した場合に限る．テストと文書は通常の環境でも変更できる．AI自身で開発用に切り替えない．
 

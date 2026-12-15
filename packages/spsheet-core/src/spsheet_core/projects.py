@@ -23,7 +23,7 @@ def project_name(name):
 
 def direct(path):
     if path.is_symlink() or path.is_junction():
-        raise ValueError("分析プロジェクトのフォルダやファイルにリンクは使えません．")
+        raise ValueError("案件のフォルダやファイルにリンクは使えません．")
     return path
 
 
@@ -44,7 +44,7 @@ def project(name, *, create=False):
 
 ## 確認済みの仕様・前提条件
 
-## 分析メモ
+## 調査メモ
 
 [メモ一覧](notes/)
 
@@ -82,7 +82,7 @@ def add_project_option(parser):
             raise argparse.ArgumentTypeError(str(exc)) from exc
 
     parser.add_argument("--project", type=existing, metavar="NAME",
-                        help="分析プロジェクト名．ファイル名にはフォルダ名を含めず，拡張子 .json を付けてください")
+                        help="案件名．指定時は，ファイル名を取る引数にフォルダを含めず，.json で終わる名前だけを指定します")
 
 
 def json_path(root, folder, name):
@@ -133,14 +133,14 @@ def run(argv, prog):
     parser = argparse.ArgumentParser(prog=prog, description="案件を一覧表示したり，新しい案件やメモを作成したりします．")
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("list", help="案件名と最終調査日を表示")
-    for command, help_text in [("init", "分析プロジェクトを新規作成"), ("note", "分析メモを新規作成")]:
+    for command, help_text in [("init", "案件を新規作成"), ("note", "調査メモを新規作成")]:
         sub = commands.add_parser(command, help=help_text)
-        sub.add_argument("name", metavar="NAME", help="分析プロジェクト名")
+        sub.add_argument("name", metavar="NAME", help="案件名")
     args = parser.parse_args(argv)
     try:
         if args.action == "list":
             entries = list(list_projects())
-            print("案件名\t最終調査日" if entries else "分析プロジェクトはまだありません．")
+            print("案件名\t最終調査日" if entries else "案件はまだありません．")
             for name, last in entries:
                 print(f"{name}\t{last}")
             return 0
@@ -151,7 +151,7 @@ def run(argv, prog):
             with path.open("x", encoding="utf-8") as out:
                 out.write(f"# {args.name}　{datetime.now():%Y-%m-%d}\n\n## 調査内容\n\n## 根拠と結果\n\n## 未解決事項\n")
     except FileExistsError:
-        parser.error("同名のプロジェクトまたはファイルがあります．既存の内容は上書きしません．")
+        parser.error("同名の案件またはメモがあります．既存の内容は上書きしません．")
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
     print(f"作成しました　{path}")

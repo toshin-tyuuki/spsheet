@@ -304,12 +304,13 @@ class PermissionEditor(ttk.Frame):
 
         self.status_label = ttk.Label(self, textvariable=self.status_var, style="Hint.TLabel", wraplength=540)
         self.status_label.pack(side="bottom", anchor="w", pady=(6, 0))
+        ui.wrap_to(self.status_label, self, 8)
 
         if not self.embedded:
             ttk.Button(footer, text="キャンセル", command=self._cancel).pack(side="left")
         else:
             ttk.Button(footer, text="変更を戻す", command=self.reset_draft).pack(side="left")
-            self.conflict_button = ttk.Button(footer, text="競合の状態", command=self.show_conflict_details, state="disabled")
+            self.conflict_button = ttk.Button(footer, text="競合の内容", command=self.show_conflict_details, state="disabled")
             self.conflict_button.pack(side="left", padx=6)
         if not self.future:
             ttk.Button(footer, text="許可をすべて取り消す", command=lambda: self.save(True)).pack(side="left", padx=6)
@@ -326,15 +327,19 @@ class PermissionEditor(ttk.Frame):
         header.pack(fill="x", pady=(0, 10))
         self.title_var = tk.StringVar(self, value=self.title or f"スプレッドシートID　{self.book}")
         self.subtitle_var = tk.StringVar(self, value=f"スプレッドシートID　{self.book}" if self.title else "")
-        ttk.Label(header, textvariable=self.title_var, style="CardStrong.TLabel", wraplength=540).pack(anchor="w")
+        title_label = ttk.Label(header, textvariable=self.title_var, style="CardStrong.TLabel", wraplength=540)
+        title_label.pack(anchor="w")
         self.subtitle_label = ttk.Label(header, textvariable=self.subtitle_var, style="CardHint.TLabel", wraplength=540)
         if self.title:
             self.subtitle_label.pack(anchor="w", pady=(2, 0))
-        ttk.Label(
+        notice = ttk.Label(
             header,
             text="設定は全案件に共通です．禁止が1つでもある依頼は実行しません．数式入力・上書き・削除・任意セル・GASは毎回人が確認します．",
             style="CardHint.TLabel", wraplength=540,
-        ).pack(anchor="w", pady=(4, 0))
+        )
+        notice.pack(anchor="w", pady=(4, 0))
+        for label in (title_label, self.subtitle_label, notice):
+            ui.wrap_to(label, header, 28)
 
         # Disclosure & scopes section
         if self.store is not None:
@@ -367,6 +372,7 @@ class PermissionEditor(ttk.Frame):
 
                 self.disclosure_hint = ttk.Label(disc_box, style="Hint.TLabel", wraplength=530)
                 self.disclosure_hint.pack(anchor="w", pady=(6, 0))
+                ui.wrap_to(self.disclosure_hint, disc_box, 28)
                 self._sync_disclosure_ui()
 
             scope_box = ttk.LabelFrame(box, text="見出し自動取得・追記の許可範囲", padding=(12, 8))
@@ -377,8 +383,10 @@ class PermissionEditor(ttk.Frame):
             ttk.Label(scope_row, textvariable=self.scope_summary_var).pack(side="left")
             ttk.Button(scope_row, text="見出し・追記の範囲を設定", command=self.edit_scopes).pack(side="right")
             self.scope_detail_var = tk.StringVar(self)
-            ttk.Label(scope_box, textvariable=self.scope_detail_var, style="Hint.TLabel",
-                      wraplength=530, justify="left").pack(anchor="w", pady=(4, 0))
+            scope_detail = ttk.Label(scope_box, textvariable=self.scope_detail_var, style="Hint.TLabel",
+                                     wraplength=530, justify="left")
+            scope_detail.pack(anchor="w", pady=(4, 0))
+            ui.wrap_to(scope_detail, scope_box, 28)
             self._refresh_scope_summary()
 
         # Permissions section (READS then ACTIONS — order preserved for compatibility)
@@ -419,8 +427,12 @@ class PermissionEditor(ttk.Frame):
         self.duration = ttk.Combobox(dur_box, state="readonly", width=16, values=["既存の期限を維持", *DURATIONS])
         self.duration.set("既存の期限を維持" if self.rules else "30日")
         self.duration.pack(side="right")
-        ttk.Label(box, text="「既存の期限を維持」では，新たに許可する操作の期限は30日です．",
-                  style="Hint.TLabel", wraplength=540).pack(anchor="w")
+        duration_hint = ttk.Label(
+            box, style="Hint.TLabel", wraplength=540,
+            text="期限は，この画面で「許可」を選んだ操作に適用します．既存の許可を延長するには，その操作で「許可」を選び直します．"
+                 "「既存の期限を維持」では，新たに許可する操作の期限は30日です．")
+        duration_hint.pack(anchor="w")
+        ui.wrap_to(duration_hint, box, 8)
 
     def _sync_disclosure_ui(self, _event=None):
         if self.disclosure_choice is None or self.auto_disclosure_control is None:
@@ -430,14 +442,14 @@ class PermissionEditor(ttk.Frame):
             self.auto_disclosure_choice.set("限定")
             self.auto_disclosure_control.configure(state="disabled")
             self.disclosure_hint.configure(
-                text="タブ名，数式内の文字列，設定値を伏せます．構造の取得時は，確認画面で今回だけ「詳細」を選べます．"
+                text="シート名，数式内の文字列，設定値を伏せます．構造の取得時は，確認画面で今回だけ「詳細」を選べます．"
             )
         else:
             self.auto_disclosure_control.configure(state="readonly")
             auto = _disclosure_code(self.auto_disclosure_choice.get())
             if auto == "full":
                 self.disclosure_hint.configure(
-                    text="構造の自動取得にもタブ名と数式内の文字列を含めます．通常のセル値は含めません．"
+                    text="構造の自動取得にもシート名，数式内の文字列，設定値を含めます．通常のセル値は含めません．"
                 )
             else:
                 self.disclosure_hint.configure(
@@ -543,23 +555,24 @@ class PermissionEditor(ttk.Frame):
             shown = self.policy_snapshot.mode(action) if self.policy_snapshot else old
             if control.get() != shown or action in self.rule_touched:
                 return True
-            if (control.get() == "許可" and action in self.rule_touched
-                    and self.duration.get() in DURATIONS
-                    and self.duration.get() != "既存の期限を維持"):
-                return True
         return bool(self.store is not None and (
             self.header_values != self.original_headers or self.append_values != self.original_appends
             or (self.disclosure_choice is not None and _disclosure_code(self.disclosure_choice.get()) != self.original_disclosure)
             or (self.auto_disclosure_choice is not None and _disclosure_code(self.auto_disclosure_choice.get()) != self.original_auto_disclosure)
         ))
 
-    def show_conflict(self, current):
+    def show_conflict(self, current, *, expired=False):
         self.conflict_snapshot = current
         if self.embedded:
             self.conflict_button.configure(state="normal")
+        if expired:
+            self.status_var.set("期限が切れた許可は保存していません．延長する操作で「許可」を選び直し，期限を指定してください．"
+                                "下書きは保持しています．")
+            return
         self.status_var.set(
-            f"別の管理操作で設定が更新されました（画面 v{self.policy_snapshot.book_rev} → 現在 v{current.book_rev}）．"
-            "この画面の下書きは保持しています．"
+            "この画面を開いた後に，別の画面で設定が保存されたため保存していません"
+            f"（設定の版 {self.policy_snapshot.book_rev} → {current.book_rev}）．"
+            "下書きは保持しています．「競合の内容」で変更点を確認してください．"
         )
 
     def show_conflict_details(self):
@@ -569,7 +582,7 @@ class PermissionEditor(ttk.Frame):
         before = {name: (mode, expiry) for name, mode, expiry in base.rules}
         after = {name: (mode, expiry) for name, mode, expiry in current.rules}
         changes = [name for name in sorted(before.keys() | after.keys()) if before.get(name) != after.get(name)]
-        details = "変更された許可項目　" + (", ".join(changes) if changes else "なし")
+        details = "変更された許可項目　" + ("，".join(LABELS.get(name, name) for name in changes) if changes else "なし")
         if base.ceiling != current.ceiling:
             details += f"\n開示上限　{_disclosure_label(base.ceiling)} → {_disclosure_label(current.ceiling)}"
         if base.auto != current.auto:
@@ -637,6 +650,9 @@ class PermissionEditor(ttk.Frame):
         has_changes = bool(proposed or scopes_changed or disclosure_changed or auto_disclosure_changed)
         if not has_changes:
             if self.embedded:
+                if not revoke and self.duration.get() != ("既存の期限を維持" if self.rules else "30日"):
+                    self.status_var.set("期限だけでは保存しません．延長する操作で「許可」を選び直してから保存してください．")
+                    return True
                 if not revoke:
                     self.reset_draft()
                 self.status_var.set("変更はありません．")

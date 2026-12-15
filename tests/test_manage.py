@@ -29,7 +29,7 @@ class ManageTest(unittest.TestCase):
                               (pending, "id", "demo", "gas", "sources/X/releases/rel-x", "b" * 64, "{}", "PENDING"))
         text = cli.attempt_evidence(self.store, pending, "VISIBLE_UNCONFIRMED")
         self.assertIn("未確定", text)
-        self.assertNotIn("公開証跡", text)
+        self.assertNotIn("公開の記録", text)
 
     def test_store_lists_books_from_history_and_rules(self):
         self.store.log("book-from-history", "取得", "構造")
@@ -261,16 +261,20 @@ class ManageTest(unittest.TestCase):
             copied.assert_called_with(legacy_digest)
             hist_filter.delete(0, "end")
             root.update()
+            # Redrawing the list clears the selection, so row actions must be disabled too.
+            for label in ("試行の詳細", "照合番号をコピー", "選択したファイルの権限を開く"):
+                self.assertTrue(next(w for w in widgets(root) if isinstance(w, ttk.Button)
+                                     and w.cget("text") == label).instate(["disabled"]), label)
             table.selection_set(next(i for i in table.get_children() if "結果未確認" in table.item(i, "values")))
             root.update()
             with patch("tkinter.messagebox.showinfo") as detail:
                 next(w for w in widgets(root) if isinstance(w, ttk.Button)
-                     and w.cget("text") == "試行状態").invoke()
+                     and w.cget("text") == "試行の詳細").invoke()
                 detail.assert_called_once()
-                self.assertIn("UNKNOWN", detail.call_args.args[1])
+                self.assertIn("結果未確認（UNKNOWN）", detail.call_args.args[1])
                 self.assertIn("再送せず", detail.call_args.args[1])
                 self.assertIn("未選択　1件", detail.call_args.args[1])
-                self.assertNotIn("公開証跡", detail.call_args.args[1])
+                self.assertNotIn("公開の記録", detail.call_args.args[1])
                 next(w for w in widgets(root) if isinstance(w, ttk.Button)
                      and w.cget("text") == "照合番号をコピー").invoke()
                 copied.assert_called_with(request_ref)
@@ -278,8 +282,9 @@ class ManageTest(unittest.TestCase):
             root.update()
             with patch("tkinter.messagebox.showinfo") as detail:
                 next(w for w in widgets(root) if isinstance(w, ttk.Button)
-                     and w.cget("text") == "試行状態").invoke()
+                     and w.cget("text") == "試行の詳細").invoke()
                 self.assertIn("data/structure-20261215-123456-123456.json", detail.call_args.args[1])
+                self.assertIn("公開の記録　確定（CONFIRMED）", detail.call_args.args[1])
                 self.assertIn("d" * 64, detail.call_args.args[1])
             notebook.select(0)
             root.update()
@@ -297,7 +302,7 @@ class ManageTest(unittest.TestCase):
                 next(w for w in widgets(dialog)
                      if isinstance(w, ttk.Button) and w.cget("text") == label).invoke()
 
-            root.after(20, lambda: choose_draft("続ける"))
+            root.after(20, lambda: choose_draft("編集に戻る"))
             with patch("tkinter.messagebox.askyesno", return_value=True) as confirm_pause:
                 button.invoke()
                 self.assertFalse(self.store.paused())

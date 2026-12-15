@@ -621,7 +621,9 @@ def review(change, on_export, on_failure=None):
     footer = ttk.Frame(frame)
     footer.pack(side="bottom", fill="x", pady=(10, 0))
     status = tk.StringVar(root, value="候補に含める変更を選んでください．原本と共有済み内容は変更しません．")
-    ttk.Label(frame, textvariable=status, wraplength=1000).pack(side="bottom", anchor="w", pady=(6, 0))
+    status_label = ttk.Label(frame, textvariable=status, wraplength=1000)
+    status_label.pack(side="bottom", anchor="w", pady=(6, 0))
+    ui.wrap_to(status_label, frame, 40)
     ui.divider(frame, side="bottom", pady=(8, 0))
 
     ttk.Label(frame, text="GAS変更候補を確認", style="Title.TLabel").pack(anchor="w")
@@ -633,6 +635,8 @@ def review(change, on_export, on_failure=None):
     ttk.Label(card, text=f"提案の目的　{change.plan.purpose}", style="Card.TLabel", wraplength=1000).pack(anchor="w")
     ttk.Label(card, text="候補の保存先　実行側の非公開フォルダ．原本への取り込みと公開は別の操作です．",
               style="CardHint.TLabel", wraplength=1000).pack(anchor="w")
+    for label in card.winfo_children():
+        ui.wrap_to(label, card, 28)
 
     body = ttk.PanedWindow(frame, orient="horizontal")
     body.pack(fill="both", expand=True)
@@ -699,8 +703,10 @@ def review(change, on_export, on_failure=None):
         ui.fit_window(dialog, 920, 560, min_width=640, min_height=420)
         dialog.grab_set()
         dialog.bind("<Escape>", lambda _event: dialog.destroy())
-        ttk.Label(dialog, text=f"{len(numbers)} 件の選択，{len(changed.files)} ファイル．この内容を非公開候補に出力します．",
-                  wraplength=760).pack(fill="x", padx=12, pady=10)
+        summary = ttk.Label(dialog, text=f"{len(numbers)} 件の変更，{len(changed.files)} ファイル．この内容を非公開の候補に出力します．",
+                            wraplength=760)
+        summary.pack(fill="x", padx=12, pady=10)
+        ui.wrap_to(summary, dialog, 24)
         buttons = ttk.Frame(dialog, padding=12)
         buttons.pack(side="bottom", fill="x")
         diff_view(dialog, diff, ui)

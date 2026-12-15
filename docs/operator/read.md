@@ -10,7 +10,7 @@ uv run --locked --no-sync spsheet-read request structure SPREADSHEET_ID --projec
 
 - 案件名とIDは依頼に合わせて置き換える．取得結果は案件の `data/` に新規保存され，保存先が表示される．
 - 未設定は確認として扱う．「見送り」や「禁止」と表示されたら，別の手段で取得しない．理由を人に尋ねる．
-- コマンドが終了するまで待つ．待ち方は[完了を待つ](../../.agents/skills/spsheet/SKILL.md#完了を待つ)に従う．ハーネスが終了させた場合や結果未確認（終了コード3），他の操作が処理中（終了コード4）の場合は再依頼せず，人に管理画面の履歴と保存結果の確認を依頼する．
+- コマンドが終了するまで待つ．待ち方は[完了を待つ](../../.agents/skills/spsheet/SKILL.md#結果と完了待ち)に従う．ハーネスが終了させた場合や結果未確認（終了コード3），他の操作が処理中（終了コード4）の場合は再依頼せず，人に管理画面の履歴と保存結果の確認を依頼する．
 - `spsheet-read structure` と `review-cells` はGoogleに直接接続する人用のコマンドで，AIは実行しない．AIは `spsheet-read request structure` を使い，許可と人の確認を通す．
 
 ## 出力を読む

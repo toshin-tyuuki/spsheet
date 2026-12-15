@@ -82,17 +82,13 @@ def apply_once(http, plan, reviewed, *, before_send=None, approval_origin="human
 
 def target_label(frame, plan, project):
     from tkinter import ttk
+    from spsheet_core import review_style as ui
 
     label = f"案件　{project}\n" if project else ""
     widget = ttk.Label(frame, text=label + f"対象ID　{plan.spreadsheet_id}", style="Strong.TLabel",
                        wraplength=600)
     widget.pack(anchor="w", pady=(6, 0))
-    wrap_to(widget, frame)
-
-
-def wrap_to(widget, parent, margin=36):
-    parent.bind("<Configure>", lambda event: widget.configure(wraplength=max(160, event.width - margin)),
-                add="+")
+    ui.wrap_to(widget, frame)
 
 
 def review_page(lines, query="", page=0):
@@ -132,8 +128,8 @@ def choose_changes(plan, groups, defaults, *, session=None, project=None, shell=
     hint = ttk.Label(frame, text="関連する操作はまとめて選べます．削除・消去を含む項目は必要な場合だけ選んでください．既存値は次の画面で確認できます．",
                      style="Hint.TLabel", wraplength=780)
     hint.pack(anchor="w")
-    wrap_to(purpose, frame)
-    wrap_to(hint, frame, 64)
+    ui.wrap_to(purpose, frame)
+    ui.wrap_to(hint, frame, 64)
 
     choices = []
     dangers = []
@@ -204,7 +200,7 @@ def choose_changes(plan, groups, defaults, *, session=None, project=None, shell=
             wraplength=760, justify="left",
         )
         detail.pack(anchor="w", padx=(22, 0), pady=(4, 0))
-        wrap_to(detail, card, 44)
+        ui.wrap_to(detail, card, 44)
 
     def cancel():
         if shell:
@@ -297,14 +293,14 @@ def review_details(plan, http=None, *, can_return=False, session=None, project=N
     if isinstance(plan, ChangePlan):
         notice = "提案のみを表示しています．変更前のセルは適用画面で確認できます．"
         if batch:
-            notice = "選択した変更をまとめて適用します．変更内容はファイルの共有相手にも表示されます．"
+            notice = "選択した変更をまとめて適用します．適用した内容は，このファイルを共有しているほかの人にも表示されます．"
             if not batch.requests:
                 notice = "入力内容が現在の値と同じです．変更はありません．"
             if batch.deletions:
                 notice += " 削除を含みます．"
         status.configure(text=notice)
     status.pack(side="bottom", anchor="w", pady=(6, 8))
-    wrap_to(status, frame)
+    ui.wrap_to(status, frame)
 
     heading = "変更内容を確認" if reviewed else "提案のプレビュー（未接続）"
     ttk.Label(frame, text=heading, style="Title.TLabel").pack(anchor="w")
@@ -332,7 +328,7 @@ def review_details(plan, http=None, *, can_return=False, session=None, project=N
             wraplength=820,
         )
         warning_label.pack(anchor="w")
-        wrap_to(warning_label, warn_banner, 24)
+        ui.wrap_to(warning_label, warn_banner, 24)
 
     body = ttk.Frame(frame)
     body.pack(side="top", fill="both", expand=True, pady=(10, 4))
@@ -355,7 +351,7 @@ def review_details(plan, http=None, *, can_return=False, session=None, project=N
         if batch:
             count = len(ticket.ordered_op_ids)
             omitted = len(ticket.selection.proposal.ordered_op_ids) - count
-            review_lines.append(ReviewRow(f"選択 {count} 操作　未選択 {omitted} 操作　確認ID {ticket.stamp[:16]}"))
+            review_lines.append(ReviewRow(f"選択 {count} 操作　未選択 {omitted} 操作"))
             review_lines.append(ticket.render_model[0])
             review_lines.extend(ticket.render_model[2:])
         else:
@@ -624,7 +620,7 @@ def _main(argv):
     delivery.add_argument("--send-for-review", action="store_true", help="許可済みでも今回の確認を求めて実行する")
     plan.add_argument("--changes", help="汎用変更案のJSONファイル")
     pivot = plan.add_argument_group("ピボットテーブルの簡易作成（--changes を使わない場合）")
-    pivot.add_argument("--id", dest="spreadsheet_id")
+    pivot.add_argument("--id", dest="spreadsheet_id", help="対象スプレッドシートのID")
     pivot.add_argument("--source-id", type=int, help="元タブの数値ID")
     pivot.add_argument("--source", help="元タブの名前")
     pivot.add_argument("--range", dest="area", help="見出しを含む範囲（例 B1:F）")
@@ -633,11 +629,14 @@ def _main(argv):
     pivot.add_argument("--group", dest="groups", action="append", help="分類する列（複数可）")
     pivot.add_argument("--metric", dest="metrics", action="append", nargs=3,
                       metavar=("集計方法", "列", "表示名"), help=" / ".join(FUNCTIONS))
-    plan.add_argument("-o", "--output", required=True)
-    commands.add_parser("review", help="提案だけをオフラインで確認").add_argument("file", type=Path)
-    commands.add_parser("apply", help="人が接続先と提案を確認して適用").add_argument("file", type=Path, nargs="?")
+    plan.add_argument("-o", "--output", required=True,
+                      help="保存する提案ファイル名（既存ファイルは上書きしない）")
+    commands.add_parser("review", help="提案だけをオフラインで確認").add_argument(
+        "file", type=Path, help="提案ファイル")
+    commands.add_parser("apply", help="人が接続先と提案を確認して適用").add_argument(
+        "file", type=Path, nargs="?", help="提案ファイル．省略時は画面で選ぶ")
     retry_parser = commands.add_parser("retry", help="適用前停止の再確認，または人による追記の再入力")
-    retry_parser.add_argument("file", type=Path)
+    retry_parser.add_argument("file", type=Path, help="前回と同じ提案ファイル")
     retry_parser.add_argument("--new-append", action="store_true",
                               help="指定した適用済み追記と同じ内容を新しい業務機会として人が再入力する")
     retry_parser.add_argument("--after-attempt", help="直前の適用済み追記の試行ID（--new-appendと併用）")

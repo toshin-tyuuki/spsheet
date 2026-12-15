@@ -32,7 +32,8 @@ from .cell_selection import (
 )
 from .grid_read import GridReadSpec, validate_grid_response
 
-DETAIL_HINT = "✓ 元の値で保存　〈仮名〉は仮名で保存　クリック・ドラッグ・Shift+矢印で選択　Ctrl+Zで元に戻す"
+DETAIL_HINT = ("✓ 元の値で保存　〈仮名〉は仮名で保存　クリック・ドラッグ・Shift+矢印で選択　Ctrl+Zで元に戻す"
+               "　範囲欄の例 A1:D20，B:D，1:5")
 
 PREFETCH_ROWS = 20  # rows read beyond the window, so scrolling rarely shows an unread cell
 LARGE_LOAD_CONFIRM = 12_000  # ask before fetching more than this many unread cells in one bulk action
@@ -273,6 +274,7 @@ class ConfirmDialog(tk.Toplevel):
         self.candidates = candidates
         self.originals = originals or candidates
         self.groups = groups or {}
+        self.value_label = "共有する値" if share else "保存する値"
         ui.fit_window(self, 960, 720, min_width=640, min_height=480)
 
         frame = ttk.Frame(self, padding=(18, 12))
@@ -329,8 +331,9 @@ class ConfirmDialog(tk.Toplevel):
             info_lines.append("「この内容をAIに共有」で案件の shared/ に保存します．「保存のみ」は個人用フォルダに保存しAIには共有しません．")
         else:
             info_lines.append("シート名・位置・スプレッドシートIDも保存します．")
-        ttk.Label(frame, style="Hint.TLabel", text="\n".join(info_lines),
-                  wraplength=860, justify="left").pack(anchor="w", pady=(2, 8))
+        info = ttk.Label(frame, style="Hint.TLabel", text="\n".join(info_lines), wraplength=860, justify="left")
+        info.pack(anchor="w", pady=(2, 8))
+        ui.wrap_to(info, frame, 40)
 
         # Search & filter bar
         filter_bar = ttk.Frame(frame)
@@ -354,7 +357,7 @@ class ConfirmDialog(tk.Toplevel):
         self.table = ttk.Treeview(table_frame, columns=columns, show="headings", selectmode="browse")
         for key, label, width in (("sheet", "シート", 115), ("cell", "セル", 62), ("type", "元の型", 72),
                                   ("original", "元の値（確認用）", 190), ("group", "仮名グループ", 125),
-                                  ("value", "保存する値", 240)):
+                                  ("value", self.value_label, 240)):
             self.table.heading(key, text=label, anchor="w")
             self.table.column(key, width=width, minwidth=56, stretch=key == "value")
         ui.scroll_when_needed(self.table)
@@ -414,7 +417,8 @@ class ConfirmDialog(tk.Toplevel):
             index = int(selected[0])
             original, saved = self.originals[index], self.candidates[index]
             self.details.insert("1.0", f"{saved.sheet}!{saved.cell}　{SOURCE_LABELS[original.source]}\n"
-                                f"画面の表示　{original.display_value}\n元の値　{stored_text(original)}\n保存する値　{stored_text(saved)}")
+                                f"画面の表示　{original.display_value}\n元の値　{stored_text(original)}\n"
+                                f"{self.value_label}　{stored_text(saved)}")
         self.details.configure(state="disabled")
 
     def _accept(self, action=True) -> None:
@@ -653,7 +657,7 @@ class CellReview:
         self.group.pack(side="left", padx=(6, 6))
         ttk.Button(mode, text="仮名化", style="Soft.TButton", command=self.change_mask).pack(side="left", padx=2)
         ttk.Button(mode, text="仮名解除", command=lambda: self.change_mask(clear=True)).pack(side="left", padx=2)
-        ttk.Label(mode, text="例: A1:D20, B:D, 1:5",
+        ttk.Label(mode, text="入力例 B，2，B2:B8",
                   style="Hint.TLabel").pack(side="right")
 
         detail = ttk.Label(right, textvariable=self.detail_text, style="Status.TLabel", justify="left")
@@ -781,7 +785,7 @@ class CellReview:
             child.destroy()
         s = self.active_suggestion()
         if s != self.suggestion and self.store.spreadsheet_id:
-            ttk.Label(self.proposal, text="シートを切り替えたため，元のシート用の提案範囲と保存名は使いません．",
+            ttk.Label(self.proposal, text="スプレッドシートを切り替えたため，元のファイル用の提案範囲と保存名は使いません．",
                       style="Hint.TLabel").pack(anchor="w", pady=(0, 4))
         if not s.ranges and not s.description():
             return
@@ -1732,7 +1736,8 @@ class CellReview:
             areas = self.active_suggestion().ranges
             if areas:
                 outside = sum(not any(a.contains(k) for a in areas) for k, _ in self.store.selected_keys())
-                detail.append(f"提案外 {outside}")
+                if outside:
+                    detail.append(f"提案外 {outside}")
         self.count_text.set(f"選択中 {count} 件" + (f"（{'，'.join(detail)}）" if detail else ""))
         self.save_button.configure(state="normal" if count else "disabled")
         self.refresh_sheet_list()

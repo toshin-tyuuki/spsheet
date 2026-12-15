@@ -69,7 +69,18 @@ def configure(root):
     style.configure("Ok.TLabel", background=OK_BG, foreground=OK_FG, font=(family, 9))
 
     style.configure("TRadiobutton", background=PAPER, foreground=INK, padding=(2, 2))
-    style.configure("TCheckbutton", background=PAPER, foreground=INK, padding=(2, 2))
+    style.configure("TCheckbutton", background=PAPER, foreground=INK, padding=(2, 2),
+                    indicatorcolor=PAPER, indicatorforeground=BLUE)
+    if "alt" in style.theme_names():
+        # clam marks a checked box with a cross, which reads as "excluded". alt draws a check mark.
+        try:
+            style.element_create("Check.indicator", "from", "alt", "Checkbutton.indicator")
+        except tk.TclError:
+            pass  # already created for this interpreter
+        style.layout("TCheckbutton", [("Checkbutton.padding", {"sticky": "nswe", "children": [
+            ("Check.indicator", {"side": "left", "sticky": ""}),
+            ("Checkbutton.focus", {"side": "left", "sticky": "w", "children": [
+                ("Checkbutton.label", {"sticky": "nswe"})]})]})])
     style.configure("Card.TRadiobutton", background=SUBTLE, foreground=INK, padding=(2, 2))
     style.configure("Card.TCheckbutton", background=SUBTLE, foreground=INK, padding=(2, 2))
     style.configure("Danger.TCheckbutton", background=DANGER_BG, foreground=DANGER_FG,
@@ -134,6 +145,12 @@ def fit_window(window, width, height, *, min_width=None, min_height=None):
         mw = min(min_width or w, screen_w)
         mh = min(min_height or h, screen_h)
         window.minsize(mw, mh)
+
+
+def wrap_to(widget, parent, margin=36):
+    """Wrap a label to its container's width, so narrow windows do not clip text."""
+    parent.bind("<Configure>", lambda event: widget.configure(wraplength=max(160, event.width - margin)),
+                add="+")
 
 
 def steps(parent, current, labels=("セルを選択", "保存内容を確認", "結果")):

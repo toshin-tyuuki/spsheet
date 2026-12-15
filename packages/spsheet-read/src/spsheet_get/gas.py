@@ -610,6 +610,7 @@ class GasReview:
         ui.divider(frame, side="bottom", pady=(8, 0))
         self.summary = ttk.Label(frame, wraplength=960)
         self.summary.pack(side="bottom", anchor="w", pady=(6, 0))
+        ui.wrap_to(self.summary, frame, 40)
 
         ttk.Button(buttons, text="今回は見送る", command=root.destroy).pack(side="left")
         self.share_button = ttk.Button(buttons, text="この内容をAIに共有", style="Primary.TButton", command=self.share)
@@ -622,6 +623,7 @@ class GasReview:
         top_card.pack(fill="x", pady=(8, 8))
         self.target = ttk.Label(top_card, style="CardStrong.TLabel", wraplength=960)
         self.target.pack(anchor="w")
+        ui.wrap_to(self.target, top_card, 28)
         folder_row = ttk.Frame(top_card, style="CardRow.TFrame")
         folder_row.pack(fill="x", pady=(4, 0))
         ttk.Button(folder_row, text="再読み込み", command=self.reload).pack(side="right", padx=(6, 0))
