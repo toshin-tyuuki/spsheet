@@ -357,7 +357,7 @@ def read_event(event):
 
 # Words that run the next word as a command, and options that take a command string.
 PREFIXES = {"&", ".", "call", "exec", "nohup", "time", "sudo", "start", "start-process",
-            "xargs", "uvx", "command"}
+            "xargs", "uvx", "npx", "command"}
 UV_VALUES = {"--project", "--directory", "--with", "--python", "-p", "--package", "--env-file", "--extra",
              "--group", "--index", "--with-requirements", "--from", "--config-file", "--cache-dir",
              "--python-preference", "--python-fetch", "--color", "-w", "--with-editable", "-i",
@@ -373,7 +373,8 @@ MODULES = {"spsheet_get": ("spsheet-read", ()), "spsheet_get.cli": ("spsheet-rea
            "spsheet_auto": ("spsheet-auto", ()), "spsheet_auto.cli": ("spsheet-auto", ())}
 # Commands that connect to Google directly or open a window a human must answer.
 HUMAN_ONLY = {"spsheet-read": {"structure", "review-cells"}, "spsheet-get": {"structure", "review-cells"},
-              "spsheet-write": {"review", "apply", "retry"}, "spsheet-auto": {"manage", "start"}}
+              "spsheet-write": {"review", "apply", "retry"}, "spsheet-auto": {"manage", "start"},
+              "clasp": set()}
 READ_ONLY = {"cat", "type", "get-content", "gc", "head", "tail", "less", "more", "ls", "dir", "get-childitem", "gci",
              "rg", "grep", "findstr", "select-string", "sls", "find", "wc", "measure-object", "stat", "get-item",
              "test-path", "resolve-path", "tree", "file", "sort", "uniq", "diff", "fc", "echo", "write-output",
@@ -595,6 +596,8 @@ def human_command(name, args):
     subcommands = HUMAN_ONLY.get(name)
     if subcommands is None or asks_help(args):
         return None
+    if not subcommands:  # every subcommand, as for clasp: it uses the person's own Google sign-in
+        return name
     sub = next((arg for arg in args if not arg.startswith("-")), None)
     return f"{name} {sub}" if sub in subcommands else None
 

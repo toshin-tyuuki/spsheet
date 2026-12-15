@@ -105,6 +105,7 @@ service_account*.json
 credentials*.json
 authorized_user*.json
 token*.json
+client_secret*.json
 *.pem
 *.key
 *.p12

@@ -574,6 +574,13 @@ class ProtectionTest(HookCase):
             ps("uv run --no-sync -m spsheet_auto.cli manage"), sh("uv run -qm spsheet_write retry p.json"),
             sh("python -Im spsheet_auto manage"), sh("python -mspsheet_auto start"),
             codex("uv", "run", "-m", "spsheet_write", "apply", "p.json"),
+            # clasp signs in to the person's Google account: every subcommand is for a person.
+            sh("clasp login"), sh("clasp"), ps("clasp clone-script 1AbC --rootDir ."), sh("clasp pull"),
+            ps(r".\node_modules\.bin\clasp.cmd pull"), sh("npx @google/clasp pull"),
+            sh("npx --yes @google/clasp clone 1AbC"), agy("run_command", CommandLine="clasp push"),
+        ]])
+        self.check([(event, ALLOW, ALLOW) for event in [
+            sh("clasp --help"), ps("clasp pull -h"), sh("git grep -n 'clasp pull' docs"),
         ]])
 
     def test_module_runs_follow_one_rule(self):
@@ -615,6 +622,10 @@ class ProtectionTest(HookCase):
             (ps("Get-Content $env:APPDATA/gspread/authorized_user.json"), "認証情報"),
             (ps('Get-Content "test keys/demo.pfx"'), "認証情報"),
             (claude("Read", file_path="keys/prod.pem"), "認証情報"),
+            (claude("Read", file_path="~/.clasprc.json"), "認証情報"),
+            (sh("cat gas/.clasprc.json"), "認証情報"),
+            (claude("Write", file_path=HOME + "/.clasprc.json", content="{}"), "認証情報"),
+            (ps(r"Get-Content $HOME\Downloads\client_secret_123.apps.googleusercontent.com.json"), "認証情報"),
             (agy("read_file", Path=r"~\.spsheet-auto\receiver.key"), "認証情報"),
             (claude("Read", file_path=".spsheet-receiver/session.json"), "許可・承認"),
             (sh("ls") | {"tool_input": {"command": "ls", "workdir": "/tmp/.spsheet-auto"}}, "許可・承認"),

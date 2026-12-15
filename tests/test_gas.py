@@ -403,7 +403,7 @@ class FolderTest(unittest.TestCase):
 
     def test_confirmed_sources_are_shared_and_replaced_on_reimport(self):
         folder = gas.ensure_folder(self.project, BOUND, "売上")
-        self.place(folder, {"Code.gs": CODE, "index.html": HTML, "appsscript.json": MANIFEST, ".clasp.json": "{}",
+        self.place(folder, {"Code.gs": CODE, "index.html": HTML, "appsscript.json": MANIFEST, ".clasp.json": "{}", ".clasprc.json": "{}",
                             "keys/secret.txt": SLACK, "Broken.gs": "function (", "lib/Util.gs": "function util() {}"})
         code, _ = self.request("--id", BOUND, review=self.confirm())
         self.assertEqual(code, 0, self.err.getvalue())
@@ -413,11 +413,11 @@ class FolderTest(unittest.TestCase):
                          {"Code.gs", "index.html", "appsscript.json", "lib/Util.gs", "manifest.json"})
         everything = "".join(p.read_text(encoding="utf-8") for p in shared.rglob("*") if p.is_file())
         everything += self.out.getvalue() + self.err.getvalue()
-        for value in CANARIES + TEXT + (".clasp.json", "secret.txt"):
+        for value in CANARIES + TEXT + (".clasp.json", ".clasprc.json", "secret.txt"):
             self.assertNotIn(value, everything)
         manifest = json.loads((shared / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["binding"], "container")
-        self.assertEqual(manifest["skipped_files"], 3)
+        self.assertEqual(manifest["skipped_files"], 4)
         self.assertNotIn("Broken.gs", everything)
         self.assertEqual({f["status"] for f in manifest["files"]}, {"shared"})
         self.assertTrue(any(r["api"] == "getSheetByName" and not r["resolved"] for r in manifest["references"]))

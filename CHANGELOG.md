@@ -14,6 +14,7 @@
 
 ### 実行前フック
 
+- GASの手動取得にclaspを使う手順を[GASの手順](docs/user/gas.md#claspで取得する)に追加した．`clasp` は人専用とし，AIによる実行（`npx` 経由を含む）と，`.clasprc.json`・`client_secret*.json` へのアクセスを拒否する．
 - シェルの `rg`・`grep`・`findstr`・`Select-String`・`find`・`tree`・`Get-ChildItem`・`ls`・`dir` でも，ホームフォルダとその上位，`AppData`，`.config` を範囲にした検索・一覧を拒否する．
 - `python -m spsheet_get.structure`・`review_cells` の直接実行を人専用コマンドとして扱う．`--help` は表示できる．
 - `env` コマンド，`env:` ドライブ，`printenv` による受信方式・書き込み鍵の環境変数の参照と，開発用の変数の設定を拒否する．

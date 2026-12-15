@@ -27,8 +27,8 @@
 | `spsheet_get` の純粋な解析モジュール（`formula`，`syntax`，`redact`，`compact`，`review_output`，`check`，`show`，`progress`）のimport | 許可 | 許可 |
 | Google・許可データに届くモジュール（`gspread`，`spsheet_core.google`・`access`・`permissions`・`receiver`，`spsheet_write`，`spsheet_auto`，上記以外の `spsheet_get`）を使うPython | 拒否 | 許可 |
 | テスト，ベンチマーク，プロファイリング，依存関係の更新 | 内容による | 許可 |
-| 人専用コマンド（`spsheet-read structure`・`review-cells`，`python -m`/`uv run -m` 経由の `spsheet_get.structure`・`review_cells`，`spsheet-write review`・`apply`・`retry`，`spsheet-auto manage`・`start`） | 拒否 | 拒否 |
-| 鍵（gspreadの保存場所，`service_account*.json` など，`SPSHEET_WRITE_KEY` のファイル，`.pem`・`.key`） | 拒否 | 拒否 |
+| 人専用コマンド（`spsheet-read structure`・`review-cells`，`python -m`/`uv run -m` 経由の `spsheet_get.structure`・`review_cells`，`spsheet-write review`・`apply`・`retry`，`spsheet-auto manage`・`start`，`npx` 経由を含む `clasp` の全サブコマンド） | 拒否 | 拒否 |
+| 鍵（gspreadの保存場所，`service_account*.json`・`client_secret*.json` など，claspの `.clasprc.json`，`SPSHEET_WRITE_KEY` のファイル，`.pem`・`.key`） | 拒否 | 拒否 |
 | 許可・承認・履歴・個人保存（`~/.spsheet-auto`）と受信方式の通信設定（`.spsheet-receiver`） | 拒否 | 拒否 |
 | `reviewed/`・旧 `output/reviewed-cells*.json` | 拒否 | 拒否 |
 | `shared/`・`sources/` への書き込み（読み取りは許可） | 拒否 | 拒否 |

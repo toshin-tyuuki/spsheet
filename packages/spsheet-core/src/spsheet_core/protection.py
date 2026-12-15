@@ -26,7 +26,8 @@ _EDGE = r"(?<![\w.-])"
 _END = r"(?![\w.-])"
 # Service account keys and gspread's key folders. Never readable, in either mode.
 CREDENTIALS = re.compile(
-    r"(?:^|[/\s=:])(?:service_account|credentials|authorized_user|token)[^/\s]*\.json" + _END
+    r"(?:^|[/\s=:])(?:service_account|credentials|authorized_user|token|client_secret)[^/\s]*\.json" + _END
+    + r"|(?:^|[/\s=:])\.clasprc\.json" + _END
     + r"|(?:appdata/roaming|\.config)/gspread" + _END
 )
 # Key files by extension: in shell text these read like attribute access, so paths only.
