@@ -30,7 +30,8 @@ def build_parser(prog=None, *, kind=None) -> argparse.ArgumentParser:
                         help="同じ仮名を使うグループ名と提案内の範囲（複数可）")
     parser.add_argument("--reason", default="", help=f"範囲を確認する理由（{MAX_REASON}文字まで）")
     parser.add_argument("--save-as", metavar="PATH",
-                        help="保存するファイル名の候補．request header では指定しない")
+                        help="見出しのファイル名は自動で決まるため通常は指定しない（header-日時-乱数.json の形だけ受け付ける）"
+                        if kind == "header" else "保存するファイル名の候補")
     if kind in ("cells", "header"):
         parser.add_argument("--verify", metavar="FILE",
                             help="共有済みのセルファイルを公開証跡と独立照合する（Googleへ接続しない）")

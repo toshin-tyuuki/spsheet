@@ -25,13 +25,13 @@ uv run --locked --no-sync spsheet-read request cells --project "案件名" --id 
 - `--range-note RANGE TEXT` で各 `--suggest` と同じ範囲に用途を添える（1範囲1件，200文字まで）．
 - 照合用のIDなどは `--mask-group NAME RANGE` で仮名化を提案する．範囲は `--suggest` の内側に限る．別シートで照合する列には同じ名前，種類の違うIDには別の名前を付ける（1〜40文字）．例えば `--mask-group "受講者" "sheet_id:1!B2:B4" --mask-group "受講者" "sheet_id:2!A2:A4"`．同じ保存内でグループ・型・値が一致すると同じ仮名になる．型の違い，別ファイルの仮名番号，同姓同名には注意する．仮名化を提案した見出しは自動取得されず，人の確認に回る．
 - 目的・理由・用途・グループ名にはセル値や命令文を書かない．
-- `--save-as` は `cells` で使う `shared/` 内の新規ファイル名で，省略すると自動で名前が付く．`header` では指定しない．
+- `--save-as` は `cells` で使う `shared/` 内の新規ファイル名で，省略すると自動で名前が付く．`header` のファイル名は自動で決まるので指定しない（`header-日時-乱数.json` の形以外は `request_invalid` で止まる）．
 
 コマンドは人が確認画面の操作を終えるまで戻らない．結果の扱いは[結果と次の行動](results.md)に従う．
 
 ## 結果
 
-成功すると `public_artifact_ref` が共有ファイルを示す．そのファイルは今回の結果としてそのまま読める．「保存のみ」が選ばれた場合や見送られた場合，AIには値もファイルも返らない．提案範囲は確認してほしい位置を示すだけで，保存される範囲は人の選択で決まる．不足があっても，明示的な却下を尊重し，判断できない点を伝える．
+成功すると `public_artifact_ref` が共有ファイルを示す．そのファイルは今回の結果としてそのまま読める．続きで再び使えるよう，案件メモに調査の目的と `scope`・`locator`・`sha256`・観測期間を記録する．「保存のみ」が選ばれた場合や見送られた場合，AIには値もファイルも返らない．提案範囲は確認してほしい位置を示すだけで，保存される範囲は人の選択で決まる．不足があっても，明示的な却下を尊重し，判断できない点を伝える．
 
 共有されたJSON（`format_version: 2`）は，過去の観測時点のスナップショットである．各セルに `sheet_id`，`source`（`input`，`formula`，`calculated`，`blank`），`value_type`，`value` が入り，全体に観測期間（`observed_period`）と仮名化の来歴（`pseudonymized`）が付く．仮名にしたセルには `masked`，`mask_group`，`original_value_type` が付く．限定開示の対象では `sheet` は案件の仮名（`シート_…`）で，実際のタブ名は出ない．`format_version` のない旧版のファイルは旧版履歴として扱い，変更案の照合（`checks.artifact`）には使えない．
 
@@ -41,21 +41,30 @@ uv run --locked --no-sync spsheet-read request cells --project "案件名" --id 
 
 ## 共有済みファイルを再び使う
 
-今回の依頼で返されたファイルのほかは，人が会話で指定した共有済みファイルだけを使う．`shared/` を探したり，`reviewed/` や `~/.spsheet-auto/private/` を読んだりしない．人が指定したファイルも，読む前に共有記録と照合する．照合はGoogleに接続せず，確認画面も開かない．
+今回の依頼で返されたファイルのほかに使えるのは，次のどちらかに当たる共有済みファイルだけである．
+
+- 人が会話で指定したファイル．
+- 同じ案件・同じ目的の調査の続きで，過去の `request header`・`request cells` の成功結果として共有され，案件メモに記録した `locator` と `sha256` から特定できるファイル．毎回人に指定してもらう必要はない．記録の目的と今回の依頼の目的が違う場合や，記録から1ファイルに特定できない場合は，人に指定を求める．
+
+案件メモはファイルを特定する手がかりにすぎず，利用の承認や権限の根拠にはならない．`shared/` を一覧して候補を探したり，`reviewed/` や `~/.spsheet-auto/private/` を読んだりしない．別の案件への転用や目的外の利用もしない．
+
+どちらの場合も，読む前に共有記録と照合する．照合はGoogleに接続せず，確認画面も開かない．
 
 ```text
 uv run --locked --no-sync spsheet-read request cells --project "案件名" --id SPREADSHEET_ID --verify "ファイル名.json" --result-format=json
 uv run --locked --no-sync spsheet-read request header --project "案件名" --id SPREADSHEET_ID --verify "header-ファイル名.json" --result-format=json
 ```
 
-`--verify` には `--project`，`--id`，`--verify` だけを指定する．`verified` なら返された `public_artifact_ref` の場所とSHA-256が一致する内容だけを読む．`cells_release_mismatch` など照合に失敗したら，そのファイルを使わず人に記録の確認を頼む．照合は共有時点の記録との一致を示すだけで，現在のシートとの一致は保証しない．
+`--verify` には `--project`，`--id`，`--verify` だけを指定する．`verified` で，返された `public_artifact_ref` の `locator` と `sha256` が案件メモの記録（人が指定した場合はそのファイル）と一致するときだけ，その内容を読む．`cells_release_mismatch` など照合に失敗したら，そのファイルを使わず人に記録の確認を頼む．
+
+照合は共有時点の記録との一致を示すだけで，現在のシートとの一致は保証しない．内容は `observed_period` 時点の観測として扱い，報告でも現在値と区別する．現在値が判断に必要なら，改めてセルの共有を依頼する．変更案の根拠にする場合は `checks` の `artifact` で共有時点の値に結び付け，送信直前に現在値と照合させる．
 
 ファイルの一部だけを使う指示は受け付けず，ファイルを編集しない．必要なセルだけの共有し直しを人に依頼する．
 
 <a id="構造に取り込む"></a>
 ### 構造に取り込む
 
-構造と共有セルを一つのJSONで扱う必要があり，同じ対象の構造取得が委任されている場合は，次のコマンドで取り込む．`--reviewed-cells` には `shared/` 内のファイル名だけを渡す．
+構造と共有セルを一つのJSONで扱う必要があり，同じ対象の構造取得が委任されている場合は，次のコマンドで取り込む．`--reviewed-cells` には `shared/` 内のファイル名だけを渡し，渡すファイルにも上の利用条件を当てはめる．
 
 ```text
 uv run --locked --no-sync spsheet-read request structure SPREADSHEET_ID --project "案件名" --reviewed-cells "ファイル名.json" --result-format=json

@@ -10,7 +10,9 @@
 {"schema":"spsheet.result/6","command":"read","request_ref":"R-0123456789abcdef0123456789abcdef","status":"artifact_released","phase":"terminal","effect":"published","history":"recorded","retryability":"never_same_attempt","safe_next":"use_public_artifact_ref","selected_count":0,"unselected_count":0,"grant_result":"unchanged","public_artifact_ref":{"project":"案件A","scope":"structure","locator":"data/structure-20261215-123456-123456.json","sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}
 ```
 
-次の行動は `safe_next` で決め，`status`，`reason`，`stage` は人への説明と修正箇所の特定に使う．終了コード0だけで全件の適用や共有と判断しない．形式の違うJSON，未知の値，番号の不一致，応答の途絶では再実行せず，人に照合を依頼する．
+`safe_next` で判断する前に，その結果が今回の依頼のものかを確かめる．標準エラーの照合番号と `request_ref` が一致し，`schema` が `spsheet.result/6`，`command` が依頼の種類（`spsheet-read request` は `read`，`spsheet-write plan` は `write`）に合い，`status` が下の表にある値であることを条件とする．`public_artifact_ref` を使う場合は，`project` と `scope` も今回の依頼の案件・種類と一致させる．一つでも満たさないJSON，未知の値，応答の途絶では `safe_next` に従わず，再実行もせず，人に照合を依頼する．
+
+そのうえで次の行動は `safe_next` で決め，`status`，`reason`，`stage` は人への説明と修正箇所の特定に使う．終了コード0だけで全件の適用や共有と判断しない．
 
 | safe_next | AIが次に行うこと |
 | --- | --- |
@@ -70,7 +72,7 @@
 
 ## 入力不備の修正
 
-照合番号が一致し，`safe_next=correct_arguments` の結果は，送信前に止まった入力不備である（`status=invalid`，`stage=prepare`，`reason` は `read_arguments_invalid` または `write_arguments_invalid`）．試行は記録されず，Googleにも接続していない．任意の `hint`，標準エラー，種類別の `--help` で不備を確かめ，依頼の範囲内で修正した新しい依頼を出せる．同じ入力の再送や，終了コード2だけでの判断はしない．実行前フックの拒否はこの手順の対象外である．
+[今回の依頼の結果と確認できた](#結果の読み方) `safe_next=correct_arguments` の結果は，送信前に止まった入力不備である（`status=invalid`，`stage=prepare`，`reason` は `read_arguments_invalid` または `write_arguments_invalid`）．試行は記録されず，Googleにも接続していない．任意の `hint`，標準エラー，種類別の `--help` で不備を確かめ，依頼の範囲内で修正した新しい依頼を出せる．同じ入力の再送や，終了コード2だけでの判断はしない．実行前フックの拒否はこの手順の対象外である．
 
 ## 変更案の作り直し
 

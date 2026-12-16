@@ -127,7 +127,7 @@ uv run --locked --no-sync spsheet-read show output/structure.json --sheet "シ�
 
 `--section` で `formulas`（既定），`errors`，`formula_analysis_issues`，`cell_formats`，`data_validations`，`conditional_formats`，`setting_dependencies`，`merges`，`protected_ranges`，`filter_views`，`tables`，`row_groups`，`column_groups` から一つ選ぶと，その節だけをページ単位で表示する．`--sheet` は概要に出る名前で1件だけ指定する．例えば `--sheet 名簿 --section errors --limit 20` で先頭20件を確認する．続きには同じ節・検索条件と `--cursor` を指定し，`--offset` と `--limit` は外す．
 
-大量の数式グループは `--search` で式または範囲を絞り，`--offset` と `--limit` でページを指定する．`--limit` は最大100件．次のページがある場合は `--cursor` が表示され，続行時に同じ内容の文書，シート，検索条件を指定する．カーソルは文書の内容に結び付くため，元ファイルの内容が変わると続きは拒否される．ページや検索を指定しない場合は全件を表示する．`show` は共有履歴（`reviewed_cells` と来歴）を除外し，残りが既定出力の形式なら表示する．見出しや承認済みセルを含むファイルは，依頼が成功して保存先を返したものか，人が示したものだけを直接読む．
+大量の数式グループは `--search` で式または範囲を絞り，`--offset` と `--limit` でページを指定する．`--limit` は最大100件．次のページがある場合は `--cursor` が表示され，続行時に同じ内容の文書，シート，検索条件を指定する．カーソルは文書の内容に結び付くため，元ファイルの内容が変わると続きは拒否される．ページや検索を指定しない場合は全件を表示する．`show` は共有履歴（`reviewed_cells` と来歴）を除外し，残りが既定出力の形式なら表示する．AIが見出しや共有セルを含むファイルを読む条件は[セル値の共有](../operator/cells.md#共有済みファイルを再び使う)にある．
 
 ## check
 
