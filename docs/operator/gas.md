@@ -28,10 +28,10 @@ uv run --locked --no-sync spsheet-read request gas --project "案件名" --stand
 同じ案件・対象の共有依頼に `--verify` を付け，実行側に残した記録と照合する．独立型は `--id SPREADSHEET_ID` を `--standalone` に替える．
 
 ```text
-uv run --locked --no-sync spsheet-read request gas --project "案件名" --id SPREADSHEET_ID --verify
+uv run --locked --no-sync spsheet-read request gas --project "案件名" --id SPREADSHEET_ID --verify --result-format=json
 ```
 
-確認画面は開かない．成功した場合だけ，返されたフォルダの一覧にある共有済みファイルを分析する．照合できない場合は分析を止める．主台帳の確認証跡がない旧共有世代は，案件・対象・原本・世代を人が照合する．未確定案件がないことを確認できた場合は通常の `request gas` で新世代を共有し，その世代を `--verify` してから使う．`PENDING` または由来不明の案件では再共有せず，記録と公開物の照合を依頼する．検査後の変更は検出できない．
+確認画面は開かない．`verified` のときだけ，[公開参照](../user/results.md)の `locator` にある共有済みファイルを分析する．参照がないときは世代IDからパスを推測しない．照合失敗なら理由と依頼番号を人に伝え，分析を止める．旧版，履歴未確定，記録不一致のときは人が世代・実行環境・公開記録を照合するまで再共有しない．検査後の変更は検出できない．
 
 [仮名の対応条件](../user/gas.md#仮名の対応)を確認し，未解決の参照を同一の対象とみなさない．
 
@@ -51,7 +51,7 @@ uv run --locked --no-sync spsheet-read request gas --project "案件名" --id SP
 
 ## GASの変更案を作る
 
-GASの修正を依頼された場合だけ作る．AIが書き換えるのは共有済みの処理済みソースに対する差分だけで，原本への反映は人が確認画面で判断する．`sources/` のファイルは直接編集しない（フックが拒否する）．
+GASの修正を依頼された場合だけ，処理済みソースに対する差分を作る．確認画面で人が承認するのは**非公開候補の出力**であって，原本への反映ではない．`sources/` は直接編集しない．
 
 1. 作成前に `--verify` で照合する．
 2. `projects/案件名/changes/` に下書きJSONを新規作成する．`gas` は共有先のフォルダ名（`spreadsheet-…` または `独立型スクリプト`），`purpose` は目的，`edits` は変更の配列である．既存ファイルは `old` を `new` に置き換え，新規ファイルは `old` を省いて内容全体を `new` に書く．
@@ -67,7 +67,7 @@ GASの修正を依頼された場合だけ作る．AIが書き換えるのは共
    }
    ```
 
-3. `plan` で検査して提案を保存する．提案には共有時の記録が入る．
+3. 照合結果に `public_artifact_ref.sha256` がある場合は，下書きの `manifest` にその値を指定する．省略時は `plan` の検査時点の世代に結び付く．`gas_plan_stale` なら照合済みの最新内容を読み直し，変更の妥当性を再検討する．古い提案の `manifest` を削除・置換して通さない．
 
    ```text
    uv run --locked --no-sync spsheet-write plan --project "案件名" --changes gas-draft.json -o gas-change.plan.json

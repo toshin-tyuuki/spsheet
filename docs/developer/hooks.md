@@ -46,7 +46,7 @@
 1. **イベントの解釈**　`read_event` が各エージェントの形式（`tool_name`/`tool_input`，Antigravityの `toolCall`）を `Operation`（種類，対象パス，コマンド行または書き込む内容）にする．Codex，Claude Code，Antigravity の既知の組込みツールは `TOOL_SCHEMAS` に定義した実際の引数スキーマに従ってパス引数・グロブ引数・本文／検索語引数を区別し，本文中のパス言及（`edit_file` の `Target` や `Edit` の `old_string` 等）をパスと誤認しない．未知のツールや既知ツールの想定外引数・MCPツールは保守的に扱い，パスらしいキー名や1行の値を場所の候補として検査する．パスは作業フォルダを基準に絶対パスにし，`~`，`$HOME`，`%APPDATA%` などを展開して `./` と `name/../` を畳む．形式が読めない，コマンドが文字列でない，必須のパス引数がない場合は拒否する．
 2. **構文と対象**　[guard_syntax.py](../../packages/spsheet-core/src/spsheet_core/guard_syntax.py) が Bash の構文木と [PowerShell の構文木](../../packages/spsheet-core/src/spsheet_core/guard_parser.ps1) からコマンド，引数，リダイレクト，変数操作を取り出す．引数配列は結合しない．`commands` は `uv run`，入れ子のシェル，`eval`・`Invoke-Expression` の文字列，`timeout`・`nice`・`wsl` などの起動用コマンド，`npx`・`npm exec`（`-c` を含む）・`pnpm dlx`・`uv tool run`・`pipx run` などのパッケージ実行，`find -exec` の後続コマンドを展開し，`python -m` と `uv run -m` を同じモジュール実行にする．個々のコマンドの読み書きと出力先を別々に判定する．Pythonの `-c`，直接渡されたヒアドキュメント，PowerShellの単一引用符の文字列からのパイプは `ast.parse` で解析する．編集では新しい本文だけを，パッチではファイルごとの追加行だけを調べる．コメントや文字列に書かれたimportは実行と扱わない．Pythonの `subprocess`・`os.system` に定数で渡したコマンドも，シェルのコマンドと同じ規則で判定する．
 3. **方針**　`decide` が両モード共通の保護を先に判定し，通常モードだけの制限を後に判定する．
-4. **応答**　Claude CodeとCodexには `permissionDecision: deny`，Antigravityには `decision` を返す．想定外の例外も拒否として返す．入力の内容は応答に含めない．拒否理由は保護の種類を示し，人専用コマンドではコマンド名を示す．
+4. **応答**　Claude CodeとCodexには `permissionDecision: deny`，Antigravityには `decision` を返す．想定外の例外も拒否として返す．入力の内容は応答に含めない．拒否理由は保護の種類を示す．人専用コマンドでは名前と用途を示すが，許可範囲は広げない．正規の依頼コマンドの案内は，拒否された操作を回避して実行する許可ではない．
 
 構文エラーでは入力本文を表示せず，PowerShellとPythonは行・列，Bashは言語名を示す．判定不能時は入力本文を含めずに固定の原因（未対応シェル，`cmd /c` の複合構文，別ドライブの相対パス，引数の重複・欠落，対象パスの欠落，`pwsh` 起動失敗・時間切れ等）を区別して示す．拒否理由の末尾には共通の手順を付ける．AIは拒否された操作とそれに依存する作業を止め，人の対応を待つ．依存しない作業は続けてよい．
 

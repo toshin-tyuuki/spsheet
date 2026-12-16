@@ -42,9 +42,9 @@ GASは人が共有した当該案件の `sources/` だけを使い，分析前�
 - 終了コード3・4，打ち切り，応答途絶
 - 送信後に照合番号が違う，結果や履歴が未確定，処理中と表示された
 
-`schema=spsheet.result/2` で `status` が `artifact_released` または `verified` のときだけ，同じ結果の `public_artifact_ref` を使う．指定された案件内で `project`，`scope`，`locator`，`sha256` を照合し，場所を補完したり周辺ファイルを探したりしない．v1の `release_handle` だけではファイルを特定できない．
+v2 または v3 で `status` が `artifact_released` または `verified` のときだけ，同じ結果の `public_artifact_ref` を使う．指定された案件内で `project`，`scope`，`locator`，`sha256` を照合し，場所を補完したり周辺ファイルを探したりしない．v1の `release_handle` だけではファイルを特定できない．
 
-`rejected` や `duplicate` に `reason` があれば，その意味を[結果仕様](../../../docs/user/results.md)の表で引いて人に伝える．原因を推測で補わない．`retry_available` では人に `spsheet-write retry` を依頼し，出力名を変えて同じ変更案を送り直さない．
+失敗に `stage` や `reason` があれば，その意味を[結果仕様](../../../docs/user/results.md)の表で引いて人に伝える．原因を推測で補わない．`retry_available` で `safe_next=ask_human_review` なら，人に `spsheet-write retry` での新しい確認を案内する．`ask_human_reconcile` なら先に照合を頼む．出力名を変えて送り直さない．
 
 画面の操作・終了と `spsheet-write retry` は人が行う．
 
