@@ -752,7 +752,7 @@ CLI_ARGS = {
                                "--format-range": 1, "--no-formats": 0, "--request-detail": 1},
     "read request header": {**_CELLS, "--verify": 1, "--result-format": 1},
     "read request cells": {**_CELLS, "--verify": 1, "--result-format": 1},
-    "read request gas": {"--project": 1, "--id": 1, "--standalone": 0, "--verify": 0, "--result-format": 1},
+    "read request gas": {"--project": 1, "--id": 1, "--standalone": "?", "--verify": 0, "--result-format": 1},
     "read project list": {}, "read project init": {"name": 1}, "read project note": {"name": 1},
     "read show": {"path": 1, "--sheet": 1, "--json": 0, "--offset": 1, "--limit": 1,
                   "--search": 1, "--cursor": 1, "--section": 1},
@@ -777,6 +777,8 @@ def cli_parser(signature):
         names = (key,) if isinstance(key, str) else key
         if count == 0:
             parser.add_argument(*names, action="store_true")
+        elif count == "?":
+            parser.add_argument(*names, nargs="?", const=True)
         else:
             action = "append" if names[0] in CLI_APPEND else "store"
             parser.add_argument(*names, action=action, nargs=None if count == 1 else count)

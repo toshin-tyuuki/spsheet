@@ -17,7 +17,7 @@ KINDS = {
     "structure": "構造・数式・直接書式を取得し，案件の data/ に保存．引数は ID（URL不可） [--request-detail 理由] [--reviewed-cells ファイル名] [--format-range 範囲 | --no-formats]",
     "header": "許可範囲の見出し値を取得し，案件の shared/ に保存．引数は --id ID --suggest 範囲 [...]（照合は --verify ファイル名）",
     "cells": "人が共有を確定したセル値を shared/ に保存．引数は --id ID --suggest 範囲 [--reason 理由 ...]（照合は --verify ファイル名）",
-    "gas": "人が配置したGASソースを隠蔽し，共有を確定した内容を sources/ に保存．引数は --id ID または --standalone．共有済みの照合は --verify を追加",
+    "gas": "人が配置したGASソースを隠蔽し，共有を確定した内容を sources/ に保存．引数は --id ID または --standalone [名前]．共有済みの照合は --verify を追加",
 }
 
 
@@ -79,6 +79,11 @@ def read_request(kind, argv):
             args.spreadsheet_id = cell_args.extract_spreadsheet_id(args.spreadsheet_id)
             if args.spreadsheet_id is None:
                 raise Rejected("スプレッドシートのIDを確認してください．")
+        else:
+            try:
+                args.standalone = gas.standalone_label(args.standalone)
+            except ValueError as exc:
+                raise Rejected(str(exc)) from None
         sid = args.spreadsheet_id
     else:
         try:
@@ -113,7 +118,8 @@ def gas_parser(prog):
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--id", dest="spreadsheet_id", metavar="ID_OR_URL", help="GASが関連付けられたスプレッドシートのIDまたはURL")
     parser.add_argument("--verify", action="store_true", help="共有済みGASを実行側の記録と照合する")
-    target.add_argument("--standalone", action="store_true", help="案件の独立型スクリプト")
+    target.add_argument("--standalone", nargs="?", const="", metavar="名前",
+                        help="案件の独立型スクリプト．名前を付けると別の配置フォルダと共有先を使う")
     return parser
 
 
@@ -638,7 +644,8 @@ def _perform(store, kind, args, mode, before_publish, policy):
         pseudonyms = cell_exports.project_pseudonyms(args.project)
         if args.verify:
             try:
-                folder, raw, _ = gas.verified_contents(args.project, sid, pseudonyms, store=store)
+                folder, raw, _ = gas.verified_contents(args.project, sid, pseudonyms, store=store,
+                                                       standalone=args.standalone or gas.STANDALONE)
                 check()
                 locator = folder.absolute().relative_to(args.project.absolute()).as_posix()
                 before_publish.ref = dict(project=args.project.name, scope="gas",
@@ -665,7 +672,8 @@ def _perform(store, kind, args, mode, before_publish, policy):
 
         try:
             bundle = gas.review(args.project, sid, policy.ceiling if policy else "limited", pseudonyms,
-                                full_books, on_update_disclosure=update_gas_disclosure)
+                                full_books, on_update_disclosure=update_gas_disclosure,
+                                standalone=args.standalone or gas.STANDALONE)
         except gas.ReviewFailed:
             raise Rejected("GASの確認画面で処理を継続できませんでした．", "review_ui", "review") from None
         if bundle is None:
@@ -776,7 +784,8 @@ def execute(store, kind, args, *, report=print):
     # A standalone Apps Script belongs to no spreadsheet: every share is confirmed and none is prohibited per file.
     policy = store.snapshot_policy(sid) if sid else None
     mode = policy.mode(kind) if policy else "確認"
-    attempt = store.create_attempt(sid or gas.STANDALONE, "read", request_ref=outcome.request_ref.get())
+    book = sid or getattr(args, "standalone", None) or gas.STANDALONE
+    attempt = store.create_attempt(book, "read", request_ref=outcome.request_ref.get())
     publication = Publication(store, attempt, args.project, kind)
 
     reason = stage = None
@@ -822,7 +831,7 @@ def execute(store, kind, args, *, report=print):
     grant = "failed" if save_grant else "unchanged"
     try:
         verify_label = {"gas": "GAS共有記録の照合", "header": "見出し共有記録の照合", "cells": "セル共有記録の照合"}.get(kind, access.READS[kind])
-        store.log(sid or gas.STANDALONE, status, verify_label if is_verify else access.READS[kind], attempt_id=attempt)
+        store.log(book, status, verify_label if is_verify else access.READS[kind], attempt_id=attempt)
         publication.complete(state, outcome.RESULTS[verdict][1])
     except sqlite3.Error as exc:
         access.record_error(exc, stage="history", attempt_id=attempt)

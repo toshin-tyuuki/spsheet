@@ -28,6 +28,7 @@ from spsheet_core import access, outcome, projects
 from . import cell_exports, gas_redact
 
 STANDALONE = "独立型スクリプト"
+STANDALONE_NAME = re.compile(r"[^\W_][\w・ー-]{0,39}")
 SOURCE_SUFFIXES = (".gs", ".js", ".html", ".htm")
 MANIFEST = "appsscript.json"
 MAX_FILES = 200
@@ -137,9 +138,31 @@ def find(root, spreadsheet_id):
     return next((child for child, sid in _bound_folders(root) if sid == spreadsheet_id), None)
 
 
-def spreadsheet_of(project, label, pseudonyms):
-    """The spreadsheet ID behind a shared folder's label; None for the standalone folder."""
+def standalone_label(name=None):
+    """Drop folder and shared label of a standalone script. The unnamed one keeps its original place."""
+    if not name:
+        return STANDALONE
+    # Paths are compared case-insensitively (normcase), so names differing only in case or width are one name.
+    name = unicodedata.normalize("NFKC", name).casefold()
+    if not STANDALONE_NAME.fullmatch(name):
+        raise ValueError("独立型スクリプトの名前は，文字か数字で始まる40文字以内（文字，数字，_，-，・，ー）にしてください．")
+    return projects.component(f"{STANDALONE}-{name}")
+
+
+def is_standalone(label):
     if label == STANDALONE:
+        return True
+    if not isinstance(label, str) or not label.startswith(STANDALONE + "-"):
+        return False
+    try:
+        return standalone_label(label[len(STANDALONE) + 1:]) == label
+    except ValueError:
+        return False
+
+
+def spreadsheet_of(project, label, pseudonyms):
+    """The spreadsheet ID behind a shared folder's label; None for a standalone folder."""
+    if is_standalone(label):
         return None
     for _, sid in _bound_folders(private_root(project)):
         if pseudonyms.spreadsheet(sid)[1:-1] == label:
@@ -157,7 +180,7 @@ def folder_name(title, spreadsheet_id):
     return f"spreadsheet-{spreadsheet_id[:6]}"
 
 
-def ensure_folder(project, spreadsheet_id=None, title=None) -> Path:
+def ensure_folder(project, spreadsheet_id=None, title=None, *, standalone=STANDALONE) -> Path:
     """The person's drop folder. Created once per spreadsheet and found again by its ID, not its name."""
     root = private_root(project)
     root.parent.mkdir(mode=0o700, exist_ok=True)
@@ -165,8 +188,13 @@ def ensure_folder(project, spreadsheet_id=None, title=None) -> Path:
     projects.direct(root / STANDALONE).mkdir(mode=0o700, exist_ok=True)
     projects.direct(root / STANDALONE / "gas").mkdir(mode=0o700, exist_ok=True)
     if spreadsheet_id is None:
-        cell_exports.gas_source_id(project, None, root / STANDALONE)
-        return root / STANDALONE
+        if not is_standalone(standalone):
+            raise ValueError("独立型スクリプトの名前を確認してください．")
+        folder = projects.direct(root / standalone)
+        folder.mkdir(mode=0o700, exist_ok=True)
+        projects.direct(folder / "gas").mkdir(mode=0o700, exist_ok=True)
+        cell_exports.gas_source_id(project, None, folder)
+        return folder
     existing = find(root, spreadsheet_id)
     if existing is not None:
         cell_exports.gas_source_id(project, spreadsheet_id, existing)
@@ -264,15 +292,15 @@ def digests(raw):
     return {name: hashlib.sha256(data).hexdigest() for name, data in raw.items()}
 
 
-def prepare(project, spreadsheet_id, disclosure, pseudonyms, full_books=None) -> Bundle:
+def prepare(project, spreadsheet_id, disclosure, pseudonyms, full_books=None, *, standalone=STANDALONE) -> Bundle:
     """full_books: the spreadsheets whose stored limit is "full" (supports `in`). Others keep their labels."""
-    folder = ensure_folder(project, spreadsheet_id)
-    title = _metadata(folder).get("title", "") if spreadsheet_id else STANDALONE
+    folder = ensure_folder(project, spreadsheet_id, standalone=standalone)
+    title = _metadata(folder).get("title", "") if spreadsheet_id else standalone
     files, skipped, raw = read_sources(folder)
     context = gas_redact.Context(pseudonyms, disclosure, spreadsheet_id,
                                  full_books if full_books is not None else frozenset())
     results = gas_redact.process(files, context)
-    label = pseudonyms.spreadsheet(spreadsheet_id)[1:-1] if spreadsheet_id else STANDALONE
+    label = pseudonyms.spreadsheet(spreadsheet_id)[1:-1] if spreadsheet_id else standalone
     if spreadsheet_id and disclosure == "full":
         context.reveals(spreadsheet_id)  # the bound file's own ID in the manifest follows its limit too
     return Bundle(spreadsheet_id, title, folder, disclosure, label, results, skipped,
@@ -479,8 +507,8 @@ class VerifyFailed(ValueError):
         self.reason = reason
 
 
-def verified_contents(project, sid, pseudonyms, *, store=None):
-    label = pseudonyms.spreadsheet(sid)[1:-1] if sid else STANDALONE
+def verified_contents(project, sid, pseudonyms, *, store=None, standalone=STANDALONE):
+    label = pseudonyms.spreadsheet(sid)[1:-1] if sid else standalone
     active = cell_exports.active_gas_release(project, label)
     if active is None:
         raise VerifyFailed("有効なGAS公開世代がありません．案件と実行ユーザーを確認してください．", "gas_release_missing")
@@ -629,12 +657,13 @@ class GasReview:
     """The person checks what will be shared and confirms it. Closing the window shares nothing."""
 
     def __init__(self, root, project, spreadsheet_id, maximum, pseudonyms, full_books=None, *,
-                 on_update_disclosure=None):
+                 on_update_disclosure=None, standalone=STANDALONE):
         import tkinter as tk
         from tkinter import ttk
         from spsheet_core import review_style as ui
 
         self.root, self.project, self.spreadsheet_id = root, project, spreadsheet_id
+        self.standalone = standalone
         self.maximum = maximum
         self.pseudonyms = pseudonyms
         self.full_books = full_books
@@ -842,10 +871,11 @@ class GasReview:
         selected = self.files.curselection()
         if selected and selected[0] < len(self.entries):
             previous_name = self.entries[selected[0]].name
-        self.bundle = prepare(self.project, self.spreadsheet_id, self.choice.get(), self.pseudonyms, self.full_books)
+        self.bundle = prepare(self.project, self.spreadsheet_id, self.choice.get(), self.pseudonyms, self.full_books,
+                              standalone=self.standalone)
         self._last_signature = self._folder_signature()
         bundle = self.bundle
-        what = f"対象　{bundle.title or 'スプレッドシート'}（{self.spreadsheet_id}）" if self.spreadsheet_id else f"対象　{STANDALONE}"
+        what = f"対象　{bundle.title or 'スプレッドシート'}（{self.spreadsheet_id}）" if self.spreadsheet_id else f"対象　{self.standalone}"
         self.target.configure(text=f"案件　{self.project.name}　｜　{what}")
         self.folder.configure(text=f"配置フォルダ　{bundle.folder / 'gas'}（ファイルを配置して戻ると自動で再読み込みします）")
         self.files.delete(0, "end")
@@ -926,14 +956,15 @@ class GasReview:
             self.root.destroy()
 
 
-def review(project, spreadsheet_id, maximum, pseudonyms, full_books=None, *, on_update_disclosure=None):
+def review(project, spreadsheet_id, maximum, pseudonyms, full_books=None, *, on_update_disclosure=None,
+           standalone=STANDALONE):
     from spsheet_core.task_shell import TaskReviewShell
 
     shell = TaskReviewShell()
     root = shell.root
     try:
         app = GasReview(root, project, spreadsheet_id, maximum, pseudonyms, full_books,
-                        on_update_disclosure=on_update_disclosure)
+                        on_update_disclosure=on_update_disclosure, standalone=standalone)
         root.wait_window(root)
         if app.bundle is None:
             raise ReviewFailed()

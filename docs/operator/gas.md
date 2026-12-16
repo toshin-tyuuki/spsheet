@@ -6,7 +6,7 @@ GASの原本は人が取得し，実行側の非公開フォルダに置く．AI
 
 ## 依頼のしかた
 
-`--project` と，`--id IDまたはURL`・`--standalone` のどちらか一方が必須．`--verify` を付ける場合も同じ．
+`--project` と，`--id IDまたはURL`・`--standalone [名前]` のどちらか一方が必須．`--verify` を付ける場合も同じ．
 
 スプレッドシートに付いている（コンテナバインド型の）GASは，そのスプレッドシートのIDで依頼する．
 
@@ -14,11 +14,15 @@ GASの原本は人が取得し，実行側の非公開フォルダに置く．AI
 uv run --locked --no-sync spsheet-read request gas --project "案件名" --id SPREADSHEET_ID --result-format=json
 ```
 
-独立したプロジェクトのGAS（独立型スクリプト）は，案件ごとに一つの配置フォルダを使う．
+独立したプロジェクトのGAS（独立型スクリプト）は `--standalone` で依頼する．フォームに付いたGASなど，スプレッドシート以外のプロジェクトもこちらを使う．案件内に複数のプロジェクトがあれば，プロジェクトごとに名前を付けて別々に依頼する．
 
 ```text
-uv run --locked --no-sync spsheet-read request gas --project "案件名" --standalone --result-format=json
+uv run --locked --no-sync spsheet-read request gas --project "案件名" --standalone 申込フォーム --result-format=json
 ```
+
+- 名前は文字か数字で始まる40文字以内で，文字・数字・`_`・`-`・`・`・`ー` を使える．大文字小文字と全角半角は区別せず，英字は小文字にそろう．名前ごとに配置フォルダ，共有先 `sources/独立型スクリプト-名前/`，照合，変更案が分かれる．
+- 名前を省くと，従来どおり一つの `独立型スクリプト` を使う．別のプロジェクトを同じフォルダのサブフォルダにまとめない．全ファイルが一つのプロジェクトとして解析され，定数の参照先を取り違えることがある．
+- 名前は案件の `sources/` のフォルダ名に残る．業務情報を含む名前を付けない．
 
 - 先に `request structure` で構造を取得しておくと，人の配置フォルダがスプレッドシートの名前で用意される．未取得でも依頼できる．
 - 共有には毎回，人の確認が必要になる．確認画面が開いたら，人が内容を確認して共有するか見送るまで待つ．
@@ -27,7 +31,7 @@ uv run --locked --no-sync spsheet-read request gas --project "案件名" --stand
 
 ## 共有済みの内容を使う前に
 
-同じ案件・対象の共有依頼に `--verify` を付け，実行側に残した記録と照合する．独立型は `--id SPREADSHEET_ID` を `--standalone` に替える．
+同じ案件・対象の共有依頼に `--verify` を付け，実行側に残した記録と照合する．独立型は `--id SPREADSHEET_ID` を共有時と同じ `--standalone [名前]` に替える．
 
 ```text
 uv run --locked --no-sync spsheet-read request gas --project "案件名" --id SPREADSHEET_ID --verify --result-format=json
@@ -39,7 +43,7 @@ Googleには接続せず，確認画面も開かない．`verified` のときだ
 
 ## 共有された内容
 
-成功すると `sources/<仮名>/releases/<ReleaseId>/`（独立型は `sources/独立型スクリプト/releases/<ReleaseId>/`）が表示される．表示された有効世代だけを読んで分析する．再共有しても既存世代は削除されず，実行側の共有記録では新しい世代だけが有効になる．過去の世代や原本を探索して代用しない．共有保護の検査で失敗した場合は診断内容を人に伝え，保存先の所有者・リンク・ACLの確認を依頼する．権限の変更や自動 `chmod` は行わない．
+成功すると `sources/<仮名>/releases/<ReleaseId>/`（独立型は `sources/独立型スクリプト/releases/<ReleaseId>/` または `sources/独立型スクリプト-名前/releases/<ReleaseId>/`）が表示される．表示された有効世代だけを読んで分析する．再共有しても既存世代は削除されず，実行側の共有記録では新しい世代だけが有効になる．過去の世代や原本を探索して代用しない．共有保護の検査で失敗した場合は診断内容を人に伝え，保存先の所有者・リンク・ACLの確認を依頼する．権限の変更や自動 `chmod` は行わない．
 
 - 処理済みのファイルは実行できない．ファイル名・関数名・変数名・GASのAPI名は残る．JavaScriptの行番号は原本に対応する．
 - `〈秘密〉` は認証情報と判断して伏せた値で，開示レベルにかかわらず伏せる．値を推測しない．
@@ -56,7 +60,7 @@ Googleには接続せず，確認画面も開かない．`verified` のときだ
 GASの修正を依頼された場合だけ，処理済みソースに対する差分を作る．確認画面で人が承認するのは**非公開候補の出力**であって，原本への反映ではない．`sources/` は直接編集しない．
 
 1. 作成前に `--verify` で照合し，返された `public_artifact_ref.sha256` を控える．
-2. `projects/案件名/changes/` に下書きJSONを新規作成する．`gas` は共有先のフォルダ名（`sources/` 直下の `spreadsheet-…` または `独立型スクリプト`），`manifest` は手順1の `sha256`，`purpose` は目的，`edits` は変更の配列である．既存ファイルは `old` を `new` に置き換え，新規ファイルは `old` を省いて内容全体を `new` に書く．
+2. `projects/案件名/changes/` に下書きJSONを新規作成する．`gas` は共有先のフォルダ名（`sources/` 直下の `spreadsheet-…`，`独立型スクリプト`，`独立型スクリプト-名前`），`manifest` は手順1の `sha256`，`purpose` は目的，`edits` は変更の配列である．既存ファイルは `old` を `new` に置き換え，新規ファイルは `old` を省いて内容全体を `new` に書く．
 
    ```json
    {

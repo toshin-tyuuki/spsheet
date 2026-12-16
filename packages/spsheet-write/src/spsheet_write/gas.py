@@ -81,8 +81,8 @@ class GasPlan:
     manifest: str = ""  # SHA-256 of the shared manifest.json the edits were written against
 
     def __post_init__(self):
-        check(self.gas == STANDALONE or (isinstance(self.gas, str) and re.fullmatch(r"spreadsheet-[0-9a-f]{10}", self.gas)),
-              "gas には共有先フォルダ名（sources/ の下の spreadsheet-… または独立型スクリプト）を指定してください．")
+        check(share.is_standalone(self.gas) or (isinstance(self.gas, str) and re.fullmatch(r"spreadsheet-[0-9a-f]{10}", self.gas)),
+              "gas には共有先フォルダ名（sources/ の下の spreadsheet-…，独立型スクリプト，独立型スクリプト-名前）を指定してください．")
         check(label(self.purpose, 300), "purpose に目的を300文字以内で指定してください．")
         check(isinstance(self.manifest, str) and re.fullmatch(r"(?:[0-9a-f]{64})?", self.manifest))
         check(isinstance(self.edits, list) and 0 < len(self.edits) <= MAX_EDITS,
@@ -133,7 +133,7 @@ def _folder(project_root, name):
     project = projects.project(project_root.name)
     pseudonyms = cell_exports.project_pseudonyms(project)
     sid = share.spreadsheet_of(project, name, pseudonyms)
-    return share.verified_contents(project, sid, pseudonyms)
+    return share.verified_contents(project, sid, pseudonyms, standalone=name)
 
 
 def locate(plan, texts, names):
@@ -259,9 +259,9 @@ class Change:
             self.sid = share.spreadsheet_of(project_root, plan.gas, pseudonyms)
         except (OSError, ValueError):
             raise ReviewError("共有元と gas のフォルダ名を確認してください．", reason="gas_source_changed") from None
-        self.folder = share.ensure_folder(project_root, self.sid)
+        self.folder = share.ensure_folder(project_root, self.sid, standalone=plan.gas if not self.sid else STANDALONE)
         self.source_id = cell_exports.gas_source_id(project_root, self.sid, self.folder)
-        self.title = share._metadata(self.folder).get("title", "") if self.sid else STANDALONE
+        self.title = share._metadata(self.folder).get("title", "") if self.sid else plan.gas
         manifest, self.files, self.raw = self.current()
         self.release_id = manifest["release_id"]
         self.disclosure = manifest["disclosure"]
@@ -304,7 +304,8 @@ class Change:
     def current(self):
         """(manifest, original texts, original bytes) after checking the release record and the originals."""
         try:
-            shared, raw, _ = share.verified_contents(self.project, self.sid, self.pseudonyms, store=self.store)
+            shared, raw, _ = share.verified_contents(self.project, self.sid, self.pseudonyms, store=self.store,
+                                                     standalone=self.plan.gas if not self.sid else STANDALONE)
             recorded = cell_exports.gas_originals(shared)
         except share.VerifyFailed as exc:
             raise ReviewError("再公開せず，管理者にGASの公開履歴の照合を依頼してください．", reason=exc.reason) from None
@@ -600,7 +601,7 @@ def review(change, on_export, on_failure=None):
     ttk.Label(frame, text="GAS変更候補を確認", style="Title.TLabel").pack(anchor="w")
     card = ttk.Frame(frame, style="Card.TFrame", padding=(12, 8))
     card.pack(fill="x", pady=(8, 8))
-    target = f"{change.title or 'スプレッドシート'}（{change.sid}）" if change.sid else STANDALONE
+    target = f"{change.title or 'スプレッドシート'}（{change.sid}）" if change.sid else change.plan.gas
     ttk.Label(card, text=f"案件　{change.project.name}　｜　対象　{target}", style="CardStrong.TLabel",
               wraplength=1000).pack(anchor="w")
     ttk.Label(card, text=f"提案の目的　{change.plan.purpose}", style="Card.TLabel", wraplength=1000).pack(anchor="w")
@@ -774,7 +775,7 @@ def process(store, plan, project, *, retry=False):
     except (OSError, ValueError):
         return outcome.Outcome("invalid", "共有元を特定できません．",
                                reason="gas_release_mismatch", stage="admission", proposed_count=total)
-    book = sid or STANDALONE
+    book = sid or plan.gas
     digest = store.claim_retry(plan, book) if retry else store.claim(plan, book)
     if not digest:
         return store.duplicate(plan, retry=retry)

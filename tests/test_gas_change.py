@@ -658,6 +658,35 @@ class GasChangeTest(OfflineProject):
         self.assertIn("function main()", (folder / "gas" / "Main.gs").read_text(encoding="utf-8"))
         self.assertIn("function start()", (self.candidates()[-1] / "Main.gs").read_text(encoding="utf-8"))
 
+    def test_named_standalone_scripts_are_shared_and_changed_separately(self):
+        unnamed = share.ensure_folder(self.project)
+        named = share.ensure_folder(self.project, standalone=share.standalone_label("フォームA"))
+        self.assertNotEqual(unnamed, named)
+        (unnamed / "gas" / "Main.gs").write_text("function other() {\n  return 'y';\n}\n", encoding="utf-8")
+        (named / "gas" / "Main.gs").write_text("function main() {\n  return 'x';\n}\n", encoding="utf-8")
+
+        def review(project, sid, maximum, pseudonyms, full_books=None, *, standalone, **_):
+            return share.prepare(project, sid, "limited", pseudonyms, full_books, standalone=standalone)
+        with patch.object(share, "review", side_effect=review):
+            for args in (["--standalone"], ["--standalone", "フォームA"]):
+                self.assertEqual(read.main(["request", "gas", "--project", self.project.name, *args]), 0)
+        label = "独立型スクリプト-フォームa"  # case and width are folded: Windows paths ignore case
+        self.assertEqual(share.standalone_label("フォームＡ"), label)
+        self.assertTrue((self.project / "sources" / label / "releases").is_dir())
+        self.assertTrue((self.project / "sources" / share.STANDALONE / "releases").is_dir())
+        path = self.plan([{"file": "Main.gs", "old": "function main() {", "new": "function start() {"}],
+                         gas_label=label)
+        self.assertEqual(self.apply(path)[0], 0, self.out.getvalue())
+        self.assertIn("function start()", (self.candidates()[-1] / "Main.gs").read_text(encoding="utf-8"))
+        self.assertIn("function main()", (named / "gas" / "Main.gs").read_text(encoding="utf-8"))
+        # The unnamed release was not used: its file has no main() to replace.
+        self.assertIn("function other()", (unnamed / "gas" / "Main.gs").read_text(encoding="utf-8"))
+        for bad in ("../x", "a/b", "-x", "x" * 41):
+            with self.assertRaises(ValueError):
+                share.standalone_label(bad)
+        self.assertFalse(share.is_standalone("独立型スクリプト-../x"))
+        self.assertNotEqual(read.main(["request", "gas", "--project", self.project.name, "--standalone", "../x"]), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -338,6 +338,7 @@ class ArgumentTest(HookCase):
             (["request", "structure", "ID", "--reviewed-cells", "cells.json"], [("cells.json", False)]),
             (["project", "init", "name"], []),
             (["request", "gas", "--project", "a", "--standalone"], []),
+            (["request", "gas", "--project", "a", "--standalone", "フォームA", "--verify"], []),
         ]:
             self.assertEqual(list(guard.operands("spsheet-read", args)), expected)
         plan = ["plan", "--changes", "draft.json", "-op.json"]

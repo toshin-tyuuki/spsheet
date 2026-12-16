@@ -88,6 +88,9 @@ def gas_project_id(project):
 def gas_source_id(project, sid, folder):
     project_id = gas_project_id(project)
     path = os.path.normcase(str(projects.direct(folder).resolve(strict=True)))
+    # Each named standalone folder is its own source; the unnamed one keeps the original empty key.
+    if not sid and folder.name != "独立型スクリプト":
+        sid = folder.name
     with _registry() as db, db:
         db.execute("""CREATE TABLE IF NOT EXISTS gas_sources (
             project TEXT, book TEXT, path TEXT UNIQUE NOT NULL, id TEXT UNIQUE NOT NULL,
