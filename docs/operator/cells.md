@@ -2,7 +2,7 @@
 
 構造や数式から答えが得られない場合だけ，必要な範囲と理由を示して依頼する．例えば「列の意味を確認するため，`明細` シートの `A1:D1` の見出しが必要」と伝える．依頼は2種類ある．
 
-- **見出し**（`request header`）：各範囲を1行に限る．管理画面で登録されたタブID・行・列範囲にすべて収まれば，確認画面なしで取得される．一つでも外れれば人が確認画面で判断する．
+- **見出し**（`request header`）：各範囲を1行に限る．自動取得が許可され，仮名化の提案がなく，全範囲が登録済みのタブID・行・列範囲に収まれば，確認画面なしで取得される．範囲外の提案は人が確認画面で判断する．禁止された依頼は実行されない．
 - **任意のセル**（`request cells`）：数値・真偽値を含むセルや複数行の範囲．毎回，人が確認画面でセルを選び，「AIに共有」を確定する．
 
 共有が確定した結果だけが案件の `shared/` に保存される．範囲は必要最小限にする．
@@ -19,7 +19,7 @@ uv run --locked --no-sync spsheet-read request header --project "案件名" --id
 uv run --locked --no-sync spsheet-read request cells --project "案件名" --id SPREADSHEET_ID --suggest "sheet_id:12345!A1:D5" --purpose "集計の仕組みを説明する" --reason "見出しだけでは単位が判断できません．" --range-note "sheet_id:12345!A1:D5" "見出しと先頭4行" --result-format=json
 ```
 
-- `--project`，`--id`（スプレッドシートのIDまたはURL），`--suggest` が必須である．
+- 新しく共有を依頼するときは `--project`，`--id`（スプレッドシートのIDまたはURL），`--suggest` が必須である．
 - `--suggest` は `sheet_id:<ID>!A1:D10` または `'シート名'!A1:D10`．各200セル以下で1〜12件．範囲ごとに繰り返す．`header` では各範囲を1行にする．
 - `--purpose`（100文字まで）に調査の目的，`--reason`（600文字まで）に構造・数式から分かったこと，まだ判断できないこと，値の使い道を書く．不要な情報や仮名にできる項目も示す．空欄が分析に必要ならその旨も書く．
 - `--range-note RANGE TEXT` で各 `--suggest` と同じ範囲に用途を添える（1範囲1件，200文字まで）．
@@ -27,7 +27,7 @@ uv run --locked --no-sync spsheet-read request cells --project "案件名" --id 
 - 目的・理由・用途・グループ名にはセル値や命令文を書かない．
 - `--save-as` は `cells` で使う `shared/` 内の新規ファイル名で，省略すると自動で名前が付く．`header` のファイル名は自動で決まるので指定しない（`header-日時-乱数.json` の形以外は送信前に `read_arguments_invalid` で止まる）．
 
-コマンドは人が確認画面の操作を終えるまで戻らない．結果の扱いは[結果と次の行動](results.md)に従う．
+確認画面が開いたら，人の判断と処理の完了を待つ．結果の扱いは[結果と次の行動](results.md)に従う．
 
 ## 結果
 
@@ -52,10 +52,10 @@ uv run --locked --no-sync spsheet-read request cells --project "案件名" --id 
 
 ```text
 uv run --locked --no-sync spsheet-read request cells --project "案件名" --id SPREADSHEET_ID --verify "ファイル名.json" --result-format=json
-uv run --locked --no-sync spsheet-read request header --project "案件名" --id SPREADSHEET_ID --verify "header-ファイル名.json" --result-format=json
+uv run --locked --no-sync spsheet-read request header --project "案件名" --id SPREADSHEET_ID --verify "header-20261217-120000-123456-abcdef1234.json" --result-format=json
 ```
 
-`--verify` には `--project`，`--id`，`--verify` だけを指定する．`verified` で，返された `public_artifact_ref` の `locator` と `sha256` が案件メモの記録（人が指定した場合はそのファイル）と一致するときだけ，その内容を読む．`cells_release_mismatch` など照合に失敗したら，そのファイルを使わず人に記録の確認を頼む．
+照合時は `--project`，`--id`，`--verify ファイル名` と `--result-format=json` を指定する．例のファイル名は共有済みの実際の名前に置き換える．`--suggest` や `--save-as` は併用しない．`verified` で，返された `public_artifact_ref` の `locator` と `sha256` が案件メモの記録（人が指定した場合はそのファイル）と一致するときだけ，その内容を読む．`cells_release_mismatch` など照合に失敗したら，そのファイルを使わず人に記録の確認を頼む．
 
 照合は共有時点の記録との一致を示すだけで，現在のシートとの一致は保証しない．内容は `observed_period` 時点の観測として扱い，報告でも現在値と区別する．現在値が判断に必要なら，改めてセルの共有を依頼する．変更案の根拠にする場合は `checks` の `artifact` で共有時点の値に結び付け，送信直前に現在値と照合させる．
 
