@@ -212,8 +212,19 @@ else:
                     self.assertIn(flag if flag != "spreadsheet_id" else "structure", self.err.getvalue())
                     data = self.result("invalid")
                     self.assertEqual((data["stage"], data["reason"]), ("prepare", "read_arguments_invalid"))
+                    self.assertEqual(data["safe_next"], "correct_arguments")
             enabled.assert_not_called()
             run.assert_not_called()
+
+    def test_correction_is_limited_to_local_read_validation(self):
+        for command, status, stage, reason in (
+            ("write", "invalid", "prepare", "read_arguments_invalid"),
+            ("read", "invalid", "prepare", "request_invalid"),
+            ("read", "invalid", "execute", "read_arguments_invalid"),
+            ("read", "unknown", "prepare", "read_arguments_invalid"),
+        ):
+            result = outcome.Outcome(status, stage=stage, reason=reason).project(command, "R-" + "1" * 32)
+            self.assertNotEqual(result["safe_next"], "correct_arguments")
 
     def test_invalid_json_arguments_keep_the_typed_result_shape(self):
         for main, args, message in (

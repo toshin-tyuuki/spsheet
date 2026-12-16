@@ -3,7 +3,7 @@
 構造の取得は次の依頼コマンドを使う．コマンド内部で許可を確認し，必要な場合は人の確認画面を開く．
 
 ```text
-uv run --locked --no-sync spsheet-read request structure SPREADSHEET_ID --project "案件名"
+uv run --locked --no-sync spsheet-read request structure SPREADSHEET_ID --project "案件名" --result-format=json
 ```
 
 構造の確認画面では，人が今回だけ詳細にすることもできる．自動取得は管理上限内の自動既定に従い，既定が未設定なら限定となる．取得中に設定が変わると保存前の照合で停止する．GASの詳細開示には管理上限の詳細設定が必要である．
@@ -17,7 +17,7 @@ uv run --locked --no-sync spsheet-read request structure SPREADSHEET_ID --projec
 
 既定出力とは，`--header`・`--follow-id`・`--reviewed-cells` を付けずに取得した構造JSONを指す．AIの依頼で保存した構造JSONは，`--reviewed-cells` を付けた場合を除き既定出力である．
 
-- AI自身が保存した既定出力と，人が既定出力と明示したJSONは読んで分析してよい．その他の取得結果は人が示したものだけを読む．
+- AI自身が保存した既定出力と，人が既定出力と明示したJSONは読んで分析してよい．今回の依頼で共有記録を照合して[セルを取り込んだ構造出力](cells.md#保存されたセルの取り込み)も，成功結果が示すファイルを読める．その他の取得結果は人が示したものだけを読む．
 - 人が示したJSONが既定出力か不明なら，読む前に `uv run --locked --no-sync spsheet-read check FILE` で確かめる．「既定出力」と判定されたものは読んでよい．
 - `check` は見出し・承認済みセル・参照先の追加取得・未知の項目の有無を調べる．値は表示せず，来歴や内容の安全性は検証しない．AI自身が保存したものでも人が示したものでもないJSONは，判定にかかわらず読む前に人へ確認する．
 

@@ -9,7 +9,7 @@
 3. 次のコマンドで形式を検査し，提案ファイルを作る．ファイル名は依頼ごとに変える．AIが使う書き込み側コマンドは `spsheet-write plan` である．この依頼でAI自身が作った下書きと提案は読み返してよい．値の開示用の承認データは使わない．
 
 ```text
-uv run --locked --no-sync spsheet-write plan --project "案件名" --changes draft.json -o change.plan.json
+uv run --locked --no-sync spsheet-write plan --project "案件名" --changes draft.json -o change.plan.json --result-format=json
 ```
 
 4. 適用を頼まれていない場合は，未適用であること，提案ファイルの場所，対象タブ・範囲，変更内容，削除・消去の有無を伝える．適用を依頼された場合の `plan` の送信方法は次節に従う．人が後から自分で適用する場合は，[人が確認する手順](../user/write.md#人が確認する手順)を案内する．人専用の `review`・`apply` はAIが起動しない．
@@ -21,7 +21,7 @@ uv run --locked --no-sync spsheet-write plan --project "案件名" --changes dra
 - 人の確認を経て適用する依頼には，手順3の `plan` に `--send-for-review` を付ける．
 - 自動適用まで明確に委任された場合だけ `--send` を付ける．許可済みでも，既存タブの編集や削除など毎回確認を要する操作は確認画面に進む．
 - コマンドが結果を返すまで待つ．待ち方は[結果と完了待ち](../../.agents/skills/spsheet/SKILL.md#結果と完了待ち)に従う．終了コード3，4やハーネスによる中断は，再送せず人に管理画面の履歴と反映状況を確認してもらう．「受付済み」は今回の重複実行を止めたことだけを示し，前回の成否は分からない．
-- 見送り，禁止，適用前停止，送信拒否（Googleが400・401・403・404・429で拒否し未適用），中断から再度進める場合は，人が専用の `spsheet-write retry` コマンドを実行する．AIは再確認を開始しない．結果不明，処理中，適用済み，部分適用の提案は再送しない．
+- 見送り，禁止，適用前停止，送信拒否（Googleが400・401・403・404・429で拒否し未適用），実行側で未適用が確定した中断から再度進める場合は，人が専用の `spsheet-write retry` コマンドを実行する．通信断やハーネスの中断だけでは未適用と判断できない．先に人に履歴と反映状況の照合を依頼し，未確定のまま再確認を促さない．AIは再確認を開始しない．結果不明，処理中，適用済み，部分適用の提案は再送しない．
 - 提案の場所，変更対象，削除の有無，結果を伝える．適用済みと扱うのは成功結果が返った場合だけとする．
 - フックの無効化，確認画面の自動操作は禁止する．認証情報，許可規則，履歴への直接アクセスはしない．禁止や見送りを別の実行経路で迂回しない．
 
@@ -44,7 +44,7 @@ uv run --locked --no-sync spsheet-write plan --project "案件名" --changes dra
 ```
 
 ```text
-uv run --locked --no-sync spsheet-write plan --project 受付管理 --changes draft.json -o reception.plan.json
+uv run --locked --no-sync spsheet-write plan --project 受付管理 --changes draft.json -o reception.plan.json --result-format=json
 ```
 
 `plan` はオフラインで形式を検査し，既存ファイルを上書きせずに提案を保存する．表示される件数は適用前の操作数で，セル数とは異なる．
@@ -83,7 +83,7 @@ AIは保存先，対象と変更内容，削除・消去の有無を人に伝え
 案件「部門集計」を作成済みの場合の例．
 
 ```text
-uv run --locked --no-sync spsheet-write plan --project 部門集計 --id abcdefghijklmnopqrstuv --source-id 0 --source 明細 --range B1:F --title 部門別集計 --purpose 部門ごとの件数と金額を比較する --group B --metric COUNTA C 件数 --metric SUM F 合計金額 -o department.plan.json
+uv run --locked --no-sync spsheet-write plan --project 部門集計 --id abcdefghijklmnopqrstuv --source-id 0 --source 明細 --range B1:F --title 部門別集計 --purpose 部門ごとの件数と金額を比較する --group B --metric COUNTA C 件数 --metric SUM F 合計金額 -o department.plan.json --result-format=json
 ```
 
 - `--source-id` は構造JSONの `sheets[].sheet_id`，`--source` はタブの実名を使う．旧形式でIDがない場合は構造を再取得する．

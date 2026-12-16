@@ -1,6 +1,6 @@
 # コマンドの結果と照合
 
-`spsheet-read request <種類>` と `spsheet-write plan` に `--result-format=json`（または `--result-format json`）を付ける．位置は `--` より前ならどこでもよい．無指定なら人向けの表示になる．`show --json` は別の機能である．
+`spsheet-read request <種類>` と `spsheet-write plan` に `--result-format=json`（または `--result-format json`）を付ける．`request <種類>` または `plan` の後，オプション終端の `--` より前に置く．ヘルプ表示には付けない．無指定なら人向けの表示になる．`show --json` は別の機能である．
 
 ```json
 {"schema":"spsheet.result/4","command":"write","request_ref":"R-0123456789abcdef0123456789abcdef","status":"unknown","phase":"terminal","effect":"unknown","history":"unverified","retryability":"never_same_attempt","safe_next":"ask_human_reconcile","selected_count":0,"unselected_count":0,"grant_result":"unchanged"}
@@ -26,7 +26,7 @@
 
 再確認の条件を判定した `retry_available` のときは `history=not_asserted`，`safe_next=ask_human_review`．既知の履歴を解決すべき重複や，結果不明の場合は `ask_human_reconcile`．どちらも同じ試行をAIが再送できない．
 
-失敗には理由コード `reason` が付く．同じ理由は管理画面の試行の詳細にも出る．理由がないことは再送の許可を意味しない．
+失敗時に理由が分かる場合は `reason` が付く．試行が記録された場合は管理画面でも理由を確認できる．送信前の引数検証では試行は記録されない．理由がないことは再送の許可を意味しない．
 
 |reason|意味|
 |---|---|
@@ -36,7 +36,7 @@
 |connection|Googleとの通信失敗|
 |review_ui|確認画面を開けない|
 |history_db|履歴DBの読み書き失敗|
-|read_arguments_invalid|`request` の送信前に引数検証で停止．`invalid`・`prepare` と照合し，標準エラーの案内と該当する種類の `--help` で指定を確認する|
+|read_arguments_invalid|読み取り依頼の送信前に引数検証で停止．下記の `correct_arguments` の条件を確認する|
 |request_invalid|依頼・変更案の形式や指定値が不正．案を修正する|
 |target_changed|対象のタブ・範囲が見つからないか，現在の構造と一致しない．構造を取り直して案を確認する|
 |manual_review_required|削除範囲に構成物があるか，影響範囲を判定できない．人がシート上で確認する|
@@ -50,7 +50,7 @@
 |gas_plan_stale / gas_source_changed / gas_redaction_changed / gas_candidate_acl / gas_publish_volume|旧世代の計画／原本の変化・照合不能／伏せ方の不一致／候補のアクセス制限／配置先が別ボリューム|
 |internal|内部エラー．実行者が `errors.log` に記録があるか確認する|
 
-`locator` は案件フォルダからの相対パスである．成功結果に含まれる場合だけ，同じ案件内の共有済み成果物を開く．`scope` ごとに `structure` は `data/structure-YYYYMMDD-HHMMSS-ffffff.json`，`header` は `shared/header-YYYYMMDD-HHMMSS-ffffff-<10桁小文字16進数>.json`，`cells` は安全な1ファイル名の `shared/<name>.json`，`gas` は `sources/<label>/releases/rel-<32桁小文字16進数>` に限る．全パス要素と案件名も検証する．`scope` と `sha256` を合わせて対象を確認し，人が明示した案件の中でのみ利用する．公開証跡が未確定，履歴が未確定，拒否の場合はlocatorを返さない．
+`locator` は案件フォルダからの相対パスである．成功結果に含まれる場合だけ，同じ案件内の共有済み成果物を特定する．`header`・`cells` は[共有記録との照合](cells.md#保存されたセルの取り込み)を経て利用し，`gas` は[照合済みの世代](gas.md#共有済みの内容を使う前に)だけを読む．`scope` ごとに `structure` は `data/structure-YYYYMMDD-HHMMSS-ffffff.json`，`header` は `shared/header-YYYYMMDD-HHMMSS-ffffff-<10桁小文字16進数>.json`，`cells` は安全な1ファイル名の `shared/<name>.json`，`gas` は `sources/<label>/releases/rel-<32桁小文字16進数>` に限る．全パス要素と案件名も検証する．`scope` と `sha256` を合わせて対象を確認し，人が明示した案件の中でのみ利用する．公開証跡が未確定，履歴が未確定，拒否の場合はlocatorを返さない．
 
 |終了|status|意味と次の行動|
 |---|---|---|
@@ -67,4 +67,6 @@
 
 `command` は read または write，`phase` は terminal．`effect` は none，applied，exported，published，unknown，possibly_visible．`history` は recorded，unverified，not_asserted．`selected_count` と `unselected_count` は対象件数．操作種別ごとの意味は上記を参照．`grant_result` は unchanged，saved，conflict，failed で，今後の許可の保存結果を表す．競合や失敗は今回の成功を取り消さない．
 
-同じ試行は再送しない．`safe_next` は none，ask_human_review，ask_human_reconcile，update_receiver，use_public_artifact_ref のいずれか．不正な形式，未知の状態，番号不一致，通信断では再実行せず人に確認する．受信方式で接続や結果を確認できない場合も，別の形式や直接実行に切り替えない．接続待ちのタイムアウトは，受信側が他の依頼を処理しているときにも起こる．受信側との対応確認の手順は[受信方式の設計](../developer/on-demand.md#任意の受信方式)にある．
+照合番号が一致し，`command=read`，`status=invalid`，`stage=prepare`，`reason=read_arguments_invalid`，`safe_next=correct_arguments` がそろった場合に限り，送信前の引数不備として扱う．標準エラーと種類別の `--help` で原因を確認し，委任範囲内で修正した新しい依頼を出せる．フックの拒否は対象外である．
+
+同じ試行は再送しない．`safe_next` は correct_arguments，none，ask_human_review，ask_human_reconcile，update_receiver，use_public_artifact_ref のいずれか．不正な形式，未知の状態，番号不一致，通信断では再実行せず人に確認する．受信方式で接続や結果を確認できない場合も，別の形式や直接実行に切り替えない．接続待ちのタイムアウトは，受信側が他の依頼を処理しているときにも起こる．受信側との対応確認の手順は[受信方式の設計](../developer/on-demand.md#任意の受信方式)にある．

@@ -11,13 +11,13 @@ GASの原本は人が取得し，実行側の非公開フォルダに置く．AI
 スプレッドシートに付いている（コンテナバインド型の）GASは，そのスプレッドシートのIDで依頼する．
 
 ```text
-uv run --locked --no-sync spsheet-read request gas --project "案件名" --id SPREADSHEET_ID
+uv run --locked --no-sync spsheet-read request gas --project "案件名" --id SPREADSHEET_ID --result-format=json
 ```
 
 独立したプロジェクトのGAS（独立型スクリプト）は，案件ごとに一つの配置フォルダを使う．
 
 ```text
-uv run --locked --no-sync spsheet-read request gas --project "案件名" --standalone
+uv run --locked --no-sync spsheet-read request gas --project "案件名" --standalone --result-format=json
 ```
 
 - 先に `request structure` で構造を取得しておくと，人の配置フォルダがスプレッドシートの名前で用意される．未取得でも依頼できる．
@@ -72,7 +72,7 @@ GASの修正を依頼された場合だけ，処理済みソースに対する�
 3. 照合結果に `public_artifact_ref.sha256` がある場合は，下書きの `manifest` にその値を指定する．省略時は `plan` の検査時点の世代に結び付く．`gas_plan_stale` なら照合済みの最新内容を読み直し，変更の妥当性を再検討する．古い提案の `manifest` を削除・置換して通さない．
 
    ```text
-   uv run --locked --no-sync spsheet-write plan --project "案件名" --changes gas-draft.json -o gas-change.plan.json
+   uv run --locked --no-sync spsheet-write plan --project "案件名" --changes gas-draft.json -o gas-change.plan.json --result-format=json
    ```
 
 4. 適用を頼まれた場合だけ `--send-for-review` を付ける．人が確認画面で変更を選び，差分と検査結果を確認して確定すると実行側の非公開候補フォルダへ候補を出力する．この操作は原本の書換えも `sources/` への公開も行わない．候補の原本への取り込みと，再共有は人が別々に行う．結果は「候補出力済み」であり，原本への適用済みを意味しない．

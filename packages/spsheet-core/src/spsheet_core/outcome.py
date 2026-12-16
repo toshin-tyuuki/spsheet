@@ -182,6 +182,9 @@ class Outcome(str):
                          "already_submitted", "gas_receipt_missing", "gas_history_unconfirmed",
                          "gas_release_mismatch"})
         action = "ask_human_reconcile" if reconcile else "none" if not self.code else "ask_human_review"
+        if (command == "read" and self.status == "invalid" and self.stage == "prepare"
+                and self.reason == "read_arguments_invalid"):
+            action = "correct_arguments"
         if self.status == "unsupported":
             action = "update_receiver"
         if self.public_artifact_ref is not None:

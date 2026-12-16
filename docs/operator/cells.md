@@ -12,11 +12,11 @@
 `header` と `cells` はどちらも `--project`，`--id`，`--suggest` が必須．人が画面で範囲を選び直せる場合も，理由だけでは依頼できない．先に[利用できる構造出力](read.md)で正式なタブ名と必要な範囲を確認する．限定開示の仮名は使わない．特定できない部分だけ人に確認する．
 
 ```text
-uv run --locked --no-sync spsheet-read request header --project "案件名" --id SPREADSHEET_ID --suggest "'明細'!A1:D1" --reason "数式から参照列は特定できましたが，何を集計しているかは見出しがないと判断できません．"
+uv run --locked --no-sync spsheet-read request header --project "案件名" --id SPREADSHEET_ID --suggest "'明細'!A1:D1" --reason "数式から参照列は特定できましたが，何を集計しているかは見出しがないと判断できません．" --result-format=json
 ```
 
 ```text
-uv run --locked --no-sync spsheet-read request cells --project "案件名" --id SPREADSHEET_ID --suggest "'明細'!A1:D5" --purpose "集計の仕組みを説明する" --reason "見出しだけでは単位が判断できません．" --range-note "'明細'!A1:D5" "見出しと先頭4行"
+uv run --locked --no-sync spsheet-read request cells --project "案件名" --id SPREADSHEET_ID --suggest "'明細'!A1:D5" --purpose "集計の仕組みを説明する" --reason "見出しだけでは単位が判断できません．" --range-note "'明細'!A1:D5" "見出しと先頭4行" --result-format=json
 ```
 
 - `--project` に案件名，`--id` にスプレッドシートのIDまたはURLを指定する．
@@ -38,10 +38,10 @@ uv run --locked --no-sync spsheet-read request cells --project "案件名" --id 
 
 ## 保存されたセルの取り込み
 
-人が確認画面で保存したファイルは探さない．今回の依頼で共有が確定しコマンドが返したファイルか，人が会話で明示した共有済みファイルだけを使う．`reviewed/` は読まない．シェルで直接参照せず，次のコマンドで共有記録と照合する．必要なセルがそろわない場合は人に確認する．構造出力に加える場合は次のように依頼する．セル値は再取得されず，指定したファイルのセルがすべて取り込まれる．
+人が確認画面で保存したファイルは探さない．今回の依頼で共有が確定しコマンドが返したファイルか，人が会話で明示した共有済みファイルだけを使う．`reviewed/` は読まない．見出しやセル値だけを分析する場合も，`shared/` の内容は直接読まない．同じ対象の構造取得が委任されている場合に，次のコマンドで共有記録と照合する．`--reviewed-cells` には共有ファイルの名前だけを渡す．構造はGoogleから新たに取得し，セル値は保存済みの全件を取り込む．構造取得が委任されていない場合は人に確認する．成功時は返された構造JSONの `reviewed_cells` を読む．これは既定出力ではないため `show` は使えない．必要なセルがそろわない場合は人に確認する．
 
 ```text
-uv run --locked --no-sync spsheet-read request structure SPREADSHEET_ID --project "案件名" --reviewed-cells "ファイル名.json"
+uv run --locked --no-sync spsheet-read request structure SPREADSHEET_ID --project "案件名" --reviewed-cells "ファイル名.json" --result-format=json
 ```
 
 ファイルの一部だけを使う指示は受け付けず，ファイルの編集もしない．必要なセルだけの保存し直しを，人に依頼する．

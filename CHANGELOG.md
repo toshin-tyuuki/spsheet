@@ -1,6 +1,9 @@
 # 変更履歴と移行手順
 
-## 未リリース
+## 0.3.1（2026-12-17）
+
+- 読み取り依頼の送信前に引数検証で停止したときだけ，`safe_next` に新しい値 `correct_arguments` を返す．結果を列挙値で扱う連携先はこの値に対応する．同じ入力の再送は認めない．
+- 実行AIの手順とコマンド例を統一し，共有セルの照合，案件再開，通信中断時の扱いを明記した．
 
 - `spsheet-read request` の全種類で `--project`，`header`・`cells` で `--id` と `--suggest` を必須引数としてヘルプに表示する．人が直接実行する `structure`・`review-cells` の指定方法は変わらない．
 - 読み取り依頼の送信前に引数検証で停止した場合は，JSON結果に `reason=read_arguments_invalid` と `stage=prepare` を返す．[結果仕様](docs/operator/results.md)を参照．
