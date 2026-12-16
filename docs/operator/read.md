@@ -8,7 +8,7 @@ uv run --locked --no-sync spsheet-read request structure SPREADSHEET_ID --projec
 
 構造の確認画面では，人が今回だけ詳細にすることもできる．自動取得は管理上限内の自動既定に従い，既定が未設定なら限定となる．取得中に設定が変わると保存前の照合で停止する．GASの詳細開示には管理上限の詳細設定が必要である．
 
-- 案件名とIDは依頼に合わせて置き換える．取得結果は案件の `data/` に新規保存され，保存先が表示される．
+- `--project` と位置引数のスプレッドシートIDが必須．`--id` やURLは使わない．取得結果は案件の `data/` に新規保存され，保存先が表示される．
 - 未設定は確認として扱う．「見送り」や「禁止」と表示されたら，別の手段で取得しない．理由を人に尋ねる．
 - コマンドが終了するまで待つ．待ち方は[完了を待つ](../../.agents/skills/spsheet/SKILL.md#結果と完了待ち)に従う．ハーネスが終了させた場合や結果未確認（終了コード3），他の操作が処理中（終了コード4）の場合は再依頼せず，人に管理画面の履歴と保存結果の確認を依頼する．
 - `spsheet-read structure` と `review-cells` はGoogleに直接接続する人用のコマンドで，AIは実行しない．AIは `spsheet-read request structure` を使い，許可と人の確認を通す．
@@ -27,7 +27,7 @@ uv run --locked --no-sync spsheet-read request structure SPREADSHEET_ID --projec
 
 大きいJSONは先頭から通読せず，`uv run --locked --no-sync spsheet-read show FILE` でシートの一覧（概要）を見てから，必要なシートだけ `--sheet "シート名"` で読む．数式グループが多いシートは `--search`，`--offset`，`--limit` を使い，次のページが表示されたときは同じ内容の文書・シート・検索条件で `--cursor` を続けて指定する．カーソルは文書内容に結び付き，内容が変わると無効になる．`show` は既定出力だけを表示する．
 
-`--section` で `formulas`，`errors`，`formula_analysis_issues`，`data_validations`，`conditional_formats`，`setting_dependencies` から一つ選べる．ページ指定時は対象の節だけを返す（既定は数式）．例えば `--sheet 名簿 --section errors --limit 20` で先頭20件を確認する．続きには同じ節・検索条件と `--cursor` を指定し，`--offset` と `--limit` は外す．
+`--section`，`--search`，`--offset`，`--limit`，`--cursor` のどれかを使う場合は `--sheet` をちょうど1件指定する．`--section` で `formulas`，`errors`，`formula_analysis_issues`，`data_validations`，`conditional_formats`，`setting_dependencies` から一つ選べる．ページ指定時は対象の節だけを返す（既定は数式）．例えば `--sheet 名簿 --section errors --limit 20` で先頭20件を確認する．続きには同じ節・検索条件と `--cursor` を指定し，`--offset` と `--limit` は外す．
 
 出力は `format_version: 2` で，各スプレッドシートの先頭に `overview`（シートごとの大きさ，数式とエラーの数，参照先）がある．該当がないセクションは省略され，限定開示では情報保護のために省略される項目もある．`errors` は，範囲が多い種別を主な20範囲に絞り，省いた範囲の数を `ranges_omitted` に，そのエラー種別の全セルの列別件数を `by_column` に示す．`by_column` には表示した範囲の件数も含まれるので，表示した範囲の件数に足さない．`count` は全体の件数である．
 

@@ -38,8 +38,13 @@ def parse(parser, argv):
 
 
 def request_parser(kind, prog="spsheet-read request"):
-    build = {"structure": structure.build_parser, "gas": gas_parser}.get(kind, cell_args.build_parser)
-    parser = build(f"{prog} {kind}", delegated=True) if kind == "structure" else build(f"{prog} {kind}")
+    prog = f"{prog} {kind}"
+    if kind == "structure":
+        parser = structure.build_parser(prog, delegated=True)
+    elif kind == "gas":
+        parser = gas_parser(prog)
+    else:
+        parser = cell_args.build_parser(prog, kind=kind)
     parser.allow_abbrev = False
     parser.add_argument("--result-format", choices=("json",), help="機械可読の結果を1行で表示")
     return parser
@@ -84,7 +89,7 @@ def gas_parser(prog):
     import argparse
 
     parser = argparse.ArgumentParser(prog=prog, description="人が配置したGASソースを確認画面で隠蔽し，共有を確定した内容を案件の sources/ に保存します．")
-    projects.add_project_option(parser)
+    projects.add_project_option(parser, required=True)
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--id", dest="spreadsheet_id", help="GASが関連付けられたスプレッドシートのIDまたはURL")
     parser.add_argument("--verify", action="store_true", help="共有済みGASを実行側の記録と照合する")

@@ -1,5 +1,10 @@
 # 変更履歴と移行手順
 
+## 未リリース
+
+- `spsheet-read request` の全種類で `--project`，`header`・`cells` で `--id` と `--suggest` を必須引数としてヘルプに表示する．人が直接実行する `structure`・`review-cells` の指定方法は変わらない．
+- 読み取り依頼の送信前に引数検証で停止した場合は，JSON結果に `reason=read_arguments_invalid` と `stage=prepare` を返す．[結果仕様](docs/operator/results.md)を参照．
+
 ## 0.3.0（2026-12-17）
 
 ### 更新時の注意

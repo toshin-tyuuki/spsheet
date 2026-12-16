@@ -401,8 +401,8 @@ def positive_rows(value):
 
 def build_parser(prog=None, *, delegated=False):
     parser = argparse.ArgumentParser(prog=prog, description="通常のセル値を取得せず，数式と構造を抽出します．")
-    projects.add_project_option(parser)
-    parser.add_argument("spreadsheet_id")
+    projects.add_project_option(parser, required=delegated)
+    parser.add_argument("spreadsheet_id", help="スプレッドシートのID（URLは不可）")
     if delegated:
         parser.set_defaults(output=None, header=[], follow_id=[], include_setting_values=False)
     else:

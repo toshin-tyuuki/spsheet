@@ -11,16 +11,18 @@ from .cell_selection import CellRange, parse_range
 MAX_REASON = 600
 
 
-def build_parser(prog=None) -> argparse.ArgumentParser:
+def build_parser(prog=None, *, kind=None) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=prog,
-        description="共有するセルを画面で選んで保存します．IDを指定すると起動時にシートを読み込みます．",
+        description="見出しの共有を依頼します．各範囲は1行に限ります．" if kind == "header" else
+                    "共有するセルの選択を人に依頼します．" if kind else
+                    "共有するセルを画面で選んで保存します．IDを指定すると起動時にシートを読み込みます．",
     )
-    projects.add_project_option(parser)
-    parser.add_argument("--id", dest="spreadsheet_id", metavar="ID_OR_URL",
+    projects.add_project_option(parser, required=bool(kind))
+    parser.add_argument("--id", dest="spreadsheet_id", metavar="ID_OR_URL", required=bool(kind),
                         help="スプレッドシートのIDまたはURL")
-    parser.add_argument("--suggest", action="append", default=[], metavar="RANGE",
-                        help="確認を提案する範囲　例 \"'Sheet1'!A1:D1\" （複数可）")
+    parser.add_argument("--suggest", action="append", default=[], metavar="RANGE", required=bool(kind),
+                        help=f"確認を提案する範囲　例 \"'Sheet1'!A1:D1\" （各200セル以下，最大{MAX_SUGGESTIONS}件）")
     parser.add_argument("--purpose", default="", help="調査の目的（100文字まで）")
     parser.add_argument("--range-note", nargs=2, action="append", default=[], metavar=("RANGE", "TEXT"),
                         help="提案した範囲ごとの用途（200文字まで）")

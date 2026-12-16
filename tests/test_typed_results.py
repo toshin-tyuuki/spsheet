@@ -195,6 +195,26 @@ else:
                                       "--result-format=json"]), 0)
         self.result("proposal_saved")
 
+    def test_read_requires_target_and_project_before_dispatch(self):
+        project = ["--project", "demo"]
+        target = ["--id", SID]
+        area = ["--suggest", "Tab!A1"]
+        cases = [("structure", [SID], "--project"), ("structure", project, "spreadsheet_id"),
+                 ("gas", target, "--project"), ("gas", project, "--standalone"),
+                 ("gas", project + target + ["--standalone"], "--standalone")]
+        for kind in ("header", "cells"):
+            cases.extend([(kind, target + area, "--project"), (kind, project + area, "--id"),
+                          (kind, project + target + ["--reason", "private-canary"], "--suggest")])
+        with patch.object(receiver, "enabled") as enabled, patch.object(execution, "run") as run:
+            for kind, args, flag in cases:
+                with self.subTest(kind=kind, flag=flag):
+                    self.assertEqual(cli.main(["request", kind, *args, "--result-format=json"]), 2)
+                    self.assertIn(flag if flag != "spreadsheet_id" else "structure", self.err.getvalue())
+                    data = self.result("invalid")
+                    self.assertEqual((data["stage"], data["reason"]), ("prepare", "read_arguments_invalid"))
+            enabled.assert_not_called()
+            run.assert_not_called()
+
     def test_invalid_json_arguments_keep_the_typed_result_shape(self):
         for main, args, message in (
             (cli.main, [*self.args, "--private-canary"], ""),

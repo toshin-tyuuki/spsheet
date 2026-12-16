@@ -13,7 +13,7 @@ def main(argv, prog):
     if not argv or argv[0] not in execution.KINDS:
         asked = argv[:1] in (["-h"], ["--help"])
         command_help(prog, f"{prog} <種類> --project 案件名 [引数]", execution.KINDS,
-                     "header と cells の引数は spsheet-read review-cells と同じです．確認が必要な場合だけ画面が開きます．"
+                     "全種類で --project が必須です．header と cells は --id と --suggest も必須です．"
                      ).print_help(sys.stdout if asked else sys.stderr)
         return 0 if asked else 2
     kind, rest = argv[0], argv[1:]
@@ -32,7 +32,7 @@ def _submit(kind, rest):
         _sid, args = execution.read_request(kind, rest)
     except execution.Rejected as exc:
         print(exc, file=sys.stderr)
-        return outcome.finish(outcome.Outcome("invalid"))
+        return outcome.finish(outcome.Outcome("invalid", reason="read_arguments_invalid", stage="prepare"))
     if receiver.enabled():
         return receiver.submit({"read": kind, "args": rest})
     return execution.run(kind, args)

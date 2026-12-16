@@ -9,6 +9,8 @@
 
 ## 依頼のしかた
 
+`header` と `cells` はどちらも `--project`，`--id`，`--suggest` が必須．人が画面で範囲を選び直せる場合も，理由だけでは依頼できない．先に[利用できる構造出力](read.md)で正式なタブ名と必要な範囲を確認する．限定開示の仮名は使わない．特定できない部分だけ人に確認する．
+
 ```text
 uv run --locked --no-sync spsheet-read request header --project "案件名" --id SPREADSHEET_ID --suggest "'明細'!A1:D1" --reason "数式から参照列は特定できましたが，何を集計しているかは見出しがないと判断できません．"
 ```
@@ -17,8 +19,8 @@ uv run --locked --no-sync spsheet-read request header --project "案件名" --id
 uv run --locked --no-sync spsheet-read request cells --project "案件名" --id SPREADSHEET_ID --suggest "'明細'!A1:D5" --purpose "集計の仕組みを説明する" --reason "見出しだけでは単位が判断できません．" --range-note "'明細'!A1:D5" "見出しと先頭4行"
 ```
 
-- `--project` と `--id`（スプレッドシートのIDまたはURL）は必須．
-- `--suggest`: 見てほしい範囲（`'シート名'!A1:D10`，200セル以下）．12個まで繰り返し指定できる．`header` では各範囲を1行にする．
+- `--project` に案件名，`--id` にスプレッドシートのIDまたはURLを指定する．
+- `--suggest` に範囲（`'シート名'!A1:D10`，各200セル以下）を1〜12件指定する．範囲ごとに `--suggest` を繰り返す．`header` では各範囲を1行にする．
 - `--purpose`（100文字まで）に調査の目的，`--reason`（600文字まで）に構造・数式から判明したこと，まだ判断できないこと，値をどう使うかを書く．不要な情報や仮名化できる項目も具体的に示す．
 - `--range-note RANGE TEXT` で各 `--suggest` と同じ範囲に用途を添える（1範囲1件，200文字まで）．
 - 照合するIDなどは `--mask-group NAME RANGE` で行・列単位の仮名化を提案する．範囲は各 `--suggest` の内側に限る．別シートで照合する列には同じ名前，異なる種類のIDには別の名前を指定する（1〜40文字）．例として，両範囲を提案済みなら `--mask-group "受講者" "'成績'!B2:B4" --mask-group "受講者" "'出席'!A2:A4"` とする．同一保存内でグループ・型・値が一致すると同じ仮名になる．型の違い，別ファイルの仮名番号，同姓同名には注意する．

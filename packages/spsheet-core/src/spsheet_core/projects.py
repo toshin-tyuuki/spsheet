@@ -74,14 +74,14 @@ def proposal_project(path):
     return None
 
 
-def add_project_option(parser):
+def add_project_option(parser, *, required=False):
     def existing(name):
         try:
             return project(name)
         except (ValueError, OSError) as exc:
             raise argparse.ArgumentTypeError(str(exc)) from exc
 
-    parser.add_argument("--project", type=existing, metavar="NAME",
+    parser.add_argument("--project", type=existing, metavar="NAME", required=required,
                         help="案件名．指定時は，ファイル名を取る引数にフォルダを含めず，.json で終わる名前だけを指定します")
 
 

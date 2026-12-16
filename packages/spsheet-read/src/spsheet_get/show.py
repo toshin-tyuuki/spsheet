@@ -254,6 +254,7 @@ def main(argv=None, prog=None) -> int:
         prog=prog,
         description="既定出力の構造JSONを，概要またはシートごとに表示します．ファイルを読むだけで，Googleには接続しません．",
     )
+    parser.epilog = "--section，--offset，--limit，--search，--cursor には --sheet が1件必要です．--cursor と --offset／--limit は併用できません．"
     parser.add_argument("path", help="構造JSON（既定出力）")
     parser.add_argument("--sheet", action="append", default=[], metavar="NAME",
                         help="表示するシート名（複数可）．省略時は概要を表示")

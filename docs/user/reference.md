@@ -144,7 +144,7 @@ uv run --locked --no-sync spsheet-read review-cells
 uv run --locked --no-sync spsheet-read review-cells --id スプレッドシートID --suggest "'明細'!A1:D1" --suggest "'名簿'!A1:B20" --reason "列の意味を確認するため" --save-as output/reviewed-cells.json
 ```
 
-起動時に，対象のスプレッドシート，確認する範囲と理由，保存先の候補を指定できる．AIは同じ引数を `request header`・`request cells` に付けて提案する．
+人が直接使う `review-cells` では，対象，範囲，理由，保存先の候補を省略できる．AIの `request header`・`request cells` では `--project`，`--id`，1〜12件の `--suggest` が必須である．
 
 - `--id`: スプレッドシートのIDまたはURL．指定すると，画面が起動時に自動で読み込み，最初の提案範囲を表示する．
 - `--suggest RANGE` で青枠を表示する．範囲は1件200セル以下，最大12件．表示しただけでは選択されない．

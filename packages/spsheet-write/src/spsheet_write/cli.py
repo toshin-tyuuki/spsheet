@@ -641,8 +641,9 @@ def _main(argv):
     delivery = plan.add_mutually_exclusive_group()
     delivery.add_argument("--send", action="store_true", help="許可設定に従って変更案を実行する")
     delivery.add_argument("--send-for-review", action="store_true", help="許可済みでも今回の確認を求めて実行する")
-    plan.add_argument("--changes", help="汎用変更案のJSONファイル")
-    pivot = plan.add_argument_group("ピボットテーブルの簡易作成（--changes を使わない場合）")
+    plan.description = "--changes またはピボットテーブルの全8項目のいずれかと，-o が必須です．GASの変更案には --project も必要です．"
+    plan.add_argument("--changes", help="汎用またはGASの変更案のJSONファイル")
+    pivot = plan.add_argument_group("ピボットテーブルの簡易作成（全項目必須，--changes と併用不可）")
     pivot.add_argument("--id", dest="spreadsheet_id", help="対象スプレッドシートのID")
     pivot.add_argument("--source-id", type=int, help="元タブの数値ID")
     pivot.add_argument("--source", help="元タブの名前")
@@ -661,7 +662,7 @@ def _main(argv):
     retry_parser = commands.add_parser("retry", help="適用前停止の再確認，または人による追記の再入力")
     retry_parser.add_argument("file", type=Path, help="前回と同じ提案ファイル")
     retry_parser.add_argument("--new-append", action="store_true",
-                              help="指定した適用済み追記と同じ内容を新しい業務機会として人が再入力する")
+                              help="--after-attempt と併用し，指定した適用済み追記と同じ内容を人が再入力する")
     retry_parser.add_argument("--after-attempt", help="直前の適用済み追記の試行ID（--new-appendと併用）")
     args = vars(parser.parse_args(argv))
     command = args.pop("command")

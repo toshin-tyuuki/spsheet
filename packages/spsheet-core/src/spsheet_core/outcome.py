@@ -39,6 +39,7 @@ REASONS = {
     "review_ui": "確認画面を開けませんでした",
     "history_db": "履歴DBを読み書きできませんでした",
     "request_invalid": "依頼または変更案の形式・指定値が不正です．案を修正してください",
+    "read_arguments_invalid": "送信前の読み取り依頼の引数を確認してください",
     "target_changed": "対象のタブ・範囲が見つからないか，現在の構造と一致しません．構造を取り直して案を確認してください",
     "manual_review_required": "削除範囲に構成物があるか，影響範囲を判定できません．人がシート上で確認してください",
     "policy_changed": "確認中に許可・開示設定が変更されたか，期限が切れました．許可を確認してください",
@@ -250,7 +251,12 @@ def run_json(command, invoke):
                     ("依頼の種類", "依頼の種類は structure，header，cells，gas のいずれかです．"),
                     ("-o/--output", "提案の保存先を -o/--output で指定してください．"),
                     ("保存先", "保存先とその権限を確認してください．"),
+                    ("--suggest", "header と cells には --project，--id，--suggest が必要です．範囲も確認してください．"),
+                    ("--standalone", "gas には --project と，--id または --standalone の一方が必要です．"),
                     ("--project", "--project の案件名を確認してください．"),
+                    ("--id", "--id にIDまたはURLを指定してください．"),
+                    ("spreadsheet_id", "structure には位置引数のスプレッドシートIDと --project が必要です．"),
+                    ("--changes", "--changes とピボットテーブルの全項目のどちらか一方を指定してください．"),
                 ) if token in error), "引数と提案形式を確認してください．")
                 print(hint, file=sys.stderr, flush=True)
         print(json.dumps(result.project(command, ref), separators=(",", ":")))

@@ -36,6 +36,7 @@
 |connection|Googleとの通信失敗|
 |review_ui|確認画面を開けない|
 |history_db|履歴DBの読み書き失敗|
+|read_arguments_invalid|`request` の送信前に引数検証で停止．`invalid`・`prepare` と照合し，標準エラーの案内と該当する種類の `--help` で指定を確認する|
 |request_invalid|依頼・変更案の形式や指定値が不正．案を修正する|
 |target_changed|対象のタブ・範囲が見つからないか，現在の構造と一致しない．構造を取り直して案を確認する|
 |manual_review_required|削除範囲に構成物があるか，影響範囲を判定できない．人がシート上で確認する|
