@@ -116,26 +116,14 @@ def _short_id(book):
 
 def _book_summary(store, book, titles):
     policy = store.snapshot_policy(book)
-    allowed = sum(
-        1 for action, _, _ in policy.rules
-        if action not in access.ALWAYS_REVIEWED and policy.mode(action) == "許可"
-    )
+    allowed = sum(policy.mode(action) == "許可" for action, _, _ in policy.rules)
     denied = sum(1 for _action, mode, _until in policy.rules if mode == "禁止")
     limit = "詳細" if policy.ceiling == "full" else "限定"
     auto = "詳細" if policy.auto == "full" else "限定"
     title = titles.get(book, "")
     display = f"{title}（{_short_id(book)}）" if title else book
-    scopes = len(policy.header_ranges) + len(policy.append_tabs)
-    return {
-        "book": book,
-        "title": title,
-        "display": display,
-        "limit": limit,
-        "auto": auto,
-        "allowed": allowed,
-        "denied": denied,
-        "scopes": scopes,
-    }
+    return {"book": book, "title": title, "display": display, "limit": limit,
+            "auto": auto, "grants": f"{allowed} / {denied}"}
 
 
 def dashboard(store, *, auto_fetch=True):
@@ -206,25 +194,24 @@ def dashboard(store, *, auto_fetch=True):
     book_filter = tk.StringVar(root)
     ttk.Entry(filter_row, textvariable=book_filter).pack(side="left", fill="x", expand=True, padx=(6, 0))
 
-    book_list_frame = ttk.Frame(left)
-    book_list_frame.pack(fill="both", expand=True)
-    book_table = ttk.Treeview(
-        book_list_frame,
-        columns=("target", "limit", "auto", "grants"),
-        show="headings",
-        selectmode="browse",
-    )
-    for col, heading, width, stretch in (
+    def table(parent, columns, minwidth):
+        frame = ttk.Frame(parent)
+        frame.pack(fill="both", expand=True)
+        tree = ttk.Treeview(frame, columns=tuple(row[0] for row in columns), show="headings", selectmode="browse")
+        for name, heading, width, stretch in columns:
+            tree.heading(name, text=heading, anchor="w")
+            tree.column(name, width=width, minwidth=minwidth, stretch=stretch)
+        ui.scroll_when_needed(tree)
+        ui.scroll_when_needed(tree, "x")
+        tree.pack(side="left", fill="both", expand=True)
+        return tree
+
+    book_table = table(left, (
         ("target", "ファイル名 / ID", 150, True),
         ("limit", "上限", 52, False),
         ("auto", "自動", 52, False),
         ("grants", "許/禁", 64, False),
-    ):
-        book_table.heading(col, text=heading, anchor="w")
-        book_table.column(col, width=width, minwidth=44, stretch=stretch)
-    ui.scroll_when_needed(book_table)
-    ui.scroll_when_needed(book_table, "x")
-    book_table.pack(side="left", fill="both", expand=True)
+    ), minwidth=44)
 
     # Right pane: inline permission editor for the selected spreadsheet
     right = ttk.Frame(paned, padding=(8, 0, 0, 0))
@@ -282,61 +269,39 @@ def dashboard(store, *, auto_fetch=True):
     attempt_details = ttk.Button(hist_actions, text="試行の詳細", state="disabled")
     attempt_details.pack(side="right")
 
-    hist_frame = ttk.Frame(hist_tab)
-    hist_frame.pack(fill="both", expand=True)
-    hist_table = ttk.Treeview(
-        hist_frame,
-        columns=("date", "status", "ops", "reference", "name", "id"),
-        show="headings",
-        selectmode="browse",
-    )
-    for col, heading, width, stretch in (
+    hist_table = table(hist_tab, (
         ("date", "日時", 150, False),
         ("status", "結果", 125, False),
         ("ops", "操作", 165, True),
         ("reference", "照合番号", 185, True),
         ("name", "ファイル名", 155, True),
         ("id", "スプレッドシートID", 190, True),
-    ):
-        hist_table.heading(col, text=heading, anchor="w")
-        hist_table.column(col, width=width, minwidth=80, stretch=stretch)
-    ui.scroll_when_needed(hist_table)
-    ui.scroll_when_needed(hist_table, "x")
-    hist_table.pack(side="left", fill="both", expand=True)
+    ), minwidth=80)
 
-    # --- State & async metadata loading ---
-    state = {
-        "selected_book": None,
-        "switching_book": False,
-        "editor": None,
-        "tabs_cache": {},     # book -> list[tab dict]
-        "fetching": set(),    # books currently being fetched
-        "failed": set(),      # books whose metadata fetch failed
-        "summaries": [],
-        "history_rows": [],
-        "history_attempt_ids": {},
-        "history_copy_refs": {},
-        "history_cursors": {"jobs": None, "attempts": None},
-    }
+    state = {"selected_book": None, "switching_book": False, "editor": None, "summaries": []}
+    history_rows, history_cursors, row_actions = [], {}, {}
+    tabs_cache, fetching, failed = {}, set(), set()
     meta_queue = queue.Queue()
-    poll_after = [None]
+    poll_after = None
 
     def poll_metadata():
+        nonlocal poll_after
+        poll_after = None
         if not root.winfo_exists():
             return
         updated = False
         try:
             while True:
-                book, title, tabs, error = meta_queue.get_nowait()
-                state["fetching"].discard(book)
-                if error is not None:
-                    state["failed"].add(book)
+                book, title, tabs = meta_queue.get_nowait()
+                fetching.discard(book)
+                if tabs is None:
+                    failed.add(book)
                     if state["selected_book"] == book:
                         meta_status.set("ファイル名・タブの取得に失敗しました．接続と共有権限を確認して再取得してください．")
                         fetch_meta_button.configure(state="normal")
                     continue
-                state["failed"].discard(book)
-                state["tabs_cache"][book] = tabs
+                failed.discard(book)
+                tabs_cache[book] = tabs
                 if title:
                     try:
                         store.set_book_title(book, title)
@@ -352,19 +317,21 @@ def dashboard(store, *, auto_fetch=True):
             pass
         if updated:
             refresh_lists_only()
-        poll_after[0] = root.after(80, poll_metadata)
+        if fetching:
+            poll_after = root.after(80, poll_metadata)
 
     def fetch_metadata(book, *, force=False):
-        if not book or book in state["fetching"]:
+        nonlocal poll_after
+        if not book or book in fetching:
             return
-        if not force and book in state["tabs_cache"]:
+        if not force and book in tabs_cache:
             if state["selected_book"] == book:
-                meta_status.set(f"読み込み済み：{len(state['tabs_cache'][book])} 個のタブ")
+                meta_status.set(f"読み込み済み：{len(tabs_cache[book])} 個のタブ")
                 fetch_meta_button.configure(state="normal")
             return
-        if not force and book in state["failed"]:
+        if not force and book in failed:
             return
-        state["fetching"].add(book)
+        fetching.add(book)
         if state["selected_book"] == book:
             meta_status.set("Googleからファイル名とタブ一覧を読み込んでいます…")
             fetch_meta_button.configure(state="disabled")
@@ -372,45 +339,29 @@ def dashboard(store, *, auto_fetch=True):
         def worker():
             try:
                 title, tabs = access_scopes.fetch_book_info(book)
-                meta_queue.put((book, title, tabs, None))
-            except Exception as exc:
-                meta_queue.put((book, "", [], exc))
+                meta_queue.put((book, title, tabs))
+            except Exception:
+                meta_queue.put((book, "", None))
 
         threading.Thread(target=worker, daemon=True).start()
+        if poll_after is None:
+            poll_after = root.after(80, poll_metadata)
 
     def apply_editor_save(book, payload):
-        changes = payload.get("__changes__", {})
-        headers, append_ids = payload.get("__scopes__", (None, None))
-        disclosure = payload.get("__disclosure__", None)
-        auto_disclosure = payload.get("__auto_disclosure__", None)
         try:
-            expected = payload.get("__policy_snapshot__")
-            if expected is None:
-                store.update(book, changes, headers=headers, append_ids=append_ids,
-                             disclosure=disclosure, auto_disclosure=auto_disclosure)
-            else:
-                result = store.compare_update(
-                    book, expected, payload.get("__dirty_fields__", ()), changes,
-                    headers=headers, append_ids=append_ids,
-                    disclosure=disclosure, auto_disclosure=auto_disclosure,
-                )
+            result = store.apply_draft(book, payload)
         except (ValueError, OverflowError, sqlite3.Error):
             messagebox.showerror("保存できません", "設定値と履歴の保存先を確認してください．", parent=root)
             return False
-        if expected is not None and isinstance(result, access.PolicyConflict):
-            editor = state["editor"]
+        editor = state["editor"]
+        if isinstance(result, (access.PolicyConflict, access.PolicyExpired)):
+            expired = isinstance(result, access.PolicyExpired)
             if editor is not None and editor.book == book:
-                editor.show_conflict(result.current)
-            footer_status.set("編集中に設定が変わったため保存していません．")
-            return False
-        if expected is not None and isinstance(result, access.PolicyExpired):
-            editor = state["editor"]
-            if editor is not None and editor.book == book:
-                editor.show_conflict(result.current, expired=True)
-            footer_status.set("期限が切れた許可を含むため保存していません．")
+                editor.show_conflict(result.current, expired=expired)
+            footer_status.set("期限が切れた許可を含むため保存していません．" if expired
+                              else "編集中に設定が変わったため保存していません．")
             return False
         footer_status.set(f"設定を保存しました（{store.book_title(book) or _short_id(book)}）")
-        editor = state["editor"]
         if editor is not None and editor.book == book:
             editor.reset_draft()
         refresh_lists_only()
@@ -478,17 +429,15 @@ def dashboard(store, *, auto_fetch=True):
             book_table.see(book)
         for child in editor_host.winfo_children():
             child.destroy()
-        tabs = state["tabs_cache"].get(book)
-        title = store.book_title(book)
+        tabs = tabs_cache.get(book)
 
         def on_tabs(loaded):
-            state["tabs_cache"][book] = list(loaded)
+            tabs_cache[book] = list(loaded)
             if state["selected_book"] == book:
                 meta_status.set(f"読み込み済み：{len(loaded)} 個のタブ")
 
         editor = permissions.PermissionEditor(
-            editor_host, book, store.rules(book),
-            store=store, title=title, cached_tabs=tabs,
+            editor_host, book, {}, store=store, cached_tabs=tabs,
             on_tabs_loaded=on_tabs,
             on_saved=lambda payload, b=book: apply_editor_save(b, payload),
             embedded=True, confirm_before_save=False, auto_load_scopes=auto_fetch,
@@ -512,10 +461,9 @@ def dashboard(store, *, auto_fetch=True):
             haystack = f"{item['title']} {item['book']} {item['limit']} {item['auto']}".casefold()
             if query and query not in haystack:
                 continue
-            grants = f"{item['allowed']} / {item['denied']}"
             book_table.insert(
                 "", "end", iid=item["book"],
-                values=(item["display"], item["limit"], item["auto"], grants),
+                values=(item["display"], item["limit"], item["auto"], item["grants"]),
             )
             visible_ids.append(item["book"])
         if selected and selected in visible_ids:
@@ -538,23 +486,20 @@ def dashboard(store, *, auto_fetch=True):
         query = hist_filter.get().strip().casefold()
         titles = store.book_titles()
         hist_table.delete(*hist_table.get_children())
-        state["history_attempt_ids"] = {}
-        state["history_copy_refs"] = {}
-        rows = list(state["history_rows"])
-        rows.sort(key=lambda row: (row[1], row[0] == "attempt", row[5]), reverse=True)
-        for idx, item in enumerate(rows):
-            if item[0] == "attempt":
-                _, created, book, raw_state, action, attempt_id, request_ref, selected, unselected, effect, *_ = item
+        row_actions.clear()
+        for created, typed, key, row in sorted(history_rows, reverse=True):
+            if typed:
+                attempt_id, request_ref, proposal, book, _, action, raw_state, selected, unselected, effect, _ = row
                 status_text = attempt_state(raw_state, effect, action)
                 count = attempt_counts(selected, unselected)
                 ops = ATTEMPT_ACTIONS.get(action, "操作")
                 if count:
                     ops += f"（{count}）"
                 reference = _short_id(attempt_id) + (f"　{_short_id(request_ref)}" if request_ref else "")
-                ref_text = f"{attempt_id} {request_ref or ''} {item[10] or ''}"
-                copy_refs = tuple(ref for ref in (request_ref, attempt_id, item[10]) if ref)
+                ref_text = f"{attempt_id} {request_ref or ''} {proposal or ''}"
+                copy_refs = tuple(ref for ref in (request_ref, attempt_id, proposal) if ref)
             else:
-                _, created, book, status_text, ops, digest = item
+                _, book, status_text, ops, digest = row
                 status_text = {
                     "取得": "取得済み", "適用済み": "適用済み", "自動適用": "適用済み", "確認して適用": "適用済み",
                     "変更なし": "変更なし", "候補出力済み": "候補出力済み",
@@ -573,11 +518,8 @@ def dashboard(store, *, auto_fetch=True):
             if query and query not in haystack:
                 continue
             stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(created))
-            iid = f"h-{idx}"
-            hist_table.insert("", "end", iid=iid, values=(stamp, status_text, ops, reference, title or "—", book))
-            state["history_copy_refs"][iid] = copy_refs
-            if item[0] == "attempt":
-                state["history_attempt_ids"][iid] = attempt_id
+            iid = hist_table.insert("", "end", values=(stamp, status_text, ops, reference, title or "—", book))
+            row_actions[iid] = (key if typed else None, copy_refs)
         on_hist_select()
 
     def refresh_lists_only():
@@ -592,8 +534,8 @@ def dashboard(store, *, auto_fetch=True):
 
     def load_history_page(*, reset=False):
         if reset:
-            state["history_rows"] = []
-            state["history_cursors"] = {"jobs": None, "attempts": None}
+            history_rows.clear()
+            history_cursors.clear()
         category = {"取得・適用": "applied", "見送り・禁止・停止": "failure",
                     "未確認・失敗": "unresolved_or_failure"}.get(hist_status_filter.get())
         query = hist_filter.get().strip()
@@ -602,18 +544,18 @@ def dashboard(store, *, auto_fetch=True):
             normalized_ref if len(normalized_ref) == 64 and all(ch in "0123456789abcdef" for ch in normalized_ref)
             else None
         )
-        job_rows = store.history_page(status_class=category, ref=ref,
-                                      cursor=state["history_cursors"]["jobs"], limit=100)
-        attempt_rows = store.attempt_history_page(status_class=category, ref=ref,
-                                                  cursor=state["history_cursors"]["attempts"], limit=100)
-        state["history_rows"].extend(("job", *row[:-1], row[-1]) for row in job_rows)
-        state["history_rows"].extend(("attempt", row[4], row[3], row[6], row[5], row[0], row[1],
-                                      row[7], row[8], row[9], row[2]) for row in attempt_rows)
-        if job_rows:
-            state["history_cursors"]["jobs"] = (job_rows[-1][0], job_rows[-1][4])
-        if attempt_rows:
-            state["history_cursors"]["attempts"] = (attempt_rows[-1][4], attempt_rows[-1][0])
-        history_more.configure(state="normal" if len(job_rows) == 100 or len(attempt_rows) == 100 else "disabled")
+        more = False
+        for typed, fetch, created_col, key_col in (
+            (False, store.history_page, 0, 4),
+            (True, store.attempt_history_page, 4, 0),
+        ):
+            rows = fetch(status_class=category, ref=ref, cursor=history_cursors.get(typed), limit=100)
+            for row in rows:
+                history_rows.append((row[created_col], typed, row[key_col], row))
+            if rows:
+                history_cursors[typed] = rows[-1][created_col], rows[-1][key_col]
+            more |= len(rows) == 100
+        history_more.configure(state="normal" if more else "disabled")
         render_history()
 
     def refresh(*, select_book=None):
@@ -639,10 +581,8 @@ def dashboard(store, *, auto_fetch=True):
             pause_button.configure(text="自動実行を一時停止")
 
         target = select_book or state["selected_book"]
-        if target and target not in ids:
+        if target not in ids:
             target = ids[0] if ids else None
-        elif not target and ids:
-            target = ids[0]
         state["selected_book"] = target
         render_book_list()
         if target:
@@ -675,25 +615,24 @@ def dashboard(store, *, auto_fetch=True):
             return
         add_var.set("")
         book_filter.set("")
-        state["failed"].discard(book_id)
+        failed.discard(book_id)
         footer_status.set(f"対象ファイルを登録しました（{_short_id(book_id)}）")
         refresh(select_book=book_id)
         if auto_fetch:
             fetch_metadata(book_id, force=True)
 
-    def on_hist_select(_event=None):
+    def selected_history():
         sel = hist_table.selection()
-        open_from_hist.configure(state="normal" if sel else "disabled")
-        attempt_details.configure(state="normal" if sel and state["history_attempt_ids"].get(sel[0])
-                                   else "disabled")
-        copy_reference.configure(state="normal" if sel and state["history_copy_refs"].get(sel[0])
-                                 else "disabled")
+        return row_actions.get(sel[0], (None, ())) if sel else (None, ())
+
+    def on_hist_select(_event=None):
+        attempt_id, refs = selected_history()
+        open_from_hist.configure(state="normal" if refs else "disabled")
+        attempt_details.configure(state="normal" if attempt_id else "disabled")
+        copy_reference.configure(state="normal" if refs else "disabled")
 
     def copy_attempt_reference():
-        sel = hist_table.selection()
-        if not sel:
-            return
-        refs = state["history_copy_refs"].get(sel[0], ())
+        _, refs = selected_history()
         query = hist_filter.get().strip().casefold()
         reference = next((ref for ref in refs if ref.casefold() == query), refs[0] if refs else None)
         if reference:
@@ -702,10 +641,7 @@ def dashboard(store, *, auto_fetch=True):
             footer_status.set("照合番号をコピーしました")
 
     def show_attempt_details():
-        sel = hist_table.selection()
-        if not sel:
-            return
-        attempt_id = state["history_attempt_ids"].get(sel[0])
+        attempt_id, _ = selected_history()
         row = store.attempt(attempt_id) if attempt_id else None
         if row:
             evidence = attempt_evidence(store, attempt_id, row[6])
@@ -736,8 +672,7 @@ def dashboard(store, *, auto_fetch=True):
         refresh(select_book=book)
 
     def toggle_pause():
-        editor = state["editor"]
-        if editor is not None and editor.is_dirty() and not resolve_editor_draft("自動実行の一時停止・再開"):
+        if not resolve_editor_draft("自動実行の一時停止・再開"):
             return
         try:
             pause = not store.paused()
@@ -777,14 +712,15 @@ def dashboard(store, *, auto_fetch=True):
     root.bind("<F5>", lambda _e: refresh())
 
     def _cancel_poll(_event=None):
+        nonlocal poll_after
         if _event is not None and _event.widget is not root:
             return
-        if poll_after[0] is not None:
+        if poll_after is not None:
             try:
-                root.after_cancel(poll_after[0])
+                root.after_cancel(poll_after)
             except tk.TclError:
                 pass
-            poll_after[0] = None
+            poll_after = None
 
     def cleanup():
         if not resolve_editor_draft("管理画面の終了"):
@@ -796,7 +732,6 @@ def dashboard(store, *, auto_fetch=True):
     root.bind("<Destroy>", _cancel_poll, add="+")
     root.protocol("WM_DELETE_WINDOW", cleanup)
     refresh()
-    poll_after[0] = root.after(80, poll_metadata)
     root.mainloop()
     return 0
 
@@ -816,7 +751,7 @@ def main(argv=None):
         from .diagnostics import main as check
         return check()
 
-    from spsheet_core import access, receiver
+    from spsheet_core import receiver
 
     if args.command == "check-receiver":
         return receiver.check_receiver()

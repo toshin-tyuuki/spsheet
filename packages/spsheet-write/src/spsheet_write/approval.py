@@ -1,69 +1,33 @@
 """Immutable approval values for a reviewed Sheets batch."""
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 import hashlib
-import json
 import secrets
 
 from spsheet_core.outcome import REASONS
-from .changes import ChangePlan, ReviewError, ReviewRow, review_rows
-
-
-def canonical(value):
-    return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True,
-                      separators=(",", ":")).encode("utf-8")
-
-
-def digest(value):
-    return hashlib.sha256(value).hexdigest()
+from .plan import proposal_fields
+from .changes import ChangePlan, ReviewError, ReviewRow, canonical, review_rows
 
 
 def observation(reviewed):
-    title, meta, previous, removed = reviewed.state()
+    previous = reviewed.previous
     cells = None if previous is None else [([*key], value) for key, value in sorted(previous.items())]
-    return canonical([title, meta, cells, removed])
-
-
-@dataclass(frozen=True)
-class ValidatedProposal:
-    proposal_ref: str
-    ordered_op_ids: tuple[int, ...]
-
-
-@dataclass(frozen=True)
-class Selection:
-    proposal: ValidatedProposal
-    ordered_op_ids: tuple[int, ...]
-    targets: bytes
-    prerequisites: bytes
+    return canonical([reviewed.title, reviewed.meta, cells, reviewed.removed])
 
 
 @dataclass(frozen=True)
 class ReviewTicket:
-    selection: Selection
+    """Compare frozen values directly; no secondary, independently mutable fingerprint."""
+    proposal_ref: str
+    proposed_count: int
+    ordered_op_ids: tuple[int, ...]
+    targets: bytes
+    prerequisites: bytes
     observed: bytes
-    render_model: tuple
+    render_model: tuple[ReviewRow, ...]
     warnings: tuple[str, ...]
-    decision_class: str
     payload: bytes
-    stamp: str
     allocation: int | None = None
     allocations: tuple[tuple[str, int], ...] = ()
-
-    @property
-    def proposal_ref(self):
-        return self.selection.proposal.proposal_ref
-
-    @property
-    def ordered_op_ids(self):
-        return self.selection.ordered_op_ids
-
-    @property
-    def targets(self):
-        return self.selection.targets
-
-    @property
-    def prerequisites(self):
-        return self.selection.prerequisites
 
 
 @dataclass(frozen=True)
@@ -72,19 +36,9 @@ class Approved:
     origin: str
 
 
-def proposal_ref(plan):
-    source = getattr(plan, "_source_proposal", plan)
-    if source is not plan:
-        return proposal_ref(source)
-    value = asdict(plan)
-    value.pop("purpose", None)
-    for item in value.get("changes", []):
-        item.pop("group", None)
-    return digest(canonical(value))
-
-
 def issue(plan, reviewed, *, allocation=None):
     observed = observation(reviewed)
+    source = getattr(plan, "_source_proposal", plan)
     if isinstance(plan, ChangePlan):
         requests = reviewed.batch.requests
         allocations = tuple((r["addSheet"]["properties"]["title"],
@@ -92,10 +46,9 @@ def issue(plan, reviewed, *, allocation=None):
                             for r in requests if "addSheet" in r)
         allocation = None
         selected = getattr(plan, "_op_ids", tuple(range(len(plan.changes))))
-        source = getattr(plan, "_source_proposal", plan)
-        original = tuple(range(len(source.changes)))
+        proposed_count = len(source.changes)
         if source is not plan and (
-                any(type(i) is not int or not 0 <= i < len(original) for i in selected)
+                any(type(i) is not int or not 0 <= i < proposed_count for i in selected)
                 or tuple(sorted(set(selected))) != selected
                 or source.spreadsheet_id != plan.spreadsheet_id
                 or canonical(source.tabs) != canonical(plan.tabs)
@@ -105,7 +58,7 @@ def issue(plan, reviewed, *, allocation=None):
         targets = [{"sheet": item["sheet"], "id": ids[item["sheet"]],
                     "op": item["op"], "range": item.get("range")}
                    for item in plan.changes]
-        prerequisites = {"tabs": plan.tabs, "observed": digest(observed)}
+        prerequisites = plan.tabs
         render = tuple(review_rows(plan, reviewed.batch, reviewed.previous, reviewed.removed))
         warnings = tuple(name for name, active in (
             ("deletion_or_clear", bool(reviewed.batch.deletions)),
@@ -115,7 +68,7 @@ def issue(plan, reviewed, *, allocation=None):
         ) if active)
     else:
         occupied = {sheet["properties"]["sheetId"] for sheet in reviewed.meta["sheets"]}
-        original = (0,)
+        proposed_count = 1
         if allocation is None:
             allocation = secrets.randbelow(2**31 - 1) + 1
             while allocation in occupied:
@@ -129,28 +82,13 @@ def issue(plan, reviewed, *, allocation=None):
         prerequisites = {"source_id": plan.source_id, "source": plan.source,
                          "catalog": [(s["properties"]["sheetId"], s["properties"]["title"],
                                       s["properties"].get("sheetType"))
-                                     for s in reviewed.meta["sheets"]],
-                         "observed": digest(observed)}
+                                     for s in reviewed.meta["sheets"]]}
         render = tuple(ReviewRow(line) for line in plan.summary().splitlines())
         warnings = ()
     payload = reviewed.batch.payload if isinstance(plan, ChangePlan) else canonical({"requests": requests})
-    # Avoid serializing the same potentially long operation label for every cell.
-    render_bytes = canonical([(row.text, row.tag, row.op_id, row.role) for row in render])
-    decision_class = "review_required" if warnings else "ordinary"
-    target_bytes = canonical(targets)
-    prerequisite_bytes = canonical(prerequisites)
-    ref = proposal_ref(plan)
-    validated = ValidatedProposal(ref, original)
-    selection = Selection(validated, selected, target_bytes, prerequisite_bytes)
-    stamp = digest(canonical({"namespace": "ticket/v2", "proposal_ref": ref,
-                              "ordered_op_ids": selected, "targets": digest(target_bytes),
-                              "prerequisites": digest(prerequisite_bytes),
-                              "observed": digest(observed), "render_model": digest(render_bytes),
-                              "warnings": warnings, "decision_class": decision_class,
-                              "allocations": allocations, "allocation": allocation,
-                              "payload": digest(payload)}))
-    return ReviewTicket(selection, observed, render, warnings, decision_class,
-                        payload, stamp, allocation, allocations)
+    ref = hashlib.sha256(canonical(proposal_fields(source))).hexdigest()
+    return ReviewTicket(ref, proposed_count, selected, canonical(targets), canonical(prerequisites),
+                        observed, render, warnings, payload, allocation, allocations)
 
 
 def approve(ticket, origin="human"):

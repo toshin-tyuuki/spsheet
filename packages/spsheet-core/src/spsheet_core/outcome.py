@@ -10,6 +10,7 @@ from . import projects
 SCHEMA = "spsheet.result/1"
 SCHEMA_V2 = "spsheet.result/2"
 SCHEMA_V3 = "spsheet.result/3"
+SCHEMAS = (SCHEMA, SCHEMA_V2, SCHEMA_V3)
 HEADER_NAME = re.compile(r"header-\d{8}-\d{6}-\d{6}-[0-9a-f]{10}\.json")
 request_ref = ContextVar("request_ref", default=None)
 current = ContextVar("current", default=None)
@@ -195,7 +196,7 @@ class Outcome(str):
             action = "update_receiver"
         if schema == SCHEMA and self.status in ("connection_unconfirmed", "not_sent"):
             raise ValueError
-        if schema not in (SCHEMA, SCHEMA_V2, SCHEMA_V3):
+        if schema not in SCHEMAS:
             raise ValueError
         if schema != SCHEMA and self.public_artifact_ref is not None:
             action = "use_public_artifact_ref"
@@ -246,10 +247,8 @@ def run_json(command, invoke):
     from contextlib import redirect_stdout, redirect_stderr
     from io import StringIO
     ref = "R-" + secrets.token_hex(16)
-    token = request_ref.set(ref)
-    previous = current.set(None)
     err = StringIO()
-    try:
+    with request_ref.set(ref), current.set(None):
         print(ref, file=sys.stderr, flush=True)
         with redirect_stdout(StringIO()), redirect_stderr(err):
             try:
@@ -278,6 +277,3 @@ def run_json(command, invoke):
         schema = result.preferred_schema()
         print(json.dumps(result.project(command, ref, schema=schema), separators=(",", ":")))
         return result.code
-    finally:
-        current.reset(previous)
-        request_ref.reset(token)

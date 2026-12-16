@@ -82,11 +82,8 @@ def check_receiver():
         return 1
 
     try:
-        with socket.create_connection((HOST, port), timeout=5) as sock, sock.makefile("rb") as stream:
-            nonce = _authenticate(sock, stream, key)
-            result = _exchange(sock, stream, key, nonce, encode({"health": True}), 5)
-            if result != (0, "受信側は応答しています．"):
-                raise ValueError
+        if _probe(port, key, {"health": True}) != (0, "受信側は応答しています．"):
+            raise ValueError
     except (OSError, ValueError, TypeError, RecursionError):
         print("受信側から正しい応答を確認できません．受信プロセスの起動状態，両者の作業フォルダ，通信フォルダの権限を確認してください．",
               file=sys.stderr)
@@ -95,7 +92,7 @@ def check_receiver():
     return 0
 
 
-def _capability(port, key, request):
+def _probe(port, key, request):
     with socket.create_connection((HOST, port), timeout=5) as sock, sock.makefile("rb") as stream:
         nonce = _authenticate(sock, stream, key)
         return _exchange(sock, stream, key, nonce, encode(request), 5)
@@ -104,33 +101,37 @@ def _capability(port, key, request):
 def _negotiate(port, key):
     # New peers agree in one handshake. Older peers answer the probe but ignore
     # the unknown schema; never send the actual request until one is confirmed.
-    cap = _capability(port, key, {"capabilities": True, "schema": outcome.SCHEMA_V3})
+    cap = _probe(port, key, {"capabilities": True, "schema": outcome.SCHEMA_V3})
     if cap == (0, outcome.SCHEMA_V3):
         return outcome.SCHEMA_V3
-    if _capability(port, key, {"capabilities": True}) != (0, outcome.SCHEMA):
+    if _probe(port, key, {"capabilities": True}) != (0, outcome.SCHEMA):
         return None
-    if _capability(port, key, {"capabilities": True, "schema": outcome.SCHEMA_V2}) == (0, outcome.SCHEMA_V2):
+    if _probe(port, key, {"capabilities": True, "schema": outcome.SCHEMA_V2}) == (0, outcome.SCHEMA_V2):
         return outcome.SCHEMA_V2
     return outcome.SCHEMA
 
 
 def submit(request):
+    ref = outcome.request_ref.get()
+
+    def fail(status, *, stage=None):
+        return outcome.finish(outcome.Outcome(status, stage=stage)) if ref else outcome.RESULTS[status][0]
+
     issue = protection.warning()
     if issue or os.environ.get("SPSHEET_RECEIVER") != "1":
         print(issue or "受信方式の設定を確認してください．", file=sys.stderr)
-        return outcome.finish(outcome.Outcome("not_sent")) if outcome.request_ref.get() else 1
+        return fail("not_sent")
     sent = False
     try:
         raw = encode(request)
         if len(raw) + 1 > LIMIT:
             raise ValueError
         port, key = _session()
-        ref = outcome.request_ref.get()
         schema = None
         if ref:
             schema = _negotiate(port, key)
             if schema is None:
-                return outcome.finish(outcome.Outcome("unsupported"))
+                return fail("unsupported")
             raw = encode({"schema": schema, "request_ref": ref, "payload": request})
             if len(raw) + 1 > LIMIT:
                 raise ValueError
@@ -158,6 +159,6 @@ def submit(request):
     except (OSError, ValueError, TypeError, RecursionError, KeyboardInterrupt):
         if sent:
             print("受信側の結果を確認できません．再送せず，履歴と対象を確認してください．", file=sys.stderr)
-            return outcome.finish(outcome.Outcome("unknown", stage="reconcile")) if outcome.request_ref.get() else 3
+            return fail("unknown", stage="reconcile")
         print("依頼は未送信です．受信側の状態を確認できません．処理中の可能性もあります．", file=sys.stderr)
-        return outcome.finish(outcome.Outcome("connection_unconfirmed")) if outcome.request_ref.get() else 1
+        return fail("connection_unconfirmed")

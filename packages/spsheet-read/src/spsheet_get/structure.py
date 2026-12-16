@@ -20,7 +20,7 @@ from . import compact
 from . import redact
 from .formula import analyze, bind, derive, uses_decimal_comma, workbook_catalog, workbook_names
 from .cell_selection import parse_range
-from .grid_read import GridReadSpec, metadata_sheets, sheet_id, validate_grid_response
+from .grid_read import GridReadSpec, grid_cells, metadata_sheets, validate_grid_response
 from .progress import Progress
 
 READONLY = google.READONLY
@@ -251,26 +251,21 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
             else:
                 payloads = ()
         for payload in payloads:
-            for block_sheet in payload.get("sheets", []):
-                for block in block_sheet.get("data", []):
-                    row0 = block.get("startRow", 0)
-                    col0 = block.get("startColumn", 0)
-                    for y, row_data in enumerate(block.get("rowData", []), row0 + 1):
-                        for x, data in enumerate(row_data.get("values", []), col0 + 1):
-                            formula = data.get("userEnteredValue", {}).get("formulaValue")
-                            if formula is not None:
-                                rows.append((y, x, formula))
-                            if "errorValue" in data.get("effectiveValue", {}):
-                                error = data["effectiveValue"]["errorValue"]
-                                errors[error.get("type", "ERROR_TYPE_UNSPECIFIED")].append((y, x))
-                            if "dataValidation" in data:
-                                raw_dv = data["dataValidation"]
-                                key = json.dumps(raw_dv, ensure_ascii=False, sort_keys=True)
-                                entry = validations.get(key)
-                                if entry is None:
-                                    entry = {"raw": raw_dv, "rule": mask_settings(raw_dv, include_help), "cells": []}
-                                    validations[key] = entry
-                                entry["cells"].append((y, x))
+            for y, x, data in grid_cells(payload["sheets"][0]):
+                formula = data.get("userEnteredValue", {}).get("formulaValue")
+                if formula is not None:
+                    rows.append((y, x, formula))
+                if "errorValue" in data.get("effectiveValue", {}):
+                    error = data["effectiveValue"]["errorValue"]
+                    errors[error.get("type", "ERROR_TYPE_UNSPECIFIED")].append((y, x))
+                if "dataValidation" in data:
+                    raw_dv = data["dataValidation"]
+                    key = json.dumps(raw_dv, ensure_ascii=False, sort_keys=True)
+                    entry = validations.get(key)
+                    if entry is None:
+                        entry = {"raw": raw_dv, "rule": mask_settings(raw_dv, include_help), "cells": []}
+                        validations[key] = entry
+                    entry["cells"].append((y, x))
         links, dynamic = formula_groups(sheet, rows, names, decimal_comma,
                                         catalog=catalog, sheet_id=props.get("sheetId"))
         sheet["errors"] = [{"type": typ, "count": len(cells), "ranges": ranges(cells)} for typ, cells in sorted(errors.items())]
@@ -290,30 +285,23 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
         result["sheets"].append(sheet)
     if args.header:
         result["headers"] = []
+        by_title = {info["properties"]["title"]: info["properties"] for info in sheets}
         for a1 in args.header:
             area = parse_range(a1)
-            matches = [info["properties"] for info in sheets
-                       if info.get("properties", {}).get("title") == area.sheet]
-            if len(matches) != 1:
-                raise ValueError("見出し取得の対象タブを一意に確認できません")
-            props = matches[0]
-            gid = sheet_id(props)
-            if (props.get("sheetType") != "GRID" or isinstance(gid, bool)
-                    or not isinstance(gid, int) or gid < 0):
+            props = by_title.get(area.sheet)
+            if not props or props.get("sheetType") != "GRID":
                 raise ValueError("見出し取得の対象タブIDを確認できません")
-            spec = GridReadSpec(spreadsheet_id, gid, area.sheet,
+            spec = GridReadSpec(spreadsheet_id, props["sheetId"], area.sheet,
                                 (area.first_row - 1, area.first_col - 1,
                                  area.last_row, area.last_col),
                                 ("userEnteredValue", "effectiveValue"), read_epoch)
             response = fetch(client, spreadsheet_id, HEADER_FIELDS, a1)
             response = validate_grid_response(spec, response)
-            for sh in response.get("sheets", []):
-                for block in sh.get("data", []):
-                    for y, row_data in enumerate(block.get("rowData", []), block.get("startRow", 0) + 1):
-                        for x, data in enumerate(row_data.get("values", []), block.get("startColumn", 0) + 1):
-                            v = data.get("effectiveValue", {}).get("stringValue", data.get("userEnteredValue", {}).get("stringValue"))
-                            if v is not None:
-                                result["headers"].append({"sheet": sh.get("properties", {}).get("title"), "cell": cell(y, x), "value": v})
+            for y, x, data in grid_cells(response["sheets"][0]):
+                entered = data.get("userEnteredValue", {}).get("stringValue")
+                value = data.get("effectiveValue", {}).get("stringValue", entered)
+                if value is not None:
+                    result["headers"].append({"sheet": area.sheet, "cell": cell(y, x), "value": value})
     return result, imports
 
 
@@ -514,17 +502,16 @@ def extract(client, args, reviewed_cells=None, titles=None):
         result["reviewed_cells"] = reviewed_cells
     disclosure = getattr(args, "disclosure", "full")
     pseudonyms = getattr(args, "pseudonyms", None)
-    if disclosure != "limited" and args.mask_ids:
-        if pseudonyms:
-            for book in compact.to_v2(result)["spreadsheets"]:
-                pseudonyms.remember(book["spreadsheet_id"], book)
-        result = mask_ids(result)
-        document = compact.to_v2(result)
-    else:
-        document = compact.to_v2(result)
-        if disclosure != "limited" and pseudonyms:
-            for book in document["spreadsheets"]:
-                pseudonyms.remember(book["spreadsheet_id"], book)
+    if disclosure != "limited" and pseudonyms:
+        # Use the metadata already validated by inspect_one. Do not compact
+        # formulas and values solely to feed the private name index.
+        for book in result["spreadsheets"]:
+            pseudonyms.remember(book["spreadsheet_id"], {
+                "sheets": [{"name": p["title"], "sheet_id": p["sheetId"]}
+                           for sheet in book["sheets"] if (p := sheet.get("properties"))],
+                "named_ranges": book["named_ranges"],
+            })
+    document = compact.to_v2(mask_ids(result) if disclosure != "limited" and args.mask_ids else result)
     if disclosure == "limited":
         document = redact.limited(document, dialects, pseudonyms)
     return compact.dumps(document), len(result.get("failed_imports", []))

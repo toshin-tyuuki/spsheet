@@ -1,7 +1,7 @@
 """A proposal describes one pivot table. Never accept API request bodies."""
 import json
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
 from spsheet_core import ID, column_number
@@ -16,6 +16,14 @@ RANGE = re.compile(r"([A-Z]{1,3})([1-9][0-9]{0,7}):([A-Z]{1,3})([1-9][0-9]{0,7})
 def label(value, size=100):
     return (isinstance(value, str) and 0 < len(value) <= size
             and value.strip() == value and all(c.isprintable() or c == "　" for c in value))
+
+
+def proposal_fields(plan):
+    """Exclude presentation-only metadata, never operation data or reference tabs."""
+    data = {f.name: getattr(plan, f.name) for f in fields(plan) if f.name != "purpose"}
+    if "changes" in data:
+        data["changes"] = [{k: v for k, v in item.items() if k != "group"} for item in plan.changes]
+    return data
 
 
 @dataclass(frozen=True)

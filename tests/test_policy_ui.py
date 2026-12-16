@@ -1,28 +1,21 @@
-import os
 import tempfile
-import tkinter as tk
 import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from spsheet_core import access, permissions, review_style
+from tk_support import tk_root
 
 
-@unittest.skipIf(os.environ.get("SPSHEET_SKIP_GUI_TESTS"), "GUI disabled")
 class PolicyEditorTest(unittest.TestCase):
     def setUp(self):
-        try:
-            tk.Tk().destroy()
-        except tk.TclError:
-            self.skipTest("no display")
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.store = access.Store(Path(self.temp.name) / "history.sqlite")
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.store = access.Store(folder / "history.sqlite")
         self.addCleanup(self.store.db.close)
 
     def editor(self, on_saved, *, embedded=False):
-        root = tk.Tk()
+        root = tk_root()
         self.addCleanup(lambda: root.destroy() if root.winfo_exists() else None)
         root.title("spsheet-test-policy-expiry")
         root.geometry("900x680")

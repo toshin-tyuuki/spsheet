@@ -1,12 +1,11 @@
 import io
 import json
-import os
 from pathlib import Path
 import sqlite3
 import tempfile
 import time
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import redirect_stderr
 from unittest.mock import Mock, patch
 
 from spsheet_write import engine
@@ -15,13 +14,12 @@ from spsheet_write import cli
 from spsheet_write.changes import ChangePlan, ReviewError, approval_groups, selected_plan
 from test_changes import ADD, op, plan, existing
 from test_write import PLAN, SID, metadata
+from tk_support import tk_root, widgets
 
 
 class AutoTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.home = Path(tmp.name)
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
         # Diagnostics written by the engine must stay in the temporary home.
         self.enterContext(patch.object(access, "home", return_value=self.home / "state"))
         self.store = engine.Store(self.home / "history.sqlite")
@@ -47,11 +45,13 @@ class AutoTest(unittest.TestCase):
         session.applied(self.send_selected(proposal, http, session))
         return 0
 
-    def test_project_label_is_only_used_for_display(self):
-        with patch.object(cli, "review", return_value=1) as review:
-            engine.process(self.store, PLAN, self.connect, require_review=True, project="売上（12月）")
-        self.assertEqual(review.call_args.kwargs["project"], "売上（12月）")
-        self.http.batch_update.assert_not_called()
+    def accepting(self, proposal, *, selected=None, **options):
+        """If a window is required, confirm this selection through the real dispatch path."""
+        def confirm(original, http, *, session, project=None):
+            return self.confirm_all(selected if selected is not None else original, http, session=session)
+
+        with patch.object(cli, "review", confirm):
+            return self.process(proposal, **options)
 
     def test_default_manual_and_no_grant_on_cancel(self):
         with patch.object(cli, "review", return_value=1) as review:
@@ -63,39 +63,25 @@ class AutoTest(unittest.TestCase):
     def test_known_manual_selection_precedes_target_reads(self):
         proposal = plan(op("write", group="入力1", range="A1", values=[["x"]]),
                         op("write", group="入力2", range="B1", values=[["y"]]))
-        events = []
-        original_target = cli.target
+        grid = {"spreadsheetId": SID, "sheets": [
+            {"properties": {"sheetId": 0, "title": "明細", "sheetType": "GRID"}, "data": [{}]}]}
+        fetch = self.http.fetch_sheet_metadata
+        fetch.side_effect = [metadata(), grid]
 
-        def fetch(_book, params):
-            if "ranges" in params:
-                return {"spreadsheetId": SID, "sheets": [{"properties": {"sheetId": 0, "title": "明細", "sheetType": "GRID"},
-                                     "data": [{"startRow": 0, "startColumn": 0,
-                                               "rowData": [{"values": [{}]}]}]}]}
-            return metadata()
+        def choose(*_args, **_kwargs):
+            fetch.assert_not_called()
+            return [True, False]
 
-        self.http.fetch_sheet_metadata.side_effect = fetch
-
-        def target(*args, **kwargs):
-            events.append("target")
-            return original_target(*args, **kwargs)
-
-        shell = Mock()
-
-        def details(selected, http, **_kwargs):
-            target(http, selected)
+        def decline(selected, http, **_kwargs):
+            cli.target(http, selected)
             return 1
 
-        with patch.object(cli, "choose_changes", side_effect=lambda *a, **k: (events.append("selection") or [True, False])), \
-                patch.object(cli, "review_details", side_effect=details), \
-                patch.object(cli, "_new_task_review_shell", return_value=shell), \
-                patch.object(cli, "target", side_effect=target):
-            result = engine.process(self.store, proposal, self.connect)
-        self.assertEqual(result.status, "declined")
-        shell.destroy.assert_called_once()
+        with (patch.object(cli, "choose_changes", choose), patch.object(cli, "review_details", decline),
+              patch.object(cli, "_new_task_review_shell") as shell):
+            self.assertEqual(self.process(proposal).status, "declined")
+        shell.return_value.destroy.assert_called_once()
         self.http.batch_update.assert_not_called()
-        self.assertLess(events.index("selection"), events.index("target"))
-        self.assertEqual(self.http.fetch_sheet_metadata.call_args_list[1].kwargs["params"].get("ranges"),
-                         ["'明細'!A1"])
+        self.assertEqual([c.kwargs["params"].get("ranges") for c in fetch.call_args_list], [None, ["'明細'!A1"]])
 
     def test_human_retry_rechecks_only_known_pre_send_outcomes(self):
         with patch.object(cli, "review", return_value=1) as review:
@@ -272,14 +258,14 @@ class AutoTest(unittest.TestCase):
 
         with patch.object(cli, "review") as review, \
                 patch.object(engine.Store, "rejected", side_effect=sqlite3.OperationalError("fault")), \
-                patch.object(engine.Store, "mark_rejected_unrecorded",
+                patch.object(engine.Store, "mark_unrecorded",
                              side_effect=sqlite3.OperationalError("second fault")):
-            result = engine.process(self.store, PLAN, self.connect)
+            result = self.process(PLAN)
         review.assert_not_called()
         self.assertEqual((result.status, result.effect), ("rejected", "none"))
         self.assertEqual(self.http.batch_update.call_count, 1)
         self.assertEqual(self.store.attempt(result.attempt_id)[6], "DISPATCHING")
-        self.assertEqual(self.store.claim_retry(PLAN), None)
+        self.assertIsNone(self.store.claim_retry(PLAN))
 
     def test_legacy_retry_reserves_canonical_form_before_review(self):
         proposal = plan(ADD)
@@ -353,25 +339,6 @@ class AutoTest(unittest.TestCase):
             review.assert_called_once()
         self.http.batch_update.assert_not_called()
 
-    def test_retry_command_is_human_flow_and_uses_a_new_history_attempt(self):
-        draft = self.home / "retry.json"
-        PLAN.save(draft)
-        with patch.object(cli, "review", return_value=1):
-            self.assertEqual(self.process(PLAN).status, "declined")
-
-        def run(callback, *, store_class, report):
-            self.assertIs(store_class, engine.Store)
-            return callback(self.store)
-
-        output = io.StringIO()
-        with patch.object(access, "run", side_effect=run), \
-                patch.object(cli, "review", return_value=1) as review, \
-                patch.object(cli, "writer", return_value=self.http), \
-                redirect_stdout(output):
-            self.assertEqual(cli.main(["retry", str(draft)]), 1)
-        self.assertEqual(review.call_count, 1, output.getvalue())
-        self.assertEqual([r[2] for r in self.store.history()], ["見送り", "見送り"])
-
     def test_explicit_denial_takes_priority_and_never_connects(self):
         self.store.update(SID, {"delete": ("禁止", 0)})
         result = self.process(plan(ADD, op("delete")))
@@ -406,7 +373,7 @@ class AutoTest(unittest.TestCase):
         proposal = plan(ADD)
         digest = self.store.claim(proposal)
         attempt_id = self.store.attempt_for(digest)
-        self.store.transition(attempt_id, "PREPARED", "REVIEW")
+        self.store.transition_attempt(attempt_id, "PREPARED", "REVIEW")
         self.store.start_send(digest, proposal, attempt_id=attempt_id)
         reviewed = cli.target(self.http, proposal)
         approved_gid = reviewed.batch.gid
@@ -436,24 +403,20 @@ class AutoTest(unittest.TestCase):
             plan(op("append", values=[[{"formula": "=1"}]]))
 
     def test_append_semantic_key_normalizes_finite_numbers_and_keeps_value_types(self):
-        key = engine.append_semantic_key
-        self.assertEqual(key(plan(op("append", values=[[1]]))),
-                         key(plan(op("append", values=[[1.0]]))))
-        self.assertEqual(key(plan(op("append", values=[[-0.0]]))),
-                         key(plan(op("append", values=[[0]]))))
-        self.assertNotEqual(key(plan(op("append", values=[[1]]))),
-                            key(plan(op("append", values=[[True]]))))
-        self.assertNotEqual(key(plan(op("append", values=[[1]]))),
-                            key(plan(op("append", values=[["1"]]))))
-        self.assertNotEqual(key(plan(op("append", values=[["a"], ["b"]]))),
-                            key(plan(op("append", values=[["b"], ["a"]]))))
+        def key(*values):
+            return engine.append_semantic_key(plan(op("append", values=[[v] for v in values])))
+
+        self.assertEqual(key(1), key(1.0))
+        self.assertEqual(key(-0.0), key(0))
+        self.assertNotEqual(key(1), key(True))
+        self.assertNotEqual(key(1), key("1"))
+        self.assertNotEqual(key("a", "b"), key("b", "a"))
 
     def test_append_semantic_reservation_blocks_numeric_alias_and_records_owner(self):
         self.allow("append")
         first = plan(op("append", values=[[1]]))
 
-        with patch.object(cli, "review", side_effect=self.confirm_all):
-            applied = self.process(first)
+        applied = self.accepting(first)
         self.assertEqual(applied.status, "applied")
         owned = self.store.db.execute(
             "SELECT selected_op_ids,owner_attempt FROM reservation_owners WHERE digest=?",
@@ -463,27 +426,21 @@ class AutoTest(unittest.TestCase):
         self.assertEqual(owned[1], applied.attempt_id)
         self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM append_reservations").fetchone(), (0,))
 
-        with patch.object(cli, "review", side_effect=self.confirm_all):
-            duplicate = engine.process(self.store, plan(op("append", values=[[1.0]])), self.connect)
+        repeat = plan(op("append", values=[[1.0]]))
+        duplicate = self.accepting(repeat)
         self.assertEqual(duplicate.status, "rejected")
         self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM append_reservations").fetchone(), (0,))
         self.http.batch_update.assert_called_once()
-        repeat = plan(op("append", values=[[1.0]]))
         with patch.object(cli, "review", side_effect=self.confirm_all) as review:
-            explicitly_reentered = engine.process(self.store, repeat, self.connect,
-                                                   new_append_after=applied.attempt_id)
+            explicitly_reentered = self.process(repeat, new_append_after=applied.attempt_id)
         self.assertEqual(explicitly_reentered.status, "applied")
         self.assertFalse(review.call_args.kwargs["session"].automatic)
         self.assertEqual(self.http.batch_update.call_count, 2)
-        with patch.object(cli, "review", side_effect=self.confirm_all):
-            reused = engine.process(self.store, repeat, self.connect,
-                                    new_append_after=applied.attempt_id)
-        self.assertEqual(reused.status, "duplicate")
+        self.assertEqual(self.accepting(repeat, new_append_after=applied.attempt_id).status, "duplicate")
         self.assertEqual(self.http.batch_update.call_count, 2)
 
         self.store.update(SID, {"append": ("禁止", 0)})
-        denied = engine.process(self.store, repeat, self.connect,
-                                new_append_after=explicitly_reentered.attempt_id)
+        denied = self.process(repeat, new_append_after=explicitly_reentered.attempt_id)
         self.assertEqual(denied.status, "rejected")
         self.assertEqual(self.http.batch_update.call_count, 2)
         row, = self.store.attempt_history_page(status_class="failure", ref=denied.attempt_id)
@@ -495,26 +452,20 @@ class AutoTest(unittest.TestCase):
         self.store.update(SID, {}, append_ids={0})
 
         original = plan(op("append", values=[[1]]))
-        with patch.object(cli, "review", side_effect=self.confirm_all):
-            applied = self.process(original)
+        applied = self.accepting(original)
         deliberate_repeat = plan(op("append", values=[[1.0]]))
         self.http.batch_update.side_effect = self.rejection(400)
-        with patch.object(cli, "review", side_effect=self.confirm_all):
-            rejected = engine.process(self.store, deliberate_repeat, self.connect,
-                                      new_append_after=applied.attempt_id)
+        rejected = self.accepting(deliberate_repeat, new_append_after=applied.attempt_id)
         self.assertEqual(rejected.status, "rejected")
         key = engine.append_semantic_key(deliberate_repeat)
         self.assertEqual(self.store.append_history(
             SID, key, engine.append_semantic_key(deliberate_repeat, legacy=True)),
             ("applied", None))
         before = self.http.batch_update.call_count
-        with patch.object(cli, "review", side_effect=self.confirm_all):
-            for proposal, expected in ((deliberate_repeat, "rejected"), (original, "duplicate")):
-                retried = self.process(proposal, retry=True)
-                self.assertEqual(retried.status, expected)
+        for proposal, expected in ((deliberate_repeat, "rejected"), (original, "duplicate")):
+            self.assertEqual(self.accepting(proposal, retry=True).status, expected)
         self.assertEqual(self.http.batch_update.call_count, before)
-        self.assertEqual(engine.process(self.store, deliberate_repeat, self.connect,
-                                        new_append_after=applied.attempt_id).status, "duplicate")
+        self.assertEqual(self.process(deliberate_repeat, new_append_after=applied.attempt_id).status, "duplicate")
         self.assertEqual(self.http.batch_update.call_count, before)
 
     def test_migrated_v1_append_history_blocks_alias_but_keeps_book_scope_and_reentry(self):
@@ -525,8 +476,7 @@ class AutoTest(unittest.TestCase):
         self.store.update(SID, {"append": ("許可", 0)}, append_ids=[0])
 
         old = append(SID, 1)
-        with patch.object(cli, "review", side_effect=self.confirm_all):
-            applied = self.process(old)
+        applied = self.accepting(old)
         self.assertEqual(applied.status, "applied")
         legacy_key = engine.append_semantic_key(old, legacy=True)
         digest = engine.fingerprint(old)
@@ -554,15 +504,12 @@ class AutoTest(unittest.TestCase):
 
         other = "B" * 24
         self.store.update(other, {"append": ("許可", 0)}, append_ids=[0])
-        with patch.object(cli, "review", side_effect=self.confirm_all), \
-                patch.object(self.http, "fetch_sheet_metadata", return_value=dict(metadata(), spreadsheetId=other)):
-            other_applied = self.process(append(other, 1))
+        with patch.object(self.http, "fetch_sheet_metadata", return_value=dict(metadata(), spreadsheetId=other)):
+            other_applied = self.accepting(append(other, 1))
         self.assertEqual(other_applied.status, "applied")
         self.assertEqual(self.http.batch_update.call_count, before + 1)
 
-        with patch.object(cli, "review", side_effect=self.confirm_all):
-            explicit = engine.process(self.store, append(SID, 1.0), self.connect,
-                                      new_append_after=applied.attempt_id)
+        explicit = self.accepting(append(SID, 1.0), new_append_after=applied.attempt_id)
         self.assertEqual(explicit.status, "applied", explicit)
         self.assertEqual(self.http.batch_update.call_count, before + 2)
 
@@ -583,8 +530,7 @@ class AutoTest(unittest.TestCase):
         append = op("append", values=[[1]])
         proposal = plan(append)
 
-        with patch.object(cli, "review", side_effect=self.confirm_all):
-            prior = self.process(proposal)
+        prior = self.accepting(proposal)
         mixed = plan(append, ADD)
         self.assertIsNone(self.store.claim_new_append(mixed, prior.attempt_id))
         unknown = self.store.create_attempt(SID, "write", proposal_ref="a" * 64, state="UNKNOWN")
@@ -592,15 +538,10 @@ class AutoTest(unittest.TestCase):
 
         double = plan(append, op("append", values=[[2]], group="second"))
         # Create a fresh successful basis for a two-row append proposal.
-        with patch.object(cli, "review", side_effect=self.confirm_all):
-            basis = self.process(double)
+        basis = self.accepting(double)
         one_selected = selected_plan(double, approval_groups(double), [True, False])
 
-        def partial_review(_proposal, http, *, session, project=None):
-            return self.confirm_all(one_selected, http, session=session)
-
-        with patch.object(cli, "review", side_effect=partial_review):
-            blocked = self.process(double, new_append_after=basis.attempt_id)
+        blocked = self.accepting(double, selected=one_selected, new_append_after=basis.attempt_id)
         self.assertEqual(blocked.status, "rejected")
         self.assertEqual(self.http.batch_update.call_count, 2)
 
@@ -609,13 +550,11 @@ class AutoTest(unittest.TestCase):
         proposal = plan(op("append", values=[[9]]))
         self.http.batch_update.side_effect = self.rejection(400)
 
-        with patch.object(cli, "review", side_effect=self.confirm_all):
-            first = self.process(proposal)
+        first = self.accepting(proposal)
         self.assertEqual(first.status, "rejected")
         self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM append_reservations").fetchone(), (0,))
         self.http.batch_update.side_effect = None
-        with patch.object(cli, "review", side_effect=self.confirm_all):
-            retried = self.process(proposal, retry=True)
+        retried = self.accepting(proposal, retry=True)
         self.assertEqual(retried.status, "applied")
         self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM append_reservations").fetchone(), (0,))
         self.assertEqual(self.http.batch_update.call_count, 2)
@@ -682,7 +621,7 @@ class AutoTest(unittest.TestCase):
         self.http.batch_update.side_effect = acknowledge
         messages = []
         with patch.object(access, "run", side_effect=lambda callback, **kw: callback(self.store)), \
-                patch.object(cli, "writer", self.connect):
+                patch("spsheet_core.google.writer", self.connect):
             code = cli.execute_local(PLAN, require_review=False, project=None, report=messages.append)
         self.assertEqual(code, 3)
         self.assertIn("適用済み", messages[0])
@@ -713,23 +652,27 @@ class AutoTest(unittest.TestCase):
         review.assert_not_called()
         self.http.batch_update.assert_not_called()
 
-    def test_partial_apply_survives_grant_commit_error(self):
-        mixed = plan(op("append", values=[[1]]), ADD)
-        chosen = selected_plan(mixed, approval_groups(mixed), [True, False])
-
+    def test_grant_failure_never_reclassifies_full_or_partial_apply(self):
         def review(proposal, http, session, project=None):
-            gid = self.send_selected(chosen, http, session)
-            session.policy_snapshot = self.store.snapshot_policy(SID)
-            session.pending = {"append": ("許可", 0)}
-            with patch.object(self.store, "compare_update", side_effect=sqlite3.OperationalError("locked")):
-                session.applied(gid)
+            session.pending = {scope: ("許可", 0)}
+            return self.confirm_all(chosen, http, session=session)
 
-        with patch.object(cli, "review", review):
-            result = self.process(mixed)
-        self.assertEqual((result.status, result.grant_result, result.selected_count, result.unselected_count),
-                         ("applied_subset", "failed", 1, 1))
-        self.assertEqual(self.store.attempt(result.attempt_id)[6:9], ("APPLIED", 1, 1))
-        self.http.batch_update.assert_called_once()
+        mixed = plan(op("append", values=[[1]]), ADD)
+        subset = selected_plan(mixed, approval_groups(mixed), [True, False])
+        for proposal, chosen, scope, status, omitted in (
+            (PLAN, PLAN, "create", "applied", 0), (mixed, subset, "append", "applied_subset", 1)
+        ):
+            with (self.subTest(status=status), patch.object(cli, "review", review),
+                  patch.object(self.store, "compare_update", side_effect=sqlite3.OperationalError("locked")),
+                  patch.object(access, "record_error") as error):
+                self.http.batch_update.reset_mock()
+                result = self.process(proposal)
+                self.assertEqual((result.status, result.grant_result, result.selected_count, result.unselected_count),
+                                 (status, "failed", 1, omitted))
+                self.assertEqual(self.store.attempt(result.attempt_id)[6:9], ("APPLIED", 1, omitted))
+                self.assertEqual(self.store.history()[0][2], "確認して適用")
+                self.http.batch_update.assert_called_once()
+                error.assert_called_once()
 
     def test_decline_releases_permission_widgets_before_next_worker(self):
         retained = []
@@ -749,13 +692,8 @@ class AutoTest(unittest.TestCase):
         mixed = plan(append, ADD)
         chosen = selected_plan(mixed, approval_groups(mixed), [True, False])
 
-        def review(proposal, http, session, project=None):
-            return self.confirm_all(chosen, http, session=session)
-
-        with patch.object(cli, "review", review):
-            result = self.process(mixed)
-            self.assertEqual((result.status, result.selected_count, result.unselected_count),
-                             ("applied_subset", 1, 1))
+        result = self.accepting(mixed, selected=chosen)
+        self.assertEqual((result.status, result.selected_count, result.unselected_count), ("applied_subset", 1, 1))
         self.assertEqual(self.process(mixed).status, "duplicate")
         self.assertEqual(self.process(plan(append)).status, "duplicate")
         extra = ChangePlan(SID, "別の目的", {"明細": 0, "別": 1}, [dict(append, group="A")])
@@ -784,13 +722,13 @@ class AutoTest(unittest.TestCase):
         selected = plan(op("append", values=[[2]]))
         first = self.store.claim(plan(*selected.changes, ADD))
         first_attempt = self.store.attempt_for(first)
-        self.store.transition(first_attempt, "PREPARED", "REVIEW")
+        self.store.transition_attempt(first_attempt, "PREPARED", "REVIEW")
         self.store.start_send(first, selected, attempt_id=first_attempt)
         other = engine.Store(self.home / "history.sqlite")
         self.addCleanup(other.db.close)
         second = other.claim(plan(*selected.changes, dict(ADD, rows=5)))
         second_attempt = other.attempt_for(second)
-        other.transition(second_attempt, "PREPARED", "REVIEW")
+        other.transition_attempt(second_attempt, "PREPARED", "REVIEW")
         with self.assertRaisesRegex(ReviewError, "追記または未確定"):
             other.start_send(second, selected, attempt_id=second_attempt)
         self.assertEqual(other.attempt(second_attempt)[6], "REVIEW")
@@ -816,31 +754,24 @@ class AutoTest(unittest.TestCase):
     def test_force_review_even_with_grant(self):
         self.allow("create")
         with patch.object(cli, "review", return_value=1) as review:
-            self.assertEqual(engine.process(self.store, PLAN, self.connect, require_review=True).status, "declined")
+            result = self.process(PLAN, require_review=True, project="売上（12月）")
+            self.assertEqual(result.status, "declined")
             review.assert_called_once()
+            self.assertEqual(review.call_args.kwargs["project"], "売上（12月）")
         self.http.batch_update.assert_not_called()
         self.assertEqual(self.store.decide(PLAN), "許可")
 
-    @unittest.skipIf(os.environ.get("SPSHEET_SKIP_GUI_TESTS"), "GUI disabled")
     def test_review_window_outcomes_match_screen_result_and_history(self):
         # The result view auto-finishes; only an explicit decline is 見送り.
         import tkinter as tk
         from tkinter import ttk
         from spsheet_core.task_shell import TaskReviewShell
 
-        try:
-            tk.Tk().destroy()
-        except tk.TclError:
-            self.skipTest("no display")
+        tk_root().destroy()
         original = tk.Tk.mainloop
         original_finish = TaskReviewShell.finish
         shown = []
         busy_close_disabled = []
-
-        def widgets(widget):
-            for child in widget.winfo_children():
-                yield child
-                yield from widgets(child)
 
         def button(root, text):
             return next(w for w in widgets(root) if isinstance(w, ttk.Button)
@@ -891,7 +822,7 @@ class AutoTest(unittest.TestCase):
                     reports = []
 
                     with patch.object(access, "run", side_effect=lambda callback, **kw: callback(store)), \
-                            patch.object(cli, "writer", self.connect):
+                            patch("spsheet_core.google.writer", self.connect):
                         code = cli.execute_local(PLAN, require_review=True, project=None, report=reports.append)
                     self.assertIn(label, reports[-1])
                     self.assertEqual(store.history()[0][2], label)
@@ -921,54 +852,29 @@ class AutoTest(unittest.TestCase):
         self.http.batch_update.assert_not_called()
         self.assertEqual(self.store.history()[0][2], "適用前に停止")
 
-    def test_permission_update_failure_after_sent_keeps_applied_history(self):
-        def applied_then_perm_fail(proposal, http, *, session=None, project=None):
-            gid = self.send_selected(proposal, http, session)
-            session.policy_snapshot = self.store.snapshot_policy(SID)
-            session.pending = {"create": ("許可", 0)}
-            with patch.object(self.store, "compare_update", side_effect=sqlite3.OperationalError("locked")), \
-                    patch.object(access, "record_error") as record_error:
-                session.applied(gid)
-            self.assertEqual(session.grant_result, "failed")
-            record_error.assert_called_once()
-            return 0
-
-        with patch.object(cli, "review", side_effect=applied_then_perm_fail):
-            outcome = self.process(PLAN)
-        self.assertEqual(outcome.status, "applied")
-        self.assertEqual(outcome.grant_result, "failed")
-        self.assertEqual(self.store.history()[0][2], "確認して適用")
-
     def test_review_permission_save_uses_snapshot_and_keeps_concurrent_prohibition(self):
-        session = engine.Session(self.store, "job", proposal=PLAN)
-        session.policy_snapshot = self.store.snapshot_policy(SID)
-        session.pending = {"create": ("許可", 0)}
-        session.submitted = (PLAN, None)
-        self.store.update(SID, {"create": ("禁止", 0)})
-        with patch.object(self.store, "sent"):
-            session.applied(None)
-        self.assertEqual(session.grant_result, "conflict")
-        self.assertEqual(self.store.rules(SID)["create"][0], "禁止")
+        def review(proposal, http, session, project=None):
+            session.pending = {"create": ("許可", 0)}
+            gid = self.send_selected(proposal, http, session)
+            self.store.update(SID, {"create": ("禁止", 0)})
+            session.applied(gid)
 
-    @unittest.skipIf(os.environ.get("SPSHEET_SKIP_GUI_TESTS"), "GUI disabled")
+        with patch.object(cli, "review", review):
+            result = self.process(PLAN)
+        self.assertEqual((result.status, result.grant_result), ("applied", "conflict"))
+        self.assertEqual(self.store.rules(SID)["create"][0], "禁止")
+        self.http.batch_update.assert_called_once()
+
     def test_first_approval_and_persistent_rule(self):
         import tkinter as tk
         from tkinter import ttk
-        try:
-            outer = tk.Tk()
-        except tk.TclError:
-            self.skipTest("no display")
+        outer = tk_root()
         outer.withdraw()
         self.addCleanup(outer.destroy)
         original = tk.Tk.mainloop
 
-        def visit(parent):
-            for child in parent.winfo_children():
-                yield child
-                yield from visit(child)
-
         def choose(root):
-            buttons = list(visit(root))
+            buttons = list(widgets(root))
             next(b for b in buttons if isinstance(b, ttk.Radiobutton) and b.cget("value") == "always").invoke()
             next(b for b in buttons if isinstance(b, ttk.Button) and b.cget("text") == "確認してタブを追加").invoke()
             def close():

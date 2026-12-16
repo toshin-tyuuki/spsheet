@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from spsheet_auto import cli as auto, server
-from spsheet_core import access, google, projects, receiver
+from spsheet_core import access, google, outcome, projects, receiver
 from spsheet_get import cli as read
 from spsheet_write import cli as write
 from test_changes import ADD, plan
@@ -95,6 +95,21 @@ class ReceiverTest(unittest.TestCase):
         submit.assert_not_called()
         execute.assert_not_called()
         self.assertIn("受信側の端末", self.err.getvalue())
+
+    def test_early_v2_reader_accepts_a_duplicate_without_upgrading_it_to_retryable(self):
+        # The original v2 decoder rejects extra fields, including a reason.
+        ref = "R-" + "0" * 32
+        request = {"schema": "spsheet.result/2", "request_ref": ref,
+                   "payload": {"write": asdict(plan(ADD)), "review": True, "project": "demo"}}
+        duplicate = outcome.Outcome("duplicate", reason="retry_available", stage="admission", proposed_count=1)
+        with patch.object(write, "execute_local", side_effect=lambda *a, **kw: outcome.finish(duplicate)):
+            code, wire = server.dispatch(request)
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(wire), {
+            "schema": "spsheet.result/2", "command": "write", "request_ref": ref, "status": "duplicate",
+            "phase": "terminal", "effect": "none", "history": "unverified", "retryability": "never_same_attempt",
+            "safe_next": "ask_human_reconcile", "selected_count": 0, "unselected_count": 0, "grant_result": "unchanged",
+        })
 
     def test_disconnect_after_submission_is_unknown(self):
         from concurrent.futures import ThreadPoolExecutor

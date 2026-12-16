@@ -1,30 +1,17 @@
 """No real keys, approval records, spreadsheets or project directories."""
-from contextlib import chdir, redirect_stderr, redirect_stdout
-import io
-from pathlib import Path
-import tempfile
-import unittest
 from unittest.mock import patch
 
+from offline import OfflineProject
 from spsheet_core import access, projects
 from spsheet_get import cell_exports, cli, execution, structure
 
 SID = "A" * 30
 
 
-class PublicationTest(unittest.TestCase):
+class PublicationTest(OfflineProject):
     def setUp(self):
-        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.home = base / "isolated"
-        workspace = base / "workspace"
-        workspace.mkdir()
-        self.enterContext(chdir(workspace))
-        self.enterContext(patch.object(access, "home", return_value=self.home))
-        self.enterContext(patch.object(access.protection, "warning", return_value=None))
+        super().setUp()
         self.client = self.enterContext(patch("spsheet_core.google.reader"))
-        self.out = self.enterContext(redirect_stdout(io.StringIO()))
-        self.err = self.enterContext(redirect_stderr(io.StringIO()))
-        self.project = projects.project("demo", create=True)
         self.payload = {"spreadsheet_id": SID, "cells": [
             {"sheet": "Tab", "cell": "A1", "source": "input", "value_type": "string",
              "value": "synthetic-value", "display_value": "synthetic-value"}]}
@@ -82,12 +69,9 @@ class PublicationTest(unittest.TestCase):
 
     def test_revocation_before_publication_leaves_no_export(self):
         def revoke(_args, **_):
-            store = access.Store(self.home / "history.sqlite")
-            try:
-                store.update(SID, {"cells": ("禁止", 0)})
-                self.assertEqual(store.mode(SID, "cells"), "禁止")
-            finally:
-                store.db.close()
+            store = self.history()
+            store.update(SID, {"cells": ("禁止", 0)})
+            self.assertEqual(store.mode(SID, "cells"), "禁止")
             return self.review
 
         with patch.object(execution, "_review_cells", side_effect=revoke) as review, \
@@ -121,9 +105,6 @@ class PublicationTest(unittest.TestCase):
 
             def commit(self):
                 raise sqlite3.OperationalError("disk full")
-
-            def close(self):
-                self._conn.close()
 
         import sqlite3
         from contextlib import closing

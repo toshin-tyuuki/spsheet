@@ -35,7 +35,7 @@ def existing(number):
 class ChangesTest(unittest.TestCase):
     def test_offline_pipeline(self):
         proposal = plan(ADD, op("write", "入力", range="A1", values=[["項目"]]))
-        with tempfile.TemporaryDirectory() as folder, patch.object(cli, "writer") as writer:
+        with tempfile.TemporaryDirectory() as folder, patch("spsheet_core.google.writer") as writer:
             draft = Path(folder) / "draft.json"
             dest = Path(folder) / "out.json"
             draft.write_bytes(json.dumps(vars(proposal)).encode())

@@ -54,12 +54,9 @@ class GridView(ttk.Frame):
         self.focus_pos: tuple[int, int] | None = None
         self.hover_pos: tuple[int, int] | None = None
         self.anchor: tuple[int, int] | None = None
-        self._last_header_col: int | None = None
-        self._last_header_row: int | None = None
+        self._header_anchor: tuple[str, int] | None = None
         self._shift_anchor: tuple[int, int] | None = None
-        self._resizing_col: int | None = None
-        self._resize_start_x: float = 0.0
-        self._resize_start_w: int = self.default_cell_w
+        self._resize: tuple[int, float, int] | None = None
         self._refresh_pending = None
 
         self.corner = tk.Canvas(self, height=self.head_h, highlightthickness=0, bg=HEAD_BG, cursor="hand2")
@@ -162,7 +159,7 @@ class GridView(ttk.Frame):
         if self.sheet is None:
             return
         pos = (min(max(row, 1), self.n_rows), min(max(col, 1), self.n_cols))
-        self._last_header_col = self._last_header_row = self._shift_anchor = None
+        self._header_anchor = self._shift_anchor = None
         self._set_focus(pos)
         self.goto(*pos)
         self.refresh()
@@ -199,7 +196,7 @@ class GridView(ttk.Frame):
         self.hover_pos = None
         self.anchor = None
         self._shift_anchor = None
-        self._resizing_col = None
+        self._resize = None
         self.targets = ()
         self._last_view = None
         for canvas in (self.corner, self.cols, self.rows, self.body):
@@ -214,11 +211,10 @@ class GridView(ttk.Frame):
         self.hover_pos = None
         self.anchor = None
         self._shift_anchor = None
-        self._resizing_col = None
+        self._resize = None
         self.targets = ()
         self._last_view = None
-        self._last_header_col = None
-        self._last_header_row = None
+        self._header_anchor = None
         self.n_rows, self.n_cols = max(1, sheet.rows or DEFAULT_ROWS), max(1, sheet.cols or DEFAULT_COLS)
         self.highlight = highlight
         self.head_w = max(self.font.measure("全範囲") + 14, self.font.measure("0") * len(str(self.n_rows)) + 24)
@@ -356,7 +352,7 @@ class GridView(ttk.Frame):
         return col if col <= self.n_cols and self._edges[col] <= cx + 5 else None
 
     def _column_hover(self, event):
-        if self._resizing_col is not None or self._col_border_hit(event) is not None:
+        if self._resize is not None or self._col_border_hit(event) is not None:
             self.cols.configure(cursor="sb_h_double_arrow")
         else:
             self.cols.configure(cursor="hand2")
@@ -373,41 +369,35 @@ class GridView(ttk.Frame):
             return "break"
         border_col = self._col_border_hit(event)
         if border_col is not None:
-            self._resizing_col = border_col
-            self._resize_start_x = event.x
-            self._resize_start_w = self._edges[border_col] - self._edges[border_col - 1]
+            self._resize = border_col, event.x, self._edges[border_col] - self._edges[border_col - 1]
             return "break"
         return self._column_click(event)
 
     def _column_motion(self, event):
-        if self._resizing_col is not None:
-            delta = event.x - self._resize_start_x
-            self._apply_cell_width(self._resizing_col, self._resize_start_w + delta)
+        if self._resize is not None:
+            col, start_x, width = self._resize
+            self._apply_cell_width(col, width + event.x - start_x)
             return "break"
         return None
 
     def _column_release(self, _event):
-        self._resizing_col = None
+        self._resize = None
+
+    def _header_click(self, event, axis, index, limit, label):
+        if self.sheet and 1 <= index <= limit:
+            if not (getattr(event, "state", 0) & 1 and self._header_anchor and self._header_anchor[0] == axis):
+                self._header_anchor = axis, index
+            self._shift_anchor = None
+            start, end = sorted((self._header_anchor[1], index))
+            self.on_target(label(start) if start == end else f"{label(start)}:{label(end)}")
+        return "break"
 
     def _column_click(self, event) -> str:
-        col = self._col_at(self.cols.canvasx(event.x))
-        if self.sheet and 1 <= col <= self.n_cols:
-            if not (getattr(event, "state", 0) & 1 and self._last_header_col):
-                self._last_header_col = col
-            self._last_header_row = self._shift_anchor = None
-            left, right = sorted((self._last_header_col, col))
-            self.on_target(column_label(left) if left == right else f"{column_label(left)}:{column_label(right)}")
-        return "break"
+        return self._header_click(event, "column", self._col_at(self.cols.canvasx(event.x)), self.n_cols, column_label)
 
     def _row_click(self, event) -> str:
         row = 1 + int(self.rows.canvasy(event.y) // self.cell_h)
-        if self.sheet and 1 <= row <= self.n_rows:
-            if not (getattr(event, "state", 0) & 1 and self._last_header_row):
-                self._last_header_row = row
-            self._last_header_col = self._shift_anchor = None
-            start, end = sorted((self._last_header_row, row))
-            self.on_target(str(start) if start == end else f"{start}:{end}")
-        return "break"
+        return self._header_click(event, "row", row, self.n_rows, str)
 
     # --- mouse and keyboard ----------------------------------------------
     def _pos(self, event):
@@ -436,7 +426,7 @@ class GridView(ttk.Frame):
         return "break"
 
     def _target(self, first, last):
-        self._last_header_col = self._last_header_row = None
+        self._header_anchor = None
         r1, r2 = sorted((first[0], last[0]))
         c1, c2 = sorted((first[1], last[1]))
         self.on_target(cell(*first) if first == last else f"{cell(r1, c1)}:{cell(r2, c2)}")

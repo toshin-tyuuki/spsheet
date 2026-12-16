@@ -1,5 +1,5 @@
 """Apps Script sources with synthetic code, keys and spreadsheets only."""
-from contextlib import chdir, redirect_stderr, redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 import os
@@ -9,9 +9,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from spsheet_core import access, guard, projects
+from offline import OfflineProject
+from spsheet_core import access, guard
 from spsheet_get import cell_exports, cli as read, execution, gas, gas_redact
 from spsheet_get.redact import Pseudonyms, limited
+from tk_support import tk_root, widgets
 
 BOUND = "1BoundSheetIdAbCdEfGhIjKlMnOpQrStUvWxYz012"
 MASTER = "1MasterSheetId9876543210ZyXwVuTsRqPoNmLkJi"
@@ -322,16 +324,8 @@ class AnalysisTest(unittest.TestCase):
         self.assertNotEqual(names.sheet(BOUND, "Orders"), names.sheet(MASTER, "Orders"))
 
 
-class FolderTest(unittest.TestCase):
-    def setUp(self):
-        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(chdir(self.folder))
-        self.home = self.folder / "executor-home"
-        self.enterContext(patch.object(access, "home", return_value=self.home))
-        self.enterContext(patch.object(access.protection, "warning", return_value=None))
-        self.project = projects.project("売上・返品（12月）", create=True)
-        self.out = self.enterContext(redirect_stdout(io.StringIO()))
-        self.err = self.enterContext(redirect_stderr(io.StringIO()))
+class FolderTest(OfflineProject):
+    project_name = "売上・返品（12月）"
 
     def place(self, folder, files):
         for name, body in files.items():
@@ -356,7 +350,7 @@ class FolderTest(unittest.TestCase):
             titles[args.spreadsheet_id] = "合成の売上ブック"
             return "{}", 0
 
-        self.store().update(BOUND, {"structure": ("許可", 0)})
+        self.history().update(BOUND, {"structure": ("許可", 0)})
         with patch.object(execution.structure, "extract", side_effect=extract), \
                 patch("spsheet_core.google.reader"), \
                 patch.object(execution, "_choose_structure_disclosure", side_effect=AssertionError):
@@ -368,16 +362,10 @@ class FolderTest(unittest.TestCase):
                          cell_exports.project_pseudonyms(self.project).sheet(BOUND, "x"))
         self.assertNotIn("合成の売上ブック", self.out.getvalue() + self.err.getvalue())
 
-    def store(self):
-        self.home.mkdir(exist_ok=True)
-        store = access.Store(self.home / "history.sqlite")
-        self.addCleanup(store.db.close)
-        return store
-
     def request(self, *args, review=None):
         with patch.object(gas, "review", side_effect=review):
             code = read.main(["request", "gas", "--project", self.project.name, *args])
-        return code, self.store()
+        return code, self.history()
 
     def confirm(self, disclosure="limited"):
         def review(project, sid, maximum, pseudonyms, full_books=None, **_):
@@ -573,7 +561,7 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
                 result = json.loads(output.getvalue())
                 self.assertEqual((code, result["status"], result["effect"], result.get("stage"), result.get("reason")),
                                  (1, "rejected", "none", stage, reason))
-                store = self.store()
+                store = self.history()
                 self.assertIsNone(store.publication_receipt(store.find_attempt(result["request_ref"])[0]))
         self.assertFalse(list((self.project / "sources").rglob("manifest.json")))
 
@@ -606,20 +594,17 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
         folder = gas.ensure_folder(self.project, BOUND, "売上")
         self.place(folder, {"Code.gs": CODE, "lib/Util.gs": "function util() {}"})
         self.assertEqual(self.request("--id", BOUND, review=self.confirm())[0], 0)
-        label = cell_exports.project_pseudonyms(self.project).spreadsheet(BOUND)[1:-1]
-        shared = gas.verify(self.project, BOUND, cell_exports.project_pseudonyms(self.project))
+        pseudonyms = cell_exports.project_pseudonyms(self.project)
+        shared = gas.verify(self.project, BOUND, pseudonyms)
         manifest = json.loads((shared / "manifest.json").read_text(encoding="utf-8"))
         for entry in manifest["files"]:
             self.assertEqual(hashlib.sha256((shared / entry["name"]).read_bytes()).hexdigest(), entry["sha256"])
         before = {p: p.read_bytes() for p in shared.rglob("*") if p.is_file()}
         self.place(folder, {"Code.gs": "function changed() {}"})
-        def fail_gate():
-            self.assertFalse((shared.parent / "releases" / "rel-does-not-exist").exists())
-            raise RuntimeError("synthetic gate failure")
-        pseudonyms = cell_exports.project_pseudonyms(self.project)
-        bundle = gas.prepare(self.project, BOUND, "limited", pseudonyms)
-        with self.assertRaisesRegex(RuntimeError, "synthetic gate failure"):
-            gas.publish(self.project, bundle, pseudonyms, before_visible=fail_gate)
+        # Fault the actual disclosure fence, not a test-only publication bypass.
+        with patch.object(execution.Publication, "__call__", side_effect=RuntimeError("synthetic gate failure")):
+            self.assertEqual(self.request("--id", BOUND, review=self.confirm())[0], 1)
+        self.assertEqual(list(shared.parent.iterdir()), [shared])
         self.assertEqual({p: p.read_bytes() for p in shared.rglob("*") if p.is_file()}, before)
         self.assertEqual(gas.verify(self.project, BOUND, pseudonyms), shared)
 
@@ -629,14 +614,16 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
                 raise OSError("synthetic journal failure")
             return real_release(project, label, release_id, path, digest, state, **kwargs)
         with patch.object(cell_exports, "gas_release", side_effect=fail_active):
-            with self.assertRaises(gas.PublicationUncertain):
-                gas.publish(self.project, gas.prepare(self.project, BOUND, "limited", pseudonyms), pseudonyms)
+            code, store = self.request("--id", BOUND, review=self.confirm())
+        self.assertEqual(code, 3)
+        self.assertEqual(store.db.execute("SELECT count(*) FROM publication_intents WHERE state='PENDING'").fetchone(),
+                         (1,))
         self.assertEqual(gas.verify(self.project, BOUND, pseudonyms), shared)
 
     def test_a_limit_lowered_during_review_stops_detailed_sharing(self):
         folder = gas.ensure_folder(self.project, BOUND, "売上")
         self.place(folder, {"Code.gs": CODE})
-        store = self.store()
+        store = self.history()
         store.update(BOUND, {}, disclosure="full")
         store.update(MASTER, {}, disclosure="full")
 
@@ -707,10 +694,7 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
 
     def test_window_shares_only_after_confirmation(self):
         import tkinter as tk
-        try:
-            root = tk.Tk()
-        except tk.TclError:
-            self.skipTest("no display")
+        root = tk_root()
 
         def close():
             try:
@@ -732,10 +716,6 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
         self.assertTrue(root.winfo_exists())
         self.assertIsNone(app.result)
         # A failure inside the window is logged by type only and disables sharing.
-        def widgets(window):
-            for child in window.winfo_children():
-                yield child
-                yield from widgets(child)
         reload_button = next(w for w in widgets(root) if getattr(w, "cget", None) and w.winfo_class() == "TButton"
                              and w.cget("text") == "再読み込み")
         with patch.object(gas, "prepare", side_effect=UnicodeDecodeError("utf-8", SLACK.encode(), 0, 1, "canary")), \

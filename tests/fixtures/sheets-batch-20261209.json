@@ -1,0 +1,526 @@
+{
+  "revision": "20261209",
+  "method": "POST",
+  "url": "https://sheets.googleapis.com/v4/spreadsheets/{spreadsheetId}:batchUpdate",
+  "request": "BatchUpdateSpreadsheetRequest",
+  "response": "BatchUpdateSpreadsheetResponse",
+  "schemas": {
+    "AddChartRequest": {
+      "chart": "EmbeddedChart"
+    },
+    "AddChartResponse": {
+      "chart": "EmbeddedChart"
+    },
+    "AddConditionalFormatRuleRequest": {
+      "index": "integer",
+      "rule": "ConditionalFormatRule"
+    },
+    "AddNamedRangeRequest": {
+      "namedRange": "NamedRange"
+    },
+    "AddNamedRangeResponse": {
+      "namedRange": "NamedRange"
+    },
+    "AddSheetRequest": {
+      "properties": "SheetProperties"
+    },
+    "AddSheetResponse": {
+      "properties": "SheetProperties"
+    },
+    "AppendCellsRequest": {
+      "fields": "string",
+      "rows": "RowData[]",
+      "sheetId": "integer",
+      "tableId": "string"
+    },
+    "AppendDimensionRequest": {
+      "dimension": [
+        "DIMENSION_UNSPECIFIED",
+        "ROWS",
+        "COLUMNS"
+      ],
+      "length": "integer",
+      "sheetId": "integer"
+    },
+    "BasicChartDomain": {
+      "domain": "ChartData",
+      "reversed": "boolean"
+    },
+    "BasicChartSeries": {
+      "color": "Color",
+      "colorStyle": "ColorStyle",
+      "series": "ChartData",
+      "targetAxis": [
+        "BASIC_CHART_AXIS_POSITION_UNSPECIFIED",
+        "BOTTOM_AXIS",
+        "LEFT_AXIS",
+        "RIGHT_AXIS"
+      ],
+      "type": [
+        "BASIC_CHART_TYPE_UNSPECIFIED",
+        "BAR",
+        "LINE",
+        "AREA",
+        "COLUMN",
+        "SCATTER",
+        "COMBO",
+        "STEPPED_AREA"
+      ]
+    },
+    "BasicChartSpec": {
+      "chartType": [
+        "BASIC_CHART_TYPE_UNSPECIFIED",
+        "BAR",
+        "LINE",
+        "AREA",
+        "COLUMN",
+        "SCATTER",
+        "COMBO",
+        "STEPPED_AREA"
+      ],
+      "compareMode": [
+        "BASIC_CHART_COMPARE_MODE_UNSPECIFIED",
+        "DATUM",
+        "CATEGORY"
+      ],
+      "domains": "BasicChartDomain[]",
+      "headerCount": "integer",
+      "interpolateNulls": "boolean",
+      "legendPosition": [
+        "BASIC_CHART_LEGEND_POSITION_UNSPECIFIED",
+        "BOTTOM_LEGEND",
+        "LEFT_LEGEND",
+        "RIGHT_LEGEND",
+        "TOP_LEGEND",
+        "NO_LEGEND"
+      ],
+      "lineSmoothing": "boolean",
+      "series": "BasicChartSeries[]",
+      "stackedType": [
+        "BASIC_CHART_STACKED_TYPE_UNSPECIFIED",
+        "NOT_STACKED",
+        "STACKED",
+        "PERCENT_STACKED"
+      ],
+      "threeDimensional": "boolean"
+    },
+    "BatchUpdateSpreadsheetRequest": {
+      "commentsViewMode": [
+        "COMMENTS_VIEW_MODE_UNSPECIFIED",
+        "COMMENTS_VIEW_MODE_DEFAULT_FOR_CURRENT_ACCESS",
+        "COMMENTS_VIEW_MODE_OMITTED",
+        "COMMENTS_VIEW_MODE_INCLUDED"
+      ],
+      "includeSpreadsheetInResponse": "boolean",
+      "requests": "Request[]",
+      "responseIncludeGridData": "boolean",
+      "responseRanges": "string[]"
+    },
+    "BatchUpdateSpreadsheetResponse": {
+      "commentUpdateState": [
+        "COMMENT_UPDATE_STATE_UNSPECIFIED",
+        "NO_UPDATES_REQUESTED",
+        "ALL_SAVED",
+        "ALL_FAILED_UNKNOWN_REASON"
+      ],
+      "replies": "Response[]",
+      "spreadsheetId": "string"
+    },
+    "BooleanCondition": {
+      "type": [
+        "CONDITION_TYPE_UNSPECIFIED",
+        "NUMBER_GREATER",
+        "NUMBER_GREATER_THAN_EQ",
+        "NUMBER_LESS",
+        "NUMBER_LESS_THAN_EQ",
+        "NUMBER_EQ",
+        "NUMBER_NOT_EQ",
+        "NUMBER_BETWEEN",
+        "NUMBER_NOT_BETWEEN",
+        "TEXT_CONTAINS",
+        "TEXT_NOT_CONTAINS",
+        "TEXT_STARTS_WITH",
+        "TEXT_ENDS_WITH",
+        "TEXT_EQ",
+        "TEXT_IS_EMAIL",
+        "TEXT_IS_URL",
+        "DATE_EQ",
+        "DATE_BEFORE",
+        "DATE_AFTER",
+        "DATE_ON_OR_BEFORE",
+        "DATE_ON_OR_AFTER",
+        "DATE_BETWEEN",
+        "DATE_NOT_BETWEEN",
+        "DATE_IS_VALID",
+        "ONE_OF_RANGE",
+        "ONE_OF_LIST",
+        "BLANK",
+        "NOT_BLANK",
+        "CUSTOM_FORMULA",
+        "BOOLEAN",
+        "TEXT_NOT_EQ",
+        "DATE_NOT_EQ",
+        "FILTER_EXPRESSION"
+      ],
+      "values": "ConditionValue[]"
+    },
+    "BooleanRule": {
+      "condition": "BooleanCondition",
+      "format": "CellFormat"
+    },
+    "CellData": {
+      "dataValidation": "DataValidationRule",
+      "note": "string",
+      "pivotTable": "PivotTable",
+      "userEnteredFormat": "CellFormat",
+      "userEnteredValue": "ExtendedValue"
+    },
+    "CellFormat": {
+      "backgroundColor": "Color",
+      "backgroundColorStyle": "ColorStyle",
+      "horizontalAlignment": [
+        "HORIZONTAL_ALIGN_UNSPECIFIED",
+        "LEFT",
+        "CENTER",
+        "RIGHT"
+      ],
+      "hyperlinkDisplayType": [
+        "HYPERLINK_DISPLAY_TYPE_UNSPECIFIED",
+        "LINKED",
+        "PLAIN_TEXT"
+      ],
+      "numberFormat": "NumberFormat",
+      "textDirection": [
+        "TEXT_DIRECTION_UNSPECIFIED",
+        "LEFT_TO_RIGHT",
+        "RIGHT_TO_LEFT"
+      ],
+      "textFormat": "TextFormat",
+      "verticalAlignment": [
+        "VERTICAL_ALIGN_UNSPECIFIED",
+        "TOP",
+        "MIDDLE",
+        "BOTTOM"
+      ],
+      "wrapStrategy": [
+        "WRAP_STRATEGY_UNSPECIFIED",
+        "OVERFLOW_CELL",
+        "LEGACY_WRAP",
+        "CLIP",
+        "WRAP"
+      ]
+    },
+    "ChartData": {
+      "aggregateType": [
+        "CHART_AGGREGATE_TYPE_UNSPECIFIED",
+        "AVERAGE",
+        "COUNT",
+        "MAX",
+        "MEDIAN",
+        "MIN",
+        "SUM"
+      ],
+      "sourceRange": "ChartSourceRange"
+    },
+    "ChartSourceRange": {
+      "sources": "GridRange[]"
+    },
+    "ChartSpec": {
+      "altText": "string",
+      "backgroundColor": "Color",
+      "backgroundColorStyle": "ColorStyle",
+      "basicChart": "BasicChartSpec",
+      "fontName": "string",
+      "hiddenDimensionStrategy": [
+        "CHART_HIDDEN_DIMENSION_STRATEGY_UNSPECIFIED",
+        "SKIP_HIDDEN_ROWS_AND_COLUMNS",
+        "SKIP_HIDDEN_ROWS",
+        "SKIP_HIDDEN_COLUMNS",
+        "SHOW_ALL"
+      ],
+      "maximized": "boolean",
+      "sortSpecs": "SortSpec[]",
+      "subtitle": "string",
+      "subtitleTextFormat": "TextFormat",
+      "title": "string",
+      "titleTextFormat": "TextFormat"
+    },
+    "Color": {
+      "alpha": "number",
+      "blue": "number",
+      "green": "number",
+      "red": "number"
+    },
+    "ColorStyle": {
+      "rgbColor": "Color",
+      "themeColor": [
+        "THEME_COLOR_TYPE_UNSPECIFIED",
+        "TEXT",
+        "BACKGROUND",
+        "ACCENT1",
+        "ACCENT2",
+        "ACCENT3",
+        "ACCENT4",
+        "ACCENT5",
+        "ACCENT6",
+        "LINK"
+      ]
+    },
+    "ConditionValue": {
+      "relativeDate": [
+        "RELATIVE_DATE_UNSPECIFIED",
+        "PAST_YEAR",
+        "PAST_MONTH",
+        "PAST_WEEK",
+        "YESTERDAY",
+        "TODAY",
+        "TOMORROW"
+      ],
+      "userEnteredValue": "string"
+    },
+    "ConditionalFormatRule": {
+      "booleanRule": "BooleanRule",
+      "ranges": "GridRange[]"
+    },
+    "DataValidationRule": {
+      "condition": "BooleanCondition",
+      "inputMessage": "string",
+      "showCustomUi": "boolean",
+      "strict": "boolean"
+    },
+    "DeleteDimensionRequest": {
+      "range": "DimensionRange"
+    },
+    "DeleteNamedRangeRequest": {
+      "namedRangeId": "string"
+    },
+    "DeleteSheetRequest": {
+      "sheetId": "integer"
+    },
+    "DimensionRange": {
+      "dimension": [
+        "DIMENSION_UNSPECIFIED",
+        "ROWS",
+        "COLUMNS"
+      ],
+      "endIndex": "integer",
+      "sheetId": "integer",
+      "startIndex": "integer"
+    },
+    "EmbeddedChart": {
+      "chartId": "integer",
+      "position": "EmbeddedObjectPosition",
+      "spec": "ChartSpec"
+    },
+    "EmbeddedObjectPosition": {
+      "newSheet": "boolean",
+      "overlayPosition": "OverlayPosition",
+      "sheetId": "integer"
+    },
+    "ExtendedValue": {
+      "boolValue": "boolean",
+      "formulaValue": "string",
+      "numberValue": "number",
+      "stringValue": "string"
+    },
+    "GridCoordinate": {
+      "columnIndex": "integer",
+      "rowIndex": "integer",
+      "sheetId": "integer"
+    },
+    "GridProperties": {
+      "columnCount": "integer",
+      "columnGroupControlAfter": "boolean",
+      "frozenColumnCount": "integer",
+      "frozenRowCount": "integer",
+      "hideGridlines": "boolean",
+      "rowCount": "integer",
+      "rowGroupControlAfter": "boolean"
+    },
+    "GridRange": {
+      "endColumnIndex": "integer",
+      "endRowIndex": "integer",
+      "sheetId": "integer",
+      "startColumnIndex": "integer",
+      "startRowIndex": "integer"
+    },
+    "InsertDimensionRequest": {
+      "inheritFromBefore": "boolean",
+      "range": "DimensionRange"
+    },
+    "MoveDimensionRequest": {
+      "destinationIndex": "integer",
+      "source": "DimensionRange"
+    },
+    "NamedRange": {
+      "name": "string",
+      "namedRangeId": "string",
+      "range": "GridRange"
+    },
+    "NumberFormat": {
+      "pattern": "string",
+      "type": [
+        "NUMBER_FORMAT_TYPE_UNSPECIFIED",
+        "TEXT",
+        "NUMBER",
+        "PERCENT",
+        "CURRENCY",
+        "DATE",
+        "TIME",
+        "DATE_TIME",
+        "SCIENTIFIC"
+      ]
+    },
+    "OverlayPosition": {
+      "anchorCell": "GridCoordinate",
+      "heightPixels": "integer",
+      "offsetXPixels": "integer",
+      "offsetYPixels": "integer",
+      "widthPixels": "integer"
+    },
+    "PivotGroup": {
+      "label": "string",
+      "repeatHeadings": "boolean",
+      "showTotals": "boolean",
+      "sortOrder": [
+        "SORT_ORDER_UNSPECIFIED",
+        "ASCENDING",
+        "DESCENDING"
+      ],
+      "sourceColumnOffset": "integer"
+    },
+    "PivotTable": {
+      "columns": "PivotGroup[]",
+      "dataSourceId": "string",
+      "rows": "PivotGroup[]",
+      "source": "GridRange",
+      "valueLayout": [
+        "HORIZONTAL",
+        "VERTICAL"
+      ],
+      "values": "PivotValue[]"
+    },
+    "PivotValue": {
+      "calculatedDisplayType": [
+        "PIVOT_VALUE_CALCULATED_DISPLAY_TYPE_UNSPECIFIED",
+        "PERCENT_OF_ROW_TOTAL",
+        "PERCENT_OF_COLUMN_TOTAL",
+        "PERCENT_OF_GRAND_TOTAL"
+      ],
+      "formula": "string",
+      "name": "string",
+      "sourceColumnOffset": "integer",
+      "summarizeFunction": [
+        "PIVOT_STANDARD_VALUE_FUNCTION_UNSPECIFIED",
+        "SUM",
+        "COUNTA",
+        "COUNT",
+        "COUNTUNIQUE",
+        "AVERAGE",
+        "MAX",
+        "MIN",
+        "MEDIAN",
+        "PRODUCT",
+        "STDEV",
+        "STDEVP",
+        "VAR",
+        "VARP",
+        "CUSTOM",
+        "NONE"
+      ]
+    },
+    "RepeatCellRequest": {
+      "cell": "CellData",
+      "fields": "string",
+      "range": "GridRange"
+    },
+    "Request": {
+      "addChart": "AddChartRequest",
+      "addConditionalFormatRule": "AddConditionalFormatRuleRequest",
+      "addNamedRange": "AddNamedRangeRequest",
+      "addSheet": "AddSheetRequest",
+      "appendCells": "AppendCellsRequest",
+      "appendDimension": "AppendDimensionRequest",
+      "deleteDimension": "DeleteDimensionRequest",
+      "deleteNamedRange": "DeleteNamedRangeRequest",
+      "deleteSheet": "DeleteSheetRequest",
+      "insertDimension": "InsertDimensionRequest",
+      "moveDimension": "MoveDimensionRequest",
+      "repeatCell": "RepeatCellRequest",
+      "setDataValidation": "SetDataValidationRequest",
+      "sortRange": "SortRangeRequest",
+      "updateCells": "UpdateCellsRequest",
+      "updateNamedRange": "UpdateNamedRangeRequest",
+      "updateSheetProperties": "UpdateSheetPropertiesRequest"
+    },
+    "Response": {
+      "addChart": "AddChartResponse",
+      "addNamedRange": "AddNamedRangeResponse",
+      "addSheet": "AddSheetResponse"
+    },
+    "RowData": {
+      "values": "CellData[]"
+    },
+    "SetDataValidationRequest": {
+      "filteredRowsIncluded": "boolean",
+      "range": "GridRange",
+      "rule": "DataValidationRule"
+    },
+    "SheetProperties": {
+      "gridProperties": "GridProperties",
+      "hidden": "boolean",
+      "index": "integer",
+      "rightToLeft": "boolean",
+      "sheetId": "integer",
+      "sheetType": [
+        "SHEET_TYPE_UNSPECIFIED",
+        "GRID",
+        "OBJECT",
+        "DATA_SOURCE"
+      ],
+      "tabColor": "Color",
+      "tabColorStyle": "ColorStyle",
+      "title": "string"
+    },
+    "SortRangeRequest": {
+      "range": "GridRange",
+      "sortSpecs": "SortSpec[]"
+    },
+    "SortSpec": {
+      "backgroundColor": "Color",
+      "backgroundColorStyle": "ColorStyle",
+      "dimensionIndex": "integer",
+      "foregroundColor": "Color",
+      "foregroundColorStyle": "ColorStyle",
+      "sortOrder": [
+        "SORT_ORDER_UNSPECIFIED",
+        "ASCENDING",
+        "DESCENDING"
+      ]
+    },
+    "TextFormat": {
+      "bold": "boolean",
+      "fontFamily": "string",
+      "fontSize": "integer",
+      "foregroundColor": "Color",
+      "foregroundColorStyle": "ColorStyle",
+      "italic": "boolean",
+      "strikethrough": "boolean",
+      "underline": "boolean"
+    },
+    "UpdateCellsRequest": {
+      "fields": "string",
+      "range": "GridRange",
+      "rows": "RowData[]",
+      "start": "GridCoordinate"
+    },
+    "UpdateNamedRangeRequest": {
+      "fields": "string",
+      "namedRange": "NamedRange"
+    },
+    "UpdateSheetPropertiesRequest": {
+      "fields": "string",
+      "properties": "SheetProperties"
+    }
+  }
+}

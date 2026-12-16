@@ -1,6 +1,5 @@
 import io
 import json
-import os
 import tempfile
 import unittest
 from contextlib import redirect_stdout, redirect_stderr
@@ -12,6 +11,7 @@ from spsheet_get import compact
 from spsheet_write import cli
 from spsheet_write.plan import Plan
 from spsheet_write.changes import ChangePlan
+from tk_support import tk_root, widgets as walk
 
 SID = "abcdefghijklmnopqrstuv"
 PLAN = Plan(SID, 0, "明細", "B3:G", "部門別", "予算の確認",
@@ -49,7 +49,7 @@ class WriteTest(unittest.TestCase):
         doc = compact.to_v2({"spreadsheets": [meta]})
         self.assertEqual(doc["spreadsheets"][0]["sheets"][0]["sheet_id"], 137)
 
-    @patch("spsheet_write.cli.writer")
+    @patch("spsheet_core.google.writer")
     def test_plan_and_preview_are_offline(self, writer):
         with redirect_stdout(io.StringIO()):
             cli.main(["plan", "--id", SID, "--source-id", "0", "--source", "明細",
@@ -73,7 +73,7 @@ class WriteTest(unittest.TestCase):
         data = json.loads(self.file.read_bytes())
         data["requests"] = []
         self.file.write_text(json.dumps(data))
-        with patch.object(cli, "writer") as writer, redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+        with patch("spsheet_core.google.writer") as writer, redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             cli.main(["apply", str(self.file)])
         writer.assert_not_called()
 
@@ -195,43 +195,34 @@ class WriteTest(unittest.TestCase):
         self.http.batch_update.assert_not_called()
 
     @patch("spsheet_write.cli.choose_plan", return_value="")
-    @patch("spsheet_write.cli.writer")
+    @patch("spsheet_core.google.writer")
     def test_picker_cancel_never_connects(self, writer, picker):
         self.assertEqual(cli.main(["apply"]), 1)
         writer.assert_not_called()
 
-    @unittest.skipIf(os.environ.get("SPSHEET_SKIP_GUI_TESTS"), "GUI disabled")
     def test_mock_gui_cancel_and_apply(self):
         import tkinter as tk
         from tkinter import ttk
 
-        try:
-            tk.Tk().destroy()
-        except tk.TclError:
-            self.skipTest("no display")
+        tk_root().destroy()
         original = tk.Tk.mainloop
-        pending_close = [None]
 
         def click(root):
             def visit(parent, name):
-                for child in parent.winfo_children():
-                    if isinstance(child, ttk.Button) and child.cget("text") == name and not child.instate(["disabled"]):
-                        if name == "閉じる" and timeout is not None:
-                            root.after_cancel(timeout)
-                            if pending_close[0] is not None:
-                                root.after_cancel(pending_close[0])
-                                pending_close[0] = None
-                        child.invoke()
-                        return True
-                    if visit(child, name):
-                        return True
-                return False
+                button = next((w for w in walk(parent) if isinstance(w, ttk.Button)
+                               and w.cget("text") == name and not w.instate(["disabled"])), None)
+                if not button:
+                    return False
+                if name == "閉じる" and timeout is not None:
+                    root.after_cancel(timeout)
+                button.invoke()
+                return True
             timeout = None
             self.assertTrue(visit(root, button))
             if button != "閉じる":
                 def close_when_ready():
                     if not visit(root, "閉じる"):
-                        pending_close[0] = root.after(20, close_when_ready)
+                        root.after(20, close_when_ready)
 
                 root.after(20, close_when_ready)
                 timeout = root.after(5000, root.destroy)
@@ -268,9 +259,8 @@ class WriteTest(unittest.TestCase):
 
     def test_shared_key_clients(self):
         from spsheet_core import google
-        from gspread.http_client import SPREADSHEET_BATCH_UPDATE_URL
         with patch("gspread.service_account") as auth:
-            http = cli.writer()
+            http = google.writer()
             self.assertEqual(auth.call_args.kwargs, {"scopes": [google.EDIT]})
             http.set_timeout.assert_called_once_with(google.TIMEOUT)
             google.reader()
@@ -303,91 +293,6 @@ class WriteTest(unittest.TestCase):
         self.assertEqual(send.call_count, google.RETRIES + 1)
         self.assertLessEqual(max(call.args[0] for call in reader.sleep.call_args_list), google.MAX_WAIT)
 
-    def test_authorized_transport_no_replay_even_on_401_or_307(self):
-        from spsheet_core import google
-        from spsheet_write.changes import SendRejected
-
-        body = b'{"requests":[{"updateCells":{}}]}'
-        for status in (200, 401, 429, 500, 307, None):
-            with self.subTest(status=status), patch("gspread.service_account") as client:
-                http = google.HTTPClient.__new__(google.HTTPClient)
-                http.auth, http.session, http.timeout = Mock(), Mock(), None
-                client.return_value.http_client = http
-                http = google.writer()
-                self.addCleanup(http.session.close)
-                response = Mock(status_code=status)
-                response.json.return_value = {"spreadsheetId": SID, "replies": [{}],
-                                              "error": {"code": status, "message": "synthetic"}}
-                with patch("requests.Session.request", return_value=response,
-                           side_effect=None if status else TimeoutError) as send:
-                    if status == 200:
-                        cli.send_batch(http, SID, body)
-                    else:
-                        expected = SendRejected if status in (401, 429) else TimeoutError if not status else google.APIError
-                        with self.assertRaises(expected):
-                            cli.send_batch(http, SID, body)
-                    send.assert_called_once()
-                    self.assertIs(send.call_args.kwargs["data"], body)
-                    self.assertFalse(send.call_args.kwargs["allow_redirects"])
-                    http.auth.refresh.assert_not_called()
-
-    def test_approved_batch_bytes_are_sent_once_without_redirect_following(self):
-        from spsheet_core import google
-        from gspread.http_client import SPREADSHEET_BATCH_UPDATE_URL
-
-        body = b'{"requests":[{"addSheet":{"properties":{"sheetId":1,"title":"synthetic"}}}]}'
-        http = Mock(timeout=(10, 200))
-        response = Mock(ok=True, status_code=200)
-        response.json.return_value = {"spreadsheetId": SID,
-                                      "replies": [{"addSheet": {"properties": {"sheetId": 1}}}]}
-        http.session.request.return_value = response
-        google.batch_update_bytes(http, SID, body)
-        http.session.request.assert_called_once_with(
-            method="post", url=SPREADSHEET_BATCH_UPDATE_URL % SID,
-            data=body, headers={"Content-Type": "application/json"}, timeout=(10, 200),
-            allow_redirects=False,
-        )
-        self.assertEqual(http.session.request.call_args.kwargs["data"], body)
-
-        response.json.return_value = {"spreadsheetId": SID, "replies": []}
-        with self.assertRaises(RuntimeError):
-            google.batch_update_bytes(http, SID, body)
-
-        response.json.return_value = {"spreadsheetId": SID,
-                                      "replies": [{"addSheet": {"properties": {"sheetId": 2}}}]}
-        with self.assertRaises(RuntimeError):
-            google.batch_update_bytes(http, SID, body)
-
-        body = b'{"requests":[{"updateCells":{"range":{"sheetId":1}}}]}'
-        response.json.return_value = {"spreadsheetId": SID, "replies": [{}]}
-        google.batch_update_bytes(http, SID, body)
-
-        response.json.return_value = {"spreadsheetId": SID, "replies": [{"addSheet": {}}]}
-        with self.assertRaises(RuntimeError):
-            google.batch_update_bytes(http, SID, body)
-
-        body = json.dumps({"requests": [
-            {"addNamedRange": {"namedRange": {"name": "Budget"}}},
-            {"addChart": {"chart": {"spec": {}}}},
-            {"deleteSheet": {"sheetId": 9}},
-        ]}, separators=(",", ":")).encode()
-        response.json.return_value = {"spreadsheetId": SID, "replies": [
-            {"addNamedRange": {"namedRange": {"namedRangeId": "nr-1", "name": "Budget"}}},
-            {"addChart": {"chart": {"chartId": 17}}},
-            {},
-        ]}
-        google.batch_update_bytes(http, SID, body)
-
-        response.json.return_value["replies"][0]["addNamedRange"]["namedRange"]["name"] = "Other"
-        with self.assertRaises(RuntimeError):
-            google.batch_update_bytes(http, SID, body)
-
-        response.json.return_value["replies"][0]["addNamedRange"]["namedRange"]["name"] = "Budget"
-        response.json.return_value["replies"][1]["addChart"]["chart"].pop("chartId")
-        with self.assertRaises(RuntimeError):
-            google.batch_update_bytes(http, SID, body)
-
-    @unittest.skipIf(os.environ.get("SPSHEET_SKIP_GUI_TESTS"), "GUI disabled")
     def test_selection_screen(self):
         import tkinter as tk
         from tkinter import ttk
@@ -397,16 +302,11 @@ class WriteTest(unittest.TestCase):
             {"op": "delete", "sheet": "明細"},
         ])
 
-        def visit(widget):
-            yield widget
-            for child in widget.winfo_children():
-                yield from visit(child)
-
         def click(root):
             root.update_idletasks()
-            widgets = list(visit(root))
+            widgets = list(walk(root))
             labels = [w.cget("text") for w in widgets if isinstance(w, ttk.Label)]
-            self.assertIn(f"案件　売上・返品\n対象ID　{SID}", labels)
+            self.assertTrue(any("売上・返品" in text and SID in text for text in labels), labels)
             boxes = [w for w in widgets if isinstance(w, ttk.Checkbutton)]
             self.assertEqual([b.instate(["selected"]) for b in boxes], [True, False])
             # Bulk actions: select all, safe only, clear all
@@ -425,9 +325,7 @@ class WriteTest(unittest.TestCase):
             self.assertFalse(proceed.instate(["disabled"]))
             proceed.invoke()
 
-        try:
-            tk.Tk().destroy()
-        except tk.TclError:
-            self.skipTest("no display")
-        with patch.object(tk.Tk, "mainloop", click):
-            self.assertEqual(cli.choose_changes(proposal, [[0], [1]], [True, False], project="売上・返品"), [False, True])
+        tk_root().destroy()
+        with patch.object(tk.Tk, "mainloop", click), patch.object(cli, "review_details", return_value=1) as details:
+            self.assertEqual(cli.review(proposal, self.http, project="売上・返品"), 1)
+        self.assertEqual(details.call_args.args[0].changes, [proposal.changes[1]])

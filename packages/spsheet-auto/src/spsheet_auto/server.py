@@ -18,54 +18,55 @@ class _InvalidRequest(ValueError):
 
 def dispatch(request):
     # Return only explicit command results. Never forward process output or tracebacks.
-    if type(request) is dict and set(request) == {"health"} and request["health"] is True:
+    if type(request) is not dict:
+        raise ValueError
+    keys = request.keys()
+    if keys == {"health"} and request["health"] is True:
         return 0, "受信側は応答しています．"
-    if type(request) is dict and set(request) == {"capabilities"} and request["capabilities"] is True:
+    if keys == {"capabilities"} and request["capabilities"] is True:
         return 0, outcome.SCHEMA
-    if (type(request) is dict and set(request) == {"capabilities", "schema"}
-            and request["capabilities"] is True and request["schema"] in (outcome.SCHEMA_V2, outcome.SCHEMA_V3)):
+    if (keys == {"capabilities", "schema"} and request["capabilities"] is True
+            and request["schema"] in (outcome.SCHEMA_V2, outcome.SCHEMA_V3)):
         return 0, request["schema"]
-    if type(request) is dict and set(request) == {"schema", "request_ref", "payload"}:
-        ref, payload = request["request_ref"], request["payload"]
-        schema = request["schema"]
-        if schema not in (outcome.SCHEMA, outcome.SCHEMA_V2, outcome.SCHEMA_V3) or type(payload) is not dict or set(payload) not in (
-                {"read", "args"}, {"write", "review", "project"}):
+    if keys == {"schema", "request_ref", "payload"}:
+        ref, payload, schema = request["request_ref"], request["payload"], request["schema"]
+        if (schema not in outcome.SCHEMAS or type(payload) is not dict
+                or payload.keys() not in ({"read", "args"}, {"write", "review", "project"})):
             raise ValueError
         command = "read" if "read" in payload else "write"
         outcome.Outcome("invalid").project(command, ref)  # Validate before executing.
-        token = outcome.request_ref.set(ref)
-        previous = outcome.current.set(None)
-        try:
-            code, _ = dispatch(payload)
-            result = outcome.resolved(code)
-        except _InvalidRequest:
-            result = outcome.Outcome("invalid")
-        except Exception as exc:
-            # The unwrapped dispatch owns the pre-execution validation. After
-            # that point an unexpected failure cannot prove no side effect.
-            access.record_error(exc, stage="execute")
-            result = outcome.Outcome("unknown", reason=outcome.reason_for(exc), stage="execute")
-        finally:
-            outcome.current.reset(previous)
-            outcome.request_ref.reset(token)
-        return result.code, receiver.encode(result.project(command, ref, schema=schema)).decode()
+        with outcome.request_ref.set(ref), outcome.current.set(None):
+            try:
+                code, _ = dispatch(payload)
+                result = outcome.resolved(code)
+            except _InvalidRequest:
+                result = outcome.Outcome("invalid")
+            except Exception as exc:
+                # After validation an unexpected failure cannot prove no side effect.
+                access.record_error(exc, stage="execute")
+                result = outcome.Outcome("unknown", reason=outcome.reason_for(exc), stage="execute")
+        wire = result.project(command, ref, schema=schema)
+        if schema == outcome.SCHEMA_V2:
+            # Early v2 senders reject even optional reasons. They advertise the same capability.
+            wire.pop("reason", None)
+        return result.code, receiver.encode(wire).decode()
     messages = []
 
     def report(message, **kwargs):
         messages.append(message)
 
-    if isinstance(request, dict) and set(request) == {"read", "args"}:
+    if keys == {"read", "args"}:
         kind = request["read"]
         try:
             _, args = execution.read_request(kind, request["args"])
         except (ValueError, TypeError, RecursionError, KeyError, OSError) as exc:
             raise _InvalidRequest from exc
         code = access.run(lambda store: execution.execute(store, kind, args, report=report), report=report)
-    elif isinstance(request, dict) and set(request) == {"write", "review", "project", "retry"}:
+    elif keys == {"write", "review", "project", "retry"}:
         # The sender's session key is readable by the AI, so a forwarded flag cannot prove that a
         # human asked. Re-examining a declined proposal is a human action on this side, like manage.
         return 1, cli.RETRY_ON_RECEIVER
-    elif isinstance(request, dict) and set(request) == {"write", "review", "project"}:
+    elif keys == {"write", "review", "project"}:
         try:
             project = request["project"]
             if project is not None:

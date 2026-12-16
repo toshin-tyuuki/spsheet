@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import Mock
 
 from spsheet_write import gas
+from tk_support import tk_root
 
 
 class CandidateViewTest(unittest.TestCase):
@@ -88,7 +89,7 @@ class CandidateViewTest(unittest.TestCase):
         change.current = Mock()
         change.composed = None
         with self.assertRaises(gas.ReviewError):
-            change.export_candidate(self.model)
+            change.export_candidate(self.model, "a" * 32, "b" * 64, on_placed=self.fail)
 
     def test_non_lf_changes_are_not_swallowed_by_diff(self):
         # JS treats U+2028 as a line break but form feed as whitespace.
@@ -97,15 +98,11 @@ class CandidateViewTest(unittest.TestCase):
         self.assertIn("-return\u20281;", lines)
         self.assertIn("+return\f1;", lines)
 
-    @unittest.skipIf(os.environ.get("SPSHEET_SKIP_GUI_TESTS"), "GUI disabled")
     def test_native_final_page(self):
         import tkinter as tk
         from tkinter import ttk
         from spsheet_core import review_style as ui
-        try:
-            root = tk.Tk()
-        except tk.TclError:
-            self.skipTest("no display")
+        root = tk_root()
         self.addCleanup(root.destroy)
         root.title("spsheet-test-gas-final")
         root.geometry("900x560")

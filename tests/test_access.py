@@ -5,7 +5,6 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -23,6 +22,18 @@ class AccessTest(unittest.TestCase):
         store = access.Store(self.path)
         self.addCleanup(store.db.close)
         return store
+
+    def legacy_schema(self, version):
+        """Leave intact jobs/rules, removing the schema objects under migration."""
+        with closing(sqlite3.connect(self.path)) as db, db:
+            for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='trigger'").fetchall():
+                db.execute(f'DROP TRIGGER "{name}"')
+            for name in ("policy_rev", "policy_global", "attempts"):
+                db.execute(f"DROP TABLE {name}")
+            if version == 1:
+                db.execute("DROP TABLE disclosures")
+            db.execute("DELETE FROM settings WHERE name='v4_write_guard'")
+            db.execute(f"PRAGMA user_version={version}")
 
     def test_migration_keeps_prohibitions_jobs_and_reservations(self):
         with closing(sqlite3.connect(self.path)) as db:
@@ -68,20 +79,13 @@ class AccessTest(unittest.TestCase):
         self.assertLess((self.folder / "errors.log").stat().st_size, 1000)
 
     def test_callback_fault_is_not_reported_as_pre_execution_rejection(self):
-        t = outcome.request_ref.set("R-" + "0" * 32)
-        current = outcome.current.set(None)
-        try:
-            with redirect_stderr(io.StringIO()):
-                self.assertEqual(access.run(Mock(side_effect=RuntimeError("synthetic-private"))), 3)
+        with outcome.request_ref.set("R-" + "0" * 32), outcome.current.set(None), redirect_stderr(io.StringIO()):
+            self.assertEqual(access.run(Mock(side_effect=RuntimeError("synthetic-private"))), 3)
             observed = outcome.current.get()
-            self.assertEqual((observed.status, observed.effect, observed.stage),
-                             ("unknown", "unknown", "execute"))
+            self.assertEqual((observed.status, observed.effect, observed.stage), ("unknown", "unknown", "execute"))
             log = (self.folder / "errors.log").read_text(encoding="utf-8")
             self.assertIn("request=R-" + "0" * 32, log)
             self.assertNotIn("synthetic-private", log)
-        finally:
-            outcome.current.reset(current)
-            outcome.request_ref.reset(t)
 
     def test_failed_migration_rolls_back_schema_and_data(self):
         with closing(sqlite3.connect(self.path)) as db:
@@ -102,31 +106,20 @@ class AccessTest(unittest.TestCase):
         store = self.store()
         store.update("a", {"structure": ("許可", 0), "delete": ("禁止", 0)})
         store.db.close()
-        with closing(sqlite3.connect(self.path)) as db:
-            db.execute("PRAGMA user_version=1")
-            for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='trigger'").fetchall():
-                db.execute(f'DROP TRIGGER "{name}"')
-            db.execute("DROP TABLE disclosures")
-            db.execute("DROP TABLE policy_rev")
-            db.execute("DROP TABLE policy_global")
-            db.execute("DROP TABLE attempts")
+        self.legacy_schema(1)
         store = self.store()
         self.assertEqual(store.disclosure("a"), "limited")
         self.assertEqual(store.auto_disclosure("a"), "limited")
         self.assertEqual(store.mode("a", "structure"), "許可")
         self.assertEqual(store.mode("a", "delete"), "禁止")
         self.assertEqual(store.db.execute("PRAGMA user_version").fetchone(), (5,))
-        store.update("a", {}, disclosure="full", auto_disclosure="full")
-        self.assertEqual(store.disclosure("a"), "full")
-        self.assertEqual(store.auto_disclosure("a"), "full")
-        # Auto default can stay limited while management limit remains full.
-        store.update("a", {}, auto_disclosure="limited")
-        self.assertEqual(store.disclosure("a"), "full")
-        self.assertEqual(store.auto_disclosure("a"), "limited")
-        # Lowering management limit to limited also clamps auto default to limited.
-        store.update("a", {}, disclosure="limited")
-        self.assertEqual(store.disclosure("a"), "limited")
-        self.assertEqual(store.auto_disclosure("a"), "limited")
+        for options, expected in (
+            (dict(disclosure="full", auto_disclosure="full"), ("full", "full")),
+            (dict(auto_disclosure="limited"), ("full", "limited")),
+            (dict(disclosure="limited", auto_disclosure="full"), ("limited", "limited")),
+        ):
+            store.update("a", {}, **options)
+            self.assertEqual((store.disclosure("a"), store.auto_disclosure("a")), expected)
         # Book title cache survives reopen.
         store.set_book_title("a", "合成の売上台帳")
         self.assertEqual(self.store().book_title("a"), "合成の売上台帳")
@@ -237,32 +230,26 @@ with exclusive(Path(sys.argv[1])):
         self.assertEqual(store.disclosure("book_full"), "full")
         self.assertEqual(store.auto_disclosure("book_full"), "limited")
 
-    def test_v3_to_v4_policy_revisions_compare_update_and_attempt_ledger(self):
+    def test_saved_draft_tracks_only_edited_fields_and_requires_both_revisions(self):
         store = self.store()
-        self.assertEqual(store.db.execute("PRAGMA user_version").fetchone(), (5,))
-        before = store.snapshot_policy("synthetic-book", now=10)
-        self.assertEqual((before.book_rev, before.global_rev, before.auto), (0, 0, "limited"))
-        saved = store.compare_update(
-            "synthetic-book", before, {"rules"}, {"structure": ("許可", 0)}
-        )
-        self.assertIsInstance(saved, access.PolicyUpdated)
-        self.assertEqual(saved.snapshot.book_rev, 1)
-        conflict = store.compare_update("synthetic-book", before, {"rules"}, {"delete": ("禁止", 0)})
-        self.assertIsInstance(conflict, access.PolicyConflict)
-        self.assertEqual(store.mode("synthetic-book", "delete"), "確認")
-        refreshed = store.snapshot_policy("synthetic-book")
-        store.set_paused(True)
-        conflict = store.compare_update("synthetic-book", refreshed, {"rules"}, {"delete": ("禁止", 0)})
-        self.assertIsInstance(conflict, access.PolicyConflict)
-        self.assertEqual(conflict.current.global_rev, refreshed.global_rev + 1)
+        base = store.snapshot_policy("a")
+        draft = {"__changes__": {"structure": ("許可", 0)}, "__policy_snapshot__": base,
+                 "__dirty_fields__": ("rules", "headers"), "__scopes__": ({(0, 1, 1, 2)}, {42})}
+        saved = store.apply_draft("a", draft).snapshot
+        self.assertEqual((saved.book_rev, saved.header_ranges, saved.append_tabs), (1, ((0, 1, 1, 2),), ()))
+        self.assertEqual(saved.mode("structure"), "許可")
+        with self.assertRaises(ValueError):
+            store.apply_draft("a", {"__changes__": {}})
+        for expected in (base, saved):
+            if expected is saved:
+                store.set_paused(True)
+            conflict = store.apply_draft("a", {"delete": ("禁止", 0)}, expected=expected)
+            self.assertIsInstance(conflict, access.PolicyConflict)
+            self.assertEqual(store.mode("a", "delete"), "確認")
+        self.assertEqual(conflict.current.global_rev, saved.global_rev + 1)
 
-        store.update("expired-book", {"structure": ("許可", int(time.time()) - 1)})
-        expired = store.snapshot_policy("expired-book")
-        result = store.compare_update("expired-book", expired, {"rules"},
-                                      {"structure": ("許可", int(time.time()) - 1)})
-        self.assertIsInstance(result, access.PolicyExpired)
-        self.assertEqual(store.mode("expired-book", "structure"), "確認")
-
+    def test_typed_attempt_transition_and_unresolved_lookup(self):
+        store = self.store()
         attempt = store.create_attempt("synthetic-book", "write", request_ref="R-" + "1" * 32,
                                        proposal_ref="a" * 64, selected_count=2,
                                        unselected_count=1)
@@ -278,34 +265,32 @@ with exclusive(Path(sys.argv[1])):
         second = store.create_attempt("synthetic-book", "read", request_ref="R-" + "2" * 32, state="UNKNOWN")
         self.assertEqual(store.find_attempt("R-" + "2" * 32)[0], second)
         self.assertEqual(store.attempt_history_page(status_class="unresolved", ref="R-" + "2" * 32)[0][0], second)
-        store.log("synthetic-book", "結果未確認", "構造")
-        self.assertEqual(len(store.history_page(status_class="unresolved", book="synthetic-book")), 1)
-        page = store.history_page(limit=1)
-        self.assertEqual(len(page), 1)
-        self.assertEqual(store.history_page(cursor=(page[-1][0], page[-1][4])), [])
-        store.log("synthetic-book", "取得に失敗しました", "取得")
-        store.log("synthetic-book", "取得", "構造")
-        self.assertEqual([row[2] for row in store.history_page(status_class="applied", book="synthetic-book")],
-                         ["取得"])
-        self.assertEqual(store.history_page(status_class="failure", book="synthetic-book"), [])
-        self.assertEqual([row[2] for row in store.history_page(status_class="unresolved", book="synthetic-book")],
-                         ["結果未確認"])
 
     def test_attempt_history_pages_205_unique_rows_and_searches_proposal_reference(self):
         store = self.store()
-        proposal_refs = [f"{number:064x}" for number in range(205)]
-        for proposal_ref in proposal_refs:
-            store.create_attempt("synthetic-book", "write", proposal_ref=proposal_ref, state="APPLIED")
+        refs = [f"{i:064x}" for i in range(205)]
+        with store.db:
+            for ref in refs:
+                store.create_attempt("book", "write", proposal_ref=ref, state="APPLIED", in_transaction=True)
+            store.db.execute("UPDATE attempts SET created=10")  # All pages require the secondary cursor key.
         rows, cursor = [], None
-        while True:
-            page = store.attempt_history_page(cursor=cursor, limit=100)
+        for size in (100, 100, 5):
+            page = store.attempt_history_page(cursor=cursor)
+            self.assertEqual(len(page), size)
             rows.extend(page)
-            if len(page) < 100:
-                break
             cursor = (page[-1][4], page[-1][0])
-        self.assertEqual(len(rows), 205)
-        self.assertEqual(len({row[0] for row in rows}), 205)
-        self.assertEqual(store.attempt_history_page(ref=proposal_refs[137], limit=1)[0][2], proposal_refs[137])
+        self.assertCountEqual((row[2] for row in rows), refs)
+        self.assertEqual(store.attempt_history_page(ref=refs[137], limit=1)[0][2], refs[137])
+
+    def test_legacy_status_and_paging_use_exact_codes(self):
+        store = self.store()
+        for label in ("取得", "結果未確認", "取得失敗", "取得に失敗しました", "同期完了"):
+            store.log("book", label, "構造")
+        for status, expected in (("applied", {"取得"}), ("failure", {"取得失敗"}), ("unresolved", {"結果未確認"}),
+                                 ("unresolved_or_failure", {"結果未確認", "取得失敗"})):
+            page = store.history_page(status_class=status, book="book")
+            self.assertCountEqual((row[2] for row in page), expected)
+            self.assertFalse(store.history_page(status_class=status, cursor=(page[-1][0], page[-1][4])))
 
     def test_legacy_success_cannot_mask_pending_attempt_across_filters(self):
         store = self.store()
@@ -345,26 +330,22 @@ with exclusive(Path(sys.argv[1])):
 
     def test_gas_candidate_intent_and_attempt_transition_are_atomic(self):
         store = self.store()
-        store.db.execute("INSERT INTO jobs VALUES(?,?,?,?,?)", ("a" * 64, "book", 1, "候補準備", "GAS"))
-        attempt = store.create_attempt("book", "gas", proposal_ref="b" * 64,
-                                       state="READY", selected_count=3, unselected_count=2)
-        store.create_gas_candidate_intent(attempt, "a" * 64, "c" * 32, "d" * 64,
-                                          "rel-base", 3, 2)
-        self.assertEqual(store.gas_candidate_intent(attempt), ("c" * 32, "d" * 64, "rel-base", "INTENT"))
-        self.assertEqual(store.attempt(attempt)[6:10], ("DISPATCHING", 3, 2, ""))
-        self.assertTrue(store.finish_gas_candidate_intent(attempt, "a" * 64) is None)
-        self.assertEqual(store.gas_candidate_intent(attempt)[3], "EXPORTED")
-        self.assertEqual(store.attempt(attempt)[6:10], ("EXPORTED", 3, 2, "exported"))
-        self.assertEqual(store.db.execute("SELECT status FROM jobs WHERE digest=?", ("a" * 64,)).fetchone(),
-                         ("候補出力済み",))
-
-        store.db.execute("INSERT INTO jobs VALUES(?,?,?,?,?)", ("e" * 64, "book", 2, "候補準備", "GAS"))
-        abort_attempt = store.create_attempt("book", "gas", proposal_ref="f" * 64, state="READY")
-        store.create_gas_candidate_intent(abort_attempt, "e" * 64, "1" * 32, "2" * 64,
-                                          "rel-base", 0, 0)
-        self.assertTrue(store.abort_gas_candidate_intent(abort_attempt, "e" * 64))
-        self.assertEqual(store.gas_candidate_intent(abort_attempt)[3], "ABORTED")
-        self.assertEqual(store.attempt(abort_attempt)[6:10], ("REJECTED_NOT_APPLIED", 0, 0, "none"))
+        for finish, state, effect, intent, status in (
+            (store.finish_gas_candidate_intent, "EXPORTED", "exported", "EXPORTED", "候補出力済み"),
+            (store.abort_gas_candidate_intent, "REJECTED_NOT_APPLIED", "none", "ABORTED", "候補出力前に停止"),
+        ):
+            key, candidate = intent, intent[0].lower() * 32
+            store.log("book", "候補準備", "GAS", attempt_id=key)
+            attempt = store.create_attempt("book", "gas", state="READY")
+            store.create_gas_candidate_intent(attempt, key, candidate, "d" * 64, "rel-base", 3, 2)
+            with self.assertRaises(sqlite3.DatabaseError):
+                finish(attempt, "missing-job")
+            self.assertEqual(store.gas_candidate_intent(attempt), (candidate, "d" * 64, "rel-base", "INTENT"))
+            self.assertEqual(store.attempt(attempt)[6:10], ("DISPATCHING", 3, 2, ""))
+            finish(attempt, key)
+            self.assertEqual(store.gas_candidate_intent(attempt)[3], intent)
+            self.assertEqual(store.attempt(attempt)[6:10], (state, 3, 2, effect))
+            self.assertEqual(store.db.execute("SELECT status FROM jobs WHERE digest=?", (key,)).fetchone(), (status,))
 
     def test_v4_migration_backfills_append_book_and_candidate_table(self):
         store = self.store()
@@ -381,8 +362,7 @@ with exclusive(Path(sys.argv[1])):
         store.db.execute("PRAGMA user_version=4")
         store.db.commit()
         store.db.close()
-        migrated = access.Store(self.path)
-        self.addCleanup(migrated.db.close)
+        migrated = self.store()
         self.assertEqual(migrated.db.execute("PRAGMA user_version").fetchone(), (5,))
         self.assertEqual(migrated.db.execute(
             "SELECT book FROM append_reservations WHERE owner_attempt=?", (attempt,)).fetchone(),
@@ -391,13 +371,9 @@ with exclusive(Path(sys.argv[1])):
             "SELECT 1 FROM sqlite_master WHERE name='gas_candidate_intents'").fetchone())
 
     def test_v3_migration_rolls_back_new_schema_if_attempt_migration_fails(self):
-        store = self.store()
-        store.db.close()
+        self.store().db.close()
+        self.legacy_schema(3)
         with closing(sqlite3.connect(self.path)) as db:
-            db.execute("PRAGMA user_version=3")
-            db.execute("DROP TABLE policy_rev")
-            db.execute("DROP TABLE policy_global")
-            db.execute("DROP TABLE attempts")
             db.execute("CREATE TABLE attempts (synthetic TEXT)")
         with self.assertRaises(sqlite3.DatabaseError):
             access.Store(self.path)
@@ -410,14 +386,7 @@ with exclusive(Path(sys.argv[1])):
         store = self.store()
         store.update("legacy-book", {"structure": ("確認", 0)})
         store.db.close()
-        with closing(sqlite3.connect(self.path)) as db:
-            for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='trigger'").fetchall():
-                db.execute(f'DROP TRIGGER "{name}"')
-            for table in ("policy_rev", "policy_global", "attempts"):
-                db.execute(f"DROP TABLE {table}")
-            db.execute("DELETE FROM settings WHERE name='v4_write_guard'")
-            db.execute("PRAGMA user_version=3")
-            db.commit()
+        self.legacy_schema(3)
         old_connection = sqlite3.connect(self.path)
         self.addCleanup(old_connection.close)
         self.assertEqual(old_connection.execute("SELECT mode FROM rules WHERE book='legacy-book'").fetchone(), ("確認",))
@@ -434,24 +403,3 @@ with exclusive(Path(sys.argv[1])):
         self.assertEqual(migrated.mode("legacy-book", "structure"), "確認")
         migrated.update("legacy-book", {"structure": ("許可", 0)})
         self.assertEqual(migrated.mode("legacy-book", "structure"), "許可")
-
-    def test_legacy_history_classifies_only_exact_known_statuses(self):
-        store = self.store()
-        rows = (
-            ("known-applied", "取得"),
-            ("known-failure", "取得失敗"),
-            ("known-unresolved", "結果未確認"),
-            ("unknown-failure-like", "取得に失敗しました"),
-            ("unknown-applied-like", "同期完了"),
-        )
-        store.db.executemany(
-            "INSERT INTO jobs VALUES(?,?,?,?,?)",
-            [(digest, "synthetic-book", i, status, "構造")
-             for i, (digest, status) in enumerate(rows, 1)],
-        )
-        self.assertEqual(
-            {row[2] for row in store.history_page(status_class="applied")}, {"取得"})
-        self.assertEqual(
-            {row[2] for row in store.history_page(status_class="failure")}, {"取得失敗"})
-        self.assertEqual(
-            {row[2] for row in store.history_page(status_class="unresolved")}, {"結果未確認"})

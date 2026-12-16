@@ -1,5 +1,4 @@
 """Write authorization and idempotent application for on-demand execution."""
-from dataclasses import asdict
 import hashlib
 import json
 import math
@@ -11,21 +10,17 @@ from decimal import Decimal, InvalidOperation
 from spsheet_core import access
 from spsheet_core import outcome
 from spsheet_write import cli
-from spsheet_write.changes import ChangePlan, OPERATIONS, ReviewError, Reviewed, SendRejected, destructive
-
-ACTIONS = access.ACTIONS
+from spsheet_write.changes import ChangePlan, OPERATIONS, ReviewError, SendRejected, destructive
+from .plan import proposal_fields
 
 
 def fingerprint(plan, *, legacy=False):
-    data = asdict(plan)
-    data.pop("purpose")
-    if isinstance(plan, ChangePlan):
-        for item in data["changes"]:
-            item.pop("group", None)
-        if not legacy:
-            used = {item["sheet"] for item in data["changes"]}
-            used.update(item["source"] for item in data["changes"] if item["op"] == "pivot")
-            data["tabs"] = {name: gid for name, gid in plan.tabs.items() if name in used}
+    # Preserve the v4/v5 registry's ASCII JSON; approval also binds reference-only tabs.
+    data = proposal_fields(plan)
+    if isinstance(plan, ChangePlan) and not legacy:
+        used = {item["sheet"] for item in data["changes"]}
+        used.update(item["source"] for item in data["changes"] if item["op"] == "pivot")
+        data["tabs"] = {name: gid for name, gid in plan.tabs.items() if name in used}
     return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -134,26 +129,30 @@ class Store(access.Store):
             "SELECT 1 FROM legacy_job_aliases WHERE canonical_digest=?", (digest,)
         ).fetchone())
 
+    def _reserve_job(self, plan, book, digest, proposal_ref, status):
+        """Create the attempt, owned reservation and job inside the caller's transaction."""
+        attempt_id = self.create_attempt(
+            book, attempt_action(plan), request_ref=outcome.request_ref.get() or "R-" + secrets.token_hex(16),
+            proposal_ref=proposal_ref, unselected_count=operation_count(plan), in_transaction=True,
+        )
+        original = getattr(plan, "_source_proposal", plan)
+        owner_ref = proposal_ref if original is plan else fingerprint(original)
+        if not self.reserve_owned(digest, attempt_id, owner_ref, selected_op_ids(plan), book=book):
+            self.db.execute("DELETE FROM attempts WHERE attempt_id=?", (attempt_id,))
+            return None
+        self.db.execute("INSERT INTO jobs VALUES(?,?,?,?,?)",
+                        (digest, book, int(time.time()), status, operations(plan)))
+        return attempt_id
+
     def claim(self, plan, book=None):
         digest = fingerprint(plan)
         legacy = fingerprint(plan, legacy=True) if isinstance(plan, ChangePlan) else digest
         with self.db:
             if self._bind_legacy(legacy, digest):
                 return None
-            attempt_id = self.create_attempt(book or plan.spreadsheet_id,
-                                             attempt_action(plan),
-                                             request_ref=outcome.request_ref.get() or "R-" + secrets.token_hex(16),
-                                             proposal_ref=fingerprint(plan),
-                                             selected_count=0, unselected_count=operation_count(plan),
-                                             in_transaction=True)
-            if not self.reserve_owned(digest, attempt_id,
-                                      fingerprint(getattr(plan, "_source_proposal", plan)),
-                                      selected_op_ids(plan), book=book or plan.spreadsheet_id):
-                self.db.execute("DELETE FROM attempts WHERE attempt_id=?", (attempt_id,))
-                return None
-            self.db.execute("INSERT INTO jobs VALUES(?,?,?,?,?)",
-                            (digest, book or plan.spreadsheet_id, int(time.time()), "確認中", operations(plan)))
-        return digest
+            if self._reserve_job(plan, book or plan.spreadsheet_id, digest, digest, "確認中"):
+                return digest
+        return None
 
     def _retry_history(self, digest, legacy):
         """Read-only decision shared by duplicate guidance and the locked human retry.
@@ -223,31 +222,17 @@ class Store(access.Store):
                 return None
             owner, opaque = history
             attempt = "retry-" + secrets.token_hex(24)
-            attempt_id = self.create_attempt(book or plan.spreadsheet_id,
-                                             attempt_action(plan),
-                                             request_ref=outcome.request_ref.get() or "R-" + secrets.token_hex(16),
-                                             proposal_ref=fingerprint(plan),
-                                             selected_count=0, unselected_count=operation_count(plan),
-                                             in_transaction=True)
-            if owner:
-                self.db.execute(
-                    "UPDATE reservation_owners SET owner_attempt=?,proposal_ref=?,selected_op_ids=? WHERE digest=?",
-                    (attempt_id, digest, json.dumps(selected_op_ids(plan), separators=(",", ":")), digest),
-                )
-            elif opaque:
-                self.db.execute(
-                    "INSERT INTO reservation_owners VALUES(?,?,?,?)",
-                    (digest, attempt_id, digest,
-                     json.dumps(selected_op_ids(plan), ensure_ascii=False, separators=(",", ":"))),
-                )
-            if not self.reserve_owned(attempt, attempt_id,
-                                      fingerprint(getattr(plan, "_source_proposal", plan)),
-                                      selected_op_ids(plan), book=book or plan.spreadsheet_id):
-                self.db.execute("DELETE FROM attempts WHERE attempt_id=?", (attempt_id,))
+            attempt_id = self._reserve_job(plan, book or plan.spreadsheet_id, attempt, digest, "再確認中")
+            if not attempt_id:
                 return None
-            self.db.execute("INSERT INTO jobs VALUES(?,?,?,?,?)",
-                            (attempt, book or plan.spreadsheet_id, int(time.time()),
-                             "再確認中", operations(plan)))
+            # A failed reservation must not transfer ownership of the earlier job.
+            if owner or opaque:
+                self.db.execute(
+                    "INSERT INTO reservation_owners VALUES(?,?,?,?) ON CONFLICT(digest) DO UPDATE SET "
+                    "owner_attempt=excluded.owner_attempt,proposal_ref=excluded.proposal_ref,"
+                    "selected_op_ids=excluded.selected_op_ids",
+                    (digest, attempt_id, digest, json.dumps(selected_op_ids(plan), separators=(",", ":"))),
+                )
             self.db.execute("INSERT INTO retry_attempts VALUES(?,?,?)",
                             (attempt, digest, int(time.time())))
         return attempt
@@ -268,28 +253,16 @@ class Store(access.Store):
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             history, latest = self.append_history(book, semantic_key, append_semantic_key(plan, legacy=True))
-            if history != "applied" or latest != prior_attempt_id:
+            if history != "applied" or not latest or latest != prior_attempt_id:
                 return None
-            attempt_id = self.create_attempt(
-                book, attempt_action(plan), request_ref=outcome.request_ref.get() or "R-" + secrets.token_hex(16),
-                proposal_ref=proposal_ref, selected_count=0,
-                unselected_count=operation_count(plan), in_transaction=True,
-            )
-            try:
-                self.db.execute(
-                    "INSERT INTO new_append_authorizations VALUES(?,?,?,?,?)",
-                    (prior_attempt_id, attempt_id, book, semantic_key, int(time.time())),
-                )
-            except sqlite3.IntegrityError:
-                self.db.execute("DELETE FROM attempts WHERE attempt_id=?", (attempt_id,))
+            if self.db.execute("SELECT 1 FROM new_append_authorizations WHERE prior_attempt_id=?",
+                               (prior_attempt_id,)).fetchone():
                 return None
-            if not self.reserve_owned(digest, attempt_id, proposal_ref, selected_op_ids(plan), book=book):
-                self.db.execute("DELETE FROM new_append_authorizations WHERE consumed_attempt_id=?",
-                                (attempt_id,))
-                self.db.execute("DELETE FROM attempts WHERE attempt_id=?", (attempt_id,))
+            attempt_id = self._reserve_job(plan, book, digest, proposal_ref, "再入力の確認中")
+            if not attempt_id:
                 return None
-            self.db.execute("INSERT INTO jobs VALUES(?,?,?,?,?)",
-                            (digest, book, int(time.time()), "再入力の確認中", operations(plan)))
+            self.db.execute("INSERT INTO new_append_authorizations VALUES(?,?,?,?,?)",
+                            (prior_attempt_id, attempt_id, book, semantic_key, int(time.time())))
         return digest
 
     def record(self, digest, status):
@@ -302,9 +275,6 @@ class Store(access.Store):
         if not row:
             raise sqlite3.IntegrityError("試行の予約所有者を確認できません．")
         return row[0]
-
-    def transition(self, attempt_id, expected, state, effect=None):
-        return self.transition_attempt(attempt_id, expected, state, effect=effect)
 
     def close_attempt(self, digest, attempt_id, status, state):
         """Record both views atomically. Never downgrade a dispatched attempt to unsent."""
@@ -410,10 +380,7 @@ class Store(access.Store):
 
     def sent(self, digest, plan, reviewed, gid, status, attempt_id):
         book = plan.spreadsheet_id
-        if reviewed.ticket is not None:
-            requests = json.loads(reviewed.ticket.payload)["requests"]
-        else:
-            requests = reviewed.batch.requests if reviewed.batch is not None else plan.batch(gid)["requests"]
+        requests = json.loads(reviewed.ticket.payload)["requests"]
         with self.db:
             for req in requests:
                 if "addSheet" in req:
@@ -430,37 +397,21 @@ class Store(access.Store):
                 raise sqlite3.DatabaseError("試行履歴を確定できません．")
             self.release_append_reservation(attempt_id)
 
-    def mark_applied_unrecorded(self, digest, attempt_id):
-        """Persist an observed ACK as pending history without changing its known effect."""
+    def mark_unrecorded(self, digest, attempt_id, *, applied):
+        """Persist a known ACK or refusal without reclassifying it as an unknown send."""
+        status = "適用済み・履歴未確定" if applied else "送信拒否・履歴未確定"
         with self.db:
-            row = self.db.execute("SELECT state,effect FROM attempts WHERE attempt_id=?",
-                                  (attempt_id,)).fetchone()
-            if not row:
-                raise sqlite3.DatabaseError("試行記録がありません．")
-            if row[0] == "APPLIED" and row[1] == "applied":
-                return True
+            if applied and self.db.execute(
+                    "SELECT 1 FROM attempts WHERE attempt_id=? AND state='APPLIED' AND effect='applied'",
+                    (attempt_id,)).fetchone():
+                return  # The first commit succeeded before raising.
             if not self.db.execute(
-                    "UPDATE attempts SET state='HISTORY_PENDING',effect='applied' "
+                    "UPDATE attempts SET state='HISTORY_PENDING',effect=? "
                     "WHERE attempt_id=? AND state IN ('DISPATCHING','HISTORY_PENDING')",
-                    (attempt_id,)).rowcount:
-                raise sqlite3.DatabaseError("適用済みの試行状態を確認できません．")
-            if not self.db.execute(
-                    "UPDATE jobs SET status='適用済み・履歴未確定' WHERE digest=?", (digest,)).rowcount:
-                raise sqlite3.DatabaseError("適用済みの受付記録を確認できません．")
-            return True
-
-    def mark_rejected_unrecorded(self, digest, attempt_id):
-        """Persist a confirmed non-application when the normal rejection transaction failed."""
-        with self.db:
-            if not self.db.execute(
-                    "UPDATE attempts SET state='HISTORY_PENDING',effect='none' "
-                    "WHERE attempt_id=? AND state IN ('DISPATCHING','HISTORY_PENDING')",
-                    (attempt_id,)).rowcount:
-                raise sqlite3.DatabaseError("拒否された試行状態を確認できません．")
-            if not self.db.execute(
-                    "UPDATE jobs SET status='送信拒否・履歴未確定' WHERE digest=?", (digest,)).rowcount:
-                raise sqlite3.DatabaseError("拒否された受付記録を確認できません．")
-            return True
+                    ("applied" if applied else "none", attempt_id)).rowcount:
+                raise sqlite3.DatabaseError("試行状態を確認できません．")
+            if not self.db.execute("UPDATE jobs SET status=? WHERE digest=?", (status, digest)).rowcount:
+                raise sqlite3.DatabaseError("受付記録を確認できません．")
 
 
 def operations(plan):
@@ -563,7 +514,7 @@ class Session:
         self.stage = "revalidate"
         total = self.total
         count = len(approved.ticket.ordered_op_ids)
-        if not 0 < count <= total or len(approved.ticket.selection.proposal.ordered_op_ids) != total:
+        if not 0 < count <= total or approved.ticket.proposed_count != total:
             raise ReviewError(outcome.REASONS["selection_changed"], reason="selection_changed")
         self.approved_count = count
         if not self.store.update_attempt_selection(self.attempt_id, count, total - count):
@@ -577,27 +528,10 @@ class Session:
         self.recorded = True
         if self.pending:
             try:
-                payload = dict(self.pending)
-                expected = payload.pop("__policy_snapshot__", self.policy_snapshot)
-                dirty = payload.pop("__dirty_fields__", ())
-                changes = payload.pop("__changes__", None)
-                if changes is None:
-                    changes, payload = dict(payload), {}
-                    dirty = tuple(f"rules.{key}" for key in changes)
-                if "__scopes__" in payload:
-                    headers, append_tabs = payload.pop("__scopes__")
-                    payload["headers"], payload["append_ids"] = headers, append_tabs
-                if "__disclosure__" in payload:
-                    payload["disclosure"] = payload.pop("__disclosure__")
-                if "__auto_disclosure__" in payload:
-                    payload["auto_disclosure"] = payload.pop("__auto_disclosure__")
-                update = self.store.compare_update(chosen.spreadsheet_id, expected, dirty, changes, **payload)
-                from spsheet_core.access import PolicyConflict, PolicyExpired, PolicyUpdated
-                if isinstance(update, PolicyConflict):
+                update = self.store.apply_draft(chosen.spreadsheet_id, self.pending, expected=self.policy_snapshot)
+                if isinstance(update, (access.PolicyConflict, access.PolicyExpired)):
                     self.grant_result = "conflict"
-                elif isinstance(update, PolicyExpired):
-                    self.grant_result = "conflict"
-                elif isinstance(update, PolicyUpdated):
+                elif isinstance(update, access.PolicyUpdated):
                     self.grant_result = "saved"
             except Exception as exc:
                 access.record_error(exc)
@@ -652,7 +586,7 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
     def applied():
         if not session.recorded:
             try:
-                store.mark_applied_unrecorded(digest, attempt_id)
+                store.mark_unrecorded(digest, attempt_id, applied=True)
             except sqlite3.Error as exc:
                 access.record_error(exc)
             if session.pending:
@@ -700,12 +634,12 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
             return unsent("rejected", "禁止", "forbidden")
         session.stage = "prepare"
         http = connect()
-        if not store.transition(attempt_id, "PREPARED", "REVIEW"):
+        if not store.transition_attempt(attempt_id, "PREPARED", "REVIEW"):
             raise ReviewError("試行状態を確認できません．", reason="history_db")
         if (isinstance(plan, ChangePlan) and (decision != "許可" or require_review)
                 and (len(cli.approval_groups(plan)) > 1 or any(destructive(item) for item in plan.changes))):
             return show_manual_review(http)
-        reviewed = Reviewed.from_value(cli.target(http, plan))
+        reviewed = cli.target(http, plan)
         if reviewed.title:
             try:
                 store.set_book_title(plan.spreadsheet_id, reviewed.title)
@@ -745,7 +679,7 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
     except sqlite3.Error as exc:
         access.record_error(exc)
         try:
-            store.mark_rejected_unrecorded(digest, attempt_id)
+            store.mark_unrecorded(digest, attempt_id, applied=False)
         except sqlite3.Error as pending:
             access.record_error(pending)
         return result("rejected", f"送信拒否　{refusal}（履歴の確定を確認してください）", reason, "reconcile")

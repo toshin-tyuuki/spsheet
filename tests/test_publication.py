@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from offline import OfflineProject
 from spsheet_core import access, projects
 from spsheet_get import cell_exports, cli, execution, gas
 from spsheet_get.publication import Publication
@@ -74,13 +75,21 @@ class PublicationTest(unittest.TestCase):
                          ("demo", "structure", "data/" + self.path.name,
                           hashlib.sha256(b"{}").hexdigest(), "CONFIRMED"))
 
+    def test_receipt_failure_preserves_unresolved_intent(self):
+        cell_exports.publish_bytes(self.path, b"{}", self.gate)
+        self.store.db.execute("""CREATE TRIGGER broken BEFORE UPDATE ON publication_intents
+            BEGIN SELECT RAISE(ABORT, 'disk failure'); END""")
+        with self.assertRaises(sqlite3.Error):
+            self.gate.complete("PUBLISHED", "published")
+        self.assertEqual(self.other.attempt(self.attempt)[6], "VISIBLE_UNCONFIRMED")
+        self.assertEqual(self.other.publication_receipt(self.attempt)[-1], "PENDING")
+        self.assertEqual(self.path.read_bytes(), b"{}")
+
+
+class HandoffTest(OfflineProject):
     def test_manual_header_is_representable_before_publication(self):
         book = "A" * 30
-        home = access.home()
-        home.mkdir(exist_ok=True)
-        store = access.Store(home / "history.sqlite")
-        self.addCleanup(store.db.close)
-        self.enterContext(patch.object(access.protection, "warning", return_value=None))
+        store = self.history()
         payload = {"spreadsheet_id": book, "cells": [{"sheet": "Tab", "cell": "A1", "value": "synthetic"}]}
         args = ["request", "header", "--project", "demo", "--id", book,
                 "--suggest", "Tab!A1", "--result-format=json"]
@@ -123,12 +132,8 @@ class PublicationTest(unittest.TestCase):
 
     def test_json_handoff_for_each_scope(self):
         book = "A" * 30
-        home = access.home()
-        home.mkdir(exist_ok=True)
-        store = access.Store(home / "history.sqlite")
-        self.addCleanup(store.db.close)
+        store = self.history()
         store.update(book, {"structure": ("許可", 0), "header": ("許可", 0)}, headers=[(0, 1, 1, 2)])
-        self.enterContext(patch.object(access.protection, "warning", return_value=None))
         client = self.enterContext(patch.object(execution.google, "reader")).return_value
         props = {"title": "Tab", "sheetType": "GRID", "sheetId": 0,
                  "gridProperties": {"rowCount": 1, "columnCount": 2}}
@@ -160,16 +165,5 @@ class PublicationTest(unittest.TestCase):
                     path /= "manifest.json"
                 self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), ref["sha256"])
                 self.assertNotIn("synthetic", output.getvalue())
-                attempt, = store.db.execute("SELECT attempt_id FROM attempts WHERE request_ref=?",
-                                            (result["request_ref"],)).fetchone()
+                attempt = store.find_attempt(result["request_ref"])[0]
                 self.assertEqual(store.publication_receipt(attempt)[2:], (ref["locator"], ref["sha256"], "CONFIRMED"))
-
-    def test_receipt_failure_preserves_unresolved_intent(self):
-        cell_exports.publish_bytes(self.path, b"{}", self.gate)
-        self.store.db.execute("""CREATE TRIGGER broken BEFORE UPDATE ON publication_intents
-            BEGIN SELECT RAISE(ABORT, 'disk failure'); END""")
-        with self.assertRaises(sqlite3.Error):
-            self.gate.complete("PUBLISHED", "published")
-        self.assertEqual(self.other.attempt(self.attempt)[6], "VISIBLE_UNCONFIRMED")
-        self.assertEqual(self.other.publication_receipt(self.attempt)[-1], "PENDING")
-        self.assertEqual(self.path.read_bytes(), b"{}")

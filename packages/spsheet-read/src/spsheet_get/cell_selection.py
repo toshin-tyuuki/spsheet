@@ -217,10 +217,10 @@ def parse_user_ranges(text: str, current_sheet: str,
     return [_parse_one_user_range(tok, current_sheet, sheet_bounds) for tok in tokens]
 
 
-def approved_payload(spreadsheet_id: str, candidates: Sequence[Candidate], selected: list[bool]) -> dict:
+def approved_payload(spreadsheet_id: str, selected: Sequence[Candidate]) -> dict:
     cells = []
-    for candidate, approved in zip(candidates, selected, strict=True):
-        if approved and candidate.selectable:
+    for candidate in selected:
+        if candidate.selectable:
             cells.append({
                 "sheet": candidate.sheet,
                 "cell": candidate.cell,
@@ -336,26 +336,28 @@ class SelectionStore:
                     cursor = max(0, cursor - 1)
                 self._plan_cursor = key, cursor, None, exhausted
 
+    @staticmethod
+    def _tile_bounds(window, rows, cols):
+        r1, c1 = min(window.last_row, rows), min(window.last_col, cols)
+        if not (1 <= window.first_row <= r1 and 1 <= window.first_col <= c1):
+            return None
+        return ((window.first_row - 1) // TILE_ROWS, (r1 - 1) // TILE_ROWS,
+                (window.first_col - 1) // TILE_COLS, (c1 - 1) // TILE_COLS, r1, c1)
+
     def missing_tile_count(self, window: CellRange, rows: int, cols: int) -> int:
-        last_row, last_col = min(window.last_row, rows), min(window.last_col, cols)
-        if last_row < window.first_row or last_col < window.first_col:
+        bounds = self._tile_bounds(window, rows, cols)
+        if bounds is None:
             return 0
-        return sum(
-            1
-            for block_row in range((window.first_row - 1) // TILE_ROWS, (last_row - 1) // TILE_ROWS + 1)
-            for block_col in range((window.first_col - 1) // TILE_COLS, (last_col - 1) // TILE_COLS + 1)
-            if self._tile_key(window.sheet, block_row, block_col) not in self._tiles
-        )
+        first_row, last_row, first_col, last_col, _, _ = bounds
+        return sum(self._tile_key(window.sheet, row, col) not in self._tiles
+                   for row in range(first_row, last_row + 1) for col in range(first_col, last_col + 1))
 
     def plan(self, window: CellRange, rows: int, cols: int) -> CellRange | None:
         """Return one rectangle of unread tiles, capped at one request's cell budget."""
-        if rows <= 0 or cols <= 0 or window.first_row < 1 or window.first_col < 1:
+        bounds = self._tile_bounds(window, rows, cols)
+        if bounds is None:
             return None
-        last_row, last_col = min(window.last_row, rows), min(window.last_col, cols)
-        if last_row < window.first_row or last_col < window.first_col:
-            return None
-        first_tile_row, last_tile_row = (window.first_row - 1) // TILE_ROWS, (last_row - 1) // TILE_ROWS
-        first_tile_col, last_tile_col = (window.first_col - 1) // TILE_COLS, (last_col - 1) // TILE_COLS
+        first_tile_row, last_tile_row, first_tile_col, last_tile_col, last_row, last_col = bounds
         key = (self.spreadsheet_id, window.sheet, self.epoch, rows, cols,
                window.first_row, window.first_col, last_row, last_col)
         state = self._plan_cursor
@@ -370,7 +372,8 @@ class SelectionStore:
         total_tiles = (last_tile_row - first_tile_row + 1) * tile_cols
         start = None
         while cursor < total_tiles:
-            tile_row, tile_col = first_tile_row + divmod(cursor, tile_cols)[0], first_tile_col + cursor % tile_cols
+            row_offset, col_offset = divmod(cursor, tile_cols)
+            tile_row, tile_col = first_tile_row + row_offset, first_tile_col + col_offset
             cursor += 1
             if self._tile_key(window.sheet, tile_row, tile_col) not in self._tiles:
                 start = tile_row, tile_col
@@ -603,5 +606,4 @@ class SelectionStore:
                 if key in aliases else self._selected[key] for key in self._ordered(self._selected)]
 
     def payload(self) -> dict:
-        candidates = self.selected_candidates()
-        return approved_payload(self.spreadsheet_id or "", candidates, [True] * len(candidates))
+        return approved_payload(self.spreadsheet_id or "", self.selected_candidates())

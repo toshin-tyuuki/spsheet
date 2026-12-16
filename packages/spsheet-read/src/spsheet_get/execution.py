@@ -146,8 +146,6 @@ def fetch_structure(args, *, check=None, on_title=None, before_publish=None):
 def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level=None, title="",
                                  reviewed_cells=None, allow_manage=False, auto_fetch_title=True):
     """Confirm a structure read, separating this-run level, stored limit and auto-read default."""
-    import queue
-    import threading
     import tkinter as tk
     from tkinter import ttk
     from spsheet_core import access_scopes, permissions as perm, review_style as ui
@@ -289,7 +287,8 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
                     state="normal",
                 )
             else:
-                update_limit_var.set(False)
+                if update_limit_var.get():
+                    update_limit_var.set(False)
                 limit_check.configure(
                     text=f"管理上の開示上限は現在「{limit_label}」のまま維持します",
                     state="disabled",
@@ -317,53 +316,24 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
     auto_grant_var.trace_add("write", sync_ui)
     sync_ui()
 
-    # Background lightweight title lookup so the user identifies the spreadsheet by name.
-    fetched_title = [title]
-    meta_queue = queue.Queue()
-    poll_id = [None]
-
-    def poll_title():
-        if not root.winfo_exists():
-            return
-        try:
-            loaded_title, err = meta_queue.get_nowait()
-        except queue.Empty:
-            poll_id[0] = root.after(80, poll_title)
-            return
-        if not err and loaded_title:
-            fetched_title[0] = loaded_title
-            title_var.set(f"ファイル名　{loaded_title}")
-        else:
-            title_var.set("ファイル名　（取得できませんでした）")
-
+    fetched_title = title
     if not title and auto_fetch_title:
-        def fetch():
-            try:
-                loaded_title, _tabs = access_scopes.fetch_book_info(spreadsheet_id)
-                meta_queue.put((loaded_title, None))
-            except Exception as exc:
-                meta_queue.put(("", exc))
+        from .review_cells import ThreadWorker
 
-        threading.Thread(target=fetch, daemon=True).start()
-        poll_id[0] = root.after(80, poll_title)
+        def show_title(result, error):
+            nonlocal fetched_title
+            if error is None and result[0]:
+                fetched_title = result[0]
+                title_var.set(f"ファイル名　{fetched_title}")
+            else:
+                title_var.set("ファイル名　（取得できませんでした）")
 
-    def _cancel_poll(event=None):
-        if event is not None and event.widget is not root:
-            return
-        if poll_id[0] is not None:
-            try:
-                root.after_cancel(poll_id[0])
-            except tk.TclError:
-                pass
-            poll_id[0] = None
-
-    root.bind("<Destroy>", _cancel_poll, add="+")
+        ThreadWorker(root).submit(lambda: access_scopes.fetch_book_info(spreadsheet_id), show_title)
 
     result = None
 
     def finish(accepted):
         nonlocal result
-        _cancel_poll()
         if accepted:
             selected = choice.get()
             grant = None
@@ -381,7 +351,7 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
                 "update_limit": update_limit,
                 "grant": grant,
                 "auto_disclosure": auto_pref,
-                "title": fetched_title[0],
+                "title": fetched_title,
             }
         root.destroy()
 
@@ -422,6 +392,20 @@ def _cell_counts(args, payload):
     return {"selected_count": len(payload["cells"]), "unselected_count": len(unselected),
             "proposed_count": proposed_count}
 
+
+
+def _publish_cells(args, payload, name, kind, publisher, *, automatic=False):
+    if payload["spreadsheet_id"] != args.spreadsheet_id or not payload["cells"]:
+        raise Rejected("共有できる見出しがありません．" if automatic else "共有対象が依頼と一致しません．")
+    counts = _cell_counts(args, payload)
+    try:
+        path = cell_exports.publish(args.project, payload, name=name, prefix=kind, publisher=publisher)
+    except FileExistsError:
+        raise Rejected("この名前は使用済みです．別のファイル名を指定してください．") from None
+    count = counts["selected_count"]
+    text = (f"見出し行 {count} セルを保存しました　shared/{path.name}" if automatic
+            else f"共有済み　shared/{path.name}　{count} セル")
+    return {"ok": True, "status": text, **counts}
 
 
 def _review_cells(suggestion, *, on_title=None):
@@ -576,7 +560,7 @@ def _perform(store, kind, args, mode, before_publish, policy):
                 raise Rejected("GAS共有記録と照合できません．再公開せず管理者に照合を依頼してください．",
                                getattr(exc, "reason", "gas_release_mismatch"), "revalidate") from None
             return {"ok": True, "release_handle": folder.name,
-                    "status": f"GAS共有記録と一致しました　{folder.absolute().relative_to(args.project.absolute()).as_posix()}/"}
+                    "status": f"GAS共有記録と一致しました　{locator}/"}
         # Detail about any spreadsheet the script touches follows that spreadsheet's own limit.
         full_books = _FullBooks(store)
 
@@ -638,31 +622,18 @@ def _perform(store, kind, args, mode, before_publish, policy):
                     if key not in seen:
                         seen.add(key)
                         candidates.append(candidate)
-            payload = review_cells.approved_payload(sid, candidates, [True] * len(candidates))
+            payload = review_cells.approved_payload(sid, candidates)
             check()
             if not all(included(gid, area) for gid, area in ranges):
                 raise Rejected("見出しの許可範囲が変更されました．")
-            if not payload["cells"]:
-                raise Rejected("共有できる見出しがありません．")
-            counts = _cell_counts(args, payload)
-            path = cell_exports.publish(args.project, payload, name=header_name, prefix="header", publisher=before_publish)
-            return {"ok": True, "status": f"見出し行 {len(payload['cells'])} セルを保存しました　shared/{path.name}",
-                    **counts}
+            return _publish_cells(args, payload, header_name, kind, before_publish, automatic=True)
 
     check()
     result = _review_cells(args, on_title=lambda t: store.set_book_title(sid, t))
     if result["ok"]:
         check()
         payload, name = result["release"]
-        if payload["spreadsheet_id"] != sid or not payload["cells"]:
-            raise Rejected("共有対象が依頼と一致しません．")
-        counts = _cell_counts(args, payload)
-        try:
-            path = cell_exports.publish(args.project, payload, name=name, prefix=kind, publisher=before_publish)
-        except FileExistsError:
-            raise Rejected("この名前は使用済みです．別のファイル名を指定してください．") from None
-        return {"ok": True, "status": f"共有済み　shared/{path.name}　{len(payload['cells'])} セル",
-                **counts}
+        return _publish_cells(args, payload, name, kind, before_publish)
     return result
 
 

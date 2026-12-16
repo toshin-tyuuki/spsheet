@@ -58,6 +58,11 @@ def show(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False)
 
 
+def canonical(value):
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True,
+                      separators=(",", ":")).encode("utf-8")
+
+
 def area(gid, text, size):
     match = re.fullmatch(r"([A-Z]{1,3})([1-9]\d{0,7})(?::([A-Z]{1,3})([1-9]\d{0,7}))?", text)
     check(match, "範囲は A1 または A1:C5 の形式で指定してください．")
@@ -129,8 +134,6 @@ def chart(grid, kind, name, anchor):
 class Batch:
     requests: list = field(default_factory=list)
     lines: list = field(default_factory=list)
-    line_operations: list = field(default_factory=list)
-    line_roles: list = field(default_factory=list)
     deletions: list = field(default_factory=list)
     writes: list = field(default_factory=list)
     rich: list = field(default_factory=list)
@@ -199,7 +202,7 @@ def compile_changes(plan, meta=None, *, allocations=None):
     check(len(set(ids.values())) == len(ids))
     batch = Batch()
     touched, structural, written = set(), set(), set()
-    append_tabs, other_tabs = set(), set()
+    append_only = {}
     allocated = {s.get("sheetId", 0) for s in live.values()} | set(ids.values())
     for index, item in enumerate(changes, 1):
         try:
@@ -223,12 +226,8 @@ def compile_changes(plan, meta=None, *, allocations=None):
                 sizes[name] = rows, cols
             check(name in ids, "既存タブのID指定または新規タブの追加が必要です．")
             gid = ids[name]
-            if op == "append":
-                check(name not in other_tabs, "追記は同じタブの他の操作と分けてください．")
-                append_tabs.add(name)
-            else:
-                check(name not in append_tabs, "追記は同じタブの他の操作と分けてください．")
-                other_tabs.add(name)
+            check(append_only.setdefault(name, op == "append") == (op == "append"),
+                  "追記は同じタブの他の操作と分けてください．")
             if batch.gid is None and op != "delete":
                 batch.gid = gid
             # Coordinates of an existing sheet must still refer to its reviewed state.
@@ -249,8 +248,6 @@ def compile_changes(plan, meta=None, *, allocations=None):
             if options:
                 line += "　" + describe_options(options)
             batch.lines.append(line)
-            batch.line_operations.append(index - 1)
-            batch.line_roles.append("operation")
             if op in ("delete", "remove", "unname"):
                 if op == "delete" and meta:
                     line += f"　{sizes[name][0]} 行 × {sizes[name][1]} 列"
@@ -348,8 +345,7 @@ def compile_changes(plan, meta=None, *, allocations=None):
                 check(name not in tabs and source in tabs and source not in structural,
                       "ピボットの出力先には新規タブ，元データには既存のタブを指定してください．")
                 touched.add(source)
-                check(source not in append_tabs, "追記は同じタブを参照する操作と分けてください．")
-                other_tabs.add(source)
+                check(not append_only.setdefault(source, False), "追記は同じタブを参照する操作と分けてください．")
                 check(isinstance(item["groups"], list) and isinstance(item["metrics"], list)
                       and all(isinstance(m, list) for m in item["metrics"]))
                 pivot = Plan(plan.spreadsheet_id, ids[source], source, item["area"], name,
@@ -373,9 +369,7 @@ def compile_changes(plan, meta=None, *, allocations=None):
                         old = next((n for n in meta.get("namedRanges", []) if n["namedRangeId"] == item["id"]), None)
                         check(old and old["name"] == item["name"] and old["range"].get("sheetId", 0) == gid,
                               "名前付き範囲のID・名前・タブが一致しません．")
-                        batch.lines.append("    変更前　" + show(old["range"]))
-                        batch.line_operations.append(index - 1)
-                        batch.line_roles.append("detail")
+                        batch.lines[-1] += "\n    変更前　" + show(old["range"])
                 if op == "unname":
                     request = {"deleteNamedRange": {"namedRangeId": item["id"]}}
                 elif op == "name":
@@ -457,61 +451,40 @@ MAX_REQUESTS = 2_000
 
 def check_batch_budget(batch):
     check(len(batch.requests) <= MAX_REQUESTS, "一括変更の操作数が安全な上限を超えています．分割して提案してください．")
-    encoder = json.JSONEncoder(ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"))
     body = bytearray(b'{"requests":[')
+    too_large = "一括変更が 2,000,000 B を超えています．分割して提案してください．"
+
+    def add(chunk):
+        check(len(body) + len(chunk) + 2 <= LIMIT, too_large)
+        body.extend(chunk)
+
     for index, request in enumerate(batch.requests):
         if index:
-            body.extend(b",")
+            add(b",")
         update = request.get("updateCells") or request.get("appendCells")
-        # Cap expanded cell data before encoding. The input JSON already bounds literal sizes.
-        if update:
-            minimum = sum(len(row["values"]) * 3 for row in update["rows"])
-            check(len(body) + minimum <= LIMIT, "一括変更が 2,000,000 B を超えています．分割して提案してください．")
-        if update and minimum > 6000 and len(request) == 1:
-            kind = next(iter(request))
-            if kind == "updateCells":
-                header = encoder.encode({kind: {"fields": update["fields"], "range": update["range"]}})
-                parts = (header[:-2].encode("utf-8"), b',"rows":[', b"]}}")
-            elif kind == "appendCells":
-                header = encoder.encode({kind: {"fields": update["fields"]}})
-                parts = (header[:-2].encode("utf-8"), b',"rows":[',
-                         b'],"sheetId":' + encoder.encode(update["sheetId"]).encode("utf-8") + b"}}")
-            else:
-                parts = ()
-            if parts:
-                for part in parts[:2]:
-                    check(len(body) + len(part) + 2 <= LIMIT,
-                          "一括変更が 2,000,000 B を超えています．分割して提案してください．")
-                    body.extend(part)
-                for row_index, row in enumerate(update["rows"]):
-                    if row_index:
-                        body.extend(b",")
-                    chunk = encoder.encode(row).encode("utf-8")
-                    check(len(body) + len(chunk) + 2 <= LIMIT,
-                          "一括変更が 2,000,000 B を超えています．分割して提案してください．")
-                    body.extend(chunk)
-                closing = parts[2]
-                check(len(body) + len(closing) + 2 <= LIMIT,
-                      "一括変更が 2,000,000 B を超えています．分割して提案してください．")
-                body.extend(closing)
+        rows = update["rows"] if update else ()
+        cells = sum(len(row["values"]) for row in rows)
+        check(len(body) + 3 * cells <= LIMIT, too_large)
+        if cells <= 2000 or len(request) != 1:
+            add(canonical(request))
+            continue
+        # Large writes are rectangular. Stream only the rows in bounded chunks;
+        # all other fields keep canonical key order, including ranges or starts.
+        kind, = request
+        add(b"{" + canonical(kind) + b":{")
+        for i, (key, value) in enumerate(sorted(update.items())):
+            add((b"," if i else b"") + canonical(key) + b":")
+            if key != "rows":
+                add(canonical(value))
                 continue
-        tokens = (encoder.encode(request),) if not update or minimum <= 6000 else encoder.iterencode(request)
-        pending = []
-        pending_chars = 0
-        for token in tokens:
-            pending.append(token)
-            pending_chars += len(token)
-            if pending_chars < 8192:
-                continue
-            chunk = "".join(pending).encode("utf-8")
-            check(len(body) + len(chunk) + 2 <= LIMIT, "一括変更が 2,000,000 B を超えています．分割して提案してください．")
-            body.extend(chunk)
-            pending.clear()
-            pending_chars = 0
-        if pending:
-            chunk = "".join(pending).encode("utf-8")
-            check(len(body) + len(chunk) + 2 <= LIMIT, "一括変更が 2,000,000 B を超えています．分割して提案してください．")
-            body.extend(chunk)
+            add(b"[")
+            step = max(1, 2000 // max(1, len(rows[0]["values"])))
+            for start in range(0, len(rows), step):
+                if start:
+                    add(b",")
+                add(canonical(rows[start:start + step])[1:-1])
+            add(b"]")
+        add(b"}}")
     body.extend(b"]}")
     return bytes(body)
 
@@ -617,21 +590,15 @@ def review_rows(plan, batch, previous=None, removed=()):
     if batch.formulas:
         yield ReviewRow("数式を含みます．外部通信や他のタブへの参照を確認してください．", "warn")
     op_ids = getattr(plan, "_op_ids", range(len(plan.changes)))
-    labels = {local_id: line.split("\n", 1)[0]
-              for line, local_id, role in zip(batch.lines, batch.line_operations, batch.line_roles, strict=True)
-              if role == "operation"}
-    for line, local_id, role in zip(batch.lines, batch.line_operations, batch.line_roles, strict=True):
-        op_id = op_ids[local_id]
-        item = plan.changes[local_id]
-        operation = labels[local_id]
-        tag = "danger" if destructive(item) else "heading"
-        for part in line.split("\n"):
-            row_role = role if part == operation else "detail"
-            yield ReviewRow(part, tag if row_role == "operation" or
-                            (row_role == "detail" and destructive(item)) else "",
-                            operation, op_id, row_role)
-        for text, risk in details.get(local_id + 1, ()):
-            yield ReviewRow(text, risk or (tag if destructive(item) else ""), operation, op_id, "detail")
+    # One line block per operation: details can never shift the next operation's ID.
+    for number, (line, item, op_id) in enumerate(zip(batch.lines, plan.changes, op_ids, strict=True), 1):
+        operation, *extra = line.split("\n")
+        tag = "danger" if destructive(item) else ""
+        yield ReviewRow(operation, tag or "heading", operation, op_id, "operation")
+        for text in extra:
+            yield ReviewRow(text, tag, operation, op_id, "detail")
+        for text, risk in details.get(number, ()):
+            yield ReviewRow(text, risk or tag, operation, op_id, "detail")
 
 
 class Reviewed(NamedTuple):
@@ -643,14 +610,6 @@ class Reviewed(NamedTuple):
     # (removal number, non-empty cells, SHA-256 of every non-empty cell) for each deleted range
     removed: tuple = ()
     ticket: Any = None
-
-    @classmethod
-    def from_value(cls, value):
-        return value if isinstance(value, cls) else cls(*value)
-
-    def state(self):
-        """What must not change between review and send."""
-        return self.title, self.meta, self.previous, self.removed
 
 
 RANGE_CELLS = 50_000
@@ -735,7 +694,6 @@ def snapshot(http, plan, *, allocations=None):
     dimensions = {number: (("rowMetadata", "columnMetadata") if item["op"] == "delete" else
                            ("rowMetadata",) if item["axis"] == "ROWS" else ("columnMetadata",))
                   for number, _, _, item in batch.removals}
-    shown = {number: 0 for number in removed}
     start = 0
     while start < len(ranges):
         end, cells, query_bytes = start, 0, 0
@@ -794,12 +752,10 @@ def snapshot(http, plan, *, allocations=None):
                         if number is None:
                             previous[gid, y, x] = value
                             continue
-                        digest.update(json.dumps([y, x, value], sort_keys=True, ensure_ascii=False,
-                                                 separators=(",", ":")).encode() + b"\n")
+                        digest.update(canonical([y, x, value]) + b"\n")
                         removed[number][0] += 1
-                        if shown[number] < SHOWN_REMOVED:
+                        if removed[number][0] <= SHOWN_REMOVED:
                             # Only these cells are kept for display; the digest covers the rest.
-                            shown[number] += 1
                             previous[gid, y, x] = value
                 if digest is not None:
                     removed[number][1][origin] = digest.hexdigest()

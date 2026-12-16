@@ -4,7 +4,6 @@ import gc
 from dataclasses import asdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-import secrets
 import sys
 
 from spsheet_core import access, google, outcome as results, projects
@@ -13,15 +12,19 @@ from .gas import GasPlan
 from .plan import FUNCTIONS, Plan
 from .approval import approve, issue, validate
 from .changes import (ChangePlan, ReviewError, ReviewRow, Reviewed, SendRejected, approval_groups, compile_changes,
-                      describe, destructive, load_plan, observe, selected_plan, snapshot)
+                      destructive, load_plan, observe, selected_plan, snapshot)
 
 UNSENT = "適用直前の照合または送信の準備に失敗しました．変更は送信していません．通信と履歴の保存先を確認してください．"
 
 
 def target(http, plan, *, allocations=None, allocation=None):
+    reviewed = _observe_target(http, plan, allocations)
+    return reviewed._replace(ticket=issue(plan, reviewed, allocation=allocation))
+
+
+def _observe_target(http, plan, allocations):
     if isinstance(plan, ChangePlan):
-        reviewed = snapshot(http, plan, allocations=allocations)
-        return reviewed._replace(ticket=issue(plan, reviewed, allocation=allocation))
+        return snapshot(http, plan, allocations=allocations)
     meta = observe(http, plan.spreadsheet_id)
     tabs = [sheet["properties"] for sheet in meta["sheets"]]
     if any(tab["title"].casefold() == plan.title.casefold() for tab in tabs):
@@ -33,8 +36,7 @@ def target(http, plan, *, allocations=None, allocation=None):
     _, top, right, bottom = plan.bounds
     if (bottom or top + 1) > grid["rowCount"] or right > grid["columnCount"]:
         raise ReviewError("元タブの大きさを超えています．参照範囲を確認してください．")
-    reviewed = Reviewed(meta["properties"]["title"], meta)
-    return reviewed._replace(ticket=issue(plan, reviewed, allocation=allocation))
+    return Reviewed(meta["properties"]["title"], meta)
 
 
 def send_batch(http, spreadsheet_id, body):
@@ -52,20 +54,16 @@ def send_batch(http, spreadsheet_id, body):
 
 
 def apply_once(http, plan, reviewed, *, before_send=None, on_approval=None, approval_origin="human"):
-    reviewed = Reviewed.from_value(reviewed)
     if reviewed.ticket is None:
         raise ReviewError("承認対象の観測がありません．再レビューしてください．")
     approved = approve(reviewed.ticket, approval_origin)
     if on_approval:
         on_approval(approved)
-    if isinstance(plan, ChangePlan):
-        if approved.ticket.payload == b'{"requests":[]}':
-            return None
-        fresh = target(http, plan, allocations=dict(approved.ticket.allocations))
-        gid = fresh.batch.gid
-    else:
-        fresh = target(http, plan, allocation=approved.ticket.allocation)
-        gid = approved.ticket.allocation
+    if approved.ticket.payload == b'{"requests":[]}':
+        return None
+    # validate() rebuilds a ticket from this fresh observation exactly once.
+    fresh = _observe_target(http, plan, dict(approved.ticket.allocations))
+    gid = fresh.batch.gid if fresh.batch else approved.ticket.allocation
     try:
         payload = validate(approved, plan, fresh)
     except ReviewError:
@@ -101,24 +99,13 @@ def review_page(lines, query="", page=0):
     return matches[start:start + 100], start, len(matches), pages, page
 
 
-def choose_changes(plan, groups, defaults, *, session=None, project=None, shell=None):
+def choose_changes(plan, groups, defaults, *, shell, session=None, project=None):
     import tkinter as tk
     from tkinter import ttk
     from spsheet_core import review_style as ui
 
-    if shell:
-        root = shell.root
-        frame, footer = shell.screen("変更を選択  |  spsheet", 880, 640, min_width=640, min_height=460)
-    else:
-        root = tk.Tk()
-        root.title("変更を選択  |  spsheet")
-        ui.configure(root)
-        ui.fit_window(root, 880, 640, min_width=640, min_height=460)
-        frame = ttk.Frame(root, padding=(20, 14))
-        frame.pack(fill="both", expand=True)
-        footer = ttk.Frame(frame)
-        footer.pack(side="bottom", fill="x", pady=(10, 0))
-        ui.divider(frame, side="bottom", pady=(8, 0))
+    root = shell.root
+    frame, footer = shell.screen("変更を選択  |  spsheet", 880, 640, min_width=640, min_height=460)
 
     ttk.Label(frame, text="適用する変更を選択", style="Title.TLabel").pack(anchor="w")
     target_label(frame, plan, project)
@@ -132,16 +119,10 @@ def choose_changes(plan, groups, defaults, *, session=None, project=None, shell=
 
     choices = []
     dangers = []
-    result = None
 
     def set_all(mode):
         for var, is_danger in zip(choices, dangers):
-            if mode == "all":
-                var.set(True)
-            elif mode == "safe":
-                var.set(not is_danger)
-            else:
-                var.set(False)
+            var.set(mode == "all" or (mode == "safe" and not is_danger))
         refresh()
 
     # Bulk selection toolbar
@@ -167,12 +148,7 @@ def choose_changes(plan, groups, defaults, *, session=None, project=None, shell=
         next_button.configure(state="normal" if count else "disabled", text=f"選択内容を確認（{count} 件）")
 
     def proceed():
-        nonlocal result
-        result = [var.get() for var in choices]
-        if shell:
-            shell.finish(result)
-        else:
-            root.destroy()
+        shell.finish([var.get() for var in choices])
 
     lines = compile_changes(plan).lines
     for indices, default in zip(groups, defaults, strict=True):
@@ -202,24 +178,14 @@ def choose_changes(plan, groups, defaults, *, session=None, project=None, shell=
         ui.wrap_to(detail, card, 44)
 
     def cancel():
-        if shell:
-            shell.finish(None)
-        else:
-            root.destroy()
+        shell.finish(None)
 
     ttk.Button(footer, text="今回は見送る" if session else "閉じる", command=cancel).pack(side="left")
     next_button = ttk.Button(footer, style="Primary.TButton", command=proceed)
     next_button.pack(side="right")
     refresh()
-    if shell:
-        shell._cancel = cancel
-        return shell.wait()
-    root.bind("<Escape>", lambda _e: root.destroy())
-    if session:
-        root.wait_window(root)
-    else:
-        root.mainloop()
-    return result
+    shell._cancel = cancel
+    return shell.wait()
 
 
 def review(plan, http=None, *, session=None, project=None):
@@ -261,7 +227,7 @@ def _new_task_review_shell():
     return TaskReviewShell()
 
 
-def review_details(plan, http=None, *, can_return=False, session=None, project=None, shell=None):
+def review_details(plan, http=None, *, shell, can_return=False, session=None, project=None):
     import tkinter as tk
     from tkinter import ttk
     from spsheet_core import review_style as ui
@@ -277,20 +243,9 @@ def review_details(plan, http=None, *, can_return=False, session=None, project=N
         if session:
             session.stage = "review"
     batch = reviewed.batch if reviewed else None
-    if shell:
-        root = shell.root
-        frame, footer = shell.screen("変更内容の確認  |  spsheet", 900, 700,
-                                     min_width=660, min_height=480)
-    else:
-        root = tk.Tk()
-        root.title("変更内容の確認  |  spsheet")
-        ui.configure(root)
-        ui.fit_window(root, 900, 700, min_width=660, min_height=480)
-        frame = ttk.Frame(root, padding=(20, 14))
-        frame.pack(fill="both", expand=True)
-        footer = ttk.Frame(frame)
-        footer.pack(side="bottom", fill="x", pady=(10, 0))
-        ui.divider(frame, side="bottom", pady=(8, 0))
+    ticket = reviewed.ticket if reviewed else None
+    root = shell.root
+    frame, footer = shell.screen("変更内容の確認  |  spsheet", 900, 700, min_width=660, min_height=480)
 
     if session and (not batch or batch.requests):
         perm_host = ttk.Frame(frame)
@@ -316,19 +271,15 @@ def review_details(plan, http=None, *, can_return=False, session=None, project=N
     ttk.Label(frame, text=heading, style="Title.TLabel").pack(anchor="w")
     target_label(frame, plan, project)
 
-    # Risk highlight banner when destructive / formula / rich-text / overwrite changes exist
-    if batch and (batch.deletions or batch.formulas or batch.rich or batch.overwrites):
-        warning_kinds = set(reviewed.ticket.warnings) if reviewed.ticket else set()
-        risks = []
-        if "deletion_or_clear" in warning_kinds or batch.deletions:
-            risks.append(f"削除・消去 {len(batch.deletions)} 件")
-        if "existing_value_overwrite" in warning_kinds or batch.overwrites:
-            risks.append(f"既存値の上書き {batch.overwrites} セル")
-        if "formula" in warning_kinds or batch.formulas:
-            risks.append("数式の入力あり")
-        if "rich_text_loss" in warning_kinds or batch.rich:
-            risks.append(f"部分書式喪失の可能性 {len(batch.rich)} セル")
-        is_danger = "deletion_or_clear" in warning_kinds or bool(batch.deletions)
+    if ticket and ticket.warnings:
+        warnings = {
+            "deletion_or_clear": f"削除・消去 {len(batch.deletions)} 件",
+            "existing_value_overwrite": f"既存値の上書き {batch.overwrites} セル",
+            "formula": "数式の入力あり",
+            "rich_text_loss": f"部分書式喪失の可能性 {len(batch.rich)} セル",
+        }
+        risks = [warnings[key] for key in ticket.warnings]
+        is_danger = "deletion_or_clear" in ticket.warnings
         warn_banner = ttk.Frame(frame, style="Danger.TFrame" if is_danger else "Warn.TFrame", padding=(10, 6))
         warn_banner.pack(fill="x", pady=(8, 0))
         warning_label = ttk.Label(
@@ -353,22 +304,19 @@ def review_details(plan, http=None, *, can_return=False, session=None, project=N
     details.tag_configure("danger", background=ui.DANGER_BG, foreground=ui.DANGER_FG)
     details.tag_configure("warn", background=ui.WARN_BG, foreground=ui.WARN_FG)
 
-    ticket = reviewed.ticket if reviewed else None
     review_lines = []
-    if reviewed:
-        review_lines.append(ReviewRow(f"接続先　{reviewed.title}", "heading"))
     if ticket:
+        review_lines.append(ReviewRow(f"接続先　{reviewed.title}", "heading"))
         if batch:
             count = len(ticket.ordered_op_ids)
-            omitted = len(ticket.selection.proposal.ordered_op_ids) - count
+            omitted = ticket.proposed_count - count
             review_lines.append(ReviewRow(f"選択 {count} 操作　未選択 {omitted} 操作"))
             review_lines.append(ticket.render_model[0])
             review_lines.extend(ticket.render_model[2:])
         else:
             review_lines.extend(ticket.render_model)
     else:
-        summary = describe(plan, batch, reviewed.previous, reviewed.removed) if batch else plan.summary()
-        review_lines.extend(ReviewRow(line) for line in summary.splitlines())
+        review_lines.extend(ReviewRow(line) for line in plan.summary().splitlines())
     pager = ttk.Frame(frame)
     pager.pack(fill="x", pady=(8, 0))
     query = tk.StringVar(root)
@@ -377,13 +325,17 @@ def review_details(plan, http=None, *, can_return=False, session=None, project=N
     issues_only = tk.BooleanVar(root)
     search.pack(side="left", padx=(6, 10))
     page_label = ttk.Label(pager, style="Status.TLabel")
-    page_index = [0]
-    debounce = [None]
+    page_index = 0
+    debounce = None
 
     def render_page():
+        nonlocal page_index, debounce
+        if debounce is not None:
+            root.after_cancel(debounce)
+            debounce = None
         lines = [row for row in review_lines if row.tag in ("danger", "warn")] if issues_only.get() else review_lines
-        shown, start, total, pages, current_page = review_page(lines, query.get(), page_index[0])
-        page_index[0] = current_page
+        shown, start, total, pages, current_page = review_page(lines, query.get(), page_index)
+        page_index = current_page
         details.configure(state="normal")
         details.delete("1.0", "end")
         operation = None
@@ -401,13 +353,15 @@ def review_details(plan, http=None, *, can_return=False, session=None, project=N
         following.configure(state="normal" if current_page + 1 < pages else "disabled")
 
     def schedule_render(*_args):
-        if debounce[0] is not None:
-            root.after_cancel(debounce[0])
-        page_index[0] = 0
-        debounce[0] = root.after(180, render_page)
+        nonlocal debounce, page_index
+        if debounce is not None:
+            root.after_cancel(debounce)
+        page_index = 0
+        debounce = root.after(180, render_page)
 
     def move_page(delta):
-        page_index[0] += delta
+        nonlocal page_index
+        page_index += delta
         render_page()
 
     if ticket and ticket.warnings:
@@ -425,28 +379,21 @@ def review_details(plan, http=None, *, can_return=False, session=None, project=N
     def close_review():
         if session and batch and not batch.requests:
             session.no_change = True
-        if shell:
-            shell.finish(result)
-        else:
-            root.destroy()
+        shell.finish(result)
 
     close = ttk.Button(footer, text="今回は見送る" if session and (not batch or batch.requests) else "閉じる",
                        command=close_review)
     close.pack(side="left")
     result = 1 if reviewed else 0
-    submitting = [False]
     pending = None
 
     def back():
         nonlocal result
-        if debounce[0] is not None:
-            root.after_cancel(debounce[0])
+        if debounce is not None:
+            root.after_cancel(debounce)
         root.unbind("<Control-f>")
         result = None
-        if shell:
-            shell.finish(None)
-        else:
-            root.destroy()
+        shell.finish(None)
 
     if can_return:
         back_button = ttk.Button(footer, text="選択に戻る", command=back)
@@ -454,7 +401,7 @@ def review_details(plan, http=None, *, can_return=False, session=None, project=N
 
     def submit():
         nonlocal pending
-        if submitting[0]:
+        if pending is not None:
             return
         if batch and (batch.deletions or batch.formulas or batch.rich):
             from tkinter import messagebox
@@ -473,7 +420,6 @@ def review_details(plan, http=None, *, can_return=False, session=None, project=N
                 return
         if session:
             session.freeze()
-        submitting[0] = True
         create.destroy()
         if can_return:
             back_button.destroy()
@@ -530,41 +476,26 @@ def review_details(plan, http=None, *, can_return=False, session=None, project=N
         if not pending.done():
             root.after(50, finish)
             return
-        submitting[0] = False
         message = settle()
         status.configure(text=message)
-        root.protocol("WM_DELETE_WINDOW", shell._cancel if shell else root.destroy)
+        root.protocol("WM_DELETE_WINDOW", shell._cancel)
         close.configure(state="normal", text="閉じる")
-        if shell:
-            shell.finish(result)
+        shell.finish(result)
 
     if reviewed and (not batch or batch.requests):
         create = ttk.Button(footer, text="確認して適用" if batch else "確認してタブを追加",
                             style="Primary.TButton", command=submit)
         create.pack(side="right")
-    if shell:
-        shell._cancel = lambda: None if submitting[0] else close_review()
-    else:
-        root.bind("<Escape>", lambda _e: None if submitting[0] else root.destroy())
+    shell._cancel = lambda: None if pending is not None else close_review()
     try:
         with ThreadPoolExecutor(max_workers=1) as pool:
-            if shell:
-                shell.wait()
-            elif session:
-                root.wait_window(root)
-            else:
-                root.mainloop()
+            shell.wait()
     finally:
         if pending is not None:
             # A Tk callback may have terminated the loop while work was in flight.
             # The executor has joined; preserve the result even with no window left.
             settle()
     return result
-
-
-def writer():
-    from spsheet_core import google
-    return google.writer()
 
 
 def choose_plan():
@@ -605,7 +536,7 @@ def execute_local(proposal, *, require_review, project, report=print, retry=Fals
         if isinstance(proposal, GasPlan):
             outcome = gas.process(store, proposal, project, retry=retry)
         else:
-            outcome = engine.process(store, proposal, writer, require_review=require_review,
+            outcome = engine.process(store, proposal, google.writer, require_review=require_review,
                                      project=project, retry=retry,
                                      new_append_after=new_append_after)
         message = f"実行結果　{outcome}"
@@ -748,7 +679,7 @@ def _main(argv):
         if new_append != (prior_attempt is not None):
             parser.error("--new-append と --after-attempt は同時に指定してください．")
         if new_append:
-            if isinstance(proposal, GasPlan) or not isinstance(proposal, ChangePlan):
+            if not isinstance(proposal, ChangePlan):
                 parser.error("追記の再入力にはセル変更案を指定してください．")
             return send(proposal, require_review=True, project=projects.proposal_project(path),
                         new_append_after=prior_attempt)

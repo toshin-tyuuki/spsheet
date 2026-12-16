@@ -31,7 +31,7 @@ from .cell_selection import (
     Candidate, CellRange, SheetInfo, SelectionStore, approved_payload, cell,
     column_label, parse_range, parse_user_ranges, proposal_keys, split_cell,
 )
-from .grid_read import GridReadSpec, metadata_sheets, sheet_id, validate_grid_response
+from .grid_read import GridReadSpec, grid_cells, metadata_sheets, sheet_id, validate_grid_response
 
 DETAIL_HINT = "橙枠は操作対象のみ．✓ は元の値，〈仮名〉は仮名で保存．追加・除外は上のボタンから．"
 
@@ -81,60 +81,39 @@ def candidates_from_response(response: dict, requested: CellRange, expected_gid:
         if expected_gid is not None and sheet_id(properties) != expected_gid:
             continue
         matched = True
-        for block in sheet.get("data", []):
-            row0, col0 = block.get("startRow", 0), block.get("startColumn", 0)
-            for row_offset, row_data in enumerate(block.get("rowData", [])):
-                row = row0 + row_offset + 1
-                for col_offset, data in enumerate(row_data.get("values", [])):
-                    col = col0 + col_offset + 1
-                    if not (requested.first_row <= row <= requested.last_row and requested.first_col <= col <= requested.last_col):
-                        continue
-                    entered = data.get("userEnteredValue", {})
-                    effective = data.get("effectiveValue", {})
-                    error = effective.get("errorValue")
-                    if "formulaValue" in entered:
-                        source = "formula"
-                    elif entered:
-                        source = "input"
-                    elif effective:
-                        source = "calculated"
-                    else:
-                        source = "blank"
-                    if error is not None:
-                        value_type, value, error_type = "error", None, error.get("type", "ERROR_TYPE_UNSPECIFIED")
-                    else:
-                        value_type, value = typed_value(effective)
-                        error_type = None
-                        if value_type == "blank" and entered and "formulaValue" not in entered:
-                            value_type, value = typed_value(entered)
-                    display = data.get("formattedValue", "")
-                    if not isinstance(display, str):
-                        display = str(display)
-                    candidates.append(
-                        Candidate(title, cell(row, col), source, value_type, value, display, error_type)
-                    )
+        for row, col, data in grid_cells(sheet):
+            if not requested.contains((title, row, col)):
+                continue
+            entered = data.get("userEnteredValue", {})
+            effective = data.get("effectiveValue", {})
+            error = effective.get("errorValue")
+            source = ("formula" if "formulaValue" in entered else "input" if entered
+                      else "calculated" if effective else "blank")
+            if error is not None:
+                value_type, value, error_type = "error", None, error.get("type", "ERROR_TYPE_UNSPECIFIED")
+            else:
+                value_type, value = typed_value(effective)
+                error_type = None
+                if value_type == "blank" and source == "input":
+                    value_type, value = typed_value(entered)
+            display = str(data.get("formattedValue", ""))
+            candidates.append(Candidate(title, cell(row, col), source, value_type, value, display, error_type))
     if expected_gid is not None and not matched:
         raise ValueError("取得対象のタブが変わりました．許可範囲とタブを確認してください．")
     return candidates
 
 
-def fetch_candidates(client, spreadsheet_id: str, requested: CellRange, *, expected_gid: int | None = None,
-                     epoch: str | None = None) -> list[Candidate]:
+def fetch_candidates(client, spreadsheet_id: str, requested: CellRange, *, expected_gid, epoch: str) -> list[Candidate]:
     if requested.size > MAX_FETCH_CELLS:
         raise ValueError(f"一度に取得できる上限は{MAX_FETCH_CELLS:,}セルです")
-    if epoch is not None and expected_gid is None:
-        raise ValueError("取得対象のタブIDを確認できません")
+    spec = GridReadSpec(spreadsheet_id, expected_gid, requested.sheet,
+                        (requested.first_row - 1, requested.first_col - 1,
+                         requested.last_row, requested.last_col),
+                        ("userEnteredValue", "effectiveValue", "formattedValue"), epoch)
     response = client.http_client.fetch_sheet_metadata(
-        spreadsheet_id,
-        params={"ranges": requested.a1, "includeGridData": True, "fields": FIELDS},
+        spreadsheet_id, params={"ranges": requested.a1, "includeGridData": True, "fields": FIELDS},
     )
-    if expected_gid is not None and epoch is not None:
-        spec = GridReadSpec(spreadsheet_id, expected_gid, requested.sheet,
-                            (requested.first_row - 1, requested.first_col - 1,
-                             requested.last_row, requested.last_col),
-                            ("userEnteredValue", "effectiveValue", "formattedValue"), epoch)
-        response = validate_grid_response(spec, response)
-    return candidates_from_response(response, requested, expected_gid)
+    return candidates_from_response(validate_grid_response(spec, response), requested, expected_gid)
 
 
 def _sheets_from_response(response: dict, spreadsheet_id: str) -> list[SheetInfo]:
@@ -259,14 +238,26 @@ class ThreadWorker:
         self.root = root
         self.results: queue.Queue = queue.Queue()
         self.lock = threading.Lock()
-        self.timer = self.root.after(40, self._poll)
+        self.timer = None
+        self.pending = 0
+        self.closed = False
         self.root.bind("<Destroy>", self._stop, add="+")
 
     def _stop(self, event):
         if event.widget is self.root:
-            self.root.after_cancel(self.timer)
+            self.closed = True
+            if self.timer is not None:
+                self.root.after_cancel(self.timer)
+                self.timer = None
+
+    def _schedule(self):
+        if self.pending and self.timer is None and not self.closed:
+            self.timer = self.root.after(40, self._poll)
 
     def submit(self, work, done) -> None:
+        if self.closed:
+            return
+
         def run():
             try:
                 with self.lock:
@@ -277,24 +268,23 @@ class ThreadWorker:
                 self.results.put((done, result, None))
 
         threading.Thread(target=run, daemon=True).start()
+        self.pending += 1
+        self._schedule()
 
     def _poll(self) -> None:
-        try:
-            while True:
+        self.timer = None
+        while not self.closed:
+            try:
                 done, result, exc = self.results.get_nowait()
-                try:
-                    done(result, exc)
-                except tk.TclError:
-                    return
-                except Exception:
+            except queue.Empty:
+                break
+            self.pending -= 1
+            try:
+                done(result, exc)
+            except Exception:
+                if not self.closed:
                     self.root.report_callback_exception(*sys.exc_info())
-        except queue.Empty:
-            pass
-        try:
-            if self.root.winfo_exists():
-                self.timer = self.root.after(40, self._poll)
-        except tk.TclError:
-            pass
+        self._schedule()
 
 
 class ConfirmDialog(tk.Toplevel):
@@ -976,8 +966,7 @@ class CellReview:
 
     # --- Undo / Redo (delta-based, O(changed) memory & time) -------------
     def _begin_undo(self) -> None:
-        if self.store._pending_undo is not None:
-            self._commit_undo()
+        self._commit_undo()
         self.store.begin_change()
 
     def _push_delta(self, stack: list, delta: dict) -> None:
@@ -998,33 +987,25 @@ class CellReview:
         if hasattr(self, "redo_button"):
             self.redo_button.configure(state="normal" if self._redo_stack else "disabled")
 
-    def undo(self) -> None:
+    def _travel_history(self, source, destination, message):
         if self._batch_job:
             self.cancel_batch_load()
             return
         self._commit_undo()
-        if not self._undo_stack:
-            return
-        inverse = self.store.apply_delta(self._undo_stack.pop())
-        if inverse:
-            self._push_delta(self._redo_stack, inverse)
-        self._sync_undo_buttons()
-        self.refresh_selection()
-        self.status.set("直前の追加・除外または仮名化の変更を元に戻しました．")
+        if source:
+            inverse = self.store.apply_delta(source.pop())
+            if inverse:
+                self._push_delta(destination, inverse)
+            self._sync_undo_buttons()
+            self.refresh_selection()
+            self.status.set(message)
+
+    def undo(self) -> None:
+        self._travel_history(self._undo_stack, self._redo_stack,
+                             "直前の追加・除外または仮名化の変更を元に戻しました．")
 
     def redo(self) -> None:
-        if self._batch_job:
-            self.cancel_batch_load()
-            return
-        self._commit_undo()
-        if not self._redo_stack:
-            return
-        inverse = self.store.apply_delta(self._redo_stack.pop())
-        if inverse:
-            self._push_delta(self._undo_stack, inverse)
-        self._sync_undo_buttons()
-        self.refresh_selection()
-        self.status.set("操作をやり直しました")
+        self._travel_history(self._redo_stack, self._undo_stack, "操作をやり直しました")
 
     # --- loading & batch async fetching ----------------------------------
     def _client(self):
@@ -1265,7 +1246,6 @@ class CellReview:
             if token != self._batch_token or not self.root.winfo_exists() or self.store.spreadsheet_id != spreadsheet_id:
                 return
         self._batch_job = {
-            "token": token,
             "spreadsheet_id": spreadsheet_id,
             "areas": list(areas),
             "on_complete": on_complete,
@@ -1316,8 +1296,7 @@ class CellReview:
         if self.fetching or not self.grid.winfo_exists():
             return
         if self._batch_job is not None:
-            if (self._batch_job["spreadsheet_id"] != self.store.spreadsheet_id
-                    or self._batch_job.get("token") != getattr(self, "_batch_token", self._batch_job.get("token"))):
+            if self._batch_job["spreadsheet_id"] != self.store.spreadsheet_id:
                 self.cancel_batch_load(quiet=True)
             else:
                 box = self._next_batch_box()
@@ -1754,7 +1733,7 @@ class CellReview:
         if self.store.spreadsheet_id != spreadsheet_id or extract_spreadsheet_id(self.id_text.get()) != spreadsheet_id:
             self.status.set("確認中に対象が変わりました．保存せず中止しました．")
             return
-        payload = approved_payload(spreadsheet_id, candidates, [True] * len(candidates))
+        payload = approved_payload(spreadsheet_id, candidates)
         if self.share:
             if action == "share":
                 self.confirm_release(payload)
@@ -1764,8 +1743,7 @@ class CellReview:
                 except (OSError, ValueError):
                     messagebox.showerror("保存できません", "個人用フォルダの権限と空き容量を確認してください．", parent=self.root)
                     return
-                self.saved_keys = selected_keys
-                self.saves.append((spreadsheet_id, frozenset(key for key, _ in selected_keys)))
+                self._record_save(spreadsheet_id, selected_keys)
                 messagebox.showinfo("保存のみ", f"AIには共有していません．個人用の保存先\n{saved}", parent=self.root)
                 self._cancel_timers()
                 self.root.destroy()
@@ -1793,11 +1771,14 @@ class CellReview:
             self.status.set("保存できませんでした．選択は残っています")
             if not messagebox.askokcancel("保存できませんでした", message, parent=self.root):
                 return
-        self.saved_keys = selected_keys
-        self.saves.append((spreadsheet_id, frozenset(key for key, _masked in selected_keys)))
+        self._record_save(spreadsheet_id, selected_keys)
         saved = Path(destination)
         self.status.set(f"{len(candidates)} 件を保存しました　{saved.name}")
         CommandDialog(self.root, saved, len(payload["cells"]), follow_up_command(spreadsheet_id, saved, self.project))
+
+    def _record_save(self, spreadsheet_id, selected_keys):
+        self.saved_keys = selected_keys
+        self.saves.append((spreadsheet_id, frozenset(key for key, _ in selected_keys)))
 
     def confirm_release(self, payload: dict) -> None:
         cells = payload.get("cells") if isinstance(payload, dict) else None

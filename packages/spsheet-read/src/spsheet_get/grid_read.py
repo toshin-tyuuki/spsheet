@@ -71,3 +71,12 @@ def validate_grid_response(spec: GridReadSpec, response: dict) -> dict:
             if not isinstance(values, list) or bc + len(values) > c1:
                 raise ValueError("grid response row is outside request")
     return response
+
+
+def grid_cells(sheet):
+    """Yield the 1-based coordinate and value of each cell in a sheet payload."""
+    for block in sheet.get("data", []):
+        col = block.get("startColumn", 0) + 1
+        for y, row in enumerate(block.get("rowData", []), block.get("startRow", 0) + 1):
+            for x, value in enumerate(row.get("values", []), col):
+                yield y, x, value

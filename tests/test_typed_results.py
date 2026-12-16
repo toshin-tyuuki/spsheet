@@ -1,15 +1,13 @@
 """Only synthetic proposals and isolated, authenticated loopback peers."""
-from contextlib import chdir, redirect_stdout, redirect_stderr
 from concurrent.futures import ThreadPoolExecutor
-import io
+from contextlib import contextmanager, nullcontext
 import json
 from pathlib import Path
-import tempfile
 import subprocess
 import sys
-import unittest
 from unittest.mock import patch
 
+from offline import OfflineProject
 from spsheet_auto import server
 from spsheet_core import access, outcome, projects, receiver
 from spsheet_get import cli, execution
@@ -18,26 +16,17 @@ from test_changes import ADD, plan
 from test_write import SID
 
 
-class TypedResults(unittest.TestCase):
+ARTIFACT = {"project": "demo", "scope": "structure",
+            "locator": "data/structure-20261215-123456-123456.json", "sha256": "e" * 64}
+
+
+class TypedResults(OfflineProject):
     def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(chdir(self.root))
-        self.enterContext(patch.object(access, "home", return_value=self.root))
-        self.enterContext(patch.object(access.protection, "warning", return_value=None))
-        self.enterContext(patch.object(receiver, "enabled", return_value=False))
-        self.output = self.enterContext(redirect_stdout(io.StringIO()))
-        self.errors = self.enterContext(redirect_stderr(io.StringIO()))
-        projects.project("demo", create=True)
+        super().setUp()
         self.args = ["request", "structure", SID, "--project", "demo", "--result-format=json"]
 
     def result(self, status):
-        self.assertEqual(len(self.output.getvalue().splitlines()), 1)
-        data = json.loads(self.output.getvalue())
-        self.assertEqual(data["status"], status)
-        self.assertIn(data["request_ref"], self.errors.getvalue())
-        for private in (SID, "private-canary", str(self.root)):
-            self.assertNotIn(private, self.output.getvalue() + self.errors.getvalue())
-        return data
+        return super().result(status, SID)
 
     def test_manual_header_receipt_matches_both_wire_versions(self):
         payload = {"spreadsheet_id": SID, "cells": [{"sheet": "Tab", "cell": "A1", "value": "private-canary"}]}
@@ -51,8 +40,7 @@ class TypedResults(unittest.TestCase):
             data = json.loads(text)
             self.assertEqual((data["request_ref"], data["effect"]), (ref, "published"))
             self.assertNotIn("private-canary", text)
-            store = access.Store(self.root / "history.sqlite")
-            self.addCleanup(store.db.close)
+            store = self.history()
             receipt = store.publication_receipt(store.find_attempt(ref)[0])
             self.assertEqual(receipt[-1], "CONFIRMED")
             if version == 1:
@@ -61,8 +49,7 @@ class TypedResults(unittest.TestCase):
                 self.assertEqual(data["public_artifact_ref"]["locator"], receipt[2])
 
     def test_header_mask_suggestion_requires_review_even_when_header_is_allowed(self):
-        store = access.Store(self.root / "history.sqlite")
-        self.addCleanup(store.db.close)
+        store = self.history()
         store.update(SID, {"header": ("許可", 0)}, headers=[(0, 1, 1, 2)])
         args = ["request", "header", "--project", "demo", "--id", SID,
                 "--suggest", "Tab!A1:B1", "--mask-group", "test", "Tab!A1", "--result-format=json"]
@@ -73,10 +60,6 @@ class TypedResults(unittest.TestCase):
         review.assert_called_once()
         reader.assert_not_called()
         self.result("declined")
-
-    def test_invalid_typed_cli_has_no_verbatim_argument_echo(self):
-        self.assertEqual(cli.main([*self.args, "--private-canary"]), 2)
-        self.result("invalid")
 
     def test_help_without_tk_or_receiver(self):
         script = """
@@ -96,15 +79,14 @@ else:
         subprocess.run([sys.executable, "-c", script], check=True, stdout=subprocess.PIPE)
         self.assertEqual(cli.read_main(["request", "structure", "--help"]), 0)
         for flag in ("--output", "--header", "--follow-id", "--include-setting-values"):
-            self.assertNotIn(flag, self.output.getvalue())
+            self.assertNotIn(flag, self.out.getvalue())
 
     def test_policy_change_after_publication_blocks_future_grant(self):
         def save(*args, **kwargs):
             execution.cell_exports.publish_bytes(args[0].output, b"{}", kwargs["before_publish"])
             store.update(SID, {"structure": ("禁止", 0)})
             return {"ok": True, "status": "saved"}
-        store = access.Store(self.root / "history.sqlite")
-        self.addCleanup(store.db.close)
+        store = self.history()
         decision = dict(disclosure="limited", grant=("許可", 0))
         with patch.object(execution, "_choose_structure_disclosure", return_value=decision), \
                 patch.object(execution, "fetch_structure", side_effect=save):
@@ -130,8 +112,7 @@ else:
         def fail(*args, **kwargs):
             execution.cell_exports.publish_bytes(args[0].output, b"{}", kwargs["before_publish"])
             raise OSError("private-canary")
-        store = access.Store(self.root / "history.sqlite")
-        self.addCleanup(store.db.close)
+        store = self.history()
         store.update(SID, {"structure": ("許可", 0)})
         with patch.object(execution, "fetch_structure", side_effect=fail):
             self.assertEqual(cli.main(self.args), 3)
@@ -139,8 +120,7 @@ else:
         self.assertEqual(store.db.execute("SELECT state FROM attempts").fetchone(), ("VISIBLE_UNCONFIRMED",))
 
     def test_json_publication_attempt_with_unclear_link_result_stays_pending(self):
-        store = access.Store(self.root / "history.sqlite")
-        self.addCleanup(store.db.close)
+        store = self.history()
         store.update(SID, {"structure": ("許可", 0)})
         with patch.object(execution.google, "reader", return_value=object()), \
                 patch.object(execution.structure, "extract", return_value=("{}", 0)), \
@@ -182,9 +162,7 @@ else:
 
     def test_public_locator_is_validated_and_only_added_to_v2(self):
         ref = "R-" + "d" * 32
-        artifact = {"project": "demo", "scope": "structure",
-                    "locator": "data/structure-20261215-123456-123456.json",
-                    "sha256": "e" * 64}
+        artifact = ARTIFACT.copy()
         result = outcome.Outcome("artifact_released", public_artifact_ref=artifact)
         self.assertNotIn("public_artifact_ref", result.project("read", ref))
         projected = result.project("read", ref, schema=outcome.SCHEMA_V2)
@@ -221,24 +199,18 @@ else:
         self.result("proposal_saved")
 
     def test_invalid_json_arguments_keep_the_typed_result_shape(self):
-        self.assertEqual(cli.main(["request", "unknown", "--result-format=json"]), 2)
-        self.result("invalid")
-        self.assertIn("依頼の種類", self.errors.getvalue())
-        self.output.seek(0)
-        self.output.truncate()
-        self.errors.seek(0)
-        self.errors.truncate()
-        self.assertEqual(writer.main(["plan", "--result-format=json"]), 2)
-        self.result("invalid")
-        self.assertIn("-o/--output", self.errors.getvalue())
-        self.output.seek(0)
-        self.output.truncate()
-        self.errors.seek(0)
-        self.errors.truncate()
-        with patch.object(projects, "json_path", side_effect=OSError(f"cannot access {self.root}")):
-            self.assertEqual(cli.main(self.args), 2)
-        self.result("invalid")
-        self.assertIn("保存先", self.errors.getvalue())
+        for main, args, message in (
+            (cli.main, [*self.args, "--private-canary"], ""),
+            (cli.main, ["request", "unknown", "--result-format=json"], "依頼の種類"),
+            (writer.main, ["plan", "--result-format=json"], "-o/--output"),
+            (cli.main, self.args, "保存先"),
+        ):
+            failure = patch.object(projects, "json_path", side_effect=OSError(f"cannot access {self.folder}"))
+            with self.subTest(args=args), (failure if args is self.args else nullcontext()):
+                self.assertEqual(main(args), 2)
+                if message:
+                    self.assertIn(message, self.err.getvalue())
+                self.result("invalid")
 
     def test_no_business_send_before_authenticated_capabilities(self):
         with patch.dict(receiver.os.environ, {"SPSHEET_RECEIVER": "1"}), \
@@ -250,14 +222,12 @@ else:
         self.assertEqual(self.result("connection_unconfirmed")["schema"], outcome.SCHEMA_V2)
 
     def test_busy_has_a_distinct_typed_result(self):
-        with patch.object(receiver, "enabled", return_value=False), patch.object(access, "run", return_value=4):
+        with patch.object(access, "run", return_value=4):
             self.assertEqual(cli.main(self.args), 4)
         self.assertEqual(self.result("busy")["safe_next"], "ask_human_review")
 
     def test_failure_after_json_is_visible(self):
-        store = access.Store(self.root / "history.sqlite")
-        store.update(SID, {"structure": ("許可", 0)})
-        store.db.close()
+        self.history().update(SID, {"structure": ("許可", 0)})
         with patch.object(execution.google, "reader", return_value=object()), \
                 patch.object(execution.structure, "extract", return_value=("{}", 0)), \
                 patch.object(execution.cell_exports, "save_index", side_effect=OSError("private-canary")):
@@ -265,166 +235,120 @@ else:
         self.assertEqual(len(list(Path("projects/demo/data").glob("*.json"))), 1)
         self.result("published_unrecorded")
 
-    def test_negotiated_loopback(self):
-        def run(kind, args, report):
-            report("private-canary")
-            return outcome.finish(outcome.Outcome(
-                "artifact_released", public_artifact_ref={
-                    "project": "demo", "scope": "structure",
-                    "locator": "data/structure-20261215-123456-123456.json",
-                    "sha256": "e" * 64,
-                }))
+    @contextmanager
+    def loopback(self, count=2, peer=None):
+        """Capture only authenticated wire envelopes, not nested dispatch(payload)."""
         seen = []
         dispatch = server.dispatch
+
         def record(request):
-            seen.append(request)
+            if "capabilities" in request or "payload" in request:
+                seen.append(request)
+                if peer:
+                    return peer(request)
             return dispatch(request)
-        with patch.object(server, "dispatch", side_effect=record), \
-                patch.object(receiver, "enabled", return_value=True), \
-                patch.dict(receiver.os.environ, {"SPSHEET_RECEIVER": "1"}), \
-                patch.object(execution, "execute", side_effect=lambda store, *a, **kw: run(*a, **kw)), \
-                server.listen() as (listener, key), \
-                ThreadPoolExecutor() as pool:
+
+        with (patch.object(server, "dispatch", record),
+              patch.object(receiver, "enabled", return_value=True),
+              patch.dict(receiver.os.environ, {"SPSHEET_RECEIVER": "1"}),
+              server.listen() as (listener, key), ThreadPoolExecutor(max_workers=1) as pool):
             listener.settimeout(3)
-            task = pool.submit(lambda: [server.serve_one(listener, key) for _ in range(2)])
-            self.assertEqual(cli.main(self.args), 0)
+            task = pool.submit(lambda: [server.serve_one(listener, key) for _ in range(count)])
+            yield seen
             task.result()
-        self.assertEqual(self.result("artifact_released")["schema"], outcome.SCHEMA_V2, seen)
-        self.assertEqual(json.loads(self.output.getvalue())["public_artifact_ref"]["locator"],
-                         "data/structure-20261215-123456-123456.json")
-        self.assertEqual(seen[0], {"capabilities": True, "schema": outcome.SCHEMA_V3})
-        self.assertEqual(sum("payload" in item for item in seen), 1)
+        self.assertEqual(len(seen), count)
 
-    def test_reason_survives_the_negotiated_loopback(self):
-        def run(kind, args, report):
-            return outcome.finish(outcome.Outcome("rejected", "private-canary", reason="gas_release_acl"))
-        with patch.object(receiver, "enabled", return_value=True), \
-                patch.dict(receiver.os.environ, {"SPSHEET_RECEIVER": "1"}), \
-                patch.object(execution, "execute", side_effect=lambda store, *a, **kw: run(*a, **kw)), \
-                server.listen() as (listener, key), \
-                ThreadPoolExecutor() as pool:
-            listener.settimeout(3)
-            task = pool.submit(lambda: [server.serve_one(listener, key) for _ in range(2)])
-            self.assertEqual(cli.main(self.args), 1)
-            task.result()
-        result = self.result("rejected")
-        self.assertEqual((result["schema"], result["reason"]), (outcome.SCHEMA_V2, "gas_release_acl"))
-        self.assertNotIn("private-canary", self.output.getvalue())
-
-    def test_old_peer_receives_no_business_payload(self):
-        with patch.object(receiver, "enabled", return_value=True), \
-                patch.dict(receiver.os.environ, {"SPSHEET_RECEIVER": "1"}), \
-                patch.object(server, "dispatch", return_value=(1, "old")) as dispatch, \
-                server.listen() as (listener, key), ThreadPoolExecutor() as pool:
-            task = pool.submit(lambda: [server.serve_one(listener, key) for _ in range(2)])
-            self.assertEqual(cli.main(self.args), 1)
-            task.result()
-            self.assertEqual([call.args[0] for call in dispatch.call_args_list],
-                             [{"capabilities": True, "schema": outcome.SCHEMA_V3}, {"capabilities": True}])
-        self.result("unsupported")
-
-    def test_v1_peer_receives_legacy_shape_after_v2_negotiation_declines(self):
-        original = server.dispatch
-        seen = []
-
-        def v1_only(request):
-            seen.append(request)
-            if type(request) is dict and request.get("schema") in (outcome.SCHEMA_V2, outcome.SCHEMA_V3) and request.get("capabilities"):
-                return 1, "unsupported"
-            return original(request)
-
-        def run(kind, args, report):
-            return outcome.finish(outcome.Outcome("artifact_released", public_artifact_ref={
-                "project": "demo", "scope": "structure",
-                "locator": "data/structure-20261215-123456-123456.json",
-                "sha256": "e" * 64,
-            }))
-
-        with patch.object(server, "dispatch", side_effect=v1_only), \
-                patch.object(receiver, "enabled", return_value=True), \
-                patch.dict(receiver.os.environ, {"SPSHEET_RECEIVER": "1"}), \
-                patch.object(execution, "execute", side_effect=lambda store, *a, **kw: run(*a, **kw)), \
-                server.listen() as (listener, key), ThreadPoolExecutor() as pool:
-            listener.settimeout(3)
-            task = pool.submit(lambda: [server.serve_one(listener, key) for _ in range(4)])
-            self.assertEqual(cli.main(self.args), 0)
-            task.result()
-        result = self.result("artifact_released")
-        self.assertEqual(result["schema"], outcome.SCHEMA)
-        self.assertNotIn("public_artifact_ref", result)
-        self.assertEqual(seen[3]["schema"], outcome.SCHEMA)
-
-    def test_d1a5af8_v2_peer_still_receives_exactly_one_business_request(self):
-        original = server.dispatch
-        business = []
+    def test_negotiated_loopback(self):
+        # (peer version, expected probe order, generated result, exit code, displayed schema)
+        released = outcome.Outcome("artifact_released", public_artifact_ref=ARTIFACT.copy())
+        rejected = outcome.Outcome("rejected", "private-canary", reason="gas_release_acl")
+        staged = outcome.Outcome("rejected", reason="protection", stage="admission")
+        dispatch = server.dispatch
 
         def peer(request):
-            if request.get("capabilities") and request.get("schema") == outcome.SCHEMA_V3:
+            if request.get("capabilities") and request.get("schema", v1) not in supported[version]:
                 return 1, "unsupported"
-            if "payload" in request:
-                business.append(request["schema"])
-            return original(request)
+            return dispatch(request)
 
-        with patch.object(server, "dispatch", side_effect=peer), \
-                patch.object(receiver, "enabled", return_value=True), \
-                patch.dict(receiver.os.environ, {"SPSHEET_RECEIVER": "1"}), \
-                patch.object(execution, "execute", return_value=1), \
-                server.listen() as (listener, key), ThreadPoolExecutor() as pool:
-            listener.settimeout(3)
-            task = pool.submit(lambda: [server.serve_one(listener, key) for _ in range(4)])
+        def run(_store, kind, args, report):
+            report("private-canary")
+            return 1 if result is None else outcome.finish(result)
+
+        v1, v2, v3 = ("spsheet.result/1", "spsheet.result/2", "spsheet.result/3")
+        supported = {v1: (v1,), v2: (v1, v2), v3: (v1, v2, v3)}
+        for version, probes, result, code, displayed in (
+            (v1, (v3, None, v2), released, 0, v1),
+            (v2, (v3, None, v2), None, 1, v1),  # d1a5af8 peer: no v3 stage
+            (v3, (v3,), released, 0, v2),
+            (v3, (v3,), rejected, 1, v2),
+            (v3, (v3,), staged, 1, v3),
+        ):
+            with self.subTest(version=version, displayed=displayed, code=code):
+                with (self.loopback(len(probes) + 1, peer) as seen,
+                      patch.object(execution, "execute", side_effect=run) as execute):
+                    self.assertEqual(cli.main(self.args), code)
+                execute.assert_called_once()
+                self.assertEqual(seen[:-1], [dict(capabilities=True, schema=v) if v else {"capabilities": True}
+                                             for v in probes])
+                data = self.result("rejected" if code else "artifact_released")
+                self.assertEqual(data["schema"], displayed)
+                self.assertEqual(set(seen[-1]), {"schema", "payload", "request_ref"})
+                self.assertEqual((seen[-1]["schema"], seen[-1]["request_ref"]), (version, data["request_ref"]))
+                self.assertEqual(seen[-1]["payload"]["read"], "structure")
+                if code == 0 and version != v1:
+                    self.assertEqual(data["public_artifact_ref"], ARTIFACT)
+                else:
+                    self.assertNotIn("public_artifact_ref", data)
+                self.assertEqual(data.get("reason"), result.reason if result is not None else None)
+                self.assertEqual(data.get("stage"), "admission" if result is staged else None)
+
+    def test_old_peer_receives_no_business_payload(self):
+        with self.loopback(peer=lambda request: (1, "old")) as seen:
             self.assertEqual(cli.main(self.args), 1)
-            task.result()
-        self.assertEqual(business, [outcome.SCHEMA_V2])
-        self.result("rejected")
+        self.assertEqual(seen, [{"capabilities": True, "schema": outcome.SCHEMA_V3}, {"capabilities": True}])
+        self.assertEqual(self.result("unsupported")["safe_next"], "update_receiver")
 
     def test_legacy_retry_verdict_is_not_upgraded_without_new_evidence(self):
-        business = []
-
-        def legacy(_sock, _stream, _key, _nonce, raw, _timeout):
-            data = json.loads(raw)
+        def legacy(data):
             if data == {"capabilities": True}:
                 return 0, outcome.SCHEMA
             if data.get("capabilities"):
                 return ((0, outcome.SCHEMA_V2) if data["schema"] == outcome.SCHEMA_V2
                         else (1, "unsupported"))
-            business.append(data)
             result = outcome.Outcome("duplicate", reason="retry_available")
             return 1, json.dumps(result.project("write", data["request_ref"], schema=outcome.SCHEMA_V2))
 
-        with patch.object(receiver, "enabled", return_value=True), \
-                patch.dict(receiver.os.environ, {"SPSHEET_RECEIVER": "1"}), \
-                patch.object(receiver, "_session", return_value=(1, b"")), \
-                patch.object(receiver.socket, "create_connection"), patch.object(receiver, "_authenticate"), \
-                patch.object(receiver, "_exchange", side_effect=legacy):
-            payload = {"write": {}, "review": True, "project": "demo"}
+        payload = {"write": {}, "review": True, "project": "demo"}
+        with self.loopback(4, legacy) as seen:
             self.assertEqual(outcome.run_json("write", lambda: receiver.submit(payload)), 1)
         data = self.result("duplicate")
-        self.assertEqual(len(business), 1)
+        self.assertEqual([r["payload"] for r in seen if "payload" in r], [payload])
         self.assertEqual((data["schema"], data["history"], data["safe_next"]),
                          (outcome.SCHEMA_V2, "unverified", "ask_human_reconcile"))
 
     def test_wrong_ref_unknown_status_and_lost_reply_never_resend(self):
+        exchange = receiver._exchange
+
+        def fault(sock, stream, key, nonce, raw, timeout):
+            answer = exchange(sock, stream, key, nonce, raw, timeout)
+            request = json.loads(raw)
+            if "capabilities" in request:
+                return answer
+            if bad == "disconnect":
+                raise ConnectionError
+            data = json.loads(answer[1])
+            data["request_ref" if bad == "mismatch" else "status"] = bad
+            return answer[0], json.dumps(data)
+
         for bad in ("mismatch", "unrecognized", "disconnect"):
             with self.subTest(bad=bad):
-                self.output.seek(0)
-                self.output.truncate()
-                def exchange(sock, stream, key, nonce, raw, timeout):
-                    if json.loads(raw) == {"capabilities": True, "schema": outcome.SCHEMA_V3}:
-                        return 0, outcome.SCHEMA_V3
-                    if bad == "disconnect":
-                        raise ConnectionError
-                    data = outcome.Outcome("artifact_released").project(
-                        "read", json.loads(raw)["request_ref"], schema=outcome.SCHEMA_V3)
-                    data["request_ref" if bad == "mismatch" else "status"] = bad
-                    return 0, json.dumps(data)
-                with patch.object(receiver, "enabled", return_value=True), \
-                        patch.dict(receiver.os.environ, {"SPSHEET_RECEIVER": "1"}), \
-                        patch.object(receiver, "_session", return_value=(1, b"")), \
-                        patch.object(receiver.socket, "create_connection"), patch.object(receiver, "_authenticate"), \
-                        patch.object(receiver, "_exchange", side_effect=exchange) as call:
+                with (self.loopback() as seen, patch.object(receiver, "_exchange", side_effect=fault) as call,
+                      patch.object(execution, "execute", return_value=1) as execute):
                     self.assertEqual(cli.main(self.args), 3)
-                    self.assertEqual(call.call_count, 2)
-                self.result("unknown")
+                self.assertEqual(call.call_count, 2)
+                execute.assert_called_once()
+                self.assertEqual(sum("payload" in item for item in seen), 1)
+                self.assertEqual(self.result("unknown")["safe_next"], "ask_human_reconcile")
 
     def test_receiver_pre_execution_validation_returns_invalid_not_unknown(self):
         for payload in (
@@ -434,44 +358,18 @@ else:
             {"write": {"spreadsheet_id": SID}, "review": "no", "project": "demo"},
         ):
             with self.subTest(payload=payload):
-                self.output.seek(0)
-                self.output.truncate()
-                self.errors.seek(0)
-                self.errors.truncate()
-                with patch.object(receiver, "enabled", return_value=True), \
-                        patch.dict(receiver.os.environ, {"SPSHEET_RECEIVER": "1"}), \
-                        server.listen() as (listener, key), ThreadPoolExecutor() as pool:
-                    listener.settimeout(3)
-                    task = pool.submit(lambda: [server.serve_one(listener, key) for _ in range(2)])
-                    code = outcome.run_json("read" if "read" in payload else "write",
-                                            lambda p=payload: receiver.submit(p))
-                    task.result()
+                with self.loopback() as seen:
+                    code = outcome.run_json("read" if "read" in payload else "write", lambda: receiver.submit(payload))
                 self.assertEqual(code, 2)
+                self.assertEqual(seen[-1]["payload"], payload)
                 data = self.result("invalid")
-                self.assertEqual(data["effect"], "none")
-                self.assertEqual(data["safe_next"], "ask_human_review")
-
-    def test_v3_stage_survives_one_business_request(self):
-        def run(*_args, **_kwargs):
-            return outcome.finish(outcome.Outcome("rejected", reason="protection", stage="admission"))
-        with patch.object(receiver, "enabled", return_value=True), \
-                patch.dict(receiver.os.environ, {"SPSHEET_RECEIVER": "1"}), \
-                patch.object(execution, "execute", side_effect=run) as operate, \
-                server.listen() as (listener, key), ThreadPoolExecutor() as pool:
-            listener.settimeout(3)
-            task = pool.submit(lambda: [server.serve_one(listener, key) for _ in range(2)])
-            self.assertEqual(cli.main(self.args), 1)
-            task.result()
-        operate.assert_called_once()
-        data = self.result("rejected")
-        self.assertEqual((data["schema"], data["stage"], data["reason"]),
-                         (outcome.SCHEMA_V3, "admission", "protection"))
+                self.assertEqual((data["effect"], data["safe_next"]), ("none", "ask_human_review"))
 
     def test_gas_publication_uncertain_returns_publication_unknown(self):
         from spsheet_get import gas
         releases = Path("projects/demo/sources/standalone/releases")
         releases.mkdir(parents=True, exist_ok=True)
-        bundle = gas.Bundle(spreadsheet_id=None, title="standalone", folder=self.root,
+        bundle = gas.Bundle(spreadsheet_id=None, title="standalone", folder=self.folder,
                             disclosure="limited", label="standalone", results=[], skipped=[])
 
         def uncertain(_store, _project, _bundle, _pseudonyms, *, publisher=None):

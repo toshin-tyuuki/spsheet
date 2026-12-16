@@ -29,6 +29,7 @@ from spsheet_get.review_cells import (
     typed_value,
     write_payload,
 )
+from tk_support import tk_root, widgets
 
 SID = "abcdefghijklmnopqrstuvwxyz0123456789ABCD"
 
@@ -46,52 +47,6 @@ class ImmediateWorker:
 
 
 class CellReviewTest(unittest.TestCase):
-    def test_deselect_cancels_pending_range_selection_before_late_cells_arrive(self):
-        book = SID
-        initial = CellRange("S", 1, 1, 20, 10)
-        pending = CellRange("S", 1, 1, 40, 10)
-        later = CellRange("S", 21, 1, 40, 10)
-        for action in ("range", "sheet", "all"):
-            app = object.__new__(CellReview)
-            app.store = SelectionStore()
-            app.store.reset(book, ["S"], epoch="epoch", sheet_ids={"S": 8})
-            app.store.mark_loaded(initial)
-            item = Candidate("S", "A1", "input", "number", 1, "1")
-            app.store.update(initial, [item])
-            app.store.set_selected([("S", 1, 1)], True)
-            app.current = SheetInfo("S", 40, 10, id=8)
-            app.target_label = "共有対象"
-            app.detail_key = None
-            app.grid = mock.Mock()
-            app.status = mock.Mock()
-            app._begin_undo = mock.Mock()
-            app._commit_undo = mock.Mock()
-            app.refresh_selection = mock.Mock()
-            app._show_cancel_load = mock.Mock()
-            app.set_retry = mock.Mock()
-            app._idle = mock.Mock()
-            app._fetch_view = mock.Mock()
-            app.read_epoch = app.loading_epoch = "epoch"
-            app.fetching, app.loading_box = True, later
-            app.failed_box = app.retry_id = None
-            app._batch_token = 1
-            resumed = []
-            app._batch_job = {"token": 1, "spreadsheet_id": book, "areas": [pending],
-                              "on_complete": lambda: resumed.append(
-                                  app.store.set_selected(app.store.selectable_keys_in(pending), True))}
-            if action == "range":
-                app._parse_range_entry = mock.Mock(return_value=[pending])
-                app.select_range_input(select=False)
-            elif action == "sheet":
-                CellReview.clear_current_sheet(app)
-            else:
-                CellReview.clear_all(app)
-            self.assertIsNone(app._batch_job, action)
-            app._box_loaded(book, later, [Candidate("S", "A21", "input", "number", 2, "2")],
-                            None, epoch="epoch")
-            self.assertEqual(resumed, [], action)
-            self.assertEqual(app.store.selected_keys(), frozenset(), action)
-
     def test_parse_explicit_range_and_quote_sheet(self):
         parsed = parse_range("'A!B O''Brien'!$B$2:D4")
         self.assertEqual(parsed, CellRange("A!B O'Brien", 2, 2, 4, 4))
@@ -178,7 +133,7 @@ class CellReviewTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             fetch_candidates(client, SID, CellRange("名簿", 1, 1, 21, 200), expected_gid=12, epoch="epoch-1")
         with self.assertRaises(ValueError):
-            fetch_candidates(client, SID, requested, epoch="epoch-1")
+            fetch_candidates(client, SID, requested, expected_gid=None, epoch="epoch-1")
         http.fetch_sheet_metadata.assert_not_called()
 
     def test_late_cell_response_cannot_replace_current_epoch_or_clear_its_loading_state(self):
@@ -194,13 +149,13 @@ class CellReviewTest(unittest.TestCase):
         app.store.update.assert_not_called()
         app._fetch_view.assert_not_called()
 
-    def test_payload_keeps_types_and_contains_only_selected_values(self):
+    def test_payload_keeps_approved_types_and_excludes_error_cells(self):
         candidates = [
             Candidate("明細", "A1", "formula", "string", "承認", "承認"),
-            Candidate("明細", "B1", "input", "number", 3.5, "3.5"),
+            Candidate("明細", "B1", "formula", "error", None, "#REF!"),
             Candidate("明細", "C1", "input", "boolean", True, "TRUE"),
         ]
-        payload = approved_payload("sheet-id", candidates, [True, False, True])
+        payload = approved_payload("sheet-id", candidates)
         self.assertEqual(payload, {
             "spreadsheet_id": "sheet-id",
             "cells": [
@@ -216,7 +171,6 @@ class CellReviewTest(unittest.TestCase):
         for value in ({"numberValue": math.inf}, {"numberValue": False}, {"stringValue": None},
                       {"boolValue": 1}, {"futureType": 1}):
             self.assertEqual(typed_value(value), ("unsupported", None))
-
 
 
 class SheetListTest(unittest.TestCase):
@@ -302,17 +256,13 @@ class PureHelperTest(unittest.TestCase):
             exc.response = SimpleNamespace(status_code=status, text=body)
             return exc
 
-        self.assertIn("共有", describe_error(api_error(403)))
-        self.assertIn("見つかりません", describe_error(api_error(404)))
-        self.assertIn("待って", describe_error(api_error(429)))
-        self.assertIn("HTTP 503", describe_error(api_error(503)))
-        self.assertIn("鍵", describe_error(FileNotFoundError("C:/secret/key.json")))
-        self.assertIn("タイムアウト", describe_error(TimeoutError("x")))
-        for status in (403, 404, 429, 503):
-            message = describe_error(api_error(status))
-            self.assertNotIn("秘密", message)
-            self.assertNotIn("secret", message)
-        self.assertNotIn("key.json", describe_error(FileNotFoundError("C:/secret/key.json")))
+        for error, hint in ((api_error(403), "共有"), (api_error(404), "見つかりません"),
+                            (api_error(429), "待って"), (api_error(503), "HTTP 503"),
+                            (FileNotFoundError("C:/secret/key.json"), "鍵"), (TimeoutError("secret"), "タイムアウト")):
+            message = describe_error(error)
+            self.assertIn(hint, message)
+            for private in ("秘密", "secret", "key.json"):
+                self.assertNotIn(private, message)
 
     def test_write_payload_never_overwrites_and_command_quotes_paths(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -590,17 +540,12 @@ def fake_client(sheets, log):
         for r in range(requested.first_row, requested.last_row + 1):
             values = []
             for c in range(requested.first_col, requested.last_col + 1):
-                if r == 1:
-                    values.append({"userEnteredValue": {"stringValue": f"見出し{c}"},
-                                   "effectiveValue": {"stringValue": f"見出し{c}"}, "formattedValue": f"見出し{c}"})
-                elif c == 1:
-                    values.append({"userEnteredValue": {"stringValue": f"サンプル{r}"},
-                                   "effectiveValue": {"stringValue": f"サンプル{r}"}, "formattedValue": f"サンプル{r}"})
-                elif c == 2:
-                    values.append({"userEnteredValue": {"numberValue": 10 * r},
-                                   "effectiveValue": {"numberValue": 10 * r}, "formattedValue": str(10 * r)})
-                else:
+                if r > 1 and c > 2:
                     values.append({})
+                    continue
+                value = f"見出し{c}" if r == 1 else f"サンプル{r}" if c == 1 else 10 * r
+                typed = {"stringValue" if isinstance(value, str) else "numberValue": value}
+                values.append({"userEnteredValue": typed, "effectiveValue": typed.copy(), "formattedValue": str(value)})
             rows.append({"values": values})
         return {"spreadsheetId": spreadsheet_id,
                 "sheets": [{"properties": {"sheetId": sheet_id(requested.sheet), "title": requested.sheet,
@@ -698,26 +643,6 @@ class SheetSwitchTest(unittest.TestCase):
         self.app.id_text.set.assert_called_with(SID)
         self.app.store.reset.assert_not_called()
 
-    def test_duplicate_destination_reprompts_without_rebuilding_confirmation(self):
-        self.app.id_text.get.return_value = SID
-        self.app.store = mock.Mock(spreadsheet_id=SID, count=1)
-        self.app.store.selected_keys.return_value = frozenset({(("例", 1, 1), False)})
-        self.app.store.selected_candidates.return_value = [number("例", "A1", 1)]
-        self.app.confirm_values = mock.Mock(return_value=True)
-        self.app.choose_destination = mock.Mock(side_effect=["used.json", "new.json"])
-        self.app.status = mock.Mock()
-        self.app.root = mock.Mock()
-        self.app.saves = []
-        with mock.patch.object(rc, "approved_payload", return_value={"cells": [mock.sentinel.cell]}), \
-             mock.patch.object(rc, "write_payload", side_effect=[FileExistsError(), None]) as write, \
-             mock.patch.object(rc.messagebox, "askokcancel", return_value=True), \
-             mock.patch.object(rc, "CommandDialog") as dialog:
-            self.app.save()
-        self.app.confirm_values.assert_called_once()
-        self.assertEqual([call.args[0] for call in write.call_args_list], ["used.json", "new.json"])
-        self.assertIn("structure-new.json", dialog.call_args.args[-1])
-        self.assertEqual(len(self.app.saves), 1)
-
     def test_mismatched_id_prevents_save(self):
         self.app.store.count = 1
         self.app.status = mock.Mock()
@@ -736,6 +661,7 @@ class CellInteractionTest(unittest.TestCase):
         app.sheets = [app.current]
         app._batch_token, app._batch_job = 0, None
         app._undo_stack, app._redo_stack = [], []
+        app.saves, app.saved_keys = [], frozenset()
         app.detail_key = app.loading_box = app.failed_box = None
         app.view_timer = app.submit_timer = None
         app.target_label, app.share, app.release = "共有対象", True, None
@@ -750,12 +676,232 @@ class CellInteractionTest(unittest.TestCase):
         grid.on_focus, grid.get_cell, grid.on_target = app.on_focus_cell, app.store.get, app.range_text.set
         grid.default_cell_w, grid.cell_h, grid.head_h = 120, 20, 20
         grid._widths, grid._shift_anchor, grid.focus_pos = {}, None, (1, 1)
+        grid._resize = grid._header_anchor = None
         grid.cols, grid.rows, grid.body = mock.Mock(), mock.Mock(), mock.Mock()
         grid.body.canvasx = grid.cols.canvasx = grid.body.canvasy = grid.rows.canvasy = float
         grid._view = lambda: (0, 0, 400, 300)
         grid._schedule = grid.refresh = mock.Mock()
         grid._layout_columns()
         app.range_text.trace_add("write", app._target_changed)
+
+    def test_deselect_cancels_pending_range_selection_before_late_cells_arrive(self):
+        app, store = self.app, self.app.store
+        initial, later = CellRange("S", 1, 1, 20, 4), CellRange("S", 21, 1, 40, 4)
+        app.grid.winfo_exists = lambda: True
+        app.grid.visible_range = lambda: None
+        app.retry_button, app.retry_id = mock.Mock(), None
+        for action, expected in (("range", []), ("sheet", []), ("all", []),
+                                 ("cancel", ["A1"]), ("complete", ["A1", "A21"])):
+            with self.subTest(action=action):
+                store.reset(SID, ["S"], epoch="epoch", sheet_ids={"S": 8})
+                store.update(initial, [number("S", "A1", 1)])
+                store.mark_loaded(initial)
+                store.set_selected([("S", 1, 1)], True)
+                app.read_epoch = app.loading_epoch = "epoch"
+                app.fetching, app.loading_box = True, later
+                app.range_text.set("A1:A40")
+                app.select_range_input()
+                self.assertIsNotNone(app._batch_job)
+                if action == "range":
+                    app.select_range_input(select=False)
+                elif action == "sheet":
+                    app.clear_current_sheet()
+                elif action == "all":
+                    app.clear_all()
+                elif action == "cancel":
+                    app.cancel_batch_load()
+                if action != "complete":
+                    self.assertIsNone(app._batch_job)
+                app._box_loaded(SID, later, [number("S", "A21", 2)], None, epoch="epoch")
+                self.assertEqual([c.cell for c in store.selected_candidates()], expected)
+                self.assertTrue(store.is_loaded("S", 21, 1))
+
+    def test_switch_during_large_confirm_never_starts_old_batch(self):
+        app = self.app
+        app.current = SheetInfo("S", 1000, 30)
+        app.sheets = [app.current]
+        app.fetching = True
+
+        def switch(*_args, **_kwargs):
+            app.store.spreadsheet_id = "Y" * 30
+            return True
+
+        app.range_text.set("A1:AD1000")
+        with mock.patch.object(rc.messagebox, "askokcancel", side_effect=switch) as ask:
+            app.select_range_input()
+        ask.assert_called_once()
+        self.assertIsNone(app._batch_job)
+        self.assertFalse(app.store.count)
+
+    def select_sample(self, address="A1"):
+        app = self.app
+        box = CellRange("S", 1, 1, 20, 4)
+        app.store.update(box, [string("S", "A1", "sample"), number("S", "A2", 20)])
+        app.store.mark_loaded(box)
+        app.range_text.set(address)
+        app.select_range_input()
+
+    def test_reprompt_without_reconfirmation_and_track_unsaved_mask(self):
+        app = self.app
+        app.share, app.project = False, None
+        self.select_sample()
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        old, saved = folder / "used.json", folder / "new.json"
+        old.write_bytes(b"retained")
+        with (mock.patch.object(app, "confirm_values", return_value=True) as confirm,
+              mock.patch.object(app, "choose_destination", side_effect=[old, saved]),
+              mock.patch.object(rc.messagebox, "askokcancel", return_value=True),
+              mock.patch.object(rc, "CommandDialog") as dialog):
+            app.save()
+        confirm.assert_called_once()
+        self.assertEqual(old.read_bytes(), b"retained")
+        self.assertEqual(json.loads(saved.read_bytes()), app.store.payload())
+        self.assertIn("structure-new.json", dialog.call_args.args[-1])
+        key, added = ("S", 1, 1), ("S", 2, 1)
+        self.assertEqual(app.saves, [(SID, frozenset({key}))])
+        app.store.set_selected([added], True)
+        self.assertEqual(app.store.selected_keys() - app.saved_keys, {(added, None)})
+        app.store.set_selected([key, added], False)
+        app.store.set_selected([key], True)
+        app.store.apply_groups({key: "生徒"})
+        with mock.patch.object(rc.messagebox, "askokcancel", return_value=True):
+            app.on_close()
+        self.assertEqual(app.unsaved_at_close, 1)
+
+    def test_file_and_share_freeze_the_confirmed_snapshot(self):
+        app = self.app
+        project = app.project
+        saved = Path(self.enterContext(tempfile.TemporaryDirectory())) / "r.json"
+
+        def confirm(candidates):
+            app.store.set_selected([("S", 2, 1)], False)
+            self.assertEqual([c.cell for c in candidates], ["A1", "A2"])
+            return "share" if app.share else True
+
+        for share in (False, True):
+            app.share, app.project = share, project if share else None
+            self.select_sample("A1:A2")
+            with (self.subTest(share=share), mock.patch.object(app, "confirm_values", confirm),
+                  mock.patch.object(app, "choose_destination", return_value=saved),
+                  mock.patch.object(rc, "CommandDialog")):
+                app.save()
+                payload = app.release[0] if share else json.loads(saved.read_bytes())
+                self.assertEqual([c["cell"] for c in payload["cells"]], ["A1", "A2"])
+                self.assertEqual(app.store.count, 1)
+                self.assertEqual(app.saves, [(SID, frozenset({("S", 1, 1), ("S", 2, 1)}))])
+
+    def test_blank_only_selection_cannot_reach_the_share_confirmation(self):
+        self.select_sample("C1")
+        with mock.patch.object(self.app, "confirm_values") as review:
+            self.app.save()
+        review.assert_not_called()
+        self.assertIsNone(self.app.release)
+        self.assertIn("選択してください", self.app.status.get())
+
+    def test_decline_and_private_save_never_release_or_choose_a_project_path(self):
+        app = self.app
+        self.select_sample()
+        private = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with (mock.patch.object(app, "confirm_values", side_effect=[False, "private"]),
+              mock.patch.object(rc.cell_exports.access, "home", return_value=private),
+              mock.patch.object(app, "choose_destination") as choose,
+              mock.patch.object(rc.messagebox, "showinfo")):
+            app.share = False
+            app.save()
+            self.assertEqual(list(private.iterdir()), [])
+            app.root.destroy.assert_not_called()
+            app.share = True
+            app.save()
+        choose.assert_not_called()
+        app.root.destroy.assert_called_once()
+        self.assertIsNone(app.release)
+        saved, = private.rglob("*.json")
+        self.assertEqual(saved.parent, private / "private")
+        self.assertEqual(json.loads(saved.read_bytes()), app.store.payload())
+
+    def test_share_confirmation_is_explicit_and_locks_the_suggested_book(self):
+        app = self.app
+        self.select_sample()
+        payload = app.store.payload()
+        for invalid in (dict(payload, cells=[]), dict(payload, cells=[{"value_type": "blank"}]),
+                        dict(payload, spreadsheet_id="Z" * 24)):
+            app.confirm_release(invalid)
+            self.assertIsNone(app.release)
+            app.root.destroy.assert_not_called()
+        app.confirm_release(payload)
+        app.root.destroy.assert_called_once()
+        self.assertEqual(app.release, (payload, None))
+
+        existing = Path(self.enterContext(tempfile.TemporaryDirectory())) / "taken.json"
+        existing.write_bytes(b"{}")
+        app.release = None
+        app.root.destroy.reset_mock()
+        app.suggestion = rc.Suggestion(SID, save_as=existing, project=app.project)
+        with mock.patch.object(rc.messagebox, "askyesno", side_effect=[False, True]) as confirm:
+            app.confirm_release(payload)
+            confirm.assert_called_once()
+            app.root.destroy.assert_not_called()
+            self.assertIsNone(app.release)
+            app.confirm_release(payload)
+        app.root.destroy.assert_called_once()
+        self.assertEqual(app.release, (payload, None))
+
+    def test_delta_undo_does_not_resurrect_changed_cells_and_stays_o_changed(self):
+        store = SelectionStore()
+        store.reset(SID, ["大表"])
+        area = CellRange("大表", 1, 1, 100, 30)
+        cands = [
+            Candidate("大表", f"{rc.column_label(c)}{r}", "literal", "number", r * 100 + c, str(r * 100 + c))
+            for r in range(1, 101) for c in range(1, 31)
+        ]
+        store.update(area, cands)
+        store.mark_loaded(area)
+        # Select all 3,000 cells, then toggle a single cell inside a delta transaction.
+        store.set_selected(store.selectable_keys_in(area), True)
+        self.assertEqual(store.count, 3000)
+        store.begin_change()
+        store.set_selected([("大表", 1, 1)], False)
+        delta = store.end_change()
+        self.assertEqual(len(delta), 1)
+        # Undo restores (1, 1), and a second toggle + background change must not resurrect a stale value.
+        store.apply_delta(delta)
+        self.assertTrue(store.is_selected(("大表", 1, 1)))
+        store.begin_change()
+        store.set_selected([("大表", 1, 1), ("大表", 1, 2)], False)
+        delta2 = store.end_change()
+        # Simulate background reload changing (1, 1) while (1, 2) stays identical.
+        changed = Candidate("大表", "A1", "literal", "number", 999999, "999999")
+        unchanged = Candidate("大表", "B1", "literal", "number", 102, "102")
+        store.update(CellRange("大表", 1, 1, 1, 2), [changed, unchanged])
+        store.apply_delta(delta2)
+        self.assertFalse(store.is_selected(("大表", 1, 1)))
+        self.assertTrue(store.is_selected(("大表", 1, 2)))
+        # Verify MAX_UNDO_ENTRIES cap evicts older large deltas.
+        stack = []
+        for row in (1, 2):
+            self.app._push_delta(stack, {("大表", row, i): (False, None, None) for i in range(1, 30_001)})
+        self.assertEqual(len(stack), 1)
+        self.assertIn(("大表", 2, 1), stack[0])
+
+    def test_blank_exclusion_keeps_empty_string_and_formatted_blank(self):
+        store = SelectionStore()
+        store.reset(SID, ["名簿"])
+        box = CellRange("名簿", 1, 1, 1, 4)
+        cands = [
+            Candidate("名簿", "A1", "literal", "string", "ok", "ok"),
+            Candidate("名簿", "B1", "formula", "string", "", ""),
+            Candidate("名簿", "C1", "empty", "blank", None, ""),
+            Candidate("名簿", "D1", "empty", "blank", None, "—"),
+        ]
+        store.update(box, cands)
+        store.mark_loaded(box)
+        self.assertIsNotNone(store.get("名簿", 1, 1))
+        self.assertIsNotNone(store.get("名簿", 1, 2))
+        self.assertIsNone(store.get("名簿", 1, 3))
+        self.assertIsNotNone(store.get("名簿", 1, 4))
+        store.set_selected([("名簿", 1, 1), ("名簿", 1, 2), ("名簿", 1, 3), ("名簿", 1, 4)], True)
+        exported = store.payload()["cells"]
+        self.assertEqual([(c["cell"], c["value"]) for c in exported], [("A1", "ok"), ("B1", "")])
 
     def test_header_masking_preserves_a1_c269_even_with_more_rows(self):
         app = self.app
@@ -779,9 +925,16 @@ class CellInteractionTest(unittest.TestCase):
                 app.undo()
                 self.assertEqual((store.count, store.masked_count), (807, 0))
                 app.redo()
+                before = store.selected_keys()
+                grid._column_press(SimpleNamespace(x=260, state=1))
+                self.assertEqual(app.range_text.get(), "A:C")
+                grid._row_click(SimpleNamespace(y=45, state=1))
+                self.assertEqual(app.range_text.get(), "3")
+                grid._row_click(SimpleNamespace(y=85, state=1))
+                self.assertEqual(app.range_text.get(), "3:5")
+                self.assertEqual(store.selected_keys(), before)
                 app.range_text.set("1:2")
                 app.goto_range_input()
-                before = store.selected_keys()
                 grid._shift_move(1, 1)
                 grid._press(SimpleNamespace(x=8, y=8))
                 grid._motion(SimpleNamespace(x=245, y=55))
@@ -851,12 +1004,7 @@ class ScreenTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         # Starting Tk is slow, so one root is shared and each test builds a fresh screen on it.
-        if os.environ.get("SPSHEET_SKIP_GUI_TESTS"):
-            raise unittest.SkipTest("SPSHEET_SKIP_GUI_TESTS is set")
-        try:
-            cls.shared_root = tk.Tk()
-        except tk.TclError:
-            raise unittest.SkipTest("no display")
+        cls.shared_root = tk_root()
         cls.saved_delay = CellReview.fetch_delay
         CellReview.fetch_delay = 0
 
@@ -1204,81 +1352,6 @@ class ScreenTest(unittest.TestCase):
             self.assertNotIn("サンプル2", json.dumps(saved, ensure_ascii=False))
             command_dialog.assert_called_once()
 
-    def test_saves_and_unsaved_choices_are_recorded_for_the_report_to_the_ai(self):
-        self.load()
-        self.add_cell(1, 1)
-        with tempfile.TemporaryDirectory() as directory, \
-             mock.patch.object(CellReview, "confirm_values", return_value=True), \
-             mock.patch.object(CellReview, "choose_destination", return_value=str(Path(directory) / "r.json")), \
-             mock.patch.object(rc, "CommandDialog"):
-            self.app.save()
-        self.assertEqual(self.app.saves, [(SID, frozenset({("名簿", 1, 1)}))])
-        self.add_cell(2, 1)                                 # chosen after the save, never saved
-        saved ={key for key, _m in self.app.saved_keys}
-        self.assertEqual(len({k for k, _m in self.app.store.selected_keys()} - saved), 1)
-
-    def test_a_cell_chosen_again_with_another_masking_counts_as_unsaved(self):
-        self.load()
-        self.add_cell(1, 1)                                 # the name column holds strings: saved as they are
-        with tempfile.TemporaryDirectory() as directory, \
-             mock.patch.object(CellReview, "confirm_values", return_value=True), \
-             mock.patch.object(CellReview, "choose_destination", return_value=str(Path(directory) / "r.json")), \
-             mock.patch.object(rc, "CommandDialog"):
-            self.app.save()
-        key = ("名簿", 1, 1)
-        self.app.store.set_selected([key], False)
-        self.app.store.set_selected([key], True)
-        self.app.store.apply_groups({key: "生徒"})
-        with mock.patch.object(rc.messagebox, "askokcancel", return_value=True), mock.patch.object(self.app.root, "destroy"):
-            self.app.on_close()
-        self.assertEqual(self.app.unsaved_at_close, 1)
-
-    def test_the_saved_file_is_what_was_confirmed_even_if_a_background_load_changes_the_store(self):
-        self.load()
-        self.add_cell(1, 1)
-        self.add_cell(2, 1)
-
-        def change_the_store_while_the_dialog_is_open(candidates):
-            self.app.store.set_selected([("名簿", 2, 1)], False)  # what a finished background load can do
-            return True
-
-        with tempfile.TemporaryDirectory() as directory:
-            destination = str(Path(directory) / "r.json")
-            with mock.patch.object(CellReview, "confirm_values", side_effect=change_the_store_while_the_dialog_is_open), \
-                 mock.patch.object(CellReview, "choose_destination", return_value=destination), \
-                 mock.patch.object(rc, "CommandDialog"):
-                self.app.save()
-            saved = json.loads(Path(destination).read_text(encoding="utf-8"))
-        self.assertEqual([c["cell"] for c in saved["cells"]], ["A1", "A2"])  # A2 was still chosen when it was confirmed
-        self.assertEqual(self.app.saves, [(SID, frozenset({("名簿", 1, 1), ("名簿", 2, 1)}))])
-
-    def test_shared_payload_is_the_snapshot_shown_for_confirmation(self):
-        self.load()
-        self.app.share = True
-        self.app.project = Path("projects/demo")
-        self.app.suggestion = rc.Suggestion(spreadsheet_id=SID, project=self.app.project)
-        self.add_cell(1, 1)
-        self.add_cell(2, 1)
-
-        def change_selection(candidates):
-            self.app.store.set_selected([("名簿", 2, 1)], False)
-            self.assertEqual([candidate.cell for candidate in candidates], ["A1", "A2"])
-            return "share"
-
-        with (mock.patch.object(CellReview, "confirm_values", side_effect=change_selection),
-              mock.patch.object(self.root, "destroy")):
-            self.app.save()
-        self.assertEqual([item["cell"] for item in self.app.release[0]["cells"]], ["A1", "A2"])
-        self.assertEqual(self.app.store.count, 1)
-
-    def test_declining_the_final_confirmation_writes_nothing(self):
-        self.load()
-        self.add_cell(1, 1)
-        with mock.patch.object(CellReview, "confirm_values", return_value=False), \
-             mock.patch.object(CellReview, "choose_destination") as choose:
-            self.app.save()
-        choose.assert_not_called()
-
     def test_loading_another_spreadsheet_asks_before_discarding_choices(self):
         self.load()
         self.add_cell(1, 1)
@@ -1438,69 +1511,12 @@ class ScreenTest(unittest.TestCase):
     def test_sharing_requires_a_separate_action_and_returns_only_metadata(self):
         from tkinter import ttk
 
-        def widgets(parent):
-            for child in parent.winfo_children():
-                yield child
-                yield from widgets(child)
-
         self.load()
         self.add_cell(1, 1)
         for label, action in [("この内容をAIに共有", "share"), ("保存のみ", "private"), ("戻って選び直す", False)]:
             dialog = rc.ConfirmDialog(self.root, self.app.store.selected_candidates(), share=True)
             next(w for w in widgets(dialog) if isinstance(w, ttk.Button) and w.cget("text") == label).invoke()
             self.assertEqual(dialog.result, action)
-
-    def test_private_save_does_not_create_an_export_or_ask_for_a_project_path(self):
-        self.load()
-        self.add_cell(1, 1)
-        self.app.share = True
-        with mock.patch.object(self.app, "confirm_values", return_value="private"), \
-             mock.patch.object(rc.cell_exports, "save_private", return_value=Path("private.json")) as save, \
-             mock.patch.object(self.app, "choose_destination") as choose, \
-             mock.patch.object(rc.messagebox, "showinfo"), mock.patch.object(self.root, "destroy") as close:
-            self.app.save()
-        save.assert_called_once_with(self.app.store.payload())
-        choose.assert_not_called()
-        close.assert_called_once()
-        self.assertIsNone(self.app.release)
-
-    def test_share_confirmation_is_explicit_and_locks_the_suggested_book(self):
-        self.load()
-        self.app.share = True
-        self.app.project = Path("projects/demo")
-        self.app.suggestion = rc.Suggestion(spreadsheet_id=SID, project=self.app.project)
-        self.add_cell(1, 1)
-        payload = self.app.store.payload()
-        with mock.patch.object(self.root, "destroy") as close:
-            for invalid in (dict(payload, cells=[]), dict(payload, cells=[{"value_type": "blank"}])):
-                self.app.confirm_release(invalid)
-                self.assertIsNone(self.app.release)
-            close.assert_not_called()
-            # Mismatched spreadsheet ID is rejected without releasing.
-            self.app.confirm_release(dict(payload, spreadsheet_id="Z" * 24))
-            close.assert_not_called()
-            self.assertIsNone(self.app.release)
-            # Valid payload releases immediately (ConfirmDialog already performed explicit review).
-            self.app.confirm_release(payload)
-            close.assert_called_once()
-            self.assertEqual(self.app.release, (payload, None))
-
-        # Colliding suggested filename prompts before switching to auto-numbering.
-        with tempfile.TemporaryDirectory() as tmp:
-            existing = Path(tmp) / "taken.json"
-            existing.write_text("{}", encoding="utf-8")
-            self.app.release = None
-            self.app.suggestion = rc.Suggestion(spreadsheet_id=SID, save_as=existing, project=self.app.project)
-            with mock.patch.object(rc.messagebox, "askyesno", return_value=False) as confirm, \
-                    mock.patch.object(self.root, "destroy") as close:
-                self.app.confirm_release(payload)
-                confirm.assert_called_once()
-                close.assert_not_called()
-                self.assertIsNone(self.app.release)
-                confirm.return_value = True
-                self.app.confirm_release(payload)
-                close.assert_called_once()
-                self.assertEqual(self.app.release, (payload, None))
 
     def test_footer_with_the_save_button_stays_visible_at_the_minimum_window_size(self):
         self.load()
@@ -1515,108 +1531,6 @@ class ScreenTest(unittest.TestCase):
         self.assertGreater(button.winfo_height(), 10)
         self.assertLessEqual(bottom, self.root.winfo_height())
         self.assertGreater(self.app.grid.body.winfo_height(), 100)
-
-    def test_delta_undo_does_not_resurrect_changed_cells_and_stays_o_changed(self):
-        store = SelectionStore()
-        store.reset(SID, ["大表"])
-        area = CellRange("大表", 1, 1, 100, 30)
-        cands = [
-            Candidate("大表", f"{rc.column_label(c)}{r}", "literal", "number", r * 100 + c, str(r * 100 + c))
-            for r in range(1, 101) for c in range(1, 31)
-        ]
-        store.update(area, cands)
-        store.mark_loaded(area)
-        # Select all 3,000 cells, then toggle a single cell inside a delta transaction.
-        store.set_selected(store.selectable_keys_in(area), True)
-        self.assertEqual(store.count, 3000)
-        store.begin_change()
-        store.set_selected([("大表", 1, 1)], False)
-        delta = store.end_change()
-        self.assertEqual(len(delta), 1)
-        # Undo restores (1, 1), and a second toggle + background change must not resurrect a stale value.
-        store.apply_delta(delta)
-        self.assertTrue(store.is_selected(("大表", 1, 1)))
-        store.begin_change()
-        store.set_selected([("大表", 1, 1), ("大表", 1, 2)], False)
-        delta2 = store.end_change()
-        # Simulate background reload changing (1, 1) while (1, 2) stays identical.
-        changed = Candidate("大表", "A1", "literal", "number", 999999, "999999")
-        unchanged = Candidate("大表", "B1", "literal", "number", 102, "102")
-        store.update(CellRange("大表", 1, 1, 1, 2), [changed, unchanged])
-        store.apply_delta(delta2)
-        self.assertFalse(store.is_selected(("大表", 1, 1)))
-        self.assertTrue(store.is_selected(("大表", 1, 2)))
-        # Verify MAX_UNDO_ENTRIES cap evicts older large deltas.
-        stack = []
-        self.app._push_delta(stack, {("大表", 1, i): (False, None, None) for i in range(1, 30_001)})
-        self.app._push_delta(stack, {("大表", 2, i): (False, None, None) for i in range(1, 30_001)})
-        self.assertEqual(len(stack), 1)
-
-    def test_blank_exclusion_keeps_empty_string_and_formatted_blank(self):
-        store = SelectionStore()
-        store.reset(SID, ["名簿"])
-        box = CellRange("名簿", 1, 1, 1, 4)
-        cands = [
-            Candidate("名簿", "A1", "literal", "string", "ok", "ok"),
-            Candidate("名簿", "B1", "formula", "string", "", ""),
-            Candidate("名簿", "C1", "empty", "blank", None, ""),
-            Candidate("名簿", "D1", "empty", "blank", None, "—"),
-        ]
-        store.update(box, cands)
-        store.mark_loaded(box)
-        self.assertIsNotNone(store.get("名簿", 1, 1))
-        self.assertIsNotNone(store.get("名簿", 1, 2))
-        self.assertIsNone(store.get("名簿", 1, 3))
-        self.assertIsNotNone(store.get("名簿", 1, 4))
-        store.set_selected([("名簿", 1, 1), ("名簿", 1, 2), ("名簿", 1, 3), ("名簿", 1, 4)], True)
-        exported = store.payload()["cells"]
-        self.assertEqual([(c["cell"], c["value"]) for c in exported], [("A1", "ok"), ("B1", "")])
-
-    def test_blank_only_selection_cannot_reach_the_share_confirmation(self):
-        self.load()
-        self.app.share = True
-        box = CellRange("名簿", 1, 1, 1, 1)
-        self.app.store.update(box, [Candidate("名簿", "A1", "blank", "blank", None, "")])
-        self.app.store.mark_loaded(box)
-        self.assertEqual(self.app.store.set_selected([("名簿", 1, 1)], True), 0)
-        with (mock.patch.object(CellReview, "confirm_values") as review,
-              mock.patch.object(self.app, "confirm_release") as release):
-            self.app.save()
-        review.assert_not_called()
-        release.assert_not_called()
-        self.assertIn("選択してください", self.app.status.get())
-
-    def test_batch_load_cancel_and_switch_during_large_confirm_do_not_leak(self):
-        self.sheets = [SheetInfo("大表", 1000, 30)]
-        self.load()
-        called = []
-
-        def switch_during_confirm(*_args, **_kwargs):
-            self.app.store.spreadsheet_id = "Y" * 30
-            return True
-
-        large = CellRange("大表", 1, 1, 1000, 30)
-        with mock.patch.object(rc.messagebox, "askokcancel", side_effect=switch_during_confirm) as ask:
-            self.app._load_ranges_then([large], lambda: called.append(True), label="大表全体")
-        ask.assert_called_once()
-        self.assertEqual(called, [])
-        self.assertIsNone(self.app._batch_job)
-
-        # Cancel mid-batch prevents completion callback from firing.
-        self.app.store.spreadsheet_id = SID
-        self.app._batch_token += 1
-        self.app._batch_job = {
-            "token": self.app._batch_token,
-            "spreadsheet_id": SID,
-            "areas": [CellRange("大表", 1, 1, 1, 1)],
-            "on_complete": lambda: called.append("ran"),
-            "label": "test",
-            "done_blocks": 0,
-        }
-        self.app.cancel_batch_load()
-        self.app._advance_batch_or_view()
-        self.assertEqual(called, [])
-
 
 if __name__ == "__main__":
     unittest.main()

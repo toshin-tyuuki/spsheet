@@ -1,4 +1,6 @@
 """Own the Tk interpreter and pending callbacks for one receiver request."""
+from contextlib import suppress
+
 
 class TaskReviewShell:
     def __init__(self):
@@ -40,19 +42,10 @@ class TaskReviewShell:
 
     def destroy(self):
         self._cancel = None
-        try:
-            if self.root.winfo_exists():
-                # Remove debounce/poll callbacks before destroying their Tcl
-                # command bindings. A finished receiver request can otherwise
-                # leave an `after` callback queued on the short-lived root.
-                try:
-                    pending = self.root.tk.call("after", "info")
-                    if isinstance(pending, str):
-                        pending = (pending,) if pending else ()
-                    for callback_id in pending:
-                        self.root.after_cancel(callback_id)
-                except self._tk.TclError:
-                    pass
-                self.root.destroy()
-        except self._tk.TclError:
-            pass
+        # Commands registered by after() must not outlive this request's root.
+        with suppress(self._tk.TclError):
+            for callback_id in self.root.after_info():
+                with suppress(self._tk.TclError):
+                    self.root.after_cancel(callback_id)
+        with suppress(self._tk.TclError):
+            self.root.destroy()

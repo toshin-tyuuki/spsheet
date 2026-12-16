@@ -1,9 +1,11 @@
 """Offline contract: Sheets v4 Discovery revision 20261209 and the locked gspread transport."""
 import ast
 import json
+import math
 from pathlib import Path
+from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
 import requests
@@ -11,14 +13,19 @@ import requests
 from spsheet_core import access_scopes, google
 from spsheet_get import review_cells, structure
 from spsheet_write import cli
-from spsheet_write.changes import ChangePlan, ReviewError
-from test_changes import op, plan
+from spsheet_write.changes import ChangePlan, ReviewError, SendRejected
+from test_changes import ADD, WRITE, op, plan
 from test_write import PLAN, SID, metadata
 
-# Projected from Google, not from spsheet's masks. See docs/audit/2026-12-16-reliability-api.md.
-DISCOVERY = json.loads((Path(__file__).parent / "fixtures/sheets-get-20261209.json").read_text("utf-8"))
+# Projections from Google, not from spsheet's masks. See docs/audit/2026-12-16-phase2-api.md.
+FIXTURES = Path(__file__).parent / "fixtures"
+DISCOVERY = json.loads((FIXTURES / "sheets-get-20261209.json").read_text("utf-8"))
+BATCH = json.loads((FIXTURES / "sheets-batch-20261209.json").read_text("utf-8"))
 INCLUDED = "COMMENTS_VIEW_MODE_INCLUDED"
 REMOVE = op("remove", axis="ROWS", start=1, count=1)
+MIXED = plan(ADD, op("name", "入力", range="A1", name="Unit"),
+             op("chart", "入力", range="A1:C10", kind="LINE", title="折れ線", anchor="E1"),
+             dict(WRITE, sheet="入力"))
 
 
 def projection(fields):
@@ -46,30 +53,166 @@ def grid():
         {"properties": {"sheetId": 0, "title": "明細", "sheetType": "GRID"}, "data": [{}]}]}
 
 
+def ack(request):
+    if "addSheet" in request:
+        return request
+    if "addNamedRange" in request:
+        return {"addNamedRange": {"namedRange": dict(request["addNamedRange"]["namedRange"], namedRangeId="nr")}}
+    if "addChart" in request:
+        return {"addChart": {"chart": dict(request["addChart"]["chart"], chartId=7)}}
+    return {}
+
+
 class SheetsContract(unittest.TestCase):
-    def transport(self, *responses):
-        # Use the real gspread GET and requests URL encoder, but never dispatch to a network.
-        session = self.enterContext(requests.Session())
+    def transport(self, *responses, post=None):
+        # Keep gspread, AuthorizedSession and requests. Fake credentials and stop at the wire.
+        with (patch.object(google, "os", SimpleNamespace(environ={})),
+              patch.object(google.gspread, "service_account") as account):
+            client = google.HTTPClient(auth=None, session=Mock())
+            client.auth = Mock()
+            account.return_value.http_client = client
+            http = google.writer()
+        session = self.enterContext(http.session)
         session.trust_env = False
         queue = iter(responses)
 
         def send(request, **kwargs):
             self.assertEqual(kwargs["timeout"], google.TIMEOUT)
-            self.assertEqual(request.method, "GET")
-            self.assertEqual(urlsplit(request.url).path, "/v4/spreadsheets/" + SID)
-            payload = next(queue)
+            if request.method == "GET":
+                self.assertEqual(urlsplit(request.url).path, "/v4/spreadsheets/" + SID)
+                payload = next(queue)
+            else:
+                body, payload = post
+                self.assertEqual(request.method, BATCH["method"])
+                self.assertEqual(request.url, BATCH["url"].format(spreadsheetId=SID))
+                self.assertEqual(request.headers["Content-Type"], "application/json")
+                self.assertEqual(request.body, body)
+                self.assertFalse(kwargs["allow_redirects"])
+                self.assertEqual(session.get_adapter(request.url).max_retries.total, 0)
+            if payload is None:
+                raise TimeoutError
             reply = requests.Response()
             reply.status_code = payload if type(payload) is int else 200
             if reply.status_code != 200:
                 payload = {"error": {"code": reply.status_code, "message": "synthetic"}}
-            reply._content = json.dumps(payload).encode()
+            reply._content = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
             return reply
 
         session.send = Mock(side_effect=send)
-        http = google.HTTPClient(auth=None, session=session)
-        http.auth = Mock()
-        http.set_timeout(google.TIMEOUT)
         return http
+
+    def test_discovery_batch_update(self):
+        schemas, visited = BATCH["schemas"], set()
+        primitives = {"integer": (int,), "number": (int, float), "boolean": (bool,), "string": (str,)}
+
+        def check(schema, value):
+            if isinstance(schema, list):  # enum
+                self.assertIn(value, schema)
+            elif schema.endswith("[]"):
+                self.assertIsInstance(value, list)
+                for item in value:
+                    check(schema[:-2], item)
+            elif schema in primitives:
+                self.assertIn(type(value), primitives[schema])  # False is not the integer 0.
+                if schema == "integer":
+                    self.assertTrue(-2**31 <= value < 2**31, value)
+                if schema == "number":
+                    self.assertTrue(math.isfinite(value))
+            else:
+                visited.add(schema)
+                self.assertIsInstance(value, dict)
+                for key, child in value.items():
+                    self.assertIn(key, schemas[schema], schema)
+                    check(schemas[schema][key], child)
+
+        # FieldMask roots are implicit per the REST method descriptions. Check intent as well
+        # as existence: another valid field (or *) could silently overwrite unrelated data.
+        masks = {"appendCells": ("CellData", ["userEnteredValue"]),
+                 "updateCells": ("CellData", ["userEnteredValue"]),
+                 "repeatCell": ("CellData", ["userEnteredFormat.textFormat.bold",
+                                              "userEnteredFormat.backgroundColorStyle",
+                                              "userEnteredFormat.numberFormat"]),
+                 "updateSheetProperties": ("SheetProperties", ["title"]),
+                 "updateNamedRange": ("NamedRange", ["range"])}
+        cases = {
+            "addSheet addNamedRange addChart updateCells": MIXED,
+            "addSheet updateCells": PLAN,
+            "deleteDimension": plan(REMOVE),
+            "updateSheetProperties": plan(op("rename", title="別名")),
+            "deleteSheet": plan(op("delete")),
+            "appendCells": plan(op("append", values=[["x", 1, False]])),
+            "insertDimension": plan(op("insert", axis="ROWS", start=1, count=1)),
+            "appendDimension": plan(op("insert", axis="ROWS", start=101, count=1)),
+            "moveDimension": plan(op("move", axis="ROWS", start=1, count=1, before=4)),
+            "repeatCell": plan(op("format", range="A1",
+                                  style={"bold": False, "background": "#438DEF", "number": "CURRENCY"})),
+            "addConditionalFormatRule": plan(op("conditional", range="A1", formula="=A1>1", style={"bold": True})),
+            "setDataValidation": plan(op("validation", range="C2:C5", choices=["1", "2"])),
+            "sortRange": plan(op("sort", range="B2:C20", column="C", order="ASCENDING")),
+            "updateNamedRange": plan(op("redefine", range="A2", name="合計", id="orig")),
+            "deleteNamedRange": plan(op("unname", name="合計", id="orig")),
+        }
+        for kinds, proposal in cases.items():
+            with self.subTest(kinds=kinds):
+                meta = metadata(INCLUDED)
+                if kinds == "deleteSheet":
+                    meta["sheets"].append({"properties": {"sheetId": 1, "title": "残り", "sheetType": "GRID"}})
+                if kinds in ("updateNamedRange", "deleteNamedRange"):
+                    meta["namedRanges"] = [{"namedRangeId": "orig", "name": "合計", "range": {"sheetId": 0}}]
+                reviewed = cli.target(self.transport(meta, grid()), proposal, allocation=99, allocations={"入力": 99})
+                payload = reviewed.ticket.payload
+                body = json.loads(payload)
+                self.assertEqual(body.keys(), {"requests"})
+                check(BATCH["request"], body)
+                self.assertEqual([list(r) for r in body["requests"]], [[k] for k in kinds.split()])
+                replies = []
+                for request in body["requests"]:
+                    (kind, data), = request.items()
+                    if kind in masks:
+                        root, expected = masks[kind]
+                        if proposal is PLAN and kind == "updateCells":
+                            expected = ["pivotTable"]
+                        self.assertIn("fields", data)
+                        self.assertCountEqual(data["fields"].split(","), expected)
+                        for path in expected:
+                            parent = root
+                            for field in path.split("."):
+                                parent = schemas[parent][field]
+                    replies.append(ack(request))
+                result = {"spreadsheetId": SID, "replies": replies}
+                check(BATCH["response"], result)
+                http = self.transport(meta, grid(), post=(payload, result))
+                cli.apply_once(http, proposal, reviewed)
+                self.assertEqual(sum(c.args[0].method == "POST" for c in http.session.send.call_args_list), 1)
+                http.auth.refresh.assert_not_called()
+        self.assertEqual(visited, schemas.keys())
+
+    def test_unconfirmed_batch_reply_is_not_success_or_retried(self):
+        body = cli.target(self.transport(metadata()), MIXED, allocations={"入力": 99}).ticket.payload
+        sheet, named, chart, empty = map(ack, json.loads(body)["requests"])
+
+        def result(*replies):
+            return {"spreadsheetId": SID, "replies": replies}
+
+        malformed = (
+            b"not json", {"spreadsheetId": SID}, result(),
+            result(sheet, named, chart, empty) | {"spreadsheetId": "wrong"},
+            result(named, sheet, chart, empty), result(sheet, named, chart, sheet),
+            result({"addSheet": {"properties": {"sheetId": 98}}}, named, chart, empty),
+            result(sheet, {"addNamedRange": {"namedRange": {"name": "other", "namedRangeId": "nr"}}}, chart, empty),
+            result(sheet, {"addNamedRange": {"namedRange": {"name": "Unit"}}}, chart, empty),
+            result(sheet, named, {"addChart": {"chart": {}}}, empty),
+            result(sheet, named, {"addChart": {"chart": {"chartId": False}}}, empty),
+        )
+        for error, cases in ((RuntimeError, malformed), (SendRejected, (401, 429)),
+                             (google.APIError, (307, 500)), (TimeoutError, (None,))):
+            for reply in cases:
+                with self.subTest(reply=reply):
+                    http = self.transport(post=(body, reply))
+                    with self.assertRaises(error):
+                        cli.send_batch(http, SID, body)
+                    http.session.send.assert_called_once()
+                    http.auth.refresh.assert_not_called()
 
     def test_discovery_masks_and_actual_get_parameters(self):
         for fields in (structure.META_FIELDS, structure.HEADER_FIELDS, structure.GRID_FIELDS,

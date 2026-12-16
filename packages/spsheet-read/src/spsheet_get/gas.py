@@ -7,6 +7,7 @@ sources/ folder, under the spreadsheet's project label. Nothing here contacts Go
 """
 from __future__ import annotations
 
+from collections import Counter
 from contextlib import closing, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -67,11 +68,10 @@ class Bundle:
         return [r for r in self.results if r.text is not None]
 
     def manifest(self, pseudonyms):
-        counts = {}
-        for result in self.shared:
-            for key, value in result.counts.items():
-                if value:
-                    counts[key] = counts.get(key, 0) + value
+        shared = self.shared
+        counts = Counter()
+        for result in shared:
+            counts.update(result.counts)
         spreadsheet = None
         if self.spreadsheet_id:
             spreadsheet = self.spreadsheet_id if self.spreadsheet_id in self.revealed else pseudonyms.spreadsheet(self.spreadsheet_id)
@@ -85,11 +85,11 @@ class Bundle:
             "files": [{"name": r.name, "status": "shared",
                        "sha256": hashlib.sha256(r.text.encode("utf-8")).hexdigest(),
                        "hidden": {k: v for k, v in r.counts.items() if v}}
-                      for r in self.shared],
+                      for r in shared],
             # Names of files spsheet does not process stay with the person: they need not be code.
-            "skipped_files": len(self.skipped) + len(self.results) - len(self.shared),
+            "skipped_files": len(self.skipped) + len(self.results) - len(shared),
             "hidden": counts,
-            "references": [ref for r in self.results if r.text is not None for ref in r.references],
+            "references": [ref for r in shared for ref in r.references],
             "markers": MARKERS,
             "limits": LIMITS,
         }
@@ -99,12 +99,16 @@ def private_open(path):
     return open(path, "xb", opener=lambda name, flags: os.open(name, flags, 0o600))
 
 
-def private_parent(root, relative_name):
+def write_private(root, relative_name, body):
+    """Create one new file under a checked private tree; never replace an existing entry."""
     *parents, filename = relative_name.split("/")
     for part in parents:
         root = projects.direct(root / projects.component(part))
         root.mkdir(mode=0o700, exist_ok=True)
-    return projects.direct(root / projects.component(filename))
+    with private_open(projects.direct(root / projects.component(filename))) as out:
+        out.write(body)
+        out.flush()
+        os.fsync(out.fileno())
 
 
 def private_root(project) -> Path:
@@ -120,25 +124,25 @@ def _metadata(folder):
         return {}
 
 
+def _bound_folders(root):
+    for child in sorted(root.iterdir()) if root.is_dir() else ():
+        if child.is_symlink() or child.is_junction() or not child.is_dir():
+            continue
+        sid = _metadata(child).get("spreadsheet_id")
+        if isinstance(sid, str):
+            yield child, sid
+
+
 def find(root, spreadsheet_id):
-    if root.is_dir():
-        for child in sorted(root.iterdir()):
-            if child.is_symlink() or child.is_junction() or not child.is_dir():
-                continue
-            if _metadata(child).get("spreadsheet_id") == spreadsheet_id:
-                return child
-    return None
+    return next((child for child, sid in _bound_folders(root) if sid == spreadsheet_id), None)
 
 
 def spreadsheet_of(project, label, pseudonyms):
     """The spreadsheet ID behind a shared folder's label; None for the standalone folder."""
     if label == STANDALONE:
         return None
-    root = private_root(project)
-    for child in sorted(root.iterdir()) if root.is_dir() else ():
-        linked = child.is_symlink() or child.is_junction()
-        sid = _metadata(child).get("spreadsheet_id") if child.is_dir() and not linked else None
-        if isinstance(sid, str) and pseudonyms.spreadsheet(sid)[1:-1] == label:
+    for _, sid in _bound_folders(private_root(project)):
+        if pseudonyms.spreadsheet(sid)[1:-1] == label:
             return sid
     raise ValueError("共有元のスプレッドシートを特定できません．")
 
@@ -199,7 +203,6 @@ def read_sources(folder):
             elif path.is_file():
                 yield path
 
-    selected_names = []
     for path in candidates(gas, 1):
         name = path.relative_to(gas).as_posix()
         if path.name == ".clasp.json":
@@ -233,11 +236,10 @@ def read_sources(folder):
                 skipped.append((name, "改行コードが混在しているか，裸のCRが含まれています．"))
                 continue
             files[name] = data.decode("utf-8-sig").replace("\r\n", "\n")
-            selected_names.append(name)
             raw[name] = data
         except UnicodeDecodeError:
             skipped.append((name, "UTF-8として読めません．"))
-    validate_relative_names(selected_names)
+    validate_relative_names(files)
     return files, skipped, raw
 
 
@@ -526,7 +528,7 @@ class PublicationUncertain(OSError):
     """A generation became visible, but the active release was not confirmed."""
 
 
-def publish(project, bundle, pseudonyms, *, before_visible=None, publisher=None) -> Path:
+def publish(project, bundle, pseudonyms, *, publisher) -> Path:
     """Publish one immutable generation and switch the private active pointer last."""
     root = projects.project(project.name)
     base = projects.direct(root / "sources")
@@ -551,21 +553,13 @@ def publish(project, bundle, pseudonyms, *, before_visible=None, publisher=None)
         raise PublicationRejected("非公開の世代保存先を確認してください．", "gas_release_acl")
     staging.mkdir(mode=0o700)
     may_be_visible = False
-    gate_error = False
     try:
         validate_relative_names([result.name for result in bundle.shared])
         for result in bundle.shared:
-            path = private_parent(staging, result.name)
-            with private_open(path) as out:
-                out.write(result.text.encode("utf-8"))
-                out.flush()
-                os.fsync(out.fileno())
+            write_private(staging, result.name, result.text.encode("utf-8"))
         manifest = dict(bundle.manifest(pseudonyms), release_id=release_id)
         raw = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode()
-        with private_open(staging / "manifest.json") as out:
-            out.write(raw)
-            out.flush()
-            os.fsync(out.fileno())
+        write_private(staging, "manifest.json", raw)
         digest = hashlib.sha256(raw).hexdigest()
         _verify_tree(staging, digest)
         if not verify_release_acl((parent, releases, private, staging,
@@ -575,30 +569,19 @@ def publish(project, bundle, pseudonyms, *, before_visible=None, publisher=None)
         retained = projects.direct(archive / release_id)
         retained.mkdir(mode=0o700)
         for name in ["manifest.json", *(r.name for r in bundle.shared)]:
-            with private_open(private_parent(retained, name)) as output:
-                output.write((staging / name).read_bytes())
-                output.flush()
-                os.fsync(output.fileno())
+            write_private(retained, name, (staging / name).read_bytes())
         if not verify_release_acl((retained, *retained.rglob("*"))):
             raise PublicationRejected("世代の保存先のアクセス制限を確認できません．", "gas_release_acl")
         _verify_tree(retained, digest)
         cell_exports.gas_release(project, bundle.label, release_id, final, digest, "READY")
-        if before_visible is not None:
-            try:
-                before_visible()
-            except BaseException:
-                gate_error = True
-                raise
+
         def expose():
             nonlocal may_be_visible
             # A filesystem error may be raised *after* rename took effect.
             may_be_visible = True
             staging.rename(final)
 
-        if publisher:
-            publisher(final, digest, expose)
-        else:
-            expose()
+        publisher(final, digest, expose)
         if not verify_release_acl((parent, releases, final, *final.rglob("*"))):
             raise PublicationUncertain("GAS公開先から見える可能性があります．アクセス制限を管理者が確認してください．")
         cell_exports.gas_release(project, bundle.label, release_id, final, digest,
@@ -610,8 +593,6 @@ def publish(project, bundle, pseudonyms, *, before_visible=None, publisher=None)
     except BaseException as exc:
         if not may_be_visible:
             shutil.rmtree(staging, ignore_errors=True)
-            if gate_error:
-                raise
             if isinstance(exc, PublicationRejected):
                 raise
             reason = "history_db" if isinstance(exc, sqlite3.Error) else "precheck"
@@ -656,6 +637,7 @@ class GasReview:
         self.result = None
         self.bundle = None
         self._last_signature = None
+        self.entries = []
 
         root.title("GASソースの共有  |  spsheet")
         ui.configure(root)
@@ -788,8 +770,6 @@ class GasReview:
     def _check_folder_changes(self, event=None):
         if event is not None and event.widget is not self.root:
             return
-        if self.bundle is None:
-            return
         sig = self._folder_signature()
         if sig is not None and sig != self._last_signature:
             self.reload()
@@ -855,7 +835,7 @@ class GasReview:
     def reload(self):
         previous_name = None
         selected = self.files.curselection()
-        if selected and hasattr(self, "entries") and selected[0] < len(self.entries):
+        if selected and selected[0] < len(self.entries):
             previous_name = self.entries[selected[0]].name
         self.bundle = prepare(self.project, self.spreadsheet_id, self.choice.get(), self.pseudonyms, self.full_books)
         self._last_signature = self._folder_signature()
@@ -864,23 +844,19 @@ class GasReview:
         self.target.configure(text=f"案件　{self.project.name}　｜　{what}")
         self.folder.configure(text=f"配置フォルダ　{bundle.folder / 'gas'}（ファイルを配置して戻ると自動で再読み込みします）")
         self.files.delete(0, "end")
-        self.entries = []
+        self.entries = [*bundle.results, *(gas_redact.Result(name, None, reason) for name, reason in bundle.skipped)]
         restore_idx = 0
-        for result in bundle.results:
-            mark = "共有" if result.text is not None else "非開示"
+        counts = Counter()
+        for idx, result in enumerate(self.entries):
+            counts.update(result.counts)
             count = sum(result.counts.values())
             suffix = f"  [伏せ字 {count}]" if count else ""
-            idx = len(self.entries)
-            if result.name == previous_name:
+            mark = "対象外" if idx >= len(bundle.results) else "共有" if result.text is not None else "非開示"
+            if result.name == previous_name and idx < len(bundle.results):
                 restore_idx = idx
             self.files.insert("end", f"{mark}　{result.name}{suffix}")
-            self.entries.append(result)
-        for name, reason in bundle.skipped:
-            self.files.insert("end", f"対象外　{name}")
-            self.entries.append(gas_redact.Result(name, None, reason))
-        hidden = sum(sum(r.counts.values()) for r in bundle.results)
-        secrets_found = sum(r.counts.get("secret", 0) for r in bundle.results)
-        withheld = len(bundle.results) - len(bundle.shared) + len(bundle.skipped)
+        hidden, secrets_found = sum(counts.values()), counts["secret"]
+        withheld = len(self.entries) - len(bundle.shared)
         self.summary.configure(text=(
             f"共有 {len(bundle.shared)} ファイル，共有しない項目 {withheld} 件．伏せた箇所 {hidden}（うち認証情報 {secrets_found}）．"
             "伏せ字の漏れがないか確認してください．ファイル名・関数名・変数名は原本のまま残ります．"

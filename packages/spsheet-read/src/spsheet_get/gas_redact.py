@@ -62,12 +62,14 @@ NUMBER = re.compile(r"[0-9a-fA-FxXoObBn._eE+-]+")
 SAFE_NAMED = {"identifier", "property_identifier", "shorthand_property_identifier",
               "shorthand_property_identifier_pattern", "statement_identifier", "private_property_identifier",
               "number", "true", "false", "null", "undefined", "this", "super"}
-FILE_ID_METHODS = {"openById", "getFileById", "getFolderById"}
-SHEET_METHODS = {"getSheetByName", "insertSheet"}
-RANGE_METHODS = {"getRange", "getRangeList"}
-NAMED_RANGE_METHODS = {"getRangeByName"}
-PROPERTY_METHODS = {"getProperty", "setProperty", "deleteProperty"}
-FORMULA_METHODS = {"setFormula", "setFormulaR1C1"}
+FIRST_ARGUMENT = {
+    "openById": "file", "getFileById": "file", "getFolderById": "file", "openByUrl": "url",
+    "getSheetByName": "sheet", "insertSheet": "sheet", "getName": "sheet",
+    "getRange": "range", "getRangeList": "range", "getRangeByName": "named",
+    "getProperty": "property", "setProperty": "property", "deleteProperty": "property",
+    "setFormula": "formula", "setFormulaR1C1": "formula", "newTrigger": "trigger",
+    "setFormulas": "value", "setFormulasR1C1": "value", "setValues": "value", "setValue": "value",
+}
 # Values passed to these become credentials or signatures: user:password, signing keys.
 SECRET_ARGUMENT_METHODS = {"base64Encode", "base64EncodeWebSafe", "computeHmacSignature",
                            "computeHmacSha256Signature", "computeRsaSha256Signature", "computeRsaSignature"}
@@ -201,14 +203,12 @@ class Scripts:
         self.context = context
         self.decls = {}
         self.usages = {}
+        self.local_declarations = {}  # Per-tree only; never reuse between projects or disclosure runs.
         for tree in trees:
             self.collect(tree.root_node)
 
-    def collect(self, node):
-        stack = [node]
-        while stack:
-            node = stack.pop()
-            stack.extend(node.children)
+    def collect(self, root):
+        for node in walk(root):
             target = value = None
             if node.type == "variable_declarator":
                 target, value = node.child_by_field_name("name"), node.child_by_field_name("value")
@@ -229,7 +229,7 @@ class Scripts:
                     name = key_of(arg)
                     if method and name is not None:
                         self.usages.setdefault(name, []).append((method, receiver, index))
-            sheet = sheet_name_subject(node)
+            sheet = sheet_name_subject(node, self.local_declarations)
             if sheet is not None:
                 for side in (node.child_by_field_name("left"), node.child_by_field_name("right"),
                              node.child_by_field_name("value")):
@@ -321,54 +321,44 @@ def pair_key(pair):
     return None
 
 
-def sheet_name_subject(node):
+def sheet_name_subject(node, local_declarations):
     """X when the node compares X.getName() (X a sheet) with something: ===, !==, == or a switch."""
     if node.type == "binary_expression" and text(node.child_by_field_name("operator")) in ("===", "==", "!==", "!="):
-        for side in (node.child_by_field_name("left"), node.child_by_field_name("right")):
-            subject = get_name_receiver(side)
-            if subject is not None:
-                return subject
-    if node.type == "switch_case":
-        statement = node.parent.parent if node.parent is not None else None
-        if statement is not None and statement.type == "switch_statement":
-            value = statement.child_by_field_name("value")
-            if value is not None and value.type == "parenthesized_expression" and value.named_child_count == 1:
-                value = value.named_children[0]
-            return get_name_receiver(value)
+        candidates = node.child_by_field_name("left"), node.child_by_field_name("right")
+    elif node.type == "switch_case" and node.parent and node.parent.parent and node.parent.parent.type == "switch_statement":
+        value = node.parent.parent.child_by_field_name("value")
+        if value is not None and value.type == "parenthesized_expression" and value.named_child_count == 1:
+            value = value.named_children[0]
+        candidates = (value,)
+    else:
+        return None
+    for side in candidates:
+        method, receiver, args = call_parts(side)
+        if method == "getName" and not args and is_sheet(receiver, local_declarations):
+            return receiver
     return None
 
 
-def get_name_receiver(node):
-    method, receiver, args = call_parts(node)
-    return receiver if method == "getName" and not args and receiver is not None and is_sheet(receiver) else None
-
-
-def is_sheet(node, depth=0):
-    """Whether an expression evidently yields a sheet (not a spreadsheet or a file, which also have getName)."""
+def is_sheet(node, local_declarations, depth=0):
+    """A sheet rather than another getName() producer. Index each source tree at most once."""
     if node is None or depth > 8:
         return False
     if node.type == "subscript_expression":
-        method, _, _ = call_parts(node.child_by_field_name("object"))
-        return method == "getSheets"
-    method, receiver, _ = call_parts(node)
-    if method in SHEET_PRODUCERS:
-        return True
-    return node.type == "identifier" and node.text is not None and _declared_sheet(node, depth)
-
-
-def _declared_sheet(node, depth):
-    # A local const assigned once from a sheet-producing call: const sheet = e.range.getSheet()
-    scope = node
-    while scope.parent is not None:
-        scope = scope.parent
-    found = []
-    stack = [scope]
-    while stack:
-        current = stack.pop()
-        stack.extend(current.children)
-        if current.type == "variable_declarator" and text(current.child_by_field_name("name")) == text(node):
-            found.append(current.child_by_field_name("value"))
-    return len(found) == 1 and is_sheet(found[0], depth + 1)
+        return call_parts(node.child_by_field_name("object"))[0] == "getSheets"
+    if node.type != "identifier":
+        return call_parts(node)[0] in SHEET_PRODUCERS
+    root = node
+    while root.parent is not None:
+        root = root.parent
+    if root not in local_declarations:
+        names = {}
+        for decl in walk(root):
+            if decl.type == "variable_declarator":
+                name = text(decl.child_by_field_name("name"))
+                names.setdefault(name, []).append(decl.child_by_field_name("value"))
+        local_declarations[root] = names
+    values = local_declarations[root].get(text(node), ())
+    return len(values) == 1 and is_sheet(values[0], local_declarations, depth + 1)
 
 
 class _SheetLabels:
@@ -384,15 +374,14 @@ class _SheetLabels:
 class Redactor:
     """One pass over one parsed script, producing its shareable text."""
 
-    def __init__(self, scripts: Scripts, name: str, counts=None, references=None):
+    def __init__(self, scripts: Scripts, name: str):
         self.scripts = scripts
         self.context = scripts.context
         self.names = scripts.context.pseudonyms
         self.limited = scripts.context.disclosure != "full"
         self.name = name
-        self.counts = Counter() if counts is None else counts
-        self.references = [] if references is None else references
-        self.line_offset = 0
+        self.counts = Counter()
+        self.references = []
         self.aliases = {}
         self.chain_visits = 0
         self._contexts = {}
@@ -404,8 +393,10 @@ class Redactor:
         self.aliases.setdefault(label, set()).add(value)
         return label
 
-    def merge(self, aliases):
-        for label, values in aliases.items():
+    def merge(self, result):
+        self.counts.update(result.counts)
+        self.references.extend(result.references)
+        for label, values in result.aliases.items():
             self.aliases.setdefault(label, set()).update(values)
 
     def hidden(self, kind: str, value: str, label: str = "文字列") -> str:
@@ -416,16 +407,13 @@ class Redactor:
         self.counts["secret"] += 1
         return SECRET
 
-    def reveals(self, book) -> bool:
-        return self.context.reveals(book)
-
     def book_label(self, book):
         if book is None:
             return None
-        return book if self.reveals(book) else self.names.spreadsheet(book)
+        return book if self.context.reveals(book) else self.names.spreadsheet(book)
 
     def sheet_label(self, book, title):
-        if self.reveals(book):
+        if self.context.reveals(book):
             return title
         if book is None:
             return self.hidden("unresolved", title, "未解決シート")
@@ -433,7 +421,7 @@ class Redactor:
 
     def refer(self, node, api, book, target=None, *, matched=True):
         self.references.append({
-            "file": self.name, "line": node.start_point[0] + 1 + self.line_offset, "api": api,
+            "file": self.name, "line": node.start_point[0] + 1, "api": api,
             "spreadsheet": self.book_label(book), "target": target, "resolved": book is not None and matched,
         })
 
@@ -452,7 +440,7 @@ class Redactor:
             self.counts["secret"] += 1
             return base + "/" + SECRET
         sheet = re.match(r"/spreadsheets/d/([a-zA-Z0-9_-]{20,})(.*)", parts.path) if host == "docs.google.com" else None
-        if sheet and not self.reveals(sheet.group(1)):
+        if sheet and not self.context.reveals(sheet.group(1)):
             self.counts["id"] += 1
             rest = sheet.group(2).strip("/") or parts.query or parts.fragment
             label = self.alias(self.names.spreadsheet(sheet.group(1)), sheet.group(1))
@@ -580,7 +568,7 @@ class Redactor:
                 if method in ("setFormulas", "setFormulasR1C1", "setValues"):
                     return [(method, receiver, 0)]
             return []
-        subject = sheet_name_subject(parent)
+        subject = sheet_name_subject(parent, self.scripts.local_declarations)
         if subject is not None:
             return [("getName", subject, 0)]
         name = None
@@ -594,25 +582,17 @@ class Redactor:
                     name = f"{owner}.{member}"
         return list(self.scripts.usages.get(name, [])) if name else []
 
-    @staticmethod
-    def kind(method, index):
-        if method == "addItem" and index == 1:
-            return "trigger"  # the function a custom menu item runs
-        if method in ("setFormulas", "setFormulasR1C1", "setValues", "setValue") and index == 0:
-            return "value"
-        if index != 0:
-            return "other"
-        for kind, methods in (("file", FILE_ID_METHODS), ("sheet", SHEET_METHODS), ("range", RANGE_METHODS),
-                              ("named", NAMED_RANGE_METHODS), ("property", PROPERTY_METHODS),
-                              ("formula", FORMULA_METHODS)):
-            if method in methods:
-                return kind
-        return {"openByUrl": "url", "newTrigger": "trigger", "getName": "sheet"}.get(method, "other")
-
     def string_value(self, node, value: str) -> str:
         # A constant may also be logged or compared; only its structural uses decide what it names.
-        roles = [r for r in self.roles(node) if self.kind(r[0], r[2]) != "other"]
-        kinds = {self.kind(method, index) for method, _, index in roles}
+        roles = []
+        kinds = set()
+        for method, receiver, index in self.roles(node):
+            kind = FIRST_ARGUMENT.get(method) if index == 0 else None
+            if method == "addItem" and index == 1:
+                kind = "trigger"  # the function a custom menu item runs
+            if kind:
+                roles.append((method, receiver))
+                kinds.add(kind)
         if kinds == {"value"}:
             kinds = {"formula"} if value.startswith("=") and len(value) > 1 else set()
         is_file_id = kinds <= {"file", "url"} and bool(kinds) and bool(file_id(value, "file" not in kinds))
@@ -625,9 +605,9 @@ class Redactor:
         if kinds != {"formula"} and contains_secret(value) and not is_file_id:
             return self.secret()
         if len(kinds) == 1:
-            books = {self.scripts.book(receiver) for _, receiver, _ in roles}
+            books = {self.scripts.book(receiver) for _, receiver in roles}
             book = books.pop() if len(books) == 1 else None
-            methods = {method for method, _, _ in roles}
+            methods = {method for method, _ in roles}
             replaced = self.structural(node, kinds.pop(), value, book,
                                        methods.pop() if len(methods) == 1 else roles[0][0])
             if replaced is not None:
@@ -643,7 +623,7 @@ class Redactor:
             spreadsheet = method == "openById"
             self.refer(node, method, value if spreadsheet else None)
             if spreadsheet:
-                if self.reveals(value):
+                if self.context.reveals(value):
                     return value
                 self.counts["id"] += 1
                 return self.alias(self.names.spreadsheet(value), value)
@@ -659,7 +639,7 @@ class Redactor:
             self.refer(node, method, book, label, matched=bool(existing and book and self.names.resolve(book, "sheet", value)))
             return label
         if kind == "named":
-            if self.reveals(book):
+            if self.context.reveals(book):
                 label = value
             elif book is None:
                 label = self.hidden("unresolved", value, "未解決名前付き範囲")
@@ -675,10 +655,10 @@ class Redactor:
                 title = sheet[1:-1].replace("''", "'") if sheet[:1] == sheet[-1:] == "'" and len(sheet) > 1 else sheet
                 label = self.sheet_label(book, title)
                 self.refer(node, method, book, label, matched=bool(book and self.names.resolve(book, "sheet", title)))
-                return value if self.reveals(book) else f"{label}!{coord}"
+                return value if self.context.reveals(book) else f"{label}!{coord}"
             return None
         if kind == "formula":
-            if self.reveals(book):
+            if self.context.reveals(book):
                 return self.free_text(value)
             from .redact import Aliases, ReferenceNames, _formula
             self.counts["formula"] += 1
@@ -693,12 +673,14 @@ class Redactor:
         self._contexts.clear()
         self._roots.clear()
         self._secrets.clear()
-        self.source, self.out, self.pos, self.pieces = source, [], 0, []
+        self.source, self.pos, self.pieces = source, 0, []
         self.emit(tree.root_node)
         self.gap(len(source))
-        return "".join(self.out)
+        return "".join(shown for _, shown in self.pieces)
 
     def gap(self, start):
+        if start == self.pos:
+            return
         between = self.source[self.pos:start].decode("utf-8")
         if between.strip():
             raise Withheld("解析できない文字があります．")
@@ -707,7 +689,6 @@ class Redactor:
     def piece(self, end, value):
         """Emit value in place of the original bytes up to end."""
         self.pieces.append((self.source[self.pos:end].decode("utf-8"), value))
-        self.out.append(value)
         self.pos = end
 
     def put(self, node, value):
@@ -734,13 +715,10 @@ class Redactor:
             if self.limited:
                 self.counts["comment"] += 1
                 hidden = "// 〈コメント〉" if body.startswith("//") else "/* 〈コメント〉" + "\n" * body.count("\n") + " */"
+            elif body.startswith("/*") and body.endswith("*/") and len(body) >= 4:
+                hidden = "/*" + self.free_text(body[2:-2]).replace("*/", "* /") + "*/"
             else:
-                if body.startswith("//"):
-                    hidden = self.free_text(body)
-                elif body.startswith("/*") and body.endswith("*/") and len(body) >= 4:
-                    hidden = "/*" + self.free_text(body[2:-2]).replace("*/", "* /") + "*/"
-                else:
-                    hidden = self.free_text(body)
+                hidden = self.free_text(body)
             self.put(node, hidden)
         elif node.child_count == 0:
             value = text(node)
@@ -773,12 +751,7 @@ class Redactor:
             if secret:
                 piece = self.secret()
             elif self.limited:
-                if TEMPLATE_A1.fullmatch(value) or self.safe_constant(value):
-                    piece = value
-                elif re.fullmatch(r"https?://\S+", value):
-                    piece = self.url(value)
-                else:
-                    piece = self.hidden("text", value)
+                piece = value if TEMPLATE_A1.fullmatch(value) else self.plain(value)
             else:
                 piece = self.free_text(value)
             piece = piece.replace("\\", "\\\\").replace("`", "\\`").replace("${", "$\\{")
@@ -879,9 +852,9 @@ class _Html(HTMLParser):
 
     SAFE_ATTRS = {"id", "class", "type", "rel", "charset", "method", "lang", "for", "role", "name"}
 
-    def __init__(self, redactor: Redactor, scripts: Scripts, name: str):
+    def __init__(self, redactor: Redactor):
         super().__init__(convert_charrefs=False)
-        self.redactor, self.scripts, self.name = redactor, scripts, name
+        self.redactor = redactor
         self.out = []
         self.in_script = self.in_style = False
 
@@ -922,12 +895,10 @@ class _Html(HTMLParser):
         return "<" + " ".join(parts) + end
 
     def code(self, value):
-        result = script(self.name, value, self.scripts)
+        result = script(self.redactor.name, value, self.redactor.scripts)
         if result.text is None:
             return self.redactor.secret() if contains_secret(value) else self.redactor.hidden("text", value, "コード")
-        self.redactor.counts.update(result.counts)
-        self.redactor.references.extend(result.references)
-        self.redactor.merge(result.aliases)
+        self.redactor.merge(result)
         return result.text
 
     def handle_endtag(self, tag):
@@ -988,15 +959,13 @@ def html(name: str, source: str, scripts: Scripts) -> Result:
             body = processed.text
         if body is None:
             raise Withheld(processed.reason)
-        redactor.counts.update(processed.counts)
-        redactor.references.extend(processed.references)
-        redactor.merge(processed.aliases)
+        redactor.merge(processed)
         pieces[marker] = f"<?{match.group(1) or ''}{body}?>"
         return marker
 
     try:
         rebuilt = SCRIPTLET.sub(stash, source)
-        builder = _Html(redactor, scripts, name)
+        builder = _Html(redactor)
         builder.feed(rebuilt)
         builder.close()
         body = "".join(builder.out)

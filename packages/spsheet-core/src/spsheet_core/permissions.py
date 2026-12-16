@@ -61,12 +61,8 @@ def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tab
         style="Hint.TLabel", wraplength=640,
     ).pack(anchor="w", pady=(2, 8))
 
-    tabs: dict[int, dict] = {}
-    scope_names: dict[int, str] = {}
-    if cached_tabs:
-        for tab in cached_tabs:
-            tabs[tab["id"]] = tab
-            scope_names[tab["id"]] = tab["name"]
+    tabs = {tab["id"]: tab for tab in cached_tabs or ()}
+    scope_names = {}
 
     rows: dict[str, tuple] = {}
     fetched_tabs = queue.Queue()
@@ -103,7 +99,7 @@ def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tab
         tabs.clear()
         tabs.update({tab["id"]: tab for tab in loaded})
         scope_names.update({tab["id"]: tab["name"] for tab in loaded})
-        labels = [f"{tab['name']}（タブID {tab['id']}）" for tab in loaded]
+        labels = [tab_label(gid) for gid in tabs]
         tab_choice.configure(values=labels)
         if labels and tab_choice.get() not in labels:
             tab_choice.set(labels[0])
@@ -186,7 +182,7 @@ def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tab
     def selected_gid():
         selected = tab_choice.get()
         for gid, tab in tabs.items():
-            if selected == f"{tab['name']}（タブID {gid}）":
+            if selected == tab_label(gid):
                 return gid, tab
         raise ValueError("タブ一覧が読み込まれていません．「タブ名を取得」を押して対象タブを選んでください．")
 
@@ -254,7 +250,6 @@ class PermissionEditor(ttk.Frame):
                  embedded=False, confirm_before_save=True, auto_load_scopes=True):
         super().__init__(parent)
         self.book = book
-        self.rules = dict(rules)
         self.future = future
         self.store = store
         self.title = title or (store.book_title(book) if store is not None else "")
@@ -271,21 +266,11 @@ class PermissionEditor(ttk.Frame):
         self.rule_touched = set()
         self.expiry_labels = {}
 
-        if store is not None:
-            self.policy_snapshot = store.snapshot_policy(book)
-            self.rules = {action: (mode, expires) for action, mode, expires in self.policy_snapshot.rules}
-            self.original_headers = set(self.policy_snapshot.header_ranges)
-            self.header_values = set(self.original_headers)
-            self.original_appends = set(self.policy_snapshot.append_tabs)
-            self.append_values = set(self.original_appends)
-            self.original_disclosure = self.policy_snapshot.ceiling
-            self.original_auto_disclosure = self.policy_snapshot.auto
+        self.policy_snapshot = None
+        if store is None:
+            self.rules = dict(rules)
         else:
-            self.policy_snapshot = None
-            self.original_headers = self.header_values = None
-            self.original_appends = self.append_values = None
-            self.original_disclosure = None
-            self.original_auto_disclosure = None
+            self._load_policy()
 
         self.disclosure_choice = None
         self.auto_disclosure_choice = None
@@ -295,6 +280,13 @@ class PermissionEditor(ttk.Frame):
         self.controls = {}
         self.status_var = tk.StringVar(self, value="")
         self._build()
+
+    def _load_policy(self):
+        # Keep exactly one immutable baseline; only the editable scopes need copies.
+        base = self.policy_snapshot = self.store.snapshot_policy(self.book)
+        self.rules = base.rule_map()
+        self.header_values = set(base.header_ranges)
+        self.append_values = set(base.append_tabs)
 
     def _build(self):
         # Footer packed first so action buttons are always visible regardless of window height.
@@ -347,28 +339,21 @@ class PermissionEditor(ttk.Frame):
                 disc_box = ttk.LabelFrame(box, text="構造・GAS取得の開示設定", padding=(12, 8))
                 disc_box.pack(fill="x", pady=(0, 10))
 
-                self.disclosure_choice = tk.StringVar(self, value=_disclosure_label(self.original_disclosure))
-                self.auto_disclosure_choice = tk.StringVar(self, value=_disclosure_label(self.original_auto_disclosure))
+                def selector(label, value, pady):
+                    row = ttk.Frame(disc_box)
+                    row.pack(fill="x", pady=pady)
+                    ttk.Label(row, text=label).pack(side="left")
+                    choice = tk.StringVar(self, value=_disclosure_label(value))
+                    combo = ttk.Combobox(row, textvariable=choice, state="readonly", width=12,
+                                         values=("限定", "詳細"))
+                    combo.pack(side="right")
+                    combo.bind("<<ComboboxSelected>>", self._sync_disclosure_ui)
+                    return choice, combo
 
-                row1 = ttk.Frame(disc_box)
-                row1.pack(fill="x", pady=2)
-                ttk.Label(row1, text="管理上の開示上限（詳細を許可できる最大範囲）").pack(side="left")
-                disc_combo = ttk.Combobox(
-                    row1, textvariable=self.disclosure_choice, state="readonly", width=12,
-                    values=("限定", "詳細"),
-                )
-                disc_combo.pack(side="right")
-                disc_combo.bind("<<ComboboxSelected>>", self._sync_disclosure_ui)
-
-                row2 = ttk.Frame(disc_box)
-                row2.pack(fill="x", pady=(6, 2))
-                ttk.Label(row2, text="自動取得時の既定レベル（確認なしで取得するとき）").pack(side="left")
-                self.auto_disclosure_control = ttk.Combobox(
-                    row2, textvariable=self.auto_disclosure_choice, state="readonly", width=12,
-                    values=("限定", "詳細"),
-                )
-                self.auto_disclosure_control.pack(side="right")
-                self.auto_disclosure_control.bind("<<ComboboxSelected>>", self._sync_disclosure_ui)
+                self.disclosure_choice, _ = selector(
+                    "管理上の開示上限（詳細を許可できる最大範囲）", self.policy_snapshot.ceiling, 2)
+                self.auto_disclosure_choice, self.auto_disclosure_control = selector(
+                    "自動取得時の既定レベル（確認なしで取得するとき）", self.policy_snapshot.auto, (6, 2))
 
                 self.disclosure_hint = ttk.Label(disc_box, style="Hint.TLabel", wraplength=530)
                 self.disclosure_hint.pack(anchor="w", pady=(6, 0))
@@ -403,19 +388,17 @@ class PermissionEditor(ttk.Frame):
                 else mode
             )
             choices = states(action)
-            if self.store is None and action in {"header", "append"}:
-                if mode != "許可":
-                    choices = tuple(value for value in choices if value != "許可")
+            locked = self.store is None and action in {"header", "append"}
+            if locked and mode != "許可":
+                choices = tuple(value for value in choices if value != "許可")
             row = ttk.Frame(parent_box)
             row.pack(fill="x", pady=3)
             ttk.Label(row, text=label).pack(side="left")
-            choice = ttk.Combobox(row, width=7, state="readonly", values=choices)
+            choice = ttk.Combobox(row, width=7, state="disabled" if locked else "readonly", values=choices)
             choice.set(mode)
             choice.pack(side="right")
             choice.bind("<<ComboboxSelected>>",
                         lambda _event, name=action: self.rule_touched.add(name))
-            if self.store is None and action in {"header", "append"}:
-                choice.configure(state="disabled")
             self.expiry_labels[action] = ttk.Label(row, style="Hint.TLabel")
             self.controls[action] = choice
         self._show_expiries()
@@ -506,8 +489,7 @@ class PermissionEditor(ttk.Frame):
                 pass
 
     def _handle_tabs_loaded(self, tabs):
-        self.cached_tabs = list(tabs)
-        self.scope_names.update({t["id"]: t["name"] for t in tabs})
+        self.update_cached_tabs(tabs)
         if self.on_tabs_loaded is not None:
             self.on_tabs_loaded(tabs)
 
@@ -525,22 +507,15 @@ class PermissionEditor(ttk.Frame):
 
     def reset_draft(self):
         if self.store is not None:
-            self.policy_snapshot = self.store.snapshot_policy(self.book)
-            self.rules = {action: (mode, expires) for action, mode, expires in self.policy_snapshot.rules}
+            self._load_policy()
             self._show_expiries()
             self.rule_touched.clear()
-            self.header_values = set(self.policy_snapshot.header_ranges)
-            self.append_values = set(self.policy_snapshot.append_tabs)
-            self.original_headers = set(self.header_values)
-            self.original_appends = set(self.append_values)
-            self.original_disclosure = self.policy_snapshot.ceiling
-            self.original_auto_disclosure = self.policy_snapshot.auto
             self.conflict_snapshot = None
             if self.embedded:
                 self.conflict_button.configure(state="disabled")
             if self.disclosure_choice is not None:
-                self.disclosure_choice.set(_disclosure_label(self.original_disclosure))
-                self.auto_disclosure_choice.set(_disclosure_label(self.original_auto_disclosure))
+                self.disclosure_choice.set(_disclosure_label(self.policy_snapshot.ceiling))
+                self.auto_disclosure_choice.set(_disclosure_label(self.policy_snapshot.auto))
                 self._sync_disclosure_ui()
             self._refresh_scope_summary()
         for action, control in self.controls.items():
@@ -549,17 +524,30 @@ class PermissionEditor(ttk.Frame):
         self.duration.set("既存の期限を維持" if self.rules else "30日")
         self.status_var.set("変更を元に戻しました．")
 
+    def _changed_settings(self):
+        base = self.policy_snapshot
+        changed = {}
+        if base is None:
+            return changed
+        if self.header_values != set(base.header_ranges):
+            changed["headers"] = self.header_values
+        if self.append_values != set(base.append_tabs):
+            changed["append_tabs"] = self.append_values
+        if self.disclosure_choice is not None:
+            limit = _disclosure_code(self.disclosure_choice.get())
+            auto = "limited" if limit == "limited" else _disclosure_code(self.auto_disclosure_choice.get())
+            if limit != base.ceiling:
+                changed["ceiling"] = limit
+            if auto != base.auto:
+                changed["auto"] = auto
+        return changed
+
+    def _edited(self, action, control):
+        shown = self.policy_snapshot.mode(action) if self.policy_snapshot else self.rules.get(action, ("確認", 0))[0]
+        return action in self.rule_touched or control.get() != shown
+
     def is_dirty(self):
-        for action, control in self.controls.items():
-            old = self.rules.get(action, ("確認", 0))[0]
-            shown = self.policy_snapshot.mode(action) if self.policy_snapshot else old
-            if control.get() != shown or action in self.rule_touched:
-                return True
-        return bool(self.store is not None and (
-            self.header_values != self.original_headers or self.append_values != self.original_appends
-            or (self.disclosure_choice is not None and _disclosure_code(self.disclosure_choice.get()) != self.original_disclosure)
-            or (self.auto_disclosure_choice is not None and _disclosure_code(self.auto_disclosure_choice.get()) != self.original_auto_disclosure)
-        ))
+        return any(self._edited(*item) for item in self.controls.items()) or bool(self._changed_settings())
 
     def show_conflict(self, current, *, expired=False):
         self.conflict_snapshot = current
@@ -579,8 +567,7 @@ class PermissionEditor(ttk.Frame):
         if self.conflict_snapshot is None:
             return
         base, current = self.policy_snapshot, self.conflict_snapshot
-        before = {name: (mode, expiry) for name, mode, expiry in base.rules}
-        after = {name: (mode, expiry) for name, mode, expiry in current.rules}
+        before, after = base.rule_map(), current.rule_map()
         changes = [name for name in sorted(before.keys() | after.keys()) if before.get(name) != after.get(name)]
         details = "変更された許可項目　" + ("，".join(LABELS.get(name, name) for name in changes) if changes else "なし")
         if base.ceiling != current.ceiling:
@@ -603,14 +590,14 @@ class PermissionEditor(ttk.Frame):
         for action, control in self.controls.items():
             if self.store is None and action in {"header", "append"}:
                 continue
-            old, until = self.rules.get(action, ("確認", 0))
-            mode = control.get()
-            observed = self.policy_snapshot.mode(action) if self.policy_snapshot else old
-            if not revoke and mode == observed and action not in self.rule_touched:
-                continue
-            if revoke and old == "許可":
+            old, until = original = self.rules.get(action, ("確認", 0))
+            if revoke:
+                if old != "許可":
+                    continue
                 mode = "確認"
-            if revoke and old != "許可":
+            elif self._edited(action, control):
+                mode = control.get()
+            else:
                 continue
             if mode == "許可":
                 if self.duration.get() in DURATIONS:
@@ -619,36 +606,21 @@ class PermissionEditor(ttk.Frame):
                     until = expiry("30日")
             else:
                 until = 0
-            if (mode, until) != (old, self.rules.get(action, ("確認", 0))[1]):
+            if (mode, until) != original:
                 proposed[action] = mode, until
 
-        scopes_changed = self.store is not None and not revoke and (
-            self.header_values != self.original_headers or self.append_values != self.original_appends
-        )
-        new_disclosure = _disclosure_code(self.disclosure_choice.get()) if self.disclosure_choice is not None else None
-        new_auto = _disclosure_code(self.auto_disclosure_choice.get()) if self.auto_disclosure_choice is not None else None
-        if new_disclosure == "limited":
-            new_auto = "limited"
-        disclosure_changed = (
-            self.store is not None and not self.future and not revoke
-            and new_disclosure is not None and new_disclosure != self.original_disclosure
-        )
-        auto_disclosure_changed = (
-            self.store is not None and not self.future and not revoke
-            and new_auto is not None and new_auto != self.original_auto_disclosure
-        )
+        changed = {} if revoke else self._changed_settings()
+        scopes_changed = "headers" in changed or "append_tabs" in changed
+        if self.store is not None and not revoke:
+            for action, scope, error in (
+                ("header", self.header_values, "見出しの自動取得を許可するには，対象範囲を登録してください．"),
+                ("append", self.append_values, "追記を許可するには，対象タブを登録してください．"),
+            ):
+                if self.controls[action].get() == "許可" and not scope:
+                    messagebox.showerror("範囲を指定してください", error, parent=self.winfo_toplevel())
+                    return False
 
-        if self.store is not None and not revoke and self.controls["header"].get() == "許可" and not self.header_values:
-            messagebox.showerror("範囲を指定してください", "見出しの自動取得を許可するには，対象範囲を登録してください．",
-                                 parent=self.winfo_toplevel())
-            return False
-        if self.store is not None and not revoke and self.controls["append"].get() == "許可" and not self.append_values:
-            messagebox.showerror("範囲を指定してください", "追記を許可するには，対象タブを登録してください．",
-                                 parent=self.winfo_toplevel())
-            return False
-
-        has_changes = bool(proposed or scopes_changed or disclosure_changed or auto_disclosure_changed)
-        if not has_changes:
+        if not proposed and not changed:
             if self.embedded:
                 if not revoke and self.duration.get() != ("既存の期限を維持" if self.rules else "30日"):
                     self.status_var.set("期限だけでは保存しません．延長する操作で「許可」を選び直してから保存してください．")
@@ -676,10 +648,10 @@ class PermissionEditor(ttk.Frame):
                 )
                 lines.append("追記タブ")
                 lines.extend(f"  {tab_name(gid)}（タブID {gid}）" for gid in sorted(self.append_values))
-            if disclosure_changed:
-                lines.append(f"開示上限　{_disclosure_label(new_disclosure)}")
-            if auto_disclosure_changed:
-                lines.append(f"自動取得時の既定レベル　{_disclosure_label(new_auto)}")
+            if "ceiling" in changed:
+                lines.append(f"開示上限　{_disclosure_label(changed['ceiling'])}")
+            if "auto" in changed:
+                lines.append(f"自動取得時の既定レベル　{_disclosure_label(changed['auto'])}")
             prompt = "今回の適用に成功した後，次の設定を保存しますか？" if self.future else "次の設定を保存しますか？"
             if not messagebox.askyesno("設定の確認", prompt + "\n\n" + "\n".join(lines),
                                        parent=self.winfo_toplevel(), default="no"):
@@ -688,19 +660,13 @@ class PermissionEditor(ttk.Frame):
         payload = {"__changes__": proposed}
         if self.policy_snapshot is not None:
             payload["__policy_snapshot__"] = self.policy_snapshot
-            payload["__dirty_fields__"] = tuple(
-                name for name, changed in (
-                    ("rules", bool(proposed)), ("headers", scopes_changed and self.header_values != self.original_headers),
-                    ("append_tabs", scopes_changed and self.append_values != self.original_appends),
-                    ("ceiling", disclosure_changed), ("auto", auto_disclosure_changed),
-                ) if changed
-            )
+            payload["__dirty_fields__"] = (("rules",) if proposed else ()) + tuple(changed)
         if scopes_changed:
             payload["__scopes__"] = (set(self.header_values), set(self.append_values))
-        if disclosure_changed:
-            payload["__disclosure__"] = new_disclosure
-        if auto_disclosure_changed:
-            payload["__auto_disclosure__"] = new_auto
+        if "ceiling" in changed:
+            payload["__disclosure__"] = changed["ceiling"]
+        if "auto" in changed:
+            payload["__auto_disclosure__"] = changed["auto"]
         self.result = payload
         if self.on_saved is not None:
             return self.on_saved(payload) is not False

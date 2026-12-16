@@ -196,7 +196,7 @@ class ProjectTest(unittest.TestCase):
     def test_offline_plan_accepts_only_local_names(self):
         draft = self.root / "changes/draft.json"
         draft.write_text(json.dumps(vars(plan(ADD))))
-        with patch.object(cli, "writer") as auth, redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+        with patch("spsheet_core.google.writer") as auth, redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             args = ["plan", "--project", self.name, "--changes", "draft.json", "-o", "proposal.json"]
             self.assertEqual(cli.main(args), 0)
             self.assertTrue(draft.with_name("proposal.json").is_file())

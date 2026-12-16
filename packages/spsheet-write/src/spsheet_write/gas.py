@@ -16,12 +16,13 @@ produced, and refuses whatever it cannot place exactly:
 The person sees the originals before and after, chooses the edits, and receives a private candidate.
 Nothing here changes the originals or contacts Google.
 """
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, replace
 import difflib
 import hashlib
 import json
 import os
+from operator import itemgetter
 import re
 import secrets
 import shutil
@@ -53,18 +54,22 @@ def _checked_manifest(plan, raw, *, bind=False):
     return digest
 
 
-def _candidate_tree_digest(folder):
+def _candidate_digest(files):
+    """Hash the same ordered path/body framing for the reviewed and the placed tree."""
     digest = hashlib.sha256()
-    files = sorted((path for path in folder.rglob("*") if path.is_file()),
-                   key=lambda path: path.relative_to(folder).as_posix())
-    for path in files:
-        name = path.relative_to(folder).as_posix().encode("utf-8")
-        body = path.read_bytes()
-        digest.update(len(name).to_bytes(4, "big"))
-        digest.update(name)
+    for name, body in files:
+        encoded = name.encode("utf-8")
+        digest.update(len(encoded).to_bytes(4, "big"))
+        digest.update(encoded)
         digest.update(len(body).to_bytes(8, "big"))
         digest.update(body)
     return digest.hexdigest()
+
+
+def _candidate_tree_digest(folder):
+    files = sorted((path.relative_to(folder).as_posix(), path)
+                   for path in folder.rglob("*") if path.is_file())
+    return _candidate_digest((name, path.read_bytes()) for name, path in files)
 
 
 @dataclass
@@ -277,13 +282,15 @@ class Change:
         for name in {item[0] for item in located}:
             check(not name.endswith(EDITABLE) or not gas_redact.parse(proposed[name])[0].root_node.has_error,
                   f"変更後の {name} を解析できません．構文を確認してください．")
-        self.edits = []
+        self.edits, scripts = [], {}
         for number, (name, start, end, new) in enumerate(located, 1):
             if start == end == 0 and name not in self.shared:
                 edit = Edit(number, name, True, [], [])
                 edit.hunks.append((0, 0, (0, 0), *self._restore(edit, new, aliases)))
             else:
-                edit = self._map(number, Script(results[name], self.files[name]), name, start, end, new, aliases)
+                if name not in scripts:
+                    scripts[name] = Script(results[name], self.files[name])
+                edit = self._map(number, scripts[name], name, start, end, new, aliases)
             self.edits.append(edit)
 
     def current(self):
@@ -309,7 +316,7 @@ class Change:
         several values, a credential, or a value that needs escaping stays as written and marks the
         edit as not applicable.
         """
-        out, spans, pos = [], [], 0
+        out, spans, pos, shift = [], [], 0, 0
         for match in MARKER.finditer(text):
             label = match.group(0)
             values = aliases.get(label, ())
@@ -320,7 +327,8 @@ class Change:
             else:
                 edit.substitutions.append((label, value))
             out.append(text[pos:match.start()])
-            start = sum(map(len, out))
+            start = match.start() + shift
+            shift += len(value) - len(label)
             spans.append((start, start + len(value), label))
             out.append(value)
             pos = match.end()
@@ -341,8 +349,8 @@ class Change:
             first, last = script.position(offsets[i1]), script.position(offsets[i2])
             check(first is not None and last is not None,
                   f"変更{number}：{name} の伏せ字・仮名の一部だけを変更しています．伏せた値はまとめて残すか置き換えてください．")
-            for i, verbatim in enumerate(script.verbatim):
-                if not verbatim and first <= script.orig[i] and script.orig[i + 1] <= last and script.orig[i] < last:
+            for i in range(bisect_left(script.orig, first), bisect_left(script.orig, last)):
+                if not script.verbatim[i] and script.orig[i + 1] <= last:
                     edit.hidden_removed += 1
                     edit.secrets_removed += gas_redact.SECRET in script.text[script.out[i]:script.out[i + 1]]
             edit.hunks.append((first, last, (offsets[i1], start), *self._restore(edit, "".join(after[j1:j2]), aliases)))
@@ -375,15 +383,20 @@ class Change:
             if original:  # an empty gap carries nothing, and would hide the token at the same offset
                 before[pos] = (original, shown)
             pos += len(original)
-        pos = 0
+        pos = cursor = shift = 0
         for original, shown in pieces:
             a, b = pos, pos + len(original)
             pos = b
             if not original:
                 continue
-            touched = [s for s in spans if (s[0] < b and a < s[1]) or (s[0] == s[1] and a < s[0] < b)]
+            # Both streams are ordered. Retire completed hunks once, including
+            # deletions at the left boundary, before testing overlapping spans.
+            while cursor < len(spans) and spans[cursor][1] <= a:
+                start, end, first, last, _ = spans[cursor]
+                shift += (end - start) - (last - first)
+                cursor += 1
+            touched = spans[cursor:bisect_left(spans, b, lo=cursor, key=itemgetter(0))]
             if not touched:
-                shift = sum((end - start) - (last - first) for start, end, first, last, _ in spans if end <= a)
                 old = before.get(a - shift)
                 if old is None or old[0] != original or (old[0] != old[1] and old[1] != shown):
                     return False
@@ -469,27 +482,18 @@ class Change:
             "release_id": self.release_id,
             "base_manifest_sha256": self.plan.manifest,
             "selected_edit_ids": list(changed.selection),
-            "original_sha256": {name: hashlib.sha256(self.raw[name]).hexdigest()
-                                for name in sorted(data) if name in self.raw},
-            "candidate_sha256": {name: hashlib.sha256(data[name]).hexdigest()
-                                 for name in sorted(data)},
+            "original_sha256": share.digests({name: self.raw[name] for name in data if name in self.raw}),
+            "candidate_sha256": share.digests(data),
         }
         manifest_bytes = (json.dumps(manifest, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode("utf-8")
-        digest = hashlib.sha256()
-        for name, body in sorted((*data.items(), ("manifest.json", manifest_bytes))):
-            encoded = name.encode("utf-8")
-            digest.update(len(encoded).to_bytes(4, "big"))
-            digest.update(encoded)
-            digest.update(len(body).to_bytes(8, "big"))
-            digest.update(body)
-        return data, manifest_bytes, digest.hexdigest()
+        data["manifest.json"] = manifest_bytes
+        return data, _candidate_digest(sorted(data.items()))
 
-    def export_candidate(self, changed, candidate_id=None, expected_digest=None, *, on_placed=None):
+    def export_candidate(self, changed, candidate_id, expected_digest, *, on_placed):
         """Write an immutable private candidate without modifying the source or published copy."""
-        candidate_id = candidate_id or secrets.token_hex(16)
         check(re.fullmatch(r"[0-9a-f]{32}", candidate_id), "候補識別子を確認してください．")
-        data, manifest_bytes, artifact_digest = self.candidate_artifact(changed, candidate_id)
-        check(expected_digest is None or expected_digest == artifact_digest,
+        data, artifact_digest = self.candidate_artifact(changed, candidate_id)
+        check(expected_digest == artifact_digest,
               "承認済み候補の内容が変わりました．")
         home = projects.direct(access.home())
         sources = projects.direct(home / "sources")
@@ -509,18 +513,9 @@ class Change:
             shutil.rmtree(stage, ignore_errors=True)
             raise ReviewError("候補の非公開領域を安全に確認できません．", reason="gas_candidate_acl")
         try:
-            for name, body in sorted(data.items()):
-                target = share.private_parent(stage, name)
-                with share.private_open(target) as out:
-                    out.write(body)
-                    out.flush()
-                    os.fsync(out.fileno())
-            with share.private_open(stage / "manifest.json") as out:
-                out.write(manifest_bytes)
-                out.flush()
-                os.fsync(out.fileno())
-            tree = tuple(stage.rglob("*"))
-            if not share.verify_release_acl((home, sources, private, root, stage, *tree)):
+            for name, body in data.items():
+                share.write_private(stage, name, body)
+            if not share.verify_release_acl((home, sources, private, root, stage, *stage.rglob("*"))):
                 raise ReviewError("候補のファイル権限を安全に確認できません．", reason="gas_candidate_acl")
             # Verify again after staging, not twice before writing. The DB
             # fence serializes local policy changes, not external editors.
@@ -532,15 +527,13 @@ class Change:
                 if self.sid and self.store.mode(self.sid, "gas_edit") == "禁止":
                     raise ReviewError("許可が変更されたため候補を出力しません．", reason="forbidden")
                 os.rename(stage, final)
-                if on_placed:
-                    on_placed()
+                on_placed()
         except BaseException:
             shutil.rmtree(stage, ignore_errors=True)
             raise
         # A failure after rename is a possibly completed output. Keep it and leave the
         # durable intent unresolved for reconciliation; never retry into a second candidate.
-        tree = tuple(final.rglob("*"))
-        if (not share.verify_release_acl((home, sources, private, root, final, *tree))
+        if (not share.verify_release_acl((home, sources, private, root, final, *final.rglob("*")))
                 or _candidate_tree_digest(final) != artifact_digest):
             raise RuntimeError("候補は配置されましたが，内容または権限を照合できません．")
         return candidate_id
@@ -870,7 +863,7 @@ def process(store, plan, project, *, retry=False):
                 raise ReviewError("試行の選択件数を確定できません．", reason="history_db")
             check_policy()
             change.current()
-            _, _, candidate_digest = change.candidate_artifact(changed, candidate_id)
+            _, candidate_digest = change.candidate_artifact(changed, candidate_id)
             check_policy()
             stage = "history"
             intent_started = True

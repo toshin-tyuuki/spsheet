@@ -35,12 +35,27 @@ ATTEMPT_STATES = {
 }
 ATTEMPT_EFFECTS = {"", "none", "applied", "unknown", "exported", "published", "possibly_visible"}
 ATTEMPT_RESOLUTIONS = {"", "unresolved", "verified_applied", "verified_not_applied", "manual_review"}
+ATTEMPT_HISTORY = {
+    "applied": ("APPLIED", "EXPORTED", "PUBLISHED"),
+    "failure": ("REJECTED_NOT_APPLIED", "ABORTED_PRE_SEND", "DECLINED"),
+    "unresolved": ("DISPATCHING", "UNKNOWN", "HISTORY_PENDING", "VISIBLE_UNCONFIRMED"),
+}
+ATTEMPTS = ("SELECT attempt_id,request_ref,proposal_ref,book,created,action,state,"
+            "selected_count,unselected_count,effect,resolution FROM attempts")
 LEGACY_HISTORY = {
     "applied": ("取得", "自動適用", "確認して適用", "変更なし", "候補出力済み", "適用済み"),
     "failure": ("見送り", "禁止", "適用前に停止", "送信拒否", "候補出力前に拒否",
                 "候補出力前に停止", "取得失敗", "取得中止"),
     "unresolved": ("結果未確認", "送信中・結果未確認", "適用済み・履歴未確定", "索引未確定"),
 }
+
+
+def _effective_mode(action, mode, expires, paused, now):
+    if mode == "禁止":
+        return mode
+    if mode != "許可" or action in ALWAYS_REVIEWED or paused or (expires and expires <= now):
+        return "確認"
+    return "許可"
 
 
 @dataclass(frozen=True)
@@ -59,14 +74,13 @@ class PolicySnapshot:
 
     def mode(self, action):
         """Resolve an action against this exact policy observation and its timestamp."""
-        mode, expires = {name: (value, expiry) for name, value, expiry in self.rules}.get(
-            action, ("確認", 0))
-        if mode == "禁止":
-            return mode
-        if (mode != "許可" or action in ALWAYS_REVIEWED or self.paused
-                or (expires and expires <= self.checked_at)):
-            return "確認"
-        return "許可"
+        for name, mode, expires in self.rules:
+            if name == action:
+                return _effective_mode(action, mode, expires, self.paused, self.checked_at)
+        return "確認"
+
+    def rule_map(self):
+        return {name: (mode, expiry) for name, mode, expiry in self.rules}
 
 
 @dataclass(frozen=True)
@@ -108,26 +122,17 @@ class Store:
             with self.db:
                 self.db.execute("BEGIN IMMEDIATE")
                 version, = self.db.execute("PRAGMA user_version").fetchone()
-                if version == 0:
-                    self._migrate()
-                    version = 1
-                if version == 1:
-                    self._migrate_disclosures()
-                    version = 2
-                if version == 2:
-                    self._migrate_book_metadata()
-                    version = 3
-                if version == 3:
-                    self._migrate_policy_and_attempts()
-                    version = 4
-                if version == 4:
-                    self._migrate_v5()
-                    version = 5
-                elif version != 5:
+                if not 0 <= version <= 5:
                     raise sqlite3.DatabaseError("unsupported history version")
-                if version == 5:
-                    self._ensure_v4_reservation_tables()
-                    self._ensure_publication_table()
+                steps = (self._migrate, self._migrate_disclosures, self._migrate_book_metadata,
+                         self._migrate_policy_and_attempts)
+                for migrate in steps[version:]:
+                    migrate()
+                # v5 and older v5 builds share these idempotent table upgrades.
+                self._ensure_v4_reservation_tables()
+                self._ensure_publication_table()
+                if version < 5:
+                    self.db.execute("PRAGMA user_version=5")
         except BaseException:
             self.db.close()
             raise
@@ -146,8 +151,7 @@ class Store:
 
     def set_attempt_reason(self, attempt_id, reason, stage=None):
         """Best effort: a missing explanation must never change the result."""
-        from .outcome import REASONS, STAGES
-        if reason not in REASONS or (stage is not None and stage not in STAGES):
+        if reason not in outcome.REASONS or (stage is not None and stage not in outcome.STAGES):
             return
         try:
             with self.db:
@@ -186,14 +190,12 @@ class Store:
         ):
             self.db.execute("CREATE TABLE IF NOT EXISTS " + table)
         self.db.execute("UPDATE rules SET mode='確認', expires=0 WHERE mode='許可'")
-        self.db.execute("PRAGMA user_version=1")
 
     def _migrate_disclosures(self):
         self.db.execute(
             "CREATE TABLE IF NOT EXISTS disclosures "
             "(book TEXT PRIMARY KEY, level TEXT NOT NULL CHECK(level IN ('limited','full')))"
         )
-        self.db.execute("PRAGMA user_version=2")
 
     def _migrate_book_metadata(self):
         self.db.execute(
@@ -204,7 +206,6 @@ class Store:
             "CREATE TABLE IF NOT EXISTS disclosure_prefs "
             "(book TEXT PRIMARY KEY, auto_level TEXT NOT NULL CHECK(auto_level IN ('limited','full')))"
         )
-        self.db.execute("PRAGMA user_version=3")
 
     def _migrate_policy_and_attempts(self):
         self.db.execute("CREATE TABLE policy_rev (book TEXT PRIMARY KEY, rev INTEGER NOT NULL)")
@@ -220,10 +221,6 @@ class Store:
             effect TEXT NOT NULL DEFAULT '', resolution TEXT NOT NULL DEFAULT ''
         )""")
         self.db.execute("CREATE INDEX attempts_book_created ON attempts(book,created DESC)")
-        self.db.execute("PRAGMA user_version=4")
-
-    def _migrate_v5(self):
-        self.db.execute("PRAGMA user_version=5")
 
     def _ensure_v4_reservation_tables(self):
         # Preserve the legacy reservations row shape used by released writers.
@@ -287,15 +284,12 @@ class Store:
         row = self.db.execute("SELECT level FROM disclosures WHERE book=?", (book,)).fetchone()
         return row[0] if row else "limited"
 
+    def _auto_preference(self, book):
+        row = self.db.execute("SELECT auto_level FROM disclosure_prefs WHERE book=?", (book,)).fetchone()
+        return row[0] if row else None
+
     def auto_disclosure(self, book):
-        """Default disclosure level used when structure reads run automatically (never above the limit)."""
-        limit = self.disclosure(book)
-        if limit != "full":
-            return "limited"
-        row = self.db.execute(
-            "SELECT auto_level FROM disclosure_prefs WHERE book=?", (book,)
-        ).fetchone()
-        return row[0] if row else "limited"
+        return (self._auto_preference(book) or "limited") if self.disclosure(book) == "full" else "limited"
 
     def book_title(self, book):
         row = self.db.execute("SELECT title FROM books WHERE book=?", (book,)).fetchone()
@@ -325,36 +319,38 @@ class Store:
     def paused(self):
         return bool(self.db.execute("SELECT 1 FROM settings WHERE name='paused' AND value=1").fetchone())
 
-    def set_paused(self, paused):
+    @contextmanager
+    def _policy_write(self):
+        # The guard change is in the same transaction: exceptions roll it back too.
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            self._set_policy_write_guard(True)
+            self.db.execute("UPDATE settings SET value=1 WHERE name='v4_write_guard'")
+            yield
+            self.db.execute("UPDATE settings SET value=0 WHERE name='v4_write_guard'")
+
+    def set_paused(self, paused):
+        with self._policy_write():
             value = int(bool(paused))
             old = self.db.execute("SELECT value FROM settings WHERE name='paused'").fetchone()
             if not old or old[0] != value:
                 self.db.execute("INSERT OR REPLACE INTO settings VALUES('paused',?)", (value,))
                 self.db.execute("UPDATE policy_global SET rev=rev+1 WHERE id=1")
-            self._set_policy_write_guard(False)
 
     def rules(self, book):
         return {action: (mode, expiry) for action, mode, expiry in self.db.execute(
             "SELECT action,mode,expires FROM rules WHERE book=?", (book,))}
 
     def mode(self, book, action):
-        mode, expires = self.rules(book).get(action, ("確認", 0))
-        if mode == "禁止":
-            return mode
-        if (mode != "許可" or action in ALWAYS_REVIEWED or self.paused()
-                or (expires and expires <= time.time())):
-            return "確認"
-        return "許可"
+        # Read the live rule and pause flag together, without loading every rule.
+        row = self.db.execute(
+            "SELECT mode,expires,EXISTS(SELECT 1 FROM settings WHERE name='paused' AND value=1) "
+            "FROM rules WHERE book=? AND action=?", (book, action)).fetchone()
+        return _effective_mode(action, *row, time.time()) if row else "確認"
 
     def update(self, book, changes, *, headers=None, append_ids=None, disclosure=None,
                auto_disclosure=None, title=None, expected_rev=None, expected_global_rev=None,
                _return_snapshot=False):
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
-            self._set_policy_write_guard(True)
+        with self._policy_write():
             if expected_rev is not None:
                 current_rev = self.policy_revision(book)
                 global_rev = self.global_revision()
@@ -363,23 +359,16 @@ class Store:
                 now = time.time()
                 if any(mode == "許可" and expiry and expiry <= now for mode, expiry in changes.values()):
                     raise PolicyExpiredError
-            before = self._policy_fingerprint(book)
+            before = self._policy_fields(book)
             if disclosure is not None:
                 if disclosure not in {"limited", "full"}:
                     raise ValueError("開示レベルを確認してください．")
                 self.db.execute("INSERT OR REPLACE INTO disclosures VALUES(?,?)", (book, disclosure))
-                if disclosure == "limited":
-                    self.db.execute(
-                        "INSERT OR REPLACE INTO disclosure_prefs VALUES(?,?)", (book, "limited")
-                    )
-            if auto_disclosure is not None:
-                if auto_disclosure not in {"limited", "full"}:
-                    raise ValueError("自動取得の開示レベルを確認してください．")
-                limit = disclosure if disclosure is not None else self.disclosure(book)
-                effective = "limited" if limit != "full" else auto_disclosure
-                self.db.execute(
-                    "INSERT OR REPLACE INTO disclosure_prefs VALUES(?,?)", (book, effective)
-                )
+            if auto_disclosure is not None and auto_disclosure not in {"limited", "full"}:
+                raise ValueError("自動取得の開示レベルを確認してください．")
+            if disclosure == "limited" or auto_disclosure is not None:
+                effective = auto_disclosure if (disclosure or before[0]) == "full" else "limited"
+                self.db.execute("INSERT OR REPLACE INTO disclosure_prefs VALUES(?,?)", (book, effective))
             if isinstance(title, str) and title.strip():
                 self.db.execute(
                     "INSERT OR REPLACE INTO books VALUES(?,?,?)", (book, title.strip(), int(time.time()))
@@ -401,14 +390,11 @@ class Store:
                     if gid < 0:
                         raise ValueError("タブIDを確認してください．")
                     self.db.execute("INSERT INTO appends VALUES(?,?)", (book, gid))
-            if before != self._policy_fingerprint(book):
+            after = self._policy_fields(book)
+            if before != after:
                 self.db.execute("INSERT INTO policy_rev VALUES(?,1) ON CONFLICT(book) DO UPDATE SET rev=rev+1", (book,))
-            result = self._snapshot_policy(book) if _return_snapshot else None
-            self._set_policy_write_guard(False)
-        return result
-
-    def _set_policy_write_guard(self, enabled):
-        self.db.execute("UPDATE settings SET value=? WHERE name='v4_write_guard'", (int(enabled),))
+            if _return_snapshot:
+                return self._snapshot_policy(book, fields=after)
 
     def policy_revision(self, book):
         row = self.db.execute("SELECT rev FROM policy_rev WHERE book=?", (book,)).fetchone()
@@ -420,29 +406,22 @@ class Store:
     def snapshot_policy(self, book, *, now=None):
         if self.db.in_transaction:
             return self._snapshot_policy(book, now=now)
-        self.db.execute("BEGIN")
-        try:
-            result = self._snapshot_policy(book, now=now)
-            self.db.commit()
-            return result
-        except BaseException:
-            self.db.rollback()
-            raise
+        with self.db:
+            self.db.execute("BEGIN")
+            return self._snapshot_policy(book, now=now)
 
-    def _snapshot_policy(self, book, *, now=None):
-        now = int(time.time()) if now is None else int(now)
-        ceiling = self.disclosure(book)
-        row = self.db.execute("SELECT auto_level FROM disclosure_prefs WHERE book=?", (book,)).fetchone()
-        preference = row[0] if row else None
-        auto = "limited" if ceiling != "full" else preference or "limited"
-        pause = bool(self.db.execute("SELECT 1 FROM settings WHERE name='paused' AND value=1").fetchone())
-        return PolicySnapshot(
-            book, self.policy_revision(book), self.global_revision(), now, ceiling, auto, preference,
-            pause,
-            tuple(sorted((action, mode, expires)
-                         for action, (mode, expires) in self.rules(book).items())),
-            tuple(sorted(self.headers(book))), tuple(sorted(self.append_ids(book))),
-        )
+    def _policy_fields(self, book):
+        # Canonical values for both revision comparisons and the committed snapshot.
+        return (self.disclosure(book), self._auto_preference(book),
+                tuple(sorted((action, mode, expires) for action, (mode, expires) in self.rules(book).items())),
+                tuple(sorted(self.headers(book))), tuple(sorted(self.append_ids(book))))
+
+    def _snapshot_policy(self, book, *, now=None, fields=None):
+        now = int(time.time() if now is None else now)
+        ceiling, preference, rules, headers, appends = fields or self._policy_fields(book)
+        auto = (preference or "limited") if ceiling == "full" else "limited"
+        return PolicySnapshot(book, self.policy_revision(book), self.global_revision(), now,
+                              ceiling, auto, preference, self.paused(), rules, headers, appends)
 
     def compare_update(self, book, expected, dirty_fields, changes, **values):
         """Apply a management draft only against the exact policy revision it displayed."""
@@ -452,15 +431,10 @@ class Store:
         changes = changes if "rules" in dirty_fields or any(
             field.startswith("rules.") for field in dirty_fields
         ) else {}
-        values = dict(values)
-        if not dirty_fields.intersection({"headers", "scopes"}):
-            values.pop("headers", None)
-        if not dirty_fields.intersection({"append_tabs", "scopes"}):
-            values.pop("append_ids", None)
-        if not dirty_fields.intersection({"ceiling", "disclosure"}):
-            values.pop("disclosure", None)
-        if not dirty_fields.intersection({"auto", "auto_disclosure"}):
-            values.pop("auto_disclosure", None)
+        for key, names in (("headers", {"headers", "scopes"}), ("append_ids", {"append_tabs", "scopes"}),
+                           ("disclosure", {"ceiling", "disclosure"}), ("auto_disclosure", {"auto", "auto_disclosure"})):
+            if dirty_fields.isdisjoint(names):
+                values.pop(key, None)
         try:
             result = self.update(book, changes, expected_rev=expected.book_rev,
                                  expected_global_rev=expected.global_rev,
@@ -471,14 +445,18 @@ class Store:
             return PolicyExpired(self.snapshot_policy(book))
         return PolicyUpdated(result)
 
-    def _policy_fingerprint(self, book):
-        preference = self.db.execute(
-            "SELECT auto_level FROM disclosure_prefs WHERE book=?", (book,)
-        ).fetchone()
-        return (
-            tuple(sorted(self.rules(book).items())), self.disclosure(book),
-            preference[0] if preference else None,
-            tuple(sorted(self.headers(book))), tuple(sorted(self.append_ids(book))),
+    def apply_draft(self, book, draft, *, expected=None):
+        """Use the displayed policy revision for both manager and post-apply grants."""
+        expected = draft.get("__policy_snapshot__", expected)
+        if expected is None:
+            raise ValueError("保存する設定の版を確認できません．")
+        if "__changes__" not in draft:  # Legacy, rules-only review.
+            return self.compare_update(book, expected, {"rules"}, draft)
+        headers, appends = draft.get("__scopes__", (None, None))
+        return self.compare_update(
+            book, expected, draft.get("__dirty_fields__", ()), draft["__changes__"],
+            headers=headers, append_ids=appends, disclosure=draft.get("__disclosure__"),
+            auto_disclosure=draft.get("__auto_disclosure__"),
         )
 
     def start_attempt_dispatch(self, attempt_id, expected_state="REVIEW"):
@@ -497,11 +475,8 @@ class Store:
         attempt_id = "att-" + secrets.token_hex(16)
         values = (attempt_id, request_ref, proposal_ref, book, int(time.time()), action, state,
                   int(selected_count), int(unselected_count), "", "")
-        if in_transaction:
+        with nullcontext() if in_transaction else self.db:
             self.db.execute("INSERT INTO attempts VALUES(?,?,?,?,?,?,?,?,?,?,?)", values)
-        else:
-            with self.db:
-                self.db.execute("INSERT INTO attempts VALUES(?,?,?,?,?,?,?,?,?,?,?)", values)
         return attempt_id
 
     def transition_attempt(self, attempt_id, expected, state, *, effect=None, resolution=None):
@@ -524,9 +499,7 @@ class Store:
             ).rowcount == 1
 
     def attempt(self, attempt_id):
-        return self.db.execute("SELECT attempt_id,request_ref,proposal_ref,book,created,action,state,"
-                               "selected_count,unselected_count,effect,resolution FROM attempts WHERE attempt_id=?",
-                               (attempt_id,)).fetchone()
+        return self.db.execute(ATTEMPTS + " WHERE attempt_id=?", (attempt_id,)).fetchone()
 
     def create_gas_candidate_intent(self, attempt_id, job_digest, candidate_id, candidate_digest,
                                     base_release_id, selected_count, unselected_count):
@@ -549,31 +522,29 @@ class Store:
                 raise sqlite3.DatabaseError("GAS候補の受付記録を確認できません．")
 
     def finish_gas_candidate_intent(self, attempt_id, job_digest):
-        with self.db:
-            if not self.db.execute(
-                    "UPDATE gas_candidate_intents SET state='EXPORTED' "
-                    "WHERE attempt_id=? AND state='INTENT'", (attempt_id,)).rowcount:
-                raise sqlite3.DatabaseError("GAS候補の出力intentを確認できません．")
-            if not self.db.execute(
-                    "UPDATE attempts SET state='EXPORTED',effect='exported' "
-                    "WHERE attempt_id=? AND action='gas' AND state='DISPATCHING'", (attempt_id,)).rowcount:
-                raise sqlite3.DatabaseError("GAS候補の試行履歴を確定できません．")
-            if not self.db.execute(
-                    "UPDATE jobs SET status='候補出力済み' WHERE digest=?", (job_digest,)).rowcount:
-                raise sqlite3.DatabaseError("GAS候補の受付履歴を確定できません．")
+        self._resolve_candidate(attempt_id, job_digest, exported=True)
 
     def abort_gas_candidate_intent(self, attempt_id, job_digest):
+        return self._resolve_candidate(attempt_id, job_digest, exported=False)
+
+    def _resolve_candidate(self, attempt_id, job_digest, *, exported):
+        if exported:
+            intent, state, effect, status = "EXPORTED", "EXPORTED", "exported", "候補出力済み"
+        else:
+            intent, state, effect, status = "ABORTED", "REJECTED_NOT_APPLIED", "none", "候補出力前に停止"
         with self.db:
             if not self.db.execute(
-                    "UPDATE gas_candidate_intents SET state='ABORTED' "
-                    "WHERE attempt_id=? AND state='INTENT'", (attempt_id,)).rowcount:
-                return False
+                    "UPDATE gas_candidate_intents SET state=? WHERE attempt_id=? AND state='INTENT'",
+                    (intent, attempt_id)).rowcount:
+                if not exported:
+                    return False
+                raise sqlite3.DatabaseError("GAS候補の出力intentを確認できません．")
             if not self.db.execute(
-                    "UPDATE attempts SET state='REJECTED_NOT_APPLIED',effect='none' "
-                    "WHERE attempt_id=? AND action='gas' AND state='DISPATCHING'", (attempt_id,)).rowcount:
+                    "UPDATE attempts SET state=?,effect=? WHERE attempt_id=? AND action='gas' AND state='DISPATCHING'",
+                    (state, effect, attempt_id)).rowcount:
                 raise sqlite3.DatabaseError("GAS候補の試行履歴を確定できません．")
             if not self.db.execute(
-                    "UPDATE jobs SET status='候補出力前に停止' WHERE digest=?", (job_digest,)).rowcount:
+                    "UPDATE jobs SET status=? WHERE digest=?", (status, job_digest)).rowcount:
                 raise sqlite3.DatabaseError("GAS候補の受付履歴を確定できません．")
             return True
 
@@ -583,52 +554,54 @@ class Store:
             "FROM gas_candidate_intents WHERE attempt_id=?", (attempt_id,)).fetchone()
 
     def unresolved_attempts(self, *, book=None, ref=None, limit=50, before=None):
-        where, params = ["state IN ('DISPATCHING','UNKNOWN','HISTORY_PENDING','VISIBLE_UNCONFIRMED')"], []
-        if book is not None:
-            where.append("book=?")
-            params.append(book)
-        if ref is not None:
-            where.append("(attempt_id=? OR request_ref=?)")
-            params.extend((ref, ref))
-        if before is not None:
-            where.append("created<?")
-            params.append(before)
-        params.append(min(max(int(limit), 1), 200))
-        return self.db.execute("SELECT attempt_id,request_ref,proposal_ref,book,created,action,state,"
-                               "selected_count,unselected_count,effect,resolution FROM attempts WHERE "
-                               + " AND ".join(where) + " ORDER BY created DESC,attempt_id DESC LIMIT ?", params).fetchall()
+        return self._history_page(True, "unresolved", book, ref, None, limit, before=before, proposal=False)
 
     def attempt_history_page(self, *, status_class=None, book=None, ref=None, cursor=None, limit=100):
+        return self._history_page(True, status_class, book, ref, cursor, limit)
+
+    def history_page(self, *, status_class=None, book=None, ref=None, cursor=None, limit=100):
+        return self._history_page(False, status_class, book, ref, cursor, limit)
+
+    def _history_page(self, attempts, status_class, book, ref, cursor, limit, *, before=None, proposal=True):
         clauses, params = [], []
+        if attempts:
+            sql, key, field, categories = ATTEMPTS, "attempt_id", "state", ATTEMPT_HISTORY
+            references = ("attempt_id", "request_ref", "proposal_ref") if proposal else ("attempt_id", "request_ref")
+        else:
+            sql = "SELECT created,book,status,operations,digest FROM jobs"
+            key, field, categories, references = "digest", "status", LEGACY_HISTORY, ("digest",)
+            # A legacy success must never mask its typed attempt, even across filters and pages.
+            clauses = [
+                "NOT EXISTS (SELECT 1 FROM attempts WHERE attempt_id=jobs.digest OR proposal_ref=jobs.digest)",
+                "NOT EXISTS (SELECT 1 FROM reservation_owners o JOIN attempts a ON a.attempt_id=o.owner_attempt "
+                "WHERE o.digest=jobs.digest)",
+            ]
         if book is not None:
             clauses.append("book=?")
             params.append(book)
         if ref is not None:
-            clauses.append("(attempt_id=? OR request_ref=? OR proposal_ref=?)")
-            params.extend((ref, ref, ref))
-        if status_class == "unresolved":
-            clauses.append("state IN ('DISPATCHING','UNKNOWN','HISTORY_PENDING','VISIBLE_UNCONFIRMED')")
-        elif status_class == "unresolved_or_failure":
-            clauses.append("state IN ('DISPATCHING','UNKNOWN','HISTORY_PENDING','VISIBLE_UNCONFIRMED','REJECTED_NOT_APPLIED','ABORTED_PRE_SEND','DECLINED')")
-        elif status_class == "applied":
-            clauses.append("state IN ('APPLIED','EXPORTED','PUBLISHED')")
-        elif status_class == "failure":
-            clauses.append("state IN ('REJECTED_NOT_APPLIED','ABORTED_PRE_SEND','DECLINED')")
+            clauses.append("(" + " OR ".join(name + "=?" for name in references) + ")")
+            params.extend([ref] * len(references))
+        if status_class == "unresolved_or_failure":
+            states = categories["unresolved"] + categories["failure"]
+        else:
+            states = categories.get(status_class)
+        if states:
+            clauses.append(f"{field} IN (" + ",".join("?" for _ in states) + ")")
+            params.extend(states)
+        if before is not None:
+            clauses.append("created<?")
+            params.append(before)
         if cursor is not None:
-            created, attempt_id = cursor
-            clauses.append("(created<? OR (created=? AND attempt_id<?))")
-            params.extend((created, created, attempt_id))
-        sql = "SELECT attempt_id,request_ref,proposal_ref,book,created,action,state,selected_count,unselected_count,effect,resolution FROM attempts"
+            clauses.append(f"(created,{key}) < (?,?)")
+            params.extend(cursor)
         if clauses:
-            sql += " WHERE " + " AND ".join(f"({clause})" for clause in clauses)
-        sql += " ORDER BY created DESC,attempt_id DESC LIMIT ?"
+            sql += " WHERE " + " AND ".join(clauses)
         params.append(min(max(int(limit), 1), 200))
-        return self.db.execute(sql, params).fetchall()
+        return self.db.execute(sql + f" ORDER BY created DESC,{key} DESC LIMIT ?", params).fetchall()
 
     def find_attempt(self, reference):
-        return self.db.execute("SELECT attempt_id,request_ref,proposal_ref,book,created,action,state,"
-                               "selected_count,unselected_count,effect,resolution FROM attempts "
-                               "WHERE attempt_id=? OR request_ref=? ORDER BY created DESC LIMIT 1",
+        return self.db.execute(ATTEMPTS + " WHERE attempt_id=? OR request_ref=? ORDER BY created DESC LIMIT 1",
                                (reference, reference)).fetchone()
 
     def reserve_owned(self, digest, owner_attempt, proposal_ref, selected_op_ids,
@@ -650,53 +623,38 @@ class Store:
         if any(not isinstance(item, str) or not item for item in op_ids) or len(op_ids) != len(set(op_ids)):
             raise ValueError("選択操作IDを確認してください．")
         encoded = json.dumps(op_ids, ensure_ascii=False, separators=(",", ":"))
+
+        def rollback():
+            self.db.execute("ROLLBACK TO reserve_owned")
+            self.db.execute("RELEASE reserve_owned")
+            return False
+
         self.db.execute("SAVEPOINT reserve_owned")
         try:
-            row = self.db.execute("SELECT 1 FROM reservations WHERE digest=?", (digest,)).fetchone()
-            owner = self.db.execute(
-                "SELECT owner_attempt FROM reservation_owners WHERE digest=?", (digest,)
-            ).fetchone()
-            job = self.db.execute("SELECT 1 FROM jobs WHERE digest=?", (digest,)).fetchone()
-            if ((row or job) and (owner is None or owner[0] != owner_attempt)):
-                self.db.execute("ROLLBACK TO reserve_owned")
-                self.db.execute("RELEASE reserve_owned")
-                return False
-            if not row:
+            reserved, job, owner = self.db.execute(
+                "SELECT EXISTS(SELECT 1 FROM reservations WHERE digest=?1),"
+                "EXISTS(SELECT 1 FROM jobs WHERE digest=?1),"
+                "(SELECT owner_attempt FROM reservation_owners WHERE digest=?1)", (digest,)).fetchone()
+            if (reserved or job) and owner != owner_attempt:
+                return rollback()
+            if not reserved:
                 self.db.execute("INSERT INTO reservations VALUES(?)", (digest,))
-            self.db.execute(
-                "INSERT OR REPLACE INTO reservation_owners VALUES(?,?,?,?)",
-                (digest, owner_attempt, proposal_ref, encoded),
-            )
-            if legacy_append_key is not None:
-                legacy = self.db.execute(
-                    "SELECT owner_attempt,book FROM append_reservations WHERE semantic_key=?",
-                    (legacy_append_key,),
-                ).fetchone()
-                if legacy and legacy[0] != owner_attempt:
-                    prior = self.db.execute(
-                        "SELECT book,state,effect FROM attempts WHERE attempt_id=?", (legacy[0],)
-                    ).fetchone()
-                    if (legacy[1] is None or legacy[1] == book) and (
-                            prior is None or prior[1] in
-                            ("DISPATCHING", "UNKNOWN", "HISTORY_PENDING", "VISIBLE_UNCONFIRMED")
-                            or prior[2] in ("unknown", "possibly_visible")):
-                        self.db.execute("ROLLBACK TO reserve_owned")
-                        self.db.execute("RELEASE reserve_owned")
-                        return False
+            self.db.execute("INSERT OR REPLACE INTO reservation_owners VALUES(?,?,?,?)",
+                            (digest, owner_attempt, proposal_ref, encoded))
+            if legacy_append_key is not None or append_key is not None:
+                prior = self.db.execute(
+                    "SELECT r.semantic_key,r.book,a.state,a.effect FROM append_reservations r "
+                    "LEFT JOIN attempts a ON a.attempt_id=r.owner_attempt "
+                    "WHERE r.semantic_key IN (?,?) AND r.owner_attempt<>?",
+                    (legacy_append_key, append_key, owner_attempt)).fetchall()
+                for key, prior_book, state, effect in prior:
+                    # Only v1 keys can legitimately collide across books.
+                    if key == legacy_append_key and prior_book is not None and prior_book != book:
+                        continue
+                    if (state is None or state in ATTEMPT_HISTORY["unresolved"]
+                            or effect in ("unknown", "possibly_visible")):
+                        return rollback()
             if append_key is not None:
-                existing = self.db.execute(
-                    "SELECT owner_attempt FROM append_reservations WHERE semantic_key=?", (append_key,)
-                ).fetchone()
-                if existing and existing[0] != owner_attempt:
-                    prior = self.db.execute(
-                        "SELECT state,effect FROM attempts WHERE attempt_id=?", (existing[0],)
-                    ).fetchone()
-                    if (prior is None or prior[0] in
-                            ("DISPATCHING", "UNKNOWN", "HISTORY_PENDING", "VISIBLE_UNCONFIRMED")
-                            or prior[1] in ("unknown", "possibly_visible")):
-                        self.db.execute("ROLLBACK TO reserve_owned")
-                        self.db.execute("RELEASE reserve_owned")
-                        return False
                 self.db.execute(
                     "INSERT OR REPLACE INTO append_reservations "
                     "(semantic_key,owner_attempt,proposal_ref,digest,selected_op_ids,book) VALUES(?,?,?,?,?,?)",
@@ -705,48 +663,26 @@ class Store:
             self.db.execute("RELEASE reserve_owned")
             return True
         except BaseException:
-            self.db.execute("ROLLBACK TO reserve_owned")
-            self.db.execute("RELEASE reserve_owned")
+            rollback()
             raise
 
     def release_append_reservation(self, owner_attempt):
         """Release semantic append blockers only after the caller proves no external effect."""
-        if self.db.in_transaction:
-            return self.db.execute(
-                "DELETE FROM append_reservations WHERE owner_attempt=?", (owner_attempt,)
-            ).rowcount
-        with self.db:
+        with nullcontext() if self.db.in_transaction else self.db:
             return self.db.execute(
                 "DELETE FROM append_reservations WHERE owner_attempt=?", (owner_attempt,)
             ).rowcount
 
     def release_owned_reservation(self, digest, owner_attempt):
         """Release one digest reservation only when the recorded attempt still owns it."""
-        owner = self.db.execute(
-            "SELECT owner_attempt FROM reservation_owners WHERE digest=?", (digest,)
-        ).fetchone()
-        if owner is None or owner[0] != owner_attempt:
-            return False
-
-        def release():
+        with nullcontext() if self.db.in_transaction else self.db:
+            if not self.db.execute("DELETE FROM reservation_owners WHERE digest=? AND owner_attempt=?",
+                                   (digest, owner_attempt)).rowcount:
+                return False
             self.db.execute("DELETE FROM reservations WHERE digest=?", (digest,))
-            self.db.execute("DELETE FROM reservation_owners WHERE digest=?", (digest,))
-            self.db.execute(
-                "DELETE FROM append_reservations WHERE owner_attempt=? AND digest=?",
-                (owner_attempt, digest),
-            )
+            self.db.execute("DELETE FROM append_reservations WHERE owner_attempt=? AND digest=?",
+                            (owner_attempt, digest))
             return True
-
-        if self.db.in_transaction:
-            return release()
-        with self.db:
-            return release()
-
-    def latest_attempt_for_proposal(self, proposal_ref):
-        return self.db.execute("SELECT attempt_id,request_ref,proposal_ref,book,created,action,state,"
-                               "selected_count,unselected_count,effect,resolution FROM attempts "
-                               "WHERE proposal_ref=? ORDER BY created DESC,attempt_id DESC LIMIT 1",
-                               (proposal_ref,)).fetchone()
 
     def headers(self, book):
         return set(self.db.execute("SELECT gid,row,first_col,last_col FROM headers WHERE book=?", (book,)))
@@ -768,40 +704,6 @@ class Store:
 
     def history(self):
         return self.db.execute("SELECT created,book,status,operations FROM jobs ORDER BY rowid DESC LIMIT 200").fetchall()
-
-    def history_page(self, *, status_class=None, book=None, ref=None, cursor=None, limit=100):
-        # Exclude typed attempts before filtering and paging legacy evidence.
-        clauses = [
-            "NOT EXISTS (SELECT 1 FROM attempts WHERE attempt_id=jobs.digest OR proposal_ref=jobs.digest)",
-            "NOT EXISTS (SELECT 1 FROM reservation_owners o JOIN attempts a ON a.attempt_id=o.owner_attempt "
-            "WHERE o.digest=jobs.digest)",
-        ]
-        params = []
-        if book is not None:
-            clauses.append("book=?")
-            params.append(book)
-        if ref is not None:
-            clauses.append("digest=?")
-            params.append(ref)
-        if status_class in LEGACY_HISTORY:
-            statuses = LEGACY_HISTORY[status_class]
-        elif status_class == "unresolved_or_failure":
-            statuses = LEGACY_HISTORY["unresolved"] + LEGACY_HISTORY["failure"]
-        else:
-            statuses = ()
-        if status_class in ("unresolved", "unresolved_or_failure", "failure", "applied"):
-            clauses.append("status IN (" + ",".join("?" for _ in statuses) + ")")
-            params.extend(statuses)
-        if cursor is not None:
-            created, digest = cursor
-            clauses.append("(created<? OR (created=? AND digest<?))")
-            params.extend((created, created, digest))
-        sql = "SELECT created,book,status,operations,digest FROM jobs"
-        if clauses:
-            sql += " WHERE " + " AND ".join(f"({clause})" for clause in clauses)
-        sql += " ORDER BY created DESC,digest DESC LIMIT ?"
-        params.append(min(max(int(limit), 1), 200))
-        return self.db.execute(sql, params).fetchall()
 
 
 def runtime_database(folder):

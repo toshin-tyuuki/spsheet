@@ -6,17 +6,14 @@ from unittest.mock import Mock, patch
 
 from spsheet_write import cli
 from test_changes import metadata, plan, op
+from tk_support import tk_root, widgets as walk
 
 
-@unittest.skipIf(os.environ.get("SPSHEET_SKIP_GUI_TESTS"), "GUI disabled")
 class NativeReview(unittest.TestCase):
     def test_ten_thousand_cells(self):
         import tkinter as tk
         from tkinter import ttk
-        try:
-            tk.Tk().destroy()
-        except tk.TclError:
-            self.skipTest("no display")
+        tk_root().destroy()
         http = Mock()
         meta = metadata()
         meta["sheets"][0]["properties"]["gridProperties"]["rowCount"] = 10000
@@ -30,17 +27,12 @@ class NativeReview(unittest.TestCase):
         self.assertEqual(observed.batch.overwrites, 10000)
         self.assertEqual(len(observed.batch.requests), 1)
 
-        def children(widget):
-            for item in widget.winfo_children():
-                yield item
-                yield from children(item)
-
         def exercise(root):
             try:
                 root.title("spsheet-test-10000")
                 root.geometry("1024x700")
                 root.update()
-                widgets = list(children(root))
+                widgets = list(walk(root))
                 details = next(w for w in widgets if isinstance(w, tk.Text))
                 entry = next(w for w in widgets if isinstance(w, ttk.Entry))
                 self.assertEqual(len(details.get("1.0", "end-1c").splitlines()), 100)
@@ -67,8 +59,10 @@ class NativeReview(unittest.TestCase):
             finally:
                 root.destroy()
 
+        shell = cli._new_task_review_shell()
+        self.addCleanup(shell.destroy)
         with patch.object(tk.Tk, "mainloop", exercise), patch.object(cli, "target", return_value=observed):
-            self.assertEqual(cli.review_details(proposal, http, can_return=True), 1)
+            self.assertEqual(cli.review_details(proposal, http, can_return=True, shell=shell), 1)
         http.batch_update.assert_not_called()
 
 
