@@ -13,15 +13,14 @@ uv audit --locked
 git diff --check
 ```
 
+テストは，何を読み・承認し・送信し・公開し・記録するかという契約，安全性，健全性に限る．画面の配置，ボタンの文言，クリック手順に依存するテストは新たに置かない．画面に関わる安全上の判断（既定の選択など）は関数に切り出して試験する．既存の画面テストは，変更で壊れた場合や対象の機能がなくなった場合に限って書き換えるか削除する．
+
 GUIテストにはTkとデスクトップ環境が必要である．通常のテストは画像を出力しない．Windowsで合成画面を撮影する場合は，`SPSHEET_CAPTURE_TK=1` を設定して次を実行する．撮影先は `docs/_build/screenshots/` で，対象窓の識別条件は[撮影ヘルパー](../../tests/tk_screenshot.py)にある．
 
 ```text
 uv run --locked --no-sync python tests/test_review_cells.py
-uv run --locked --no-sync python tests/test_native_review.py
-uv run --locked --no-sync python tests/test_candidate_view.py
 uv run --locked --no-sync python tests/test_policy_ui.py
 uv run --locked --no-sync python tests/_manage_ui_probe.py
-uv run --locked --no-sync python -m unittest discover -s tests -p test_gas_change.py
 ```
 
 性能測定は[数式解析と合成ベンチマーク](formula.md)，構文の根拠は[Google Sheets数式の公開資料](sheets-syntax.md)を参照する．

@@ -16,7 +16,7 @@ from .plan import Plan, label
 class ReviewError(ValueError):
     """Only locally defined messages may be shown to the user."""
 
-    def __init__(self, message, *, reason="precheck"):
+    def __init__(self, message, *, reason):
         super().__init__(message)
         self.reason = reason
 
@@ -32,9 +32,9 @@ class SendRejected(Exception):
         return f"Googleが変更を受け付けませんでした（HTTP {self.status}）．変更は適用されていません．共有権限と対象を確認してください．"
 
 
-def check(ok, message="変更案の項目または値が不正です．"):
+def check(ok, message="変更案の項目または値が不正です．", reason="request_invalid"):
     if not ok:
-        raise ReviewError(message)
+        raise ReviewError(message, reason=reason)
 
 
 LOCAL_TAB_CELLS = 10_000_000
@@ -196,7 +196,7 @@ def compile_changes(plan, meta=None, *, allocations=None):
         if meta:
             tab = live.get(name)
             check(tab and tab.get("sheetId", 0) == gid and tab.get("sheetType") == "GRID",
-                  "対象タブの名前・ID・種類が一致しません．")
+                  "対象タブの名前・ID・種類が一致しません．", "target_changed")
             grid = tab["gridProperties"]
             sizes[name] = grid["rowCount"], grid["columnCount"]
     check(len(set(ids.values())) == len(ids))
@@ -368,7 +368,7 @@ def compile_changes(plan, meta=None, *, allocations=None):
                     if meta:
                         old = next((n for n in meta.get("namedRanges", []) if n["namedRangeId"] == item["id"]), None)
                         check(old and old["name"] == item["name"] and old["range"].get("sheetId", 0) == gid,
-                              "名前付き範囲のID・名前・タブが一致しません．")
+                              "名前付き範囲のID・名前・タブが一致しません．", "target_changed")
                         batch.lines[-1] += "\n    変更前　" + show(old["range"])
                 if op == "unname":
                     request = {"deleteNamedRange": {"namedRangeId": item["id"]}}
@@ -378,8 +378,8 @@ def compile_changes(plan, meta=None, *, allocations=None):
                     request = {"updateNamedRange": {"namedRange": dict(namedRangeId=item["id"], range=grid), "fields": "range"}}
             batch.requests.append(request)
         except (ValueError, TypeError, KeyError, OverflowError) as exc:
-            reason = str(exc) if isinstance(exc, ReviewError) else "変更の種類と指定値を確認してください．"
-            raise ReviewError(f"{index} 件目　{reason}") from None
+            text = str(exc) if isinstance(exc, ReviewError) else "変更の種類と指定値を確認してください．"
+            raise ReviewError(f"{index} 件目　{text}", reason=getattr(exc, "reason", "request_invalid")) from None
     named_changes = [item for item in changes if item["op"] in ("name", "redefine", "unname")]
     if named_changes:
         from spsheet_get.formula import normalized_name
@@ -509,7 +509,7 @@ def plan_from_obj(obj):
             return GasPlan(**obj)
         return ChangePlan(**obj) if "changes" in obj else Plan.from_dict(obj)
     except (TypeError, RecursionError):
-        raise ReviewError("提案ファイルの形式を確認してください．") from None
+        raise ReviewError("提案ファイルの形式を確認してください．", reason="request_invalid") from None
 
 
 def parse_plan(raw):
@@ -518,7 +518,7 @@ def parse_plan(raw):
         obj = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique)
         return plan_from_obj(obj)
     except (TypeError, UnicodeError, RecursionError, json.JSONDecodeError):
-        raise ReviewError("提案ファイルの形式を確認してください．") from None
+        raise ReviewError("提案ファイルの形式を確認してください．", reason="request_invalid") from None
 
 
 def display(v):
@@ -645,17 +645,17 @@ def observe(http, spreadsheet_id, *, removing=False, ranges=None):
     try:
         sheets = metadata_sheets(result, spreadsheet_id)
     except ValueError:
-        raise ReviewError("対象ファイルとタブを確認できません．変更を適用しません．") from None
-    check(sheets, "対象タブを確認できません．変更を適用しません．")
+        raise ReviewError("対象ファイルとタブを確認できません．変更を適用しません．", reason="target_changed") from None
+    check(sheets, "対象タブを確認できません．変更を適用しません．", "target_changed")
     if removing:
         check(result.get("commentsViewMode") == INCLUDED,
-              "コメントを含む削除対象を確認できません．変更を適用しません．")
+              "コメントを含む削除対象を確認できません．変更を適用しません．", "manual_review_required")
     for sheet in result["sheets"]:
         props = sheet["properties"]
         # A missing zero-valued ID can be normalized only after checking the book,
         # unique IDs/titles and positive grid evidence. Callers still bind ID + title.
         if ranges is not None or "sheetId" not in props:
-            check(props.get("sheetType") == "GRID", "対象タブの種類を確認できません．")
+            check(props.get("sheetType") == "GRID", "対象タブの種類を確認できません．", "target_changed")
     return result | {"sheets": sheets}
 
 
@@ -713,42 +713,42 @@ def snapshot(http, plan, *, allocations=None):
         result = observe(http, plan.spreadsheet_id, removing=bool(removed_tabs), ranges=requested)
         expected = {name for name, *_ in chunk}
         check({sheet["properties"]["title"] for sheet in result["sheets"]} == expected,
-              "入力対象をすべて確認できませんでした．")
+              "入力対象をすべて確認できませんでした．", "target_changed")
         for sheet in result["sheets"]:
             props = sheet["properties"]
             gid = plan.tabs[props["title"]]
-            check(props["sheetId"] == gid, "確認中にタブが変わりました．")
+            check(props["sheetId"] == gid, "確認中にタブが変わりました．", "target_changed")
             # A ranged GET returns only anchors in the requested ranges. A removal is
             # exclusive on its tab, so even newly added anchors here must stop dispatch.
             if props["title"] in removed_tabs:
                 check(sheet.get("commentAnchors", []) == [],
-                      "削除範囲のコメントを確認してください．変更を適用しません．")
+                      "削除範囲のコメントを確認してください．変更を適用しません．", "manual_review_required")
             owners = {pos: (number, size // width, width)
                       for name, _, pos, size, number, width in chunk if name == props["title"]}
             starts = [(b.get("startRow", 0), b.get("startColumn", 0)) for b in sheet.get("data", [])]
-            check(sorted(starts) == sorted(owners), "対象範囲の取得が不完全です．変更は適用しません．")
+            check(sorted(starts) == sorted(owners), "対象範囲の取得が不完全です．変更は適用しません．", "target_changed")
             for block in sorted(sheet["data"], key=lambda b: (b.get("startRow", 0), b.get("startColumn", 0))):
                 origin = (block.get("startRow", 0), block.get("startColumn", 0))
                 number, height, width = owners[origin]
                 if number is not None:
                     for key in dimensions[number]:
                         check(all(d.get("developerMetadata", []) == [] for d in block.get(key, [])),
-                              "削除対象の行・列に開発者メタデータがあります．手動で確認してください．")
+                              "削除対象の行・列に開発者メタデータがあります．手動で確認してください．", "manual_review_required")
                 check(all(type(v) is int for v in origin) and isinstance(block.get("rowData", []), list)
                       and len(block.get("rowData", [])) <= height,
-                      "対象範囲外の行が返されました．変更は適用しません．")
+                      "対象範囲外の行が返されました．変更は適用しません．", "target_changed")
                 digest = hashlib.sha256() if number is not None else None
                 for y, row in enumerate(block.get("rowData", []), origin[0]):
                     check(isinstance(row.get("values", []), list) and len(row.get("values", [])) <= width,
-                          "対象範囲外の列が返されました．変更は適用しません．")
+                          "対象範囲外の列が返されました．変更は適用しません．", "target_changed")
                     for x, value in enumerate(row.get("values", []), origin[1]):
-                        check(isinstance(value, dict), "対象セルの内容を確認できません．変更は適用しません．")
+                        check(isinstance(value, dict), "対象セルの内容を確認できません．変更は適用しません．", "target_changed")
                         if not value:
                             continue
                         if number is not None and any(key in value for key in ("pivotTable", "dataSourceTable")):
-                            raise ReviewError("削除範囲にピボットまたはデータソース表があります．構成を確認できる手動経路を使ってください．")
+                            raise ReviewError("削除範囲にピボットまたはデータソース表があります．構成を確認できる手動経路を使ってください．", reason="manual_review_required")
                         if number is not None and "dataValidation" in value:
-                            raise ReviewError("削除範囲に入力規則があります．構成を確認できる手動経路を使ってください．")
+                            raise ReviewError("削除範囲に入力規則があります．構成を確認できる手動経路を使ってください．", reason="manual_review_required")
                         if number is None:
                             previous[gid, y, x] = value
                             continue
@@ -768,10 +768,10 @@ def snapshot(http, plan, *, allocations=None):
 
 def _intersects(a, b, gid, size):
     if not isinstance(a, dict):
-        raise ReviewError("構成物の影響範囲を判定できません．手動で確認してください．")
+        raise ReviewError("構成物の影響範囲を判定できません．手動で確認してください．", reason="manual_review_required")
     observed_gid = a.get("sheetId", gid)
     if isinstance(observed_gid, bool) or not isinstance(observed_gid, int):
-        raise ReviewError("構成物の対象タブを判定できません．手動で確認してください．")
+        raise ReviewError("構成物の対象タブを判定できません．手動で確認してください．", reason="manual_review_required")
     if observed_gid != gid:
         return False
     top = a.get("startRowIndex", 0)
@@ -780,7 +780,7 @@ def _intersects(a, b, gid, size):
     right = a.get("endColumnIndex", size[1])
     if any(isinstance(value, bool) or not isinstance(value, int) or value < 0
            for value in (top, left, bottom, right)) or bottom < top or right < left:
-        raise ReviewError("構成物の影響範囲を判定できません．手動で確認してください．")
+        raise ReviewError("構成物の影響範囲を判定できません．手動で確認してください．", reason="manual_review_required")
     return (top < b["endRowIndex"] and b["startRowIndex"] < bottom
             and left < b["endColumnIndex"] and b["startColumnIndex"] < right)
 
@@ -803,7 +803,7 @@ def _chart_sources(value):
         for key, child in value.items():
             if key == "sourceRange":
                 sources = child.get("sources") if isinstance(child, dict) else None
-                check(isinstance(sources, list) and sources, "グラフの参照範囲を判定できません．")
+                check(isinstance(sources, list) and sources, "グラフの参照範囲を判定できません．", "manual_review_required")
                 yield from sources
             else:
                 yield from _chart_sources(child)
@@ -819,7 +819,7 @@ def _referenced_ranges(meta):
         for chart in sheet.get("charts", []):
             spec = chart.get("spec", {})
             sources = list(_chart_sources(spec))
-            check(sources or "dataSourceChartProperties" in spec, "グラフの参照範囲を判定できません．")
+            check(sources or "dataSourceChartProperties" in spec, "グラフの参照範囲を判定できません．", "manual_review_required")
             for source in sources:
                 yield "グラフの参照範囲", source
 
@@ -834,20 +834,20 @@ def validate_destructive_structure(meta, batch):
     references = {}
     for label, area in _referenced_ranges(meta):
         check(isinstance(area, dict) and integer(area.get("sheetId", 0), 0, 2**31 - 1),
-              f"{label}の影響範囲を判定できません．手動で確認してください．")
+              f"{label}の影響範囲を判定できません．手動で確認してください．", "manual_review_required")
         references.setdefault(area.get("sheetId", 0), []).append((label, area))
     for number, name, (height, width), item in batch.removals:
         sheet = next((s for s in meta["sheets"] if s["properties"]["title"] == name), None)
         check(sheet is not None and all(isinstance(sheet.get(key, []), list) for key in arrays),
-              "削除対象の構成を取得できませんでした．")
+              "削除対象の構成を取得できませんでした．", "manual_review_required")
         sheet_id = sheet["properties"].get("sheetId", 0)
         whole_sheet = item["op"] == "delete"
         if whole_sheet:
             if any(sheet.get(key) for key in arrays) or "basicFilter" in sheet:
-                raise ReviewError(f"{number} 件目　タブに書式・保護・グラフ等の構成物があります．内容を確認できる手動経路を使ってください．")
+                raise ReviewError(f"{number} 件目　タブに書式・保護・グラフ等の構成物があります．内容を確認できる手動経路を使ってください．", reason="manual_review_required")
         if item["op"] == "remove":
             if sheet.get("developerMetadata"):
-                raise ReviewError(f"{number} 件目　削除対象タブの開発者メタデータがあります．影響を確認できる手動経路を使ってください．")
+                raise ReviewError(f"{number} 件目　削除対象タブの開発者メタデータがあります．影響を確認できる手動経路を使ってください．", reason="manual_review_required")
             start, end = item["start"] - 1, item["start"] - 1 + item["count"]
             affected = ({"sheetId": sheet_id, "startRowIndex": start, "endRowIndex": end,
                          "startColumnIndex": 0, "endColumnIndex": width} if item["axis"] == "ROWS" else
@@ -856,7 +856,7 @@ def validate_destructive_structure(meta, batch):
             structures = []
             structures.extend(("結合範囲", r) for r in sheet.get("merges", []))
             for rule in sheet.get("conditionalFormats", []):
-                check(rule.get("ranges"), "条件付き書式の影響範囲を判定できません．")
+                check(rule.get("ranges"), "条件付き書式の影響範囲を判定できません．", "manual_review_required")
                 structures.extend(("条件付き書式", r) for r in rule["ranges"])
             structures.extend(("フィルタ", obj.get("range")) for obj in sheet.get("filterViews", []))
             if "basicFilter" in sheet:
@@ -871,8 +871,8 @@ def validate_destructive_structure(meta, batch):
                 first, last = span.get("startIndex", 0), span.get("endIndex", extent)
                 check(span.get("dimension") == item["axis"] and span.get("sheetId", sheet_id) == sheet_id
                       and integer(first, 0, extent) and integer(last, first + 1, extent),
-                      "行・列グループの影響範囲を判定できません．")
-                check(last <= start or end <= first, f"{number} 件目　削除範囲に行・列グループがあります．")
+                      "行・列グループの影響範囲を判定できません．", "manual_review_required")
+                check(last <= start or end <= first, f"{number} 件目　削除範囲に行・列グループがあります．", "manual_review_required")
             structures.extend(("グラフ", _anchor_range(obj, sheet_id)) for obj in sheet.get("charts", []))
             structures.extend(("スライサー", _anchor_range(obj, sheet_id)) for obj in sheet.get("slicers", []))
             structures.extend(("図形・画像", _anchor_range(obj, sheet_id))
@@ -881,12 +881,12 @@ def validate_destructive_structure(meta, batch):
             structures.extend(("コメント", obj.get("range")) for obj in sheet.get("commentAnchors", []))
             for label, area in structures:
                 if area is None:
-                    raise ReviewError(f"{number} 件目　{label}の影響範囲を判定できません．手動で確認してください．")
+                    raise ReviewError(f"{number} 件目　{label}の影響範囲を判定できません．手動で確認してください．", reason="manual_review_required")
                 if _intersects(area, affected, sheet_id, (height, width)):
-                    raise ReviewError(f"{number} 件目　削除範囲に{label}があります．構成を確認できる手動経路を使ってください．")
+                    raise ReviewError(f"{number} 件目　削除範囲に{label}があります．構成を確認できる手動経路を使ってください．", reason="manual_review_required")
         for label, area in references.get(sheet_id, []):
             if whole_sheet or _intersects(area, affected, sheet_id, (height, width)):
-                raise ReviewError(f"{number} 件目　削除範囲に{label}があります．先に構成を確認してください．")
+                raise ReviewError(f"{number} 件目　削除範囲に{label}があります．先に構成を確認してください．", reason="manual_review_required")
 
 
 def changed_runs(update, previous, name, batch):
@@ -1020,6 +1020,11 @@ def approval_groups(plan):
     for i in range(len(changes)):
         groups.setdefault(root(i), []).append(i)
     return list(groups.values())
+
+
+def default_choices(plan, groups):
+    """A group with a deletion or clear starts unselected: the person opts in, and it is not read before."""
+    return [not any(destructive(plan.changes[i]) for i in group) for group in groups]
 
 
 def selected_plan(plan, groups, selected):

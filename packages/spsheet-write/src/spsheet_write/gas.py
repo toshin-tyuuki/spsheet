@@ -140,23 +140,23 @@ def locate(plan, texts, names):
     try:
         share.validate_relative_names(set(names) | {edit["file"] for edit in plan.edits})
     except ValueError as exc:
-        raise ReviewError(str(exc)) from None
+        raise ReviewError(str(exc), reason="request_invalid") from None
     spans, located = {}, []
     for number, edit in enumerate(plan.edits, 1):
         name = edit["file"]
         if "old" in edit:
             text = texts.get(name)
-            check(text is not None, f"変更{number}：{name} は共有されていないため変更できません．")
+            check(text is not None, f"変更{number}：{name} は共有されていないため変更できません．", "gas_patch_mismatch")
             start = text.find(edit["old"])
             check(start >= 0 and text.find(edit["old"], start + 1) < 0,
-                  f"変更{number}：old が {name} の中で一度だけ現れる文字列になっていません．前後の行を含めてください．")
+                  f"変更{number}：old が {name} の中で一度だけ現れる文字列になっていません．前後の行を含めてください．", "gas_patch_mismatch")
             end = start + len(edit["old"])
             check(all(end <= s or e <= start for s, e in spans.get(name, ())),
                   f"変更{number}：同じ箇所を変更する別の変更と重なっています．")
             spans.setdefault(name, []).append((start, end))
         else:
             check(name not in names and name not in spans and not any(n.startswith(name + "/") for n in names),
-                  f"変更{number}：{name} は既にあります．")
+                  f"変更{number}：{name} は既にあります．", "gas_patch_mismatch")
             start = end = 0
         located.append((name, start, end, edit["new"]))
     return located
@@ -191,7 +191,7 @@ class Script:
             self.orig.append(self.orig[-1] + len(before))
             self.verbatim.append(before == after)
         if self.out[-1] != len(self.text) or self.orig[-1] != len(original):
-            raise ReviewError("隠蔽結果と原本の対応を確認できません．")
+            raise ReviewError("隠蔽結果と原本の対応を確認できません．", reason="gas_redaction_changed")
 
     def position(self, offset):
         """The original offset for a shared offset, or None inside a hidden token."""
@@ -218,15 +218,6 @@ class GasReviewVM:
     manifest: str
     selection: tuple[int, ...]
     files: tuple[tuple[str, bytes], ...]
-
-    def lines(self, original):
-        for name, data in self.files:
-            before = original.get(name, b"")
-            yield f"◆ {name}　{len(data):,} B"
-            yield "  " + encoding_label(before) + " → " + encoding_label(data)
-            old, new = (_source_lines(raw.decode("utf-8-sig")) for raw in (before, data))
-            yield from difflib.unified_diff(old, new, fromfile=f"before/{name}",
-                                            tofile=f"candidate/{name}", lineterm="")
 
 
 def _source_lines(text):
@@ -442,7 +433,7 @@ class Change:
                 check(result.text == self.shared.get(result.name), REVEALS)
                 continue
             if result.text is None:
-                raise ReviewError(f"変更後の {result.name} を解析できません．選択を見直してください．")
+                raise ReviewError(f"変更後の {result.name} を解析できません．選択を見直してください．", reason="request_invalid")
             if result.pieces is None:  # a new HTML file: no token map, so its text must be the AI's own
                 check(not any(s[4] for s in layout[result.name]), REVEALS)
             else:
@@ -541,90 +532,9 @@ class Change:
             raise RuntimeError("候補は配置されましたが，内容または権限を照合できません．")
         return candidate_id
 
-def diff_view(dialog, lines, ui):
-    import tkinter as tk
-    from tkinter import ttk
-
-    tools = ttk.Frame(dialog, padding=(12, 4))
-    tools.pack(fill="x")
-    ttk.Label(tools, text="差分を検索").pack(side="left")
-    query = tk.StringVar(dialog)
-    entry = ttk.Entry(tools, textvariable=query, width=22)
-    entry.pack(side="left", padx=6)
-    changes_only = tk.BooleanVar(dialog)
-    ttk.Checkbutton(tools, text="変更行のみ", variable=changes_only,
-                    command=lambda: render(0)).pack(side="left")
-    following = ttk.Button(tools, text="次へ", command=lambda: render(page + 1))
-    following.pack(side="right")
-    previous = ttk.Button(tools, text="前へ", command=lambda: render(page - 1))
-    previous.pack(side="right")
-    count = ttk.Label(tools)
-    count.pack(side="right", padx=6)
-    pane = ttk.Frame(dialog, padding=(12, 0))
-    pane.pack(fill="both", expand=True)
-    preview = tk.Text(pane, wrap="none", font="TkFixedFont", width=80, height=12,
-                      padx=8, pady=6, relief="flat", background=ui.SUBTLE, foreground=ui.INK)
-    ui.scroll_when_needed(preview)
-    ui.scroll_when_needed(preview, "x")
-    preview.pack(fill="both", expand=True)
-    preview.tag_configure("+", background=ui.OK_BG, foreground=ui.OK_FG)
-    preview.tag_configure("-", background=ui.DANGER_BG, foreground=ui.DANGER_FG)
-    preview.tag_configure("◆", foreground=ui.BLUE)
-    page = 0
-    pending = None
-
-    def render(index):
-        nonlocal page, pending
-        if pending:
-            dialog.after_cancel(pending)
-            pending = None
-        needle = query.get().casefold()
-        only = changes_only.get()
-        matches = []
-        heading = ""
-        for line in lines:
-            if line.startswith("◆ "):
-                heading = line
-            if only and not line.startswith(("+", "-")):
-                continue
-            if not needle or needle in line.casefold() or needle in heading.casefold():
-                matches.append((heading, line))
-        last = max(0, (len(matches) - 1) // 100)
-        page = max(0, min(index, last))
-        previous.configure(state="normal" if page else "disabled")
-        following.configure(state="normal" if page < last else "disabled")
-        count.configure(text=f"{len(matches):,} 行　{page + 1}/{last + 1}")
-        preview.configure(state="normal")
-        preview.delete("1.0", "end")
-        current = None
-        for heading, line in matches[page * 100:page * 100 + 100]:
-            if current != heading and line != heading:
-                preview.insert("end", heading + "\n", "◆")
-            current = heading
-            preview.insert("end", line + "\n", line[:1] if line.startswith(("+", "-", "◆")) else ())
-        preview.configure(state="disabled")
-        preview.yview_moveto(0)
-
-    def search(*_):
-        nonlocal pending
-        if pending:
-            dialog.after_cancel(pending)
-        pending = dialog.after(180, render, 0)
-
-    def cancel_search(event):
-        if event.widget is dialog and pending:
-            dialog.after_cancel(pending)
-
-    dialog.bind("<Destroy>", cancel_search, add="+")
-    query.trace_add("write", search)
-    entry.bind("<Return>", lambda _: render(0))
-    dialog.bind("<Control-f>", lambda _: entry.focus_set())
-    render(0)
-    entry.focus_set()
-
 
 def review(change, on_export, on_failure=None):
-    """The person reviews the final composed result and exports a private candidate.
+    """The person selects edits, sees each one in the originals, and exports the composed selection.
 
     on_failure(): an unexpected error in the window, so that closing it is not recorded as declined.
     """
@@ -697,6 +607,8 @@ def review(change, on_export, on_failure=None):
     details.tag_configure("add", background=ui.OK_BG, foreground=ui.OK_FG)
     details.tag_configure("remove", background=ui.DANGER_BG, foreground=ui.DANGER_FG)
     details.tag_configure("note", foreground=ui.WARN_FG)
+    # Configured last, so it wins over the diff colours of an unselected edit.
+    details.tag_configure("excluded", foreground=ui.MUTED, background=ui.SUBTLE)
     body.add(pane, weight=1)
 
     selected = {}
@@ -729,49 +641,40 @@ def review(change, on_export, on_failure=None):
         return {number for number, var in selected.items() if var.get()}
 
     def refresh():
-        change.composed = None
-        count = len(chosen())
-        apply_button.configure(state="normal" if count else "disabled", text=f"選択した変更を確認（{count} 件）")
-
-    def submit():
+        """Compose the selection at once: a refusal shows here, not after the person asks to export."""
         numbers = chosen()
+        details.tag_remove("excluded", "1.0", "end")
+        marks = [f"edit{edit.number}" for edit in change.edits] + ["end"]
+        for edit, start, end in zip(change.edits, marks, marks[1:]):
+            if edit.number not in numbers:
+                details.tag_add("excluded", start, end)
+        apply_button.configure(state="disabled", text=f"この内容を候補に出力（{len(numbers)} 件）")
+        change.composed = None
+        if not numbers:
+            status.set("候補に含める変更を選んでください．原本と共有済み内容は変更しません．")
+            return
         try:
             changed = change.compose(numbers)
         except ReviewError as exc:
-            status.set(str(exc))
+            status.set(f"この選択では出力できません　{exc}")
             return
-        diff = tuple(changed.lines(change.raw))
-        dialog = tk.Toplevel(root)
-        dialog.title("GAS候補の最終差分を確認")
-        dialog.transient(root)
-        ui.fit_window(dialog, 920, 560, min_width=640, min_height=420)
-        dialog.grab_set()
-        dialog.bind("<Escape>", lambda _event: dialog.destroy())
-        summary = ttk.Label(dialog, text=f"案件　{change.project.name}　｜　対象　{target}\n"
-                            f"選択 {len(numbers)} / {len(change.edits)} 件，{len(changed.files)} ファイル．"
-                            "表示の絞り込みにかかわらず，選択分すべてを非公開候補に出力します．", wraplength=760)
-        summary.pack(fill="x", padx=12, pady=10)
-        ui.wrap_to(summary, dialog, 24)
-        buttons = ttk.Frame(dialog, padding=12)
-        buttons.pack(side="bottom", fill="x")
-        diff_view(dialog, diff, ui)
-        ttk.Button(buttons, text="選択に戻る", command=dialog.destroy).pack(side="left")
-        def export():
-            dialog.destroy()
-            if change.composed is not changed or numbers != chosen():
-                status.set("選択が変わったため出力しませんでした．最終差分を確認し直してください．")
-                return
-            apply_button.configure(state="disabled")
-            status.set("候補を出力しています．そのままお待ちください．")
-            root.update_idletasks()
-            finish(on_export(changed, len(numbers)))
-        ttk.Button(buttons, text="この差分を候補に出力", style="Primary.TButton", command=export).pack(side="right")
+        files = "，".join(f"{name}（{encoding_label(data)}）" for name, data in changed.files)
+        status.set(f"選択 {len(numbers)} / {len(change.edits)} 件　{files}．"
+                   "選択分すべてを非公開候補に出力します．原本と共有済み内容は変更しません．")
+        apply_button.configure(state="normal")
+
+    def submit():
+        changed, numbers = change.composed, chosen()
+        if changed is None or changed.selection != tuple(sorted(n - 1 for n in numbers)):
+            status.set("選択が変わったため出力しませんでした．表示を確認し直してください．")
+            return
+        apply_button.configure(state="disabled")
+        status.set("候補を出力しています．そのままお待ちください．")
+        root.update_idletasks()
+        finish(on_export(changed, len(numbers)))
 
     def cancel():
-        dialog = root.grab_current()
-        if isinstance(dialog, tk.Toplevel):
-            dialog.destroy()
-        elif messagebox.askyesno("GAS候補の見送り", "候補を出力せずに終了しますか？\n"
+        if messagebox.askyesno("GAS候補の見送り", "候補を出力せずに終了しますか？\n"
                                   "「いいえ」で選択に戻ります．同じ案の再確認は人が行います．",
                                   parent=root, default="no"):
             root.destroy()
@@ -780,7 +683,7 @@ def review(change, on_export, on_failure=None):
     close.pack(side="left")
     apply_button = ttk.Button(footer, style="Primary.TButton", command=submit)
     apply_button.pack(side="right")
-    refresh()
+    root.after_idle(refresh)  # as a Tk callback, so an unexpected error reaches failed()
     root.bind("<Escape>", lambda _e: cancel())
     root.protocol("WM_DELETE_WINDOW", cancel)
     try:
@@ -809,7 +712,7 @@ def process(store, plan, project, *, retry=False):
     total = len(plan.edits)
     if project is None:
         return outcome.Outcome("invalid", "GASの変更案は案件の changes/ に保存してください．",
-                               reason="precheck", stage="admission", proposed_count=total)
+                               reason="request_invalid", stage="admission", proposed_count=total)
     try:
         root = projects.project(project)
         pseudonyms = cell_exports.project_pseudonyms(root)
@@ -936,7 +839,7 @@ def process(store, plan, project, *, retry=False):
         if isinstance(exc, ReviewError):
             label = "禁止" if stage == "admission" and exc.reason == "forbidden" else "候補出力前に拒否"
             message = "候補出力前に停止しました．"
-            if stage == "prepare" and exc.reason == "precheck":
+            if stage == "prepare" and exc.reason in ("request_invalid", "gas_patch_mismatch"):
                 message += str(exc)
             return stopped(label, exc.reason, message)
         return stopped("候補出力前に停止", outcome.reason_for(exc))

@@ -320,6 +320,13 @@ class GasChangeTest(OfflineProject):
                     write.main(["plan", "--project", self.project.name, "--changes", draft.name, "-o", f"bad{number}.plan.json"])
                 self.assertFalse((self.project / "changes" / f"bad{number}.plan.json").exists())
 
+    def test_patch_mismatch_has_its_own_reason(self):
+        for edit in ({"file": "Code.gs", "old": "missing", "new": "x"}, {"file": "Code.gs", "new": "x"}):
+            plan = gas.GasPlan(gas.STANDALONE, "x", [edit])
+            with self.subTest(edit=edit), self.assertRaises(ReviewError) as caught:
+                gas.locate(plan, {"Code.gs": "report();"}, {"Code.gs"})
+            self.assertEqual(caught.exception.reason, "gas_patch_mismatch")
+
     def test_declining_prohibiting_or_revoking_changes_nothing(self):
         path = self.util_plan()
         self.assertEqual(self.apply(path, lambda change: set())[0], 1)
@@ -609,67 +616,15 @@ class GasChangeTest(OfflineProject):
         self.assertTrue(self.candidates())
         self.assertEqual(self.shared_text("lib/Util.gs"), "function util() {\n  return 1;\n}\n")
 
-    def test_window_applies_only_the_checked_edits(self):
-        import tkinter as tk
-        tk_root().destroy()
-        path = self.plan([{"file": "Code.gs", "old": "getRange('A2:F')", "new": "getRange('A2:G')"},
-                          {"file": "lib/Util.gs", "old": "return 1;", "new": "return 2;"}])
-        shown = {}
-
-        def operate(root):
-            root.update()
-            if os.name == "nt":
-                from tk_screenshot import capture_tk_window
-                root.title("spsheet-test-gas-review")
-                capture_tk_window(root, "gas-review.png")
-            found = list(widgets(root))
-            diff = next(w for w in found if w.winfo_class() == "Text")
-            shown["diff"] = diff.get("1.0", "end")
-            self.assertGreater(diff.winfo_width(), root.winfo_width() // 2)  # the diff gets most of the width
-            next(w for w in found if w.winfo_class() == "TCheckbutton" and not w.cget("text")).invoke()  # uncheck 1
-            apply_button = next(w for w in found if w.winfo_class() == "TButton" and "選択した変更" in w.cget("text"))
-            shown["label"] = apply_button.cget("text")
-            with patch("tkinter.messagebox.askyesno", return_value=False) as confirm:
-                next(w for w in found if w.winfo_class() == "TButton" and "見送" in w.cget("text")).invoke()
-                self.assertEqual(confirm.call_args.kwargs["default"], "no")
-            apply_button.invoke()
-            dialog = next(w for w in root.winfo_children() if isinstance(w, tk.Toplevel))
-            next(w for w in widgets(dialog) if w.winfo_class() == "TButton" and "戻る" in w.cget("text")).invoke()
-            self.assertEqual(self.candidates(), [])
-            self.assertEqual(apply_button.cget("text"), shown["label"])
-            apply_button.invoke()
-            dialog = next(w for w in root.winfo_children() if isinstance(w, tk.Toplevel))
-            if os.name == "nt":
-                dialog.title("spsheet-test-gas-final-diff")
-                capture_tk_window(dialog, "gas-final-diff.png")
-            next(w for w in widgets(dialog) if w.winfo_class() == "TButton" and "候補に出力" in w.cget("text")).invoke()
-            root.update_idletasks()
-            self.assertFalse(apply_button.winfo_exists())
-            shown["result"] = "".join(w.cget("text") for w in widgets(root) if w.winfo_class() == "TLabel")
-            root.destroy()
-
-        real = tk.Tk.mainloop
-        with patch.object(tk.Tk, "mainloop", lambda root, n=0: operate(root)):
-            self.assertEqual(write.main(["apply", str(path)]), 0, self.out.getvalue())
-        self.assertIs(tk.Tk.mainloop, real)
-        self.assertIn("const rows = sheet.getRange('A2:F')", shown["diff"])
-        self.assertIn("（1 件）", shown["label"])
-        self.assertEqual(self.original().decode(), CODE)
-        self.assertEqual(self.original("lib/Util.gs"), UTIL.encode())
-        candidate = self.candidates()[-1]
-        self.assertIn(candidate.name, shown["result"])
-        self.assertNotIn(candidate.name, self.out.getvalue() + self.err.getvalue())
-        self.assertFalse((candidate / "Code.gs").exists())
-        self.assertIn(b"return 2;", (candidate / "lib/Util.gs").read_bytes())
-
     def test_a_failure_in_the_window_is_not_recorded_as_declined(self):
         import tkinter as tk
         tk_root().destroy()
         path = self.util_plan()
 
         def operate(root):
-            root.update()
-            next(w for w in widgets(root) if w.winfo_class() == "TButton" and "選択した変更" in w.cget("text")).invoke()
+            root.update()  # composing the initial selection fails inside the window
+            self.assertFalse(any(w.winfo_class() == "TButton" and "候補に出力" in w.cget("text")
+                                 for w in widgets(root)))
             root.destroy()
 
         with patch.object(tk.Tk, "mainloop", lambda root, n=0: operate(root)), \

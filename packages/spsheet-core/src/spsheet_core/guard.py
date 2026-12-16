@@ -28,6 +28,11 @@ STOP = (
     "この操作と，これに依存する作業を停止してください．再試行，別の手段での実行，制限の変更は禁止です．"
     "拒否された操作と理由をユーザーに伝え，人の対応を待ってください．この操作に依存しない作業は続けられます．"
 )
+# Only a parse failure: the hook never saw what the command does, so fixing the syntax is not a bypass.
+SYNTAX_FIX = (
+    "構文だけを直し，同じ対象・目的の操作として1回だけ送り直せます．再び拒否された場合や，"
+    "構文以外を変える必要がある場合は停止し，拒否された操作と理由をユーザーに伝えてください．"
+)
 PROBE_OK = "spsheet の実行前フックが動作しています．"
 REASONS = {
     "syntax": "入力の構文を解析できないため，実行を拒否しました．",
@@ -1010,7 +1015,7 @@ ENV_READ_ONLY = {":variable", "get-item", "get-content", "get-childitem", "print
 
 
 def deny(key, detail=None):
-    return (detail or REASONS[key]) + STOP
+    return (detail or REASONS[key]) + (SYNTAX_FIX if key == "syntax" else STOP)
 
 
 def contains(directory, path):

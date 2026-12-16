@@ -257,16 +257,12 @@ class ChangesTest(unittest.TestCase):
         proposal = plan(ADD, op("delete"), op("write", "入力", range="A1", values=[["見出し"]]))
         http = Mock()
         http.fetch_sheet_metadata.return_value = metadata()
-        shell = Mock()
-        with patch.object(cli, "_new_task_review_shell", return_value=shell), \
-                patch.object(cli, "choose_changes", side_effect=lambda p, g, defaults, **kwargs: defaults) as choose, \
-                patch.object(cli, "review_details") as details:
-            cli.review(proposal, http)
-        choose.assert_called_once_with(proposal, [[0, 2], [1]], [True, False], session=None,
-                                       project=None, shell=shell)
-        self.assertIs(details.call_args.kwargs["shell"], shell)
-        self.assertTrue(shell.destroy.called)
-        chosen = details.call_args.args[0]
+        groups = cli.approval_groups(proposal)
+        self.assertEqual(groups, [[0, 2], [1]])
+        defaults = cli.default_choices(proposal, groups)
+        self.assertEqual(defaults, [True, False])  # the deletion is opted into, never preselected
+        chosen = cli.selected_plan(proposal, groups, defaults)
+        self.assertEqual([item["op"] for item in chosen.changes], ["add", "write"])
         self.assertEqual(chosen.tabs, proposal.tabs)
         cli.apply_once(http, chosen, cli.target(http, chosen))
         self.assertEqual(http.fetch_sheet_metadata.call_count, 2)
@@ -288,14 +284,7 @@ class ChangesTest(unittest.TestCase):
         self.assertEqual(cli.approval_groups(proposal), [[0, 1]])
         proposal = plan(dict(ADD, group="組"), op("write", range="B2", values=[[None]], group="組"))
         self.assertEqual(cli.approval_groups(proposal), [[0, 1]])
-        shell = Mock()
-        with patch.object(cli, "_new_task_review_shell", return_value=shell), \
-                patch.object(cli, "choose_changes", return_value=None) as choose:
-            http = Mock()
-            self.assertEqual(cli.review(proposal, http), 1)
-            choose.assert_called_once_with(proposal, [[0, 1]], [False], session=None,
-                                           project=None, shell=shell)
-            http.fetch_sheet_metadata.assert_not_called()
+        self.assertEqual(cli.default_choices(proposal, [[0, 1]]), [False])  # a clear joins its group's opt-in
 
     def test_append_cannot_mix_with_fixed_operations_in_either_order(self):
         append = op("append", values=[["追加"]])
@@ -436,8 +425,9 @@ class ChangesTest(unittest.TestCase):
                 "data": [{"startRow": 0, "startColumn": 0,
                           "rowData": [{"values": [{artifact: {"synthetic": True}}]}]}],
             }]}]
-            with self.subTest(artifact=artifact), self.assertRaises(ReviewError):
+            with self.subTest(artifact=artifact), self.assertRaises(ReviewError) as caught:
                 cli.target(http, proposal)
+            self.assertEqual(caught.exception.reason, "manual_review_required")
 
     def test_deletion_stops_if_comment_inclusion_is_not_observed(self):
         proposal = plan(op("remove", axis="ROWS", start=2, count=1))
@@ -535,8 +525,9 @@ class ChangesTest(unittest.TestCase):
         http = Mock()
         http.fetch_sheet_metadata.side_effect = [metadata("COMMENTS_VIEW_MODE_INCLUDED"),
                                                  metadata("COMMENTS_VIEW_MODE_INCLUDED")]
-        with self.assertRaises(ReviewError):
+        with self.assertRaises(ReviewError) as caught:
             cli.target(http, proposal)
+        self.assertEqual(caught.exception.reason, "target_changed")
         http.batch_update.assert_not_called()
 
     def test_note_only_change_stops_deletion(self):
@@ -569,5 +560,6 @@ class ChangesTest(unittest.TestCase):
                     "namedRanges": [{"namedRangeId": "nr-0", "name": "AllZero", "range": named_range}],
                 }
                 batch = compile_changes(proposal, meta)
-                with self.assertRaises(ReviewError):
+                with self.assertRaises(ReviewError) as caught:
                     changes.validate_destructive_structure(meta, batch)
+                self.assertEqual(caught.exception.reason, "manual_review_required")

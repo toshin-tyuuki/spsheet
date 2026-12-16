@@ -7,10 +7,7 @@ import sys
 
 from . import projects
 
-SCHEMA = "spsheet.result/1"
-SCHEMA_V2 = "spsheet.result/2"
-SCHEMA_V3 = "spsheet.result/3"
-SCHEMAS = (SCHEMA, SCHEMA_V2, SCHEMA_V3)
+SCHEMA = "spsheet.result/4"
 HEADER_NAME = re.compile(r"header-\d{8}-\d{6}-\d{6}-[0-9a-f]{10}\.json")
 request_ref = ContextVar("request_ref", default=None)
 current = ContextVar("current", default=None)
@@ -41,7 +38,11 @@ REASONS = {
     "connection": "Googleとの通信に失敗しました",
     "review_ui": "確認画面を開けませんでした",
     "history_db": "履歴DBを読み書きできませんでした",
-    "precheck": "送信前の照合で対象・許可・内容の不一致を検出しました",
+    "request_invalid": "依頼または変更案の形式・指定値が不正です．案を修正してください",
+    "target_changed": "対象のタブ・範囲が見つからないか，現在の構造と一致しません．構造を取り直して案を確認してください",
+    "manual_review_required": "削除範囲に構成物があるか，影響範囲を判定できません．人がシート上で確認してください",
+    "policy_changed": "確認中に許可・開示設定が変更されたか，期限が切れました．許可を確認してください",
+    "gas_patch_mismatch": "GASの変更前の文字列が共有版と一致しないか，対象ファイルが合いません．最新の共有から案を作り直してください",
     "retry_available": "同じ案に適用・候補出力のない履歴があります．必要なら人が spsheet-write retry で新たに確認できます",
     "already_submitted": "同じ変更案を受付済みです．以前の試行を管理画面で照合してください",
     "gas_release_missing": "有効なGAS共有世代がありません",
@@ -50,10 +51,6 @@ REASONS = {
     "gas_history_unconfirmed": "GAS共有の履歴が未確定です",
     "gas_release_mismatch": "GAS共有世代の内容が共有記録と一致しません",
     "internal": "内部エラーです．実行者が errors.log に記録があるか確認してください",
-}
-# Old receivers validate by projecting the entire result, including the reason vocabulary.
-REASONS_V2 = frozenset(REASONS)
-REASONS.update({
     "protection": "実行前の保護状態を確認できません",
     "interrupted": "処理が中断されました．再実行せず履歴と反映先を確認してください",
     "local_io": "ローカルの読み書きに失敗しました．保存先と権限を確認してください",
@@ -66,7 +63,7 @@ REASONS.update({
     "gas_redaction_changed": "共有時の伏せ方を再現できません．開示上限を変更した場合や構造を再取得した場合は最新の共有を確認してください",
     "gas_candidate_acl": "非公開候補のアクセス制限を確認できません",
     "gas_publish_volume": "作業領域と公開先のボリュームが異なります",
-})
+}
 STAGES = {
     "admission": "受付", "history": "履歴の準備", "execute": "実行",
     "prepare": "対象の取得・準備", "review": "確認画面", "revalidate": "適用直前の再照合",
@@ -170,58 +167,37 @@ class Outcome(str):
         self.attempt_id, self.backend = attempt_id, backend
         return self
 
-    def preferred_schema(self):
-        # A v2 peer's retry_available never attests the stricter v3 eligibility checks.
-        if (self.stage is not None or self.proposed_count is not None
-                or (self.reason is not None and self.reason not in REASONS_V2)):
-            return SCHEMA_V3
-        if (self.public_artifact_ref is not None or self.reason is not None
-                or self.status in ("connection_unconfirmed", "not_sent")):
-            return SCHEMA_V2
-        return SCHEMA
-
-    def project(self, command, ref, *, schema=SCHEMA):
+    def project(self, command, ref):
         if not isinstance(ref, str) or not re.fullmatch("R-[0-9a-f]{32}", ref):
             raise ValueError
         if command not in ("read", "write") or self.status in (WRITE_ONLY if command == "read" else READ_ONLY):
             raise ValueError
-        modern = schema == SCHEMA_V3
-        retry_review = (modern and self.status == "duplicate" and self.reason == "retry_available"
+        retry_review = (self.status == "duplicate" and self.reason == "retry_available"
                         and self.stage == "admission" and self.proposed_count and not self.selected_count)
         reconcile = (self.code == 3 or (self.status == "duplicate" and not retry_review)
-                     or (modern and (self.stage == "reconcile" or self.reason in {
-                         "gas_receipt_missing", "gas_history_unconfirmed", "gas_release_mismatch"})))
+                     or self.stage == "reconcile" or self.reason in {
+                         "gas_receipt_missing", "gas_history_unconfirmed", "gas_release_mismatch"})
         action = "ask_human_reconcile" if reconcile else "none" if not self.code else "ask_human_review"
         if self.status == "unsupported":
             action = "update_receiver"
-        if schema == SCHEMA and self.status in ("connection_unconfirmed", "not_sent"):
-            raise ValueError
-        if schema not in SCHEMAS:
-            raise ValueError
-        if schema != SCHEMA and self.public_artifact_ref is not None:
+        if self.public_artifact_ref is not None:
             action = "use_public_artifact_ref"
-        result = dict(schema=schema, command=command, request_ref=ref, status=self.status,
+        result = dict(schema=SCHEMA, command=command, request_ref=ref, status=self.status,
                     phase="terminal", effect=self.effect, history="unverified" if reconcile else
                     "recorded" if self.effect != "none" else "not_asserted",
                     retryability="never_same_attempt", safe_next=action,
                     selected_count=self.selected_count, unselected_count=self.unselected_count,
-                    grant_result=self.grant_result,
-                    **({"release_handle": self.release_handle} if self.release_handle else {}))
-        if schema != SCHEMA and self.public_artifact_ref is not None:
-            result["public_artifact_ref"] = self.public_artifact_ref
-        if self.reason is not None and (modern or (schema == SCHEMA_V2 and self.reason in REASONS_V2)):
-            result["reason"] = self.reason
-        if modern and self.stage is not None:
-            result["stage"] = self.stage
-        if modern and self.proposed_count is not None:
-            result["proposed_count"] = self.proposed_count
-            if command == "write":
-                # The v5 DB and old wire format use (0, N) for a proposal without
-                # approval. This is not a decision to exclude N operations.
-                if self.selected_count == 0:
-                    result["unselected_count"] = 0
-                elif self.selected_count + self.unselected_count != self.proposed_count:
-                    raise ValueError
+                    grant_result=self.grant_result)
+        for key in ("release_handle", "public_artifact_ref", "reason", "stage", "proposed_count"):
+            if getattr(self, key) is not None:
+                result[key] = getattr(self, key)
+        if self.proposed_count is not None and command == "write":
+            # The DB uses (0, N) for a proposal without approval.
+            # This is not a decision to exclude N operations.
+            if self.selected_count == 0:
+                result["unselected_count"] = 0
+            elif self.selected_count + self.unselected_count != self.proposed_count:
+                raise ValueError
         return result
 
 
@@ -274,6 +250,5 @@ def run_json(command, invoke):
                     ("--project", "--project の案件名を確認してください．"),
                 ) if token in error), "引数と提案形式を確認してください．")
                 print(hint, file=sys.stderr, flush=True)
-        schema = result.preferred_schema()
-        print(json.dumps(result.project(command, ref, schema=schema), separators=(",", ":")))
+        print(json.dumps(result.project(command, ref), separators=(",", ":")))
         return result.code

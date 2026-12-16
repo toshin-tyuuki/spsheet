@@ -11,7 +11,6 @@ from spsheet_get import compact
 from spsheet_write import cli
 from spsheet_write.plan import Plan
 from spsheet_write.changes import ChangePlan
-from tk_support import tk_root, widgets as walk
 
 SID = "abcdefghijklmnopqrstuv"
 PLAN = Plan(SID, 0, "明細", "B3:G", "部門別", "予算の確認",
@@ -200,63 +199,6 @@ class WriteTest(unittest.TestCase):
         self.assertEqual(cli.main(["apply"]), 1)
         writer.assert_not_called()
 
-    def test_mock_gui_cancel_and_apply(self):
-        import tkinter as tk
-        from tkinter import ttk
-
-        tk_root().destroy()
-        original = tk.Tk.mainloop
-
-        def click(root):
-            def visit(parent, name):
-                button = next((w for w in walk(parent) if isinstance(w, ttk.Button)
-                               and w.cget("text") == name and not w.instate(["disabled"])), None)
-                if not button:
-                    return False
-                if name == "閉じる" and timeout is not None:
-                    root.after_cancel(timeout)
-                button.invoke()
-                return True
-            timeout = None
-            self.assertTrue(visit(root, button))
-            if button != "閉じる":
-                def close_when_ready():
-                    if not visit(root, "閉じる"):
-                        root.after(20, close_when_ready)
-
-                root.after(20, close_when_ready)
-                timeout = root.after(5000, root.destroy)
-                original(root)
-
-        with patch.object(tk.Tk, "mainloop", click):
-            button = "閉じる"
-            self.assertEqual(cli.review(PLAN, self.http), 1)
-            self.http.batch_update.assert_not_called()
-            button = "確認してタブを追加"
-            self.assertEqual(cli.review(PLAN, self.http), 0)
-            self.http.batch_update.assert_called_once()
-
-            self.http.batch_update.reset_mock()
-            button = "確認して適用"
-            proposal = ChangePlan(SID, "列の整理", {"明細": 0}, [
-                {"op": "remove", "sheet": "明細", "axis": "COLUMNS", "start": 2, "count": 1},
-            ])
-            self.http.fetch_sheet_metadata.side_effect = lambda *a, **kw: (
-                {"spreadsheetId": SID, "commentsViewMode": "COMMENTS_VIEW_MODE_INCLUDED",
-                 "sheets": [{"properties": {"title": "明細", "sheetId": 0, "sheetType": "GRID"}, "data": [{"startColumn": 1}]}]}
-                if "ranges" in kw["params"] else metadata("COMMENTS_VIEW_MODE_INCLUDED"))
-            with patch("tkinter.messagebox.askyesno", return_value=False) as confirm, patch.object(
-                    cli, "choose_changes", return_value=[True]) as choose:
-                self.assertEqual(cli.review(proposal, self.http), 1)
-                self.http.batch_update.assert_not_called()
-                choose.assert_called_once()
-                self.assertEqual(choose.call_args.args, (proposal, [[0]], [False]))
-                self.assertIsNotNone(choose.call_args.kwargs["shell"])
-                self.assertIn("2～2 列目", confirm.call_args.args[1])
-                confirm.return_value = True
-                self.assertEqual(cli.review(proposal, self.http), 0)
-                self.http.batch_update.assert_called_once()
-
     def test_shared_key_clients(self):
         from spsheet_core import google
         with patch("gspread.service_account") as auth:
@@ -292,40 +234,3 @@ class WriteTest(unittest.TestCase):
             reader.request("get", "u")
         self.assertEqual(send.call_count, google.RETRIES + 1)
         self.assertLessEqual(max(call.args[0] for call in reader.sleep.call_args_list), google.MAX_WAIT)
-
-    def test_selection_screen(self):
-        import tkinter as tk
-        from tkinter import ttk
-
-        proposal = ChangePlan(SID, "タブを入れ替える", {"明細": 0}, [
-            {"op": "add", "sheet": "新規", "rows": 100, "cols": 5},
-            {"op": "delete", "sheet": "明細"},
-        ])
-
-        def click(root):
-            root.update_idletasks()
-            widgets = list(walk(root))
-            labels = [w.cget("text") for w in widgets if isinstance(w, ttk.Label)]
-            self.assertTrue(any("売上・返品" in text and SID in text for text in labels), labels)
-            boxes = [w for w in widgets if isinstance(w, ttk.Checkbutton)]
-            self.assertEqual([b.instate(["selected"]) for b in boxes], [True, False])
-            # Bulk actions: select all, safe only, clear all
-            next(w for w in widgets if isinstance(w, ttk.Button) and w.cget("text") == "すべて選択").invoke()
-            self.assertEqual([b.instate(["selected"]) for b in boxes], [True, True])
-            self.assertTrue(any("既存値は次の画面で確認" in w.cget("text") for w in widgets
-                                if isinstance(w, ttk.Label)))
-            next(w for w in widgets if isinstance(w, ttk.Button)
-                 and w.cget("text") == "削除・消去を除いて選択").invoke()
-            self.assertEqual([b.instate(["selected"]) for b in boxes], [True, False])
-            proceed = next(w for w in widgets if isinstance(w, ttk.Button)
-                           and w.cget("text").startswith("選択内容"))
-            boxes[0].invoke()
-            self.assertTrue(proceed.instate(["disabled"]))
-            boxes[1].invoke()
-            self.assertFalse(proceed.instate(["disabled"]))
-            proceed.invoke()
-
-        tk_root().destroy()
-        with patch.object(tk.Tk, "mainloop", click), patch.object(cli, "review_details", return_value=1) as details:
-            self.assertEqual(cli.review(proposal, self.http, project="売上・返品"), 1)
-        self.assertEqual(details.call_args.args[0].changes, [proposal.changes[1]])

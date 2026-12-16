@@ -74,7 +74,7 @@ def issue(plan, reviewed, *, allocation=None):
             while allocation in occupied:
                 allocation = secrets.randbelow(2**31 - 1) + 1
         elif allocation in occupied:
-            raise ReviewError("追加先のタブIDが使用されています．再レビューしてください．")
+            raise ReviewError("追加先のタブIDが使用されています．再レビューしてください．", reason="observation_changed")
         requests = plan.batch(allocation)["requests"]
         allocations = ()
         selected = (0,)

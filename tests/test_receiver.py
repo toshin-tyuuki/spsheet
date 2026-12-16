@@ -96,20 +96,20 @@ class ReceiverTest(unittest.TestCase):
         execute.assert_not_called()
         self.assertIn("受信側の端末", self.err.getvalue())
 
-    def test_early_v2_reader_accepts_a_duplicate_without_upgrading_it_to_retryable(self):
-        # The original v2 decoder rejects extra fields, including a reason.
+    def test_other_schema_is_refused_before_execution(self):
         ref = "R-" + "0" * 32
-        request = {"schema": "spsheet.result/2", "request_ref": ref,
-                   "payload": {"write": asdict(plan(ADD)), "review": True, "project": "demo"}}
+        payload = {"write": asdict(plan(ADD)), "review": True, "project": "demo"}
+        with patch.object(write, "execute_local") as execute:
+            for schema in ("spsheet.result/3", "spsheet.result/1"):
+                with self.subTest(schema=schema), self.assertRaises(ValueError):
+                    server.dispatch({"schema": schema, "request_ref": ref, "payload": payload})
+            execute.assert_not_called()
         duplicate = outcome.Outcome("duplicate", reason="retry_available", stage="admission", proposed_count=1)
         with patch.object(write, "execute_local", side_effect=lambda *a, **kw: outcome.finish(duplicate)):
-            code, wire = server.dispatch(request)
+            code, wire = server.dispatch({"schema": outcome.SCHEMA, "request_ref": ref, "payload": payload})
         self.assertEqual(code, 1)
-        self.assertEqual(json.loads(wire), {
-            "schema": "spsheet.result/2", "command": "write", "request_ref": ref, "status": "duplicate",
-            "phase": "terminal", "effect": "none", "history": "unverified", "retryability": "never_same_attempt",
-            "safe_next": "ask_human_reconcile", "selected_count": 0, "unselected_count": 0, "grant_result": "unchanged",
-        })
+        self.assertEqual({k: v for k, v in json.loads(wire).items() if k in ("reason", "history", "safe_next")},
+                         {"reason": "retry_available", "history": "not_asserted", "safe_next": "ask_human_review"})
 
     def test_disconnect_after_submission_is_unknown(self):
         from concurrent.futures import ThreadPoolExecutor

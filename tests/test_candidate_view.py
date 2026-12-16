@@ -1,20 +1,16 @@
 """Synthetic final diff, independent of publication or a source directory."""
 from dataclasses import FrozenInstanceError
-import os
 from pathlib import Path
 import unittest
 from unittest.mock import Mock
 
 from spsheet_write import gas
-from tk_support import tk_root
 
 
 class CandidateViewTest(unittest.TestCase):
     def setUp(self):
-        self.old = {"合成.gs": b"\xef\xbb\xbflet x=1;\r\n"}
         body = "".join(f"const item{i} = {i};\r\n" for i in range(250))
         self.model = gas.GasReviewVM("a" * 64, (0, 1), (("合成.gs", b"\xef\xbb\xbf" + body.encode()),))
-        self.lines = tuple(self.model.lines(self.old))
 
     def test_new_file_cannot_alias_an_unshared_source(self):
         plan = Mock(edits=[{"file": "code.gs", "new": "x();"}])
@@ -80,9 +76,8 @@ class CandidateViewTest(unittest.TestCase):
             gas.GasPlan(gas.STANDALONE, "test", [dict(draft, new="f();\r")])
 
     def test_candidate_is_immutable_and_preserves_endings(self):
-        self.assertIn("BOMあり　CRLF　末尾改行あり", self.lines[1])
+        self.assertEqual(gas.encoding_label(self.model.files[0][1]), "UTF-8 BOMあり　CRLF　末尾改行あり")
         self.assertIn("末尾改行なし", gas.encoding_label(b"x"))
-        self.assertIn("+const item249 = 249;", self.lines)
         with self.assertRaises(FrozenInstanceError):
             self.model.files = ()
         change = object.__new__(gas.Change)
@@ -92,47 +87,10 @@ class CandidateViewTest(unittest.TestCase):
             change.export_candidate(self.model, "a" * 32, "b" * 64, on_placed=self.fail)
 
     def test_non_lf_changes_are_not_swallowed_by_diff(self):
-        # JS treats U+2028 as a line break but form feed as whitespace.
-        model = gas.GasReviewVM("b" * 64, (0,), (("a.gs", b"return\f1;\n"),))
-        lines = tuple(model.lines({"a.gs": "return\u20281;\n".encode()}))
-        self.assertIn("-return\u20281;", lines)
-        self.assertIn("+return\f1;", lines)
-
-    def test_native_final_page(self):
-        import tkinter as tk
-        from tkinter import ttk
-        from spsheet_core import review_style as ui
-        root = tk_root()
-        self.addCleanup(root.destroy)
-        root.title("spsheet-test-gas-final")
-        root.geometry("900x560")
-        ui.configure(root)
-        ttk.Label(root, text="2 件の選択，1 ファイル．この内容を非公開候補に出力します．").pack(anchor="w", padx=12, pady=10)
-        footer = ttk.Frame(root, padding=12)
-        footer.pack(side="bottom", fill="x")
-        ttk.Button(footer, text="戻る").pack(side="left")
-        ttk.Button(footer, text="この差分を候補に出力", style="Primary.TButton").pack(side="right")
-        gas.diff_view(root, self.lines, ui)
-        root.update()
-        controls = [w for frame in root.winfo_children() for w in frame.winfo_children()]
-        preview = next(w for w in controls if isinstance(w, tk.Text))
-        self.assertIn("BOMあり", preview.get("1.0", "end"))
-        self.assertNotIn("item249", preview.get("1.0", "end"))
-        if __name__ == "__main__" and os.name == "nt":
-            from tk_screenshot import capture_tk_window
-            capture_tk_window(root, "gas-final.png")
-        button = next(w for w in controls if isinstance(w, ttk.Button) and w.cget("text") == "次へ")
-        button.invoke()
-        self.assertIn("item110", preview.get("1.0", "end"))
-        entry = next(w for w in controls if isinstance(w, ttk.Entry))
-        entry.insert(0, "item249")
-        entry.event_generate("<Return>")
-        root.after(240, root.quit)
-        root.mainloop()
-        self.assertIn("item249", preview.get("1.0", "end"))
-        self.assertNotIn("item110", preview.get("1.0", "end"))
-        self.assertTrue(button.instate(["disabled"]))
-
+        # JS treats U+2028 as a line break but form feed as whitespace. The per-edit preview splits
+        # only on CR/LF, so neither change can disappear from the diff the person reviews.
+        self.assertEqual(gas._source_lines("return\u20281;\r\n"), ["return\u20281;"])
+        self.assertEqual(gas._source_lines("return\f1;\n"), ["return\f1;"])
 
 if __name__ == "__main__":
     unittest.main()

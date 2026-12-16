@@ -60,28 +60,21 @@ class AutoTest(unittest.TestCase):
         self.assertEqual(self.store.rules(SID), {})
         self.http.batch_update.assert_not_called()
 
-    def test_known_manual_selection_precedes_target_reads(self):
-        proposal = plan(op("write", group="入力1", range="A1", values=[["x"]]),
-                        op("write", group="入力2", range="B1", values=[["y"]]))
-        grid = {"spreadsheetId": SID, "sheets": [
-            {"properties": {"sheetId": 0, "title": "明細", "sheetType": "GRID"}, "data": [{}]}]}
+    def test_manual_selection_leaves_every_read_to_the_review(self):
+        # The screen reads only the groups selected there, so a deletion left out is never observed.
+        proposal = plan(ADD, op("delete"))
         fetch = self.http.fetch_sheet_metadata
-        fetch.side_effect = [metadata(), grid]
 
-        def choose(*_args, **_kwargs):
+        def decline(chosen, http, **_kwargs):
             fetch.assert_not_called()
-            return [True, False]
-
-        def decline(selected, http, **_kwargs):
-            cli.target(http, selected)
+            self.assertEqual(chosen.changes, proposal.changes)
             return 1
 
-        with (patch.object(cli, "choose_changes", choose), patch.object(cli, "review_details", decline),
+        with (patch.object(cli, "review_details", decline),
               patch.object(cli, "_new_task_review_shell") as shell):
             self.assertEqual(self.process(proposal).status, "declined")
         shell.return_value.destroy.assert_called_once()
         self.http.batch_update.assert_not_called()
-        self.assertEqual([c.kwargs["params"].get("ranges") for c in fetch.call_args_list], [None, ["'明細'!A1"]])
 
     def test_human_retry_rechecks_only_known_pre_send_outcomes(self):
         with patch.object(cli, "review", return_value=1) as review:
@@ -168,21 +161,18 @@ class AutoTest(unittest.TestCase):
         first = self.process(PLAN)
         self.assertEqual((first.status, first.reason), ("rejected", "google_bad_request"))
         self.assertEqual(self.store.attempt_reason(first.attempt_id), "google_bad_request")
-        self.assertNotIn("secret-canary", str(first.project("write", "R-" + "0" * 32, schema="spsheet.result/2")))
+        self.assertNotIn("secret-canary", str(first.project("write", "R-" + "0" * 32)))
         second = self.process(PLAN)
         self.assertEqual((second.status, second.reason, second.selected_count, second.unselected_count),
                          ("duplicate", "retry_available", 0, 1))
         ref = "R-" + "0" * 32
         self.assertEqual(self.store.attempt_stage(first.attempt_id), "prepare")
         for result in (first, second):
-            public = result.project("write", ref, schema=result.preferred_schema())
+            public = result.project("write", ref)
             self.assertEqual((public["proposed_count"], public["selected_count"], public["unselected_count"]),
                              (1, 0, 0))
             self.assertEqual((public["history"], public["safe_next"], public["retryability"]),
                              ("not_asserted", "ask_human_review", "never_same_attempt"))
-        legacy = second.project("write", ref, schema="spsheet.result/2")
-        self.assertEqual((legacy["history"], legacy["safe_next"], legacy["unselected_count"]),
-                         ("unverified", "ask_human_reconcile", 1))
         self.http.batch_update.assert_not_called()
 
     def test_revalidation_failure_preserves_the_approved_subset_without_sending(self):
@@ -842,12 +832,12 @@ class AutoTest(unittest.TestCase):
 
     def test_pre_send_review_error_in_gui_is_recorded_as_stopped_before_apply(self):
         def stop_in_review(_proposal, _http, *, session=None, project=None):
-            session.error = "許可が変更されたか期限が切れました．"
+            session.error, session.reason = "許可が変更されたか期限が切れました．", "policy_changed"
             return 1
 
         with patch.object(cli, "review", side_effect=stop_in_review):
             outcome = self.process(PLAN)
-        self.assertEqual((outcome.status, outcome.effect, outcome.reason), ("rejected", "none", "precheck"))
+        self.assertEqual((outcome.status, outcome.effect, outcome.reason), ("rejected", "none", "policy_changed"))
         self.assertIn("許可", outcome)
         self.http.batch_update.assert_not_called()
         self.assertEqual(self.store.history()[0][2], "適用前に停止")

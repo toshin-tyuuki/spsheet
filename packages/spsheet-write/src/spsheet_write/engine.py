@@ -314,18 +314,18 @@ class Store(access.Store):
                 or self.policy_revision(plan.spreadsheet_id) != policy_snapshot.book_rev
                 or self.global_revision() != policy_snapshot.global_rev
             ):
-                raise ReviewError("確認中に許可設定が更新されました．自動適用を中止しました．")
+                raise ReviewError("確認中に許可設定が更新されました．自動適用を中止しました．", reason="policy_changed")
             verdict = self.decide(plan)
             if verdict == "禁止" or (automatic and verdict != "許可"):
                 raise ReviewError("許可が変更されたか期限が切れました．適用を中止しました．",
-                                  reason="forbidden" if verdict == "禁止" else "precheck")
+                                  reason="forbidden" if verdict == "禁止" else "policy_changed")
             proposal_ref = fingerprint(original)
             op_ids = selected_op_ids(plan)
             try:
                 append_key = append_semantic_key(plan)
                 legacy_append_key = append_semantic_key(plan, legacy=True)
             except (ValueError, OverflowError):
-                raise ReviewError("追記値の重複照合に失敗したため適用を中止しました．") from None
+                raise ReviewError("追記値の重複照合に失敗したため適用を中止しました．", reason="request_invalid") from None
             if append_key is not None:
                 history, owner = self.append_history(plan.spreadsheet_id, append_key, legacy_append_key)
                 if new_append_after is not None:
@@ -335,22 +335,22 @@ class Store(access.Store):
                         (new_append_after, attempt_id, plan.spreadsheet_id, append_key),
                     ).fetchone()
                     if not authorization or history != "applied" or owner != new_append_after:
-                        raise ReviewError("追記の再入力承認と対象が一致しません．")
+                        raise ReviewError("追記の再入力承認と対象が一致しません．", reason="approval_mismatch")
                 elif history != "none" and not (retry_of and history == "rejected"):
-                    raise ReviewError("同一の追記または未確定の予約があります．履歴を照合してください．")
+                    raise ReviewError("同一の追記または未確定の予約があります．履歴を照合してください．", reason="already_submitted")
             elif new_append_after is not None:
-                raise ReviewError("承認対象に追記がありません．")
+                raise ReviewError("承認対象に追記がありません．", reason="approval_mismatch")
             reservation_digest = (digest if new_append_after is not None
                                   or (retry_of and selected == retry_of) else selected)
             if not self.reserve_owned(reservation_digest, attempt_id, proposal_ref, op_ids,
                                       append_key=append_key, book=plan.spreadsheet_id,
                                       legacy_append_key=legacy_append_key):
-                raise ReviewError("選択した変更は受付済みです．履歴とシートを確認してください．")
+                raise ReviewError("選択した変更は受付済みです．履歴とシートを確認してください．", reason="already_submitted")
             if append_key is not None and not self.db.execute(
                     "INSERT INTO append_attempts VALUES(?,?,?,?)",
                     (attempt_id, plan.spreadsheet_id, append_key, int(time.time())),
             ).rowcount:
-                raise ReviewError("追記試行を記録できません．")
+                raise ReviewError("追記試行を記録できません．", reason="history_db")
             self.db.execute("UPDATE jobs SET status=?, operations=? WHERE digest=?",
                             ("送信中・結果未確認", operations(plan), digest))
             if not self.db.execute(
@@ -358,7 +358,7 @@ class Store(access.Store):
                     "WHERE attempt_id=? AND state='REVIEW'",
                     (operation_count(plan), max((total_count or operation_count(plan))-operation_count(plan), 0),
                      attempt_id)).rowcount:
-                raise ReviewError("試行状態が変わったため送信を中止しました．")
+                raise ReviewError("試行状態が変わったため送信を中止しました．", reason="history_db")
 
     def rejected(self, digest, plan, retry_of, attempt_id):
         """Close a send that Sheets refused. Nothing was applied, so the selection may be retried."""
@@ -622,7 +622,7 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
         if session.submitted:
             return unknown(session.reason or "internal")
         if session.error:
-            return unsent("rejected", f"適用前に停止　{session.error}", session.reason or "precheck")
+            return unsent("rejected", f"適用前に停止　{session.error}", session.reason or "internal")
         if session.no_change:
             return unsent("no_change", "変更なし")
         return unsent("declined", "見送り")

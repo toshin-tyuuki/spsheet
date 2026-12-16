@@ -24,7 +24,7 @@ import subprocess
 import sys
 import unicodedata
 
-from spsheet_core import access, projects
+from spsheet_core import access, outcome, projects
 from . import cell_exports, gas_redact
 
 STANDALONE = "独立型スクリプト"
@@ -522,7 +522,7 @@ def verify(project, sid, pseudonyms):
 class PublicationRejected(OSError):
     """The release stayed private and was not made visible."""
 
-    def __init__(self, message, reason="precheck"):
+    def __init__(self, message, reason):
         super().__init__(message)
         self.reason = reason
 
@@ -598,8 +598,8 @@ def publish(project, bundle, pseudonyms, *, publisher) -> Path:
             shutil.rmtree(staging, ignore_errors=True)
             if isinstance(exc, PublicationRejected):
                 raise
-            reason = "history_db" if isinstance(exc, sqlite3.Error) else "precheck"
-            raise PublicationRejected("GAS公開世代を確定できませんでした．公開内容は切り替えていません．", reason) from None
+            raise PublicationRejected("GAS公開世代を確定できませんでした．公開内容は切り替えていません．",
+                                      outcome.reason_for(exc)) from None
         raise PublicationUncertain("GAS公開先から見える可能性がありますが，有効世代は確定していません．") from None
     return final
 

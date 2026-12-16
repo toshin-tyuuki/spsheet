@@ -73,7 +73,8 @@ class HookCase(unittest.TestCase):
                         else:
                             self.assertIsNotNone(reason)
                             self.assertIn(expected, reason)
-                            self.assertTrue(reason.endswith(guard.STOP))
+                            parse_error = "構文エラーで実行を拒否" in reason or guard.REASONS["syntax"] in reason
+                            self.assertTrue(reason.endswith(guard.SYNTAX_FIX if parse_error else guard.STOP))
 
 
 class ArgumentTest(HookCase):
@@ -856,7 +857,7 @@ class EventTest(HookCase):
                     reason = inspect_event(event)
                     self.assertRegex(reason, location)
                     self.assertNotIn("PRIVATE_CANARY", reason)
-                    self.assertTrue(reason.endswith(guard.STOP))
+                    self.assertTrue(reason.endswith(guard.SYNTAX_FIX))
 
     def test_reasons_never_echo_the_input(self):
         secret = "PRIVATE_CANARY_9f2"

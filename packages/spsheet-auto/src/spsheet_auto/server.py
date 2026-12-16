@@ -25,12 +25,9 @@ def dispatch(request):
         return 0, "受信側は応答しています．"
     if keys == {"capabilities"} and request["capabilities"] is True:
         return 0, outcome.SCHEMA
-    if (keys == {"capabilities", "schema"} and request["capabilities"] is True
-            and request["schema"] in (outcome.SCHEMA_V2, outcome.SCHEMA_V3)):
-        return 0, request["schema"]
     if keys == {"schema", "request_ref", "payload"}:
-        ref, payload, schema = request["request_ref"], request["payload"], request["schema"]
-        if (schema not in outcome.SCHEMAS or type(payload) is not dict
+        ref, payload = request["request_ref"], request["payload"]
+        if (request["schema"] != outcome.SCHEMA or type(payload) is not dict
                 or payload.keys() not in ({"read", "args"}, {"write", "review", "project"})):
             raise ValueError
         command = "read" if "read" in payload else "write"
@@ -45,11 +42,7 @@ def dispatch(request):
                 # After validation an unexpected failure cannot prove no side effect.
                 access.record_error(exc, stage="execute")
                 result = outcome.Outcome("unknown", reason=outcome.reason_for(exc), stage="execute")
-        wire = result.project(command, ref, schema=schema)
-        if schema == outcome.SCHEMA_V2:
-            # Early v2 senders reject even optional reasons. They advertise the same capability.
-            wire.pop("reason", None)
-        return result.code, receiver.encode(wire).decode()
+        return result.code, receiver.encode(result.project(command, ref)).decode()
     messages = []
 
     def report(message, **kwargs):

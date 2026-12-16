@@ -20,7 +20,7 @@ KINDS = {
 
 
 class Rejected(ValueError):
-    def __init__(self, message, reason="precheck", stage="prepare"):
+    def __init__(self, message, reason="request_invalid", stage="prepare"):
         super().__init__(message)
         self.reason, self.stage = reason, stage
 
@@ -102,7 +102,7 @@ def structure_paths(args):
     except ValueError as exc:
         raise Rejected(str(exc)) from None
     except OSError:
-        raise Rejected("案件または共有ファイルの保存先を確認してください．") from None
+        raise Rejected("案件または共有ファイルの保存先を確認してください．", "local_io") from None
 
 
 def fetch_structure(args, *, check=None, on_title=None, before_publish=None):
@@ -112,7 +112,7 @@ def fetch_structure(args, *, check=None, on_title=None, before_publish=None):
             raw = cell_exports.read_shared(args.reviewed_cells, args.spreadsheet_id)
             reviewed = structure.parse_reviewed_cells(raw, args.spreadsheet_id)
         except ValueError as exc:
-            raise Rejected("共有済みセルを照合できませんでした．") from None
+            raise Rejected("共有済みセルを照合できませんでした．", "target_changed") from None
     # The same labels as the project's shared Apps Script sources.
     args.pseudonyms = cell_exports.project_pseudonyms(args.project)
     titles = {}
@@ -445,7 +445,7 @@ class _FullBooks:
 
     def check(self, books):
         if any(self.versions.get(book) != self.store.policy_revision(book) for book in books):
-            raise Rejected("参照先の開示設定が変更されました．再確認してください．")
+            raise Rejected("参照先の開示設定が変更されました．再確認してください．", "policy_changed")
 
 
 def publish_gas(store, project, bundle, pseudonyms, *, publisher):
@@ -453,7 +453,7 @@ def publish_gas(store, project, bundle, pseudonyms, *, publisher):
     sid = bundle.spreadsheet_id
     if bundle.disclosure == "full" and (not sid or store.disclosure(sid) != "full") or any(
             store.disclosure(book) != "full" for book in bundle.revealed):
-        raise Rejected("開示上限が変更されたため，詳細なGASソースの共有を中止しました．")
+        raise Rejected("開示上限が変更されたため，詳細なGASソースの共有を中止しました．", "policy_changed")
     return gas.publish(project, bundle, pseudonyms, publisher=publisher)
 
 
@@ -463,19 +463,19 @@ def _perform(store, kind, args, mode, before_publish, policy):
 
     def check():
         if policy and (store.policy_revision(sid) != policy.book_rev or store.global_revision() != policy.global_rev):
-            raise Rejected("許可が変更されました．再確認してください．")
+            raise Rejected("許可が変更されました．再確認してください．", "policy_changed")
         current = store.mode(sid, kind) if sid else "確認"
         if current == "禁止" or (mode == "許可" and current != mode):
-            raise Rejected("許可が変更されたか期限が切れたため，取得を中止しました．")
+            raise Rejected("許可が変更されたか期限が切れたため，取得を中止しました．", "policy_changed")
         if kind == "structure" and getattr(args, "disclosure", "limited") == "full" and require_stored_full:
             current_limit = store.disclosure(sid)
             if current_limit != "full":
-                raise Rejected("開示上限が変更されたため，詳細な構造の取得を中止しました．")
+                raise Rejected("開示上限が変更されたため，詳細な構造の取得を中止しました．", "policy_changed")
 
     def fence():
         check()
         if not policy and store.global_revision() != before_publish.basis["global_rev"]:
-            raise Rejected("管理設定が変更されました．")
+            raise Rejected("管理設定が変更されました．", "policy_changed")
         if kind == "gas":
             full_books.check(set(bundle.revealed) - {sid})
 
@@ -511,7 +511,7 @@ def _perform(store, kind, args, mode, before_publish, policy):
             if decision.get("update_limit") is not None:
                 updated = store.compare_update(sid, policy, {"disclosure"}, {}, disclosure=decision["update_limit"])
                 if not isinstance(updated, access.PolicyUpdated):
-                    raise Rejected("開示設定が変更されました．")
+                    raise Rejected("開示設定が変更されました．", "policy_changed")
                 policy = updated.snapshot
             # Persist future auto-grants only after the structure read succeeds.
             before_publish.basis.update(book_rev=policy.book_rev)
@@ -590,7 +590,7 @@ def _perform(store, kind, args, mode, before_publish, policy):
             folder = publish_gas(store, args.project, bundle, pseudonyms, publisher=before_publish)
         except gas.PublicationRejected as exc:
             raise Rejected("GASの公開前に停止しました．旧版と公開先を確認してください．",
-                           getattr(exc, "reason", "precheck"), "publish") from None
+                           exc.reason, "publish") from None
         withheld = len(bundle.results) - len(bundle.shared)
         return {"ok": True, "release_handle": folder.name, "status": (
             f"GASソースを共有しました　{folder.absolute().relative_to(args.project.absolute()).as_posix()}/　{len(bundle.shared)} ファイル"
@@ -615,7 +615,7 @@ def _perform(store, kind, args, mode, before_publish, policy):
             for gid, area in ranges:
                 check()
                 if not included(gid, area):
-                    raise Rejected("見出しの許可範囲が変更されました．")
+                    raise Rejected("見出しの許可範囲が変更されました．", "policy_changed")
                 for candidate in review_cells.fetch_candidates(client, sid, area, expected_gid=gid,
                                                                epoch=before_publish.attempt):
                     key = (candidate.sheet, candidate.cell)
@@ -625,7 +625,7 @@ def _perform(store, kind, args, mode, before_publish, policy):
             payload = review_cells.approved_payload(sid, candidates)
             check()
             if not all(included(gid, area) for gid, area in ranges):
-                raise Rejected("見出しの許可範囲が変更されました．")
+                raise Rejected("見出しの許可範囲が変更されました．", "policy_changed")
             return _publish_cells(args, payload, header_name, kind, before_publish, automatic=True)
 
     check()

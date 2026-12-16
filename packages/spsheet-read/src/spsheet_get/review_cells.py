@@ -650,7 +650,7 @@ class CellReview:
         self.retry_button = ttk.Button(notices, text="再試行", command=self.retry, state="disabled")
         self.notice_label = status = ttk.Label(notices, textvariable=self.status, style="Status.TLabel", wraplength=500)
         status.pack(side="left", fill="x", expand=True)
-        notices.bind("<Configure>", lambda e: status.configure(wraplength=max(180, e.width - 140)))
+        ui.wrap_to(status, notices, 140)
 
         # AI proposal panel
         self._build_suggestions(outer)
@@ -693,7 +693,6 @@ class CellReview:
         self.redo_button.pack(side="right", padx=2)
         self.undo_button = ttk.Button(mode, text="戻す", width=5, style="Plain.TButton", command=self.undo, state="disabled")
         self.undo_button.pack(side="right", padx=2)
-        ttk.Label(mode, textvariable=self.viewport_text, style="Hint.TLabel").pack(side="right", padx=4)
 
         # Main body: sheet list (left) + grid (right)
         body = ttk.PanedWindow(outer, orient="horizontal")
@@ -715,10 +714,12 @@ class CellReview:
         body.add(left, weight=0)
 
         right = ttk.Frame(body, padding=(10, 0, 0, 0))
+        # Its own row beside the sheet-list heading: a crowded toolbar clips its last widget first.
+        ttk.Label(right, textvariable=self.viewport_text, style="Hint.TLabel").pack(side="top", anchor="e", pady=(2, 6))
 
         detail = ttk.Label(right, textvariable=self.detail_text, style="Status.TLabel", justify="left")
         detail.pack(side="bottom", fill="x", pady=(5, 0))
-        right.bind("<Configure>", lambda e: detail.configure(wraplength=max(240, e.width - 12)))
+        ui.wrap_to(detail, right, 12)
 
         self.grid = GridView(
             right, self.store.get, self.store.is_loaded, self.store.is_selected, self.store.group_for,

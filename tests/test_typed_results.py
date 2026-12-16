@@ -28,25 +28,21 @@ class TypedResults(OfflineProject):
     def result(self, status):
         return super().result(status, SID)
 
-    def test_manual_header_receipt_matches_both_wire_versions(self):
+    def test_manual_header_receipt_matches_wire_result(self):
         payload = {"spreadsheet_id": SID, "cells": [{"sheet": "Tab", "cell": "A1", "value": "private-canary"}]}
         args = ["--project", "demo", "--id", SID, "--suggest", "Tab!A1", "--result-format=json"]
-        for version, schema in enumerate((outcome.SCHEMA, outcome.SCHEMA_V2), 1):
-            ref = "R-" + str(version) * 32
-            with patch.object(execution, "_review_cells", return_value={"ok": True, "release": (payload, None)}):
-                code, text = server.dispatch(dict(schema=schema, request_ref=ref,
-                                                  payload={"read": "header", "args": args}))
-            self.assertEqual(code, 0, text)
-            data = json.loads(text)
-            self.assertEqual((data["request_ref"], data["effect"]), (ref, "published"))
-            self.assertNotIn("private-canary", text)
-            store = self.history()
-            receipt = store.publication_receipt(store.find_attempt(ref)[0])
-            self.assertEqual(receipt[-1], "CONFIRMED")
-            if version == 1:
-                self.assertNotIn("public_artifact_ref", data)
-            else:
-                self.assertEqual(data["public_artifact_ref"]["locator"], receipt[2])
+        ref = "R-" + "1" * 32
+        with patch.object(execution, "_review_cells", return_value={"ok": True, "release": (payload, None)}):
+            code, text = server.dispatch(dict(schema=outcome.SCHEMA, request_ref=ref,
+                                              payload={"read": "header", "args": args}))
+        self.assertEqual(code, 0, text)
+        data = json.loads(text)
+        self.assertEqual((data["request_ref"], data["effect"]), (ref, "published"))
+        self.assertNotIn("private-canary", text)
+        store = self.history()
+        receipt = store.publication_receipt(store.find_attempt(ref)[0])
+        self.assertEqual(receipt[-1], "CONFIRMED")
+        self.assertEqual(data["public_artifact_ref"]["locator"], receipt[2])
 
     def test_header_mask_suggestion_requires_review_even_when_header_is_allowed(self):
         store = self.history()
@@ -141,11 +137,10 @@ else:
         handle = "rel-" + "a" * 32
         self.assertEqual(outcome.Outcome("verified", release_handle=handle).project("read", ref)["release_handle"], handle)
 
-    def test_reason_is_a_fixed_code_only_added_to_v2(self):
+    def test_reason_is_a_fixed_code(self):
         ref = "R-" + "d" * 32
         result = outcome.Outcome("rejected", "secret-canary", reason="google_bad_request")
-        self.assertNotIn("reason", result.project("write", ref))
-        projected = result.project("write", ref, schema=outcome.SCHEMA_V2)
+        projected = result.project("write", ref)
         self.assertEqual(projected["reason"], "google_bad_request")
         self.assertNotIn("secret-canary", json.dumps(projected))
         with self.assertRaises(ValueError):
@@ -160,12 +155,11 @@ else:
             with self.subTest(code=code):
                 self.assertEqual(outcome.reason_for(exc), code)
 
-    def test_public_locator_is_validated_and_only_added_to_v2(self):
+    def test_public_locator_is_validated(self):
         ref = "R-" + "d" * 32
         artifact = ARTIFACT.copy()
         result = outcome.Outcome("artifact_released", public_artifact_ref=artifact)
-        self.assertNotIn("public_artifact_ref", result.project("read", ref))
-        projected = result.project("read", ref, schema=outcome.SCHEMA_V2)
+        projected = result.project("read", ref)
         self.assertEqual(projected["public_artifact_ref"], artifact)
         self.assertEqual(projected["safe_next"], "use_public_artifact_ref")
         for locator in ("../private", "/private/file", "data/../private", r"data\file.json",
@@ -219,7 +213,7 @@ else:
                 patch.object(receiver, "_exchange") as exchange:
             self.assertEqual(outcome.run_json("read", lambda: receiver.submit({"read": "cells", "args": []})), 1)
             exchange.assert_not_called()
-        self.assertEqual(self.result("connection_unconfirmed")["schema"], outcome.SCHEMA_V2)
+        self.assertEqual(self.result("connection_unconfirmed")["schema"], outcome.SCHEMA)
 
     def test_busy_has_a_distinct_typed_result(self):
         with patch.object(access, "run", return_value=4):
@@ -258,73 +252,39 @@ else:
             task.result()
         self.assertEqual(len(seen), count)
 
-    def test_negotiated_loopback(self):
-        # (peer version, expected probe order, generated result, exit code, displayed schema)
+    def test_loopback_result_matches_local_projection(self):
         released = outcome.Outcome("artifact_released", public_artifact_ref=ARTIFACT.copy())
         rejected = outcome.Outcome("rejected", "private-canary", reason="gas_release_acl")
         staged = outcome.Outcome("rejected", reason="protection", stage="admission")
-        dispatch = server.dispatch
-
-        def peer(request):
-            if request.get("capabilities") and request.get("schema", v1) not in supported[version]:
-                return 1, "unsupported"
-            return dispatch(request)
 
         def run(_store, kind, args, report):
             report("private-canary")
-            return 1 if result is None else outcome.finish(result)
+            return outcome.finish(result)
 
-        v1, v2, v3 = ("spsheet.result/1", "spsheet.result/2", "spsheet.result/3")
-        supported = {v1: (v1,), v2: (v1, v2), v3: (v1, v2, v3)}
-        for version, probes, result, code, displayed in (
-            (v1, (v3, None, v2), released, 0, v1),
-            (v2, (v3, None, v2), None, 1, v1),  # d1a5af8 peer: no v3 stage
-            (v3, (v3,), released, 0, v2),
-            (v3, (v3,), rejected, 1, v2),
-            (v3, (v3,), staged, 1, v3),
-        ):
-            with self.subTest(version=version, displayed=displayed, code=code):
-                with (self.loopback(len(probes) + 1, peer) as seen,
+        for result, code in ((released, 0), (rejected, 1), (staged, 1)):
+            with self.subTest(status=result.status, reason=result.reason):
+                with (self.loopback() as seen,
                       patch.object(execution, "execute", side_effect=run) as execute):
                     self.assertEqual(cli.main(self.args), code)
                 execute.assert_called_once()
-                self.assertEqual(seen[:-1], [dict(capabilities=True, schema=v) if v else {"capabilities": True}
-                                             for v in probes])
-                data = self.result("rejected" if code else "artifact_released")
-                self.assertEqual(data["schema"], displayed)
+                self.assertEqual(seen[0], {"capabilities": True})
+                data = self.result(result.status)
+                self.assertEqual(data["schema"], outcome.SCHEMA)
                 self.assertEqual(set(seen[-1]), {"schema", "payload", "request_ref"})
-                self.assertEqual((seen[-1]["schema"], seen[-1]["request_ref"]), (version, data["request_ref"]))
+                self.assertEqual((seen[-1]["schema"], seen[-1]["request_ref"]), (outcome.SCHEMA, data["request_ref"]))
                 self.assertEqual(seen[-1]["payload"]["read"], "structure")
-                if code == 0 and version != v1:
-                    self.assertEqual(data["public_artifact_ref"], ARTIFACT)
-                else:
-                    self.assertNotIn("public_artifact_ref", data)
-                self.assertEqual(data.get("reason"), result.reason if result is not None else None)
-                self.assertEqual(data.get("stage"), "admission" if result is staged else None)
+                self.assertEqual(data.get("public_artifact_ref"), result.public_artifact_ref)
+                self.assertEqual(data.get("reason"), result.reason)
+                self.assertEqual(data.get("stage"), result.stage)
+                self.assertNotIn("private-canary", json.dumps(data))
 
-    def test_old_peer_receives_no_business_payload(self):
-        with self.loopback(peer=lambda request: (1, "old")) as seen:
-            self.assertEqual(cli.main(self.args), 1)
-        self.assertEqual(seen, [{"capabilities": True, "schema": outcome.SCHEMA_V3}, {"capabilities": True}])
-        self.assertEqual(self.result("unsupported")["safe_next"], "update_receiver")
-
-    def test_legacy_retry_verdict_is_not_upgraded_without_new_evidence(self):
-        def legacy(data):
-            if data == {"capabilities": True}:
-                return 0, outcome.SCHEMA
-            if data.get("capabilities"):
-                return ((0, outcome.SCHEMA_V2) if data["schema"] == outcome.SCHEMA_V2
-                        else (1, "unsupported"))
-            result = outcome.Outcome("duplicate", reason="retry_available")
-            return 1, json.dumps(result.project("write", data["request_ref"], schema=outcome.SCHEMA_V2))
-
-        payload = {"write": {}, "review": True, "project": "demo"}
-        with self.loopback(4, legacy) as seen:
-            self.assertEqual(outcome.run_json("write", lambda: receiver.submit(payload)), 1)
-        data = self.result("duplicate")
-        self.assertEqual([r["payload"] for r in seen if "payload" in r], [payload])
-        self.assertEqual((data["schema"], data["history"], data["safe_next"]),
-                         (outcome.SCHEMA_V2, "unverified", "ask_human_reconcile"))
+    def test_other_version_receives_no_business_payload(self):
+        for answer in ((1, "old"), (0, "spsheet.result/3")):
+            with self.subTest(answer=answer):
+                with self.loopback(1, peer=lambda request: answer) as seen:
+                    self.assertEqual(cli.main(self.args), 1)
+                self.assertEqual(seen, [{"capabilities": True}])
+                self.assertEqual(self.result("unsupported")["safe_next"], "update_receiver")
 
     def test_wrong_ref_unknown_status_and_lost_reply_never_resend(self):
         exchange = receiver._exchange
