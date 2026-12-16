@@ -12,7 +12,7 @@ from .grid_read import metadata_sheets, sheet_id
 from .publication import Publication
 
 KINDS = {
-    "structure": "構造と数式を取得し，案件の data/ に保存．引数は ID [--reviewed-cells ファイル名]",
+    "structure": "構造・数式・直接書式を取得し，案件の data/ に保存．引数は ID [--reviewed-cells ファイル名]",
     "header": "許可範囲の見出し値を取得し，案件の shared/ に保存．引数は --id ID --suggest 範囲 [...]",
     "cells": "人が共有を確定したセル値を shared/ に保存．引数は --id ID --suggest 範囲 [--reason 理由 ...]",
     "gas": "人が配置したGASソースを隠蔽し，共有を確定した内容を sources/ に保存．引数は --id ID または --standalone．共有済みの照合は --verify を追加",
@@ -203,7 +203,7 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
         ui.wrap_to(label, card, 28)
 
     # Disclosure level for THIS run (always allows choosing either limited or full)
-    level_box = ttk.LabelFrame(frame, text="今回の取得でAIに渡す範囲", padding=(12, 8))
+    level_box = ttk.LabelFrame(frame, text="今回の取得でAIに渡す範囲（どちらもフォント・太字・背景色等を含む）", padding=(12, 8))
     level_box.pack(fill="x", pady=(0, 10))
     choice = tk.StringVar(root, value="full" if maximum == "full" else "limited")
     ttk.Radiobutton(
@@ -385,6 +385,25 @@ def _sheet_ids(client, suggestion):
     return [(titles.get(area.sheet), area) for area in suggestion.ranges]
 
 
+def _denied_cells(args, payload, denied):
+    from .cell_selection import proposal_keys, split_cell, cell
+
+    remaining = set(denied)
+    if not remaining:
+        return []
+    for item in payload["cells"]:
+        if (item["sheet"], *split_cell(item["cell"])) in remaining:
+            raise Rejected("共有と却下の座標が重複しています．")
+    result = []
+    for i, area in enumerate(args.ranges, 1):
+        for key in sorted(remaining & proposal_keys((area,))):
+            result.append([i, cell(*key[1:])])
+            remaining.remove(key)
+    if remaining:
+        raise Rejected("提案外の座標は却下できません．")
+    return result
+
+
 def _cell_counts(args, payload):
     from .cell_selection import proposal_keys, split_cell
 
@@ -422,8 +441,11 @@ def _review_cells(suggestion, *, on_title=None):
     try:
         app = review_cells.CellReview(root, suggestion=suggestion, share=True, on_title=on_title)
         root.wait_window(root)
+        denied = getattr(app, "confirmed_denials", ())
         if app.release is not None:
-            return {"ok": True, "release": app.release}
+            return {"ok": True, "release": app.release, "denied": denied}
+        if denied:
+            return {"ok": False, "declined": True, "status": "見送り", "denied": denied}
         failure = getattr(app, "load_failure_reason", None)
         if failure is not None and not app.saves:
             raise Rejected("セルを読み込めなかったため，共有は行っていません．", failure, "review")
@@ -624,7 +646,7 @@ def _perform(store, kind, args, mode, before_publish, policy):
                 for candidate in review_cells.fetch_candidates(client, sid, area, expected_gid=gid,
                                                                epoch=before_publish.attempt):
                     key = (candidate.sheet, candidate.cell)
-                    if key not in seen:
+                    if key not in seen and candidate.value_type != "blank":
                         seen.add(key)
                         candidates.append(candidate)
             payload = review_cells.approved_payload(sid, candidates)
@@ -635,10 +657,17 @@ def _perform(store, kind, args, mode, before_publish, policy):
 
     check()
     result = _review_cells(args, on_title=lambda t: store.set_book_title(sid, t))
-    if result["ok"]:
+    if result["ok"] or result.get("denied"):
         check()
-        payload, name = result["release"]
-        return _publish_cells(args, payload, name, kind, before_publish)
+        payload, name = result["release"] if result["ok"] else ({"cells": []}, None)
+        denied = _denied_cells(args, payload, result.get("denied", ()))
+        if result["ok"]:
+            result = _publish_cells(args, payload, name, kind, before_publish)
+        else:
+            result.update(_cell_counts(args, payload))
+        if denied:
+            result["denied_cells"] = denied
+            result["status"] += "　却下（提案番号:セル） " + ", ".join(f"{i}:{a}" for i, a in denied)
     return result
 
 
@@ -711,6 +740,7 @@ def execute(store, kind, args, *, report=print):
         result_code = outcome.Outcome(verdict, grant_result=grant, attempt_id=attempt, backend=kind,
                                       public_artifact_ref=publication.ref if success else None,
                                       release_handle=result.get("release_handle") if success else None,
+                                      denied_cells=result.get("denied_cells") if verdict in ("artifact_released", "declined") else None,
                                       reason=reason, stage=stage, **counts)
     except ValueError:
         if not publication.visible or verdict != "artifact_released":

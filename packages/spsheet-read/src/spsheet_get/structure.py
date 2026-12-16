@@ -25,7 +25,15 @@ from .progress import Progress
 
 READONLY = google.READONLY
 META_FIELDS = "spreadsheetId,properties(title,locale),namedRanges(namedRangeId,name,range),sheets(tables(name),properties(sheetId,title,index,hidden,sheetType,gridProperties(rowCount,columnCount,frozenRowCount,frozenColumnCount)),conditionalFormats)"
-GRID_FIELDS = "spreadsheetId,sheets(properties(sheetId,title,sheetType),data(startRow,startColumn,rowData(values(userEnteredValue(formulaValue),effectiveValue(errorValue(type)),dataValidation(condition(type,values(userEnteredValue,relativeDate)),strict,showCustomUi)))))"
+# Request direct styles only. Effective styles can reveal conditional results, and textFormat.link contains URLs.
+GRID_FIELDS = (
+    "spreadsheetId,sheets(properties(sheetId,title,sheetType),data(startRow,startColumn,rowData(values("
+    "userEnteredValue(formulaValue),effectiveValue(errorValue(type)),"
+    "userEnteredFormat(backgroundColorStyle,backgroundColor,borders,horizontalAlignment,verticalAlignment,"
+    "wrapStrategy,textRotation,textDirection,padding,numberFormat(type,pattern),"
+    "textFormat(fontFamily,fontSize,bold,italic,underline,strikethrough,foregroundColorStyle,foregroundColor)),"
+    "dataValidation(condition(type,values(userEnteredValue,relativeDate)),strict,showCustomUi)))))"
+)
 HEADER_FIELDS = "spreadsheetId,sheets(properties(sheetId,title,sheetType),data(startRow,startColumn,rowData(values(userEnteredValue(stringValue),effectiveValue(stringValue)))))"
 URL_ID = re.compile(r"(?<=/spreadsheets/d/)[a-zA-Z0-9_-]{20,}")
 DEFAULT_CHUNK_ROWS = 500
@@ -194,7 +202,7 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
     sheets = metadata_sheets(meta, spreadsheet_id)
     meta = meta | {"sheets": sheets}
     include_help = args.include_setting_values and getattr(args, "disclosure", "full") == "full"
-    projection = ("formula", "error", "data_validation") + (("inputMessage",) if include_help else ())
+    projection = ("formula", "error", "data_validation", "userEnteredFormat") + (("inputMessage",) if include_help else ())
     names = workbook_names(meta)
     catalog = workbook_catalog(meta)
     decimal_comma = uses_decimal_comma(meta.get("properties", {}).get("locale", ""))
@@ -216,6 +224,7 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
                  "data_validations": [], "dependencies": [], "dynamic_references": []}
         rows = []
         validations = {}
+        formats = {}
         errors = defaultdict(list)
         setting_deps = []
 
@@ -258,6 +267,9 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
                 if "errorValue" in data.get("effectiveValue", {}):
                     error = data["effectiveValue"]["errorValue"]
                     errors[error.get("type", "ERROR_TYPE_UNSPECIFIED")].append((y, x))
+                if fmt := data.get("userEnteredFormat"):
+                    key = json.dumps(fmt, sort_keys=True, ensure_ascii=False)
+                    formats.setdefault(key, (fmt, []))[1].append((y, x))
                 if "dataValidation" in data:
                     raw_dv = data["dataValidation"]
                     key = json.dumps(raw_dv, ensure_ascii=False, sort_keys=True)
@@ -270,6 +282,8 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
                                         catalog=catalog, sheet_id=props.get("sheetId"))
         sheet["errors"] = [{"type": typ, "count": len(cells), "ranges": ranges(cells)} for typ, cells in sorted(errors.items())]
         sheet["data_validations"] = [{"rule": x["rule"], "ranges": ranges(x["cells"])} for x in validations.values()]
+        if formats:
+            sheet["cell_formats"] = [{"format": fmt, "ranges": ranges(coords)} for fmt, coords in formats.values()]
         for item in validations.values():
             record_setting_deps(item["raw"], {"validation_ranges": ranges(item["cells"])})
         sheet["setting_dependencies"] = setting_deps
@@ -368,12 +382,16 @@ def parse_reviewed_cells(data, spreadsheet_id):
         seen.add(key)
 
         source, value_type, value = item["source"], item["value_type"], item["value"]
-        if (not isinstance(source, str) or source not in {"formula", "input", "calculated"}
+        if (not isinstance(source, str) or source not in {"formula", "input", "calculated", "blank"}
                 or not isinstance(value_type, str)
-                or value_type not in {"string", "number", "boolean"}
+                or value_type not in {"string", "number", "boolean", "blank"}
                 or not isinstance(item["display_value"], str)):
             raise ValueError("reviewed-cells record has an invalid source or value type")
-        if value_type == "string":
+        if value_type == "blank":
+            valid_value = source == "blank" and value is None and item["display_value"] == ""
+        elif source == "blank":
+            valid_value = False
+        elif value_type == "string":
             valid_value = isinstance(value, str)
         elif value_type == "number":
             valid_value = (

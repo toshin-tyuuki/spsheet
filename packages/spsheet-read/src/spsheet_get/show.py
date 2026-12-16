@@ -22,7 +22,7 @@ from .grid_read import GRID_EXTRACTION_STATES
 MAX_RANGES_SHOWN = 8
 MAX_PAGE_SIZE = 100
 SECTIONS = {"formulas": "数式", "errors": "エラー", "formula_analysis_issues": "解析・参照の確認が必要な式",
-            "data_validations": "入力規則", "conditional_formats": "条件付き書式",
+            "cell_formats": "直接書式", "data_validations": "入力規則", "conditional_formats": "条件付き書式",
             "setting_dependencies": "規則内の式の依存"}
 
 
@@ -111,6 +111,10 @@ def render_sheet(sheet: dict, page: dict | None = None, searched: bool = False) 
     if sheet.get("data_validations"):
         lines += ["", "## 入力規則"]
         lines += [f"{_ranges(item.get('ranges'))}  " + _rule(item) for item in sheet["data_validations"] if isinstance(item, dict)]
+    if sheet.get("cell_formats"):
+        lines.append("## 直接書式")
+        lines += [f"{_ranges(item.get('ranges'))}  " + compact.flat(item.get("format"))
+                  for item in sheet["cell_formats"] if isinstance(item, dict)]
     if sheet.get("conditional_formats"):
         lines += ["", "## 条件付き書式"]
         lines += [f"{_ranges(item.get('ranges'))}  " + _rule(item) for item in sheet["conditional_formats"] if isinstance(item, dict)]

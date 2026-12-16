@@ -34,5 +34,5 @@ def _submit(kind, rest):
         print(exc, file=sys.stderr)
         return outcome.finish(outcome.Outcome("invalid", reason="read_arguments_invalid", stage="prepare"))
     if receiver.enabled():
-        return receiver.submit({"read": kind, "args": rest})
+        return receiver.submit({"read": kind, "args": rest}, proposals=getattr(args, "ranges", ()))
     return execution.run(kind, args)

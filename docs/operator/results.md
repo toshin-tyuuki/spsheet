@@ -3,18 +3,18 @@
 `spsheet-read request <種類>` と `spsheet-write plan` に `--result-format=json`（または `--result-format json`）を付ける．`request <種類>` または `plan` の後，オプション終端の `--` より前に置く．ヘルプ表示には付けない．無指定なら人向けの表示になる．`show --json` は別の機能である．
 
 ```json
-{"schema":"spsheet.result/4","command":"write","request_ref":"R-0123456789abcdef0123456789abcdef","status":"unknown","phase":"terminal","effect":"unknown","history":"unverified","retryability":"never_same_attempt","safe_next":"ask_human_reconcile","selected_count":0,"unselected_count":0,"grant_result":"unchanged"}
+{"schema":"spsheet.result/5","command":"write","request_ref":"R-0123456789abcdef0123456789abcdef","status":"unknown","phase":"terminal","effect":"unknown","history":"unverified","retryability":"never_same_attempt","safe_next":"ask_human_reconcile","selected_count":0,"unselected_count":0,"grant_result":"unchanged"}
 ```
 
 公開済み成果物を含む結果の例を示す．
 
 ```json
-{"schema":"spsheet.result/4","command":"read","request_ref":"R-0123456789abcdef0123456789abcdef","status":"artifact_released","phase":"terminal","effect":"published","history":"recorded","retryability":"never_same_attempt","safe_next":"use_public_artifact_ref","selected_count":0,"unselected_count":0,"grant_result":"unchanged","public_artifact_ref":{"project":"案件A","scope":"structure","locator":"data/structure-20261215-123456-123456.json","sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}
+{"schema":"spsheet.result/5","command":"read","request_ref":"R-0123456789abcdef0123456789abcdef","status":"artifact_released","phase":"terminal","effect":"published","history":"recorded","retryability":"never_same_attempt","safe_next":"use_public_artifact_ref","selected_count":0,"unselected_count":0,"grant_result":"unchanged","public_artifact_ref":{"project":"案件A","scope":"structure","locator":"data/structure-20261215-123456-123456.json","sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}
 ```
 
 標準出力は1行のJSON．送信前に標準エラーに出る `request_ref` と結果の番号を照合する．これは検索用の乱数で，承認・再送・履歴閲覧権限には使えない．本文，実行者専用のパス，選択した操作の番号は含まない．
 
-形式は `spsheet.result/4` だけである．受信方式では送信側と受信側が同じ版である必要がある．異なる版の受信側には，表示形式にかかわらず業務依頼を送らず，`unsupported` を返す．受信側も版のない依頼を実行しない．
+形式は `spsheet.result/5` だけである．受信方式では送信側と受信側が同じ版である必要がある．異なる版の受信側には，表示形式にかかわらず業務依頼を送らず，`unsupported` を返す．受信側も版のない依頼を実行しない．
 
 確定した公開成果物がある場合は `public_artifact_ref` に案件名，範囲，案件内の場所（locator），SHA-256を含める．`release_handle` はGAS世代IDの照合用で，これだけからファイルの場所を推測しない．
 
@@ -22,7 +22,9 @@
 
 失敗した段階が分かる場合の `stage` と，対象数を定義できる場合の `proposed_count` は任意項目である．`phase=terminal` は処理結果の終端を示し，`stage` とは別である．段階は受付・履歴準備・取得準備・確認・直前照合・送信・公開・結果照合のいずれかで，無い場合は推測しない．`reason` は固定コードであり，APIの例外文や内部値は含まない．
 
-書き込みで「未承認」の場合は選択・未選択を数えない．セル共有では `selected_count` は実際の公開数，`unselected_count` は提案のうち公開されなかった座標数．未取得と空欄の内訳や内容をAIに返さない．人が提案の外を指定すれば，公開数は元の提案数を超えることがある．
+書き込みで「未承認」の場合は選択・未選択を数えない．セル共有では `selected_count` は実際の公開数，`unselected_count` は提案のうち公開されなかった座標数．明示的に共有された空欄も公開数に含む．未共有セルの値や空欄・未取得の内訳は返さない．人が提案の外を指定すれば，公開数は元の提案数を超えることがある．
+
+人が明示して通知した却下だけを `denied_cells` で返す．各要素は [1始まりの提案番号，セル番地] で，例えば `[[2,"B3"]]` は2件目の `--suggest` のタブのB3を表す．重なる場合は最初の提案番号を使う．却下は `unselected_count` の内数で，共有と同時なら `artifact_released`，却下だけなら `declined` になる．通知がない座標を却下と推定しない．通知は今回限りで，今後の許可設定は変わらない．
 
 再確認の条件を判定した `retry_available` のときは `history=not_asserted`，`safe_next=ask_human_review`．既知の履歴を解決すべき重複や，結果不明の場合は `ask_human_reconcile`．どちらも同じ試行をAIが再送できない．
 

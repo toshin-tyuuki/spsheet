@@ -64,7 +64,9 @@ class Candidate:
 
     @property
     def selectable(self) -> bool:
-        return self.value_type in ("string", "number", "boolean")
+        return self.value_type in ("string", "number", "boolean") or (
+            self.value_type == "blank" and self.source == "blank" and self.value is None and not self.display_value
+        )
 
 
 @dataclass(frozen=True)
@@ -253,7 +255,7 @@ class SelectionStore:
         self._cells: dict[tuple[str, int, int], Candidate] = {}
         self._selected: dict[tuple[str, int, int], Candidate] = {}
         self._masked: dict[tuple[str, int, int], str] = {}
-        self._tiles: set[tuple[str | None, int | str, str, int, int]] = set()
+        self._tiles: dict[tuple[str | None, int | str, str, int, int], CellRange] = {}
         self._plan_cursor = None
         self._pending_undo: dict[tuple[str, int, int], tuple[bool, str | None, Candidate | None]] | None = None
 
@@ -315,8 +317,9 @@ class SelectionStore:
         return inverse or None
 
     def is_loaded(self, sheet: str, row: int, col: int) -> bool:
-        """Has the block holding this cell been read? (A read cell that is empty has no entry in `get`.)"""
-        return self._tile_key(sheet, (row - 1) // TILE_ROWS, (col - 1) // TILE_COLS) in self._tiles
+        """Check actual coverage, including clipped tiles at the edge of the sheet."""
+        box = self._tiles.get(self._tile_key(sheet, (row - 1) // TILE_ROWS, (col - 1) // TILE_COLS))
+        return box is not None and box.contains((sheet, row, col))
 
     def _tile_key(self, sheet: str, block_row: int, block_col: int) -> tuple:
         return (self.spreadsheet_id, self._sheet_ids.get(sheet, sheet), self.epoch, block_row, block_col)
@@ -324,7 +327,7 @@ class SelectionStore:
     def mark_loaded(self, requested: CellRange) -> None:
         for block_row in range((requested.first_row - 1) // TILE_ROWS, (requested.last_row - 1) // TILE_ROWS + 1):
             for block_col in range((requested.first_col - 1) // TILE_COLS, (requested.last_col - 1) // TILE_COLS + 1):
-                self._tiles.add(self._tile_key(requested.sheet, block_row, block_col))
+                self._tiles[self._tile_key(requested.sheet, block_row, block_col)] = requested
         if self._plan_cursor is not None:
             key, cursor, pending, exhausted = self._plan_cursor
             if pending is not None and pending.sheet == requested.sheet and not (
@@ -434,15 +437,15 @@ class SelectionStore:
             ]
         for key in inside:
             del self._cells[key]
-        non_blank_keys = []
+        loaded_keys = []
         for candidate in candidates:
-            if candidate.value_type == "blank" and not candidate.display_value:
+            if candidate.value_type == "blank" and not candidate.display_value and candidate.source in ("blank", "empty"):
                 continue
             k = self.key(candidate)
             self._cells[k] = candidate
-            non_blank_keys.append(k)
+            loaded_keys.append(k)
         dropped = 0
-        touched = set(inside) | set(non_blank_keys)
+        touched = set(inside) | set(loaded_keys)
         # The display string and source are exported too, not just the typed value.
         for key in touched:
             if key in self._selected and self._selected[key] != self._cells.get(key):
@@ -450,6 +453,14 @@ class SelectionStore:
                 self._masked.pop(key, None)
                 dropped += 1
         return dropped
+
+    def include_loaded_blanks(self, area: CellRange) -> None:
+        # Sheets omits trailing empty cells. Materialize only explicitly requested, loaded coordinates.
+        if area.size > MAX_FETCH_CELLS:
+            raise ValueError("空欄を含める範囲が大きすぎます")
+        for key in proposal_keys((area,)):
+            if key not in self._cells and self.is_loaded(*key):
+                self._cells[key] = Candidate(key[0], cell(*key[1:]), "blank", "blank", None, "")
 
     def selectable_keys_in(self, area: CellRange) -> list[tuple[str, int, int]]:
         """Return loaded selectable keys inside `area` in row-major order."""

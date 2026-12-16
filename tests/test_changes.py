@@ -182,6 +182,27 @@ class ChangesTest(unittest.TestCase):
         self.assertEqual(len(batch.requests), 3)
         self.assertIn("pivotTable", batch.requests[1]["updateCells"]["rows"][0]["values"][0])
 
+    def test_format_compiles_standard_cell_format_fields(self):
+        proposal = plan(op("format", "明細", range="A1:B2", style={
+            "bold": True, "italic": True, "fontFamily": "Arial", "fontSize": 12, "textColor": "#123456",
+            "background": "#abcdef", "horizontalAlignment": "CENTER",
+            "verticalAlignment": "MIDDLE", "wrap": "WRAP", "pattern": "0.00%",
+        }))
+        request = compile_changes(proposal, metadata()).requests[0]["repeatCell"]
+        self.assertEqual(request["fields"].count("userEnteredFormat."), 10)
+        self.assertEqual(request["cell"]["userEnteredFormat"]["textFormat"]["fontFamily"], "Arial")
+        self.assertEqual(request["cell"]["userEnteredFormat"]["numberFormat"],
+                         {"type": "NUMBER", "pattern": "0.00%"})
+
+    def test_theme_border_and_conditional_style_restrictions(self):
+        style = {"background": "ACCENT1", "borders": {"bottom": {"style": "SOLID", "color": "#123456"}}}
+        request = compile_changes(plan(op("format", range="A1", style=style)), metadata()).requests[0]["repeatCell"]
+        self.assertEqual(request["fields"], "userEnteredFormat.backgroundColorStyle,userEnteredFormat.borders.bottom")
+        self.assertEqual(request["cell"]["userEnteredFormat"]["backgroundColorStyle"], {"themeColor": "ACCENT1"})
+        for invalid in ({"fontFamily": "Arial"}, {"underline": True}, style):
+            with self.assertRaises(ReviewError):
+                plan(op("conditional", range="A1", formula="=TRUE", style=invalid))
+
     def test_reject_invalid(self):
         for items in [(WRITE, WRITE), (op("delete"), WRITE), (op("remove", axis="ROWS", start=True, count=2),),
                       (op("write", range="A1", values=[[{"formula": "=1", "hidden": 1}]]),),

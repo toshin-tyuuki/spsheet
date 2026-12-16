@@ -102,6 +102,34 @@ def fake_client(http):
 
 
 class StructureTest(unittest.TestCase):
+    def test_direct_formats_include_blanks_and_limit_custom_text(self):
+        from spsheet_get import show, check, redact, compact
+        fmt = {"textFormat": {"fontFamily": "Arial", "fontSize": 11, "bold": True},
+               "backgroundColorStyle": {"themeColor": "ACCENT2"},
+               "numberFormat": {"type": "NUMBER", "pattern": "private-canary"}}
+
+        class Styled(FakeHTTP):
+            def fetch_sheet_metadata(self, spreadsheet_id, params):
+                data = super().fetch_sheet_metadata(spreadsheet_id, params)
+                if params["fields"] == s.GRID_FIELDS:
+                    for row in data["sheets"][0]["data"][0]["rowData"]:
+                        row["values"].append({"userEnteredFormat": fmt})
+                return data
+
+        self.assertIn("userEnteredFormat", s.GRID_FIELDS)
+        self.assertNotIn("effectiveFormat", s.GRID_FIELDS)
+        self.assertNotIn("link", s.GRID_FIELDS)
+        args = argparse.Namespace(header=[], chunk_rows=None, include_setting_values=False)
+        book, _ = s.inspect_one(fake_client(Styled()), "abcdefghijklmnopqrstuv", args)
+        doc = compact.to_v2({"spreadsheets": [book]})
+        self.assertEqual(doc["spreadsheets"][0]["sheets"][0]["cell_formats"], [{"format": fmt, "ranges": ["C1:C2"]}])
+        safe = redact.limited(doc)
+        self.assertNotIn("private-canary", str(safe))
+        self.assertFalse(check.reasons_not_default(safe))
+        text = show.render_sheet(safe["spreadsheets"][0]["sheets"][0])
+        for token in ("Arial", "bold", "ACCENT2", "C1:C2"):
+            self.assertIn(token, text)
+
     def test_validation_message_requires_explicit_full_projection(self):
         class HelpHTTP(FakeHTTP):
             def fetch_sheet_metadata(self, spreadsheet_id, params):

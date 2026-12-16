@@ -13,6 +13,33 @@
     ]
   },
   "properties": {
+    "CellFormat": {
+      "backgroundColor": "Color",
+      "backgroundColorStyle": "ColorStyle",
+      "borders": "Borders",
+      "horizontalAlignment": "string",
+      "verticalAlignment": "string",
+      "wrapStrategy": "string",
+      "textRotation": "TextRotation",
+      "textDirection": "string",
+      "padding": "Padding",
+      "numberFormat": "NumberFormat",
+      "textFormat": "TextFormat"
+    },
+    "NumberFormat": {
+      "type": "string",
+      "pattern": "string"
+    },
+    "TextFormat": {
+      "bold": "boolean",
+      "fontFamily": "string",
+      "fontSize": "integer",
+      "foregroundColor": "Color",
+      "foregroundColorStyle": "ColorStyle",
+      "italic": "boolean",
+      "strikethrough": "boolean",
+      "underline": "boolean"
+    },
     "Spreadsheet": {
       "comments": "CommentThread",
       "commentsViewMode": "string",

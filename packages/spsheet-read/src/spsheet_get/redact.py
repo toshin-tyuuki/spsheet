@@ -193,11 +193,17 @@ def _settings(values, sheets, names, decimal_comma, aliases):
             elif key == "format":
                 # Formatting can contain links and custom text; retain visual style only.
                 if isinstance(value, dict):
-                    visual = {k: value[k] for k in ("backgroundColor", "horizontalAlignment", "verticalAlignment") if k in value}
+                    visual = {k: value[k] for k in (
+                        "backgroundColor", "backgroundColorStyle", "horizontalAlignment", "verticalAlignment",
+                        "wrapStrategy", "textRotation", "textDirection", "padding", "borders"
+                    ) if k in value}
+                    number = value.get("numberFormat")
+                    if isinstance(number, dict) and "type" in number:
+                        visual["numberFormat"] = {"type": number["type"]}
                     text = value.get("textFormat")
                     if isinstance(text, dict):
                         visual["textFormat"] = {k: text[k] for k in (
-                            "bold", "italic", "strikethrough", "underline", "fontFamily", "fontSize", "foregroundColor"
+                            "bold", "italic", "strikethrough", "underline", "fontFamily", "fontSize", "foregroundColor", "foregroundColorStyle"
                         ) if k in text}
                     safe[key] = visual
             elif key == "gradient" and isinstance(value, dict):
@@ -325,7 +331,7 @@ def limited(document: dict, dialects=(), pseudonyms: Pseudonyms | None = None) -
                     entries.append(item)
                 if entries:
                     safe[key] = entries
-            for key in ("data_validations", "conditional_formats"):
+            for key in ("data_validations", "conditional_formats", "cell_formats"):
                 if key in sheet:
                     safe[key] = _settings(sheet[key], sheet_names, named, decimal_comma, aliases)
             if isinstance(sheet.get("setting_dependencies"), list):

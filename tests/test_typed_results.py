@@ -28,6 +28,28 @@ class TypedResults(OfflineProject):
     def result(self, status):
         return super().result(status, SID)
 
+    def test_explicit_denials_with_and_without_blank_publication(self):
+        args = ["request", "cells", "--project", "demo", "--id", SID, "--suggest", "Tab!A1:C1",
+                "--suggest", "Tab!B1", "--result-format=json"]
+        blank = dict(sheet="Tab", cell="A1", source="blank", value_type="blank", value=None, display_value="")
+        payload = dict(spreadsheet_id=SID, cells=[blank])
+        self.assertEqual(execution.structure.parse_reviewed_cells(json.dumps(payload).encode(), SID), [blank])
+        for bad in (dict(blank, value=0), dict(blank, source="formula"), dict(blank, display_value="private-canary")):
+            with self.assertRaises(ValueError):
+                execution.structure.parse_reviewed_cells(json.dumps(dict(payload, cells=[bad])).encode(), SID)
+        for publish in (True, False):
+            review = {"ok": publish, "denied": {("Tab", 1, 2)}, "declined": not publish,
+                      "status": "見送り", "release": (payload, None)}
+            with self.loopback(), patch.object(execution, "_review_cells", return_value=review):
+                self.assertEqual(cli.main(args), 0 if publish else 1)
+            data = self.result("artifact_released" if publish else "declined")
+            self.assertEqual(data["denied_cells"], [[1, "B1"]])
+            self.assertEqual(data["unselected_count"], 2 if publish else 3)
+        _, parsed = execution.read_request("cells", args[2:])
+        for key in (("Tab", 1, 1), ("private-canary", 1, 2)):
+            with self.assertRaises(execution.Rejected):
+                execution._denied_cells(parsed, payload, {key})
+
     def test_manual_header_receipt_matches_wire_result(self):
         payload = {"spreadsheet_id": SID, "cells": [{"sheet": "Tab", "cell": "A1", "value": "private-canary"}]}
         args = ["--project", "demo", "--id", SID, "--suggest", "Tab!A1", "--result-format=json"]

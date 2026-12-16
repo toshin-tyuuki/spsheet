@@ -45,7 +45,7 @@ FIELDS = (
     "effectiveValue(stringValue,numberValue,boolValue,errorValue(type)),formattedValue))))"
 )
 SHEET_FIELDS = "properties(title),sheets(properties(sheetId,title,hidden,sheetType,gridProperties(rowCount,columnCount)))"
-TYPE_LABELS = {"string": "文字列", "number": "数値", "boolean": "真偽値"}
+TYPE_LABELS = {"blank": "空欄", "string": "文字列", "number": "数値", "boolean": "真偽値"}
 SOURCE_LABELS = {
     "formula": "数式の計算結果",
     "input": "直接入力",
@@ -215,7 +215,7 @@ def proposal_issues(store, areas, bounds=None) -> list[str]:
             reason = "未取得"
         elif candidate is None:
             reason = "空欄" if store.is_loaded(*key) else "未取得"
-        elif candidate.selectable:
+        elif candidate.selectable and candidate.value_type != "blank":
             reason = "未選択"
         else:
             reason = {"blank": "空欄", "error": "エラー"}.get(candidate.value_type, "非対応")
@@ -638,6 +638,12 @@ class CellReview:
         self.save_button = ttk.Button(footer, text=confirm_label, style="Primary.TButton",
                                       command=self.save, state="disabled")
         self.save_button.pack(side="right")
+        choices = ttk.Frame(outer)
+        choices.pack(side="bottom", fill="x")
+        self.include_blanks = tk.BooleanVar(master=root)
+        ttk.Checkbutton(choices, text="空欄も追加", variable=self.include_blanks).pack(side="right")
+        if self.share and self.suggestion.ranges:
+            ttk.Button(choices, text="却下を指定…", command=self.choose_denials).pack(side="right")
         ttk.Button(footer, text="全件除外", style="Plain.TButton", command=self.clear_all).pack(side="right", padx=(0, 6))
         ttk.Button(footer, text="操作一覧 (F1)", style="Plain.TButton",
                    command=self.show_shortcuts).pack(side="right", padx=(0, 6))
@@ -934,9 +940,18 @@ class CellReview:
         self._add_ranges(valid, suggestion.groups)
 
     def _add_ranges(self, areas, groups=()) -> None:
+        include = hasattr(self, "include_blanks") and self.include_blanks.get()
+        if include and sum(area.size for area in areas) > MAX_FETCH_CELLS:
+            self.status.set(f"空欄も追加する場合は一度に{MAX_FETCH_CELLS}セル以下を指定してください．")
+            return
+
         def finish():
             self._begin_undo()
-            keys = {k for area in areas for k in self.store.selectable_keys_in(area)}
+            if include:
+                for area in areas:
+                    self.store.include_loaded_blanks(area)
+            keys = {k for area in areas for k in self.store.selectable_keys_in(area)
+                    if include or self.store.get(*k).value_type != "blank"}
             added = self.store.set_selected(keys, True)
             if groups:
                 self.store.apply_groups({k: name for k, name in self.store.mask_targets(groups).items() if k in keys})
@@ -1581,7 +1596,8 @@ class CellReview:
                     return
             self.detail_text.set(f"{name} ｜ 未取得")
         elif candidate is None or candidate.value_type == "blank":
-            self.detail_text.set(f"{name} ｜ 空欄（選択できません）")
+            state = "追加済み" if self.store.is_selected(self.detail_key) else "「空欄も追加」で選択可能"
+            self.detail_text.set(f"{name} ｜ 空欄（{state}）")
         elif candidate.value_type == "error":
             self.detail_text.set(f"{name} ｜ エラー: {candidate.error_type}（選択できません）")
         elif not candidate.selectable:
@@ -1665,7 +1681,7 @@ class CellReview:
                        for k, group in expected.items())
         issues = self.store.warnings()
         if mismatch:
-            issues.append(f"提案された仮名化と異なるセルが {mismatch} 件あります．真偽値は仮名化できません．")
+            issues.append(f"提案された仮名化と異なるセルが {mismatch} 件あります．真偽値・空欄は仮名化できません．")
         issues.extend(proposal_issues(self.store, suggestion.ranges, self._sheet_bounds()))
         proposed = proposal_keys(suggestion.ranges)
         inside = sum(map(self.store.is_selected, proposed))
@@ -1783,10 +1799,59 @@ class CellReview:
         self.saved_keys = selected_keys
         self.saves.append((spreadsheet_id, frozenset(key for key, _ in selected_keys)))
 
+    def choose_denials(self):
+        if self._batch_job or self.store.spreadsheet_id != self.suggestion.spreadsheet_id:
+            self.status.set("対象の読み込みと追加が完了してから指定してください．")
+            return
+        keys = sorted(k for k in proposal_keys(self.suggestion.ranges) if not self.store.is_selected(k))
+        if not keys:
+            self.status.set("却下できる提案セルはありません．共有対象から外してから指定してください．")
+            return
+        dialog = tk.Toplevel(self.root)
+        dialog.title("却下する提案セル")
+        dialog.transient(self.root)
+        ttk.Label(dialog, text="選んだ座標だけをAIに通知します．値は送らず，今後の依頼も制限しません．").pack(padx=12, pady=8)
+        box = tk.Listbox(dialog, selectmode="multiple", exportselection=False, height=14)
+        ui.scroll_when_needed(box)
+        box.pack(fill="both", expand=True, padx=12)
+        pending = getattr(self, "pending_denials", set())
+        for i, key in enumerate(keys):
+            box.insert("end", f"{cell(*key[1:])}  {key[0]}")
+            if key in pending:
+                box.selection_set(i)
+
+        def accept():
+            chosen = {keys[i] for i in box.curselection()}
+            if not self.store.count and chosen:
+                if not self.confirm_denials(chosen):
+                    return
+                self.confirmed_denials = chosen
+                self._cancel_timers()
+                self.root.destroy()
+                return
+            self.pending_denials = chosen
+            self.status.set(f"却下候補 {len(chosen)} 件．AIへの共有確定時に再確認します．")
+            dialog.destroy()
+
+        row = ttk.Frame(dialog)
+        row.pack(fill="x", padx=12, pady=8)
+        ttk.Button(row, text="全選択", command=lambda: box.selection_set(0, "end")).pack(side="left")
+        ttk.Button(row, text="全解除", command=lambda: box.selection_clear(0, "end")).pack(side="left")
+        ttk.Button(row, text="取消", command=dialog.destroy).pack(side="right")
+        ttk.Button(row, text="指定" if self.store.count else "却下だけ通知…", command=accept).pack(side="right")
+        dialog.grab_set()
+        box.focus_set()
+
+    def confirm_denials(self, keys):
+        return messagebox.askyesno("却下の通知", f"指定した提案セル {len(keys)} 件の却下をAIに通知しますか？",
+                                   parent=self.root, default="no")
+
     def confirm_release(self, payload: dict) -> None:
         cells = payload.get("cells") if isinstance(payload, dict) else None
         if (not isinstance(cells, list) or not cells or
-                any(not isinstance(item, dict) or item.get("value_type") not in ("string", "number", "boolean")
+                any(not isinstance(item, dict) or item.get("value_type") not in ("string", "number", "boolean", "blank")
+                    or (item.get("value_type") == "blank" and (item.get("source") != "blank"
+                        or item.get("value", False) is not None or item.get("display_value") != ""))
                     for item in cells)):
             self.status.set("共有できるセルがありません．適格な値を選び直してください．")
             return
@@ -1806,6 +1871,12 @@ class CellReview:
             name = None
         # ConfirmDialog already presented the exact cells, project, target ID and destination;
         # avoid a redundant modal dialog here. Execution re-checks grants before publishing.
+        denied = getattr(self, "pending_denials", set()) - {
+            (item["sheet"], *split_cell(item["cell"])) for item in cells
+        }
+        if denied and not self.confirm_denials(denied):
+            return
+        self.confirmed_denials = denied
         self.release = payload, name
         self._cancel_timers()
         self.root.destroy()

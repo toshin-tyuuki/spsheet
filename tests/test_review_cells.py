@@ -368,6 +368,19 @@ class SelectionStoreTest(unittest.TestCase):
         store.apply_groups({("A", 1, 1): "生徒"})
         self.assertEqual(keys, store.selected_keys())
 
+    def test_blank_selection_requires_exact_read_coverage_and_no_formula(self):
+        store = SelectionStore()
+        store.reset(SID, ["S"])
+        loaded = CellRange("S", 1, 1, 1, 3)
+        store.update(loaded, [Candidate("S", "A1", "formula", "blank", None, ""),
+                              Candidate("S", "B1", "formula", "string", "", "")])
+        store.mark_loaded(loaded)
+        area = CellRange("S", 1, 1, 1, 4)
+        store.include_loaded_blanks(area)
+        store.set_selected(store.selectable_keys_in(area), True)
+        self.assertEqual([(x["cell"], x["value"]) for x in store.payload()["cells"]], [("B1", ""), ("C1", None)])
+        self.assertFalse(store.is_loaded("S", 1, 4))
+
     def test_only_cells_that_were_shown_and_can_be_taken_are_selectable(self):
         store = self.make()
         changed = store.set_selected([("名簿", 1, 1), ("名簿", 2, 1), ("名簿", 9, 9), ("評価", 1, 1)], True)
@@ -790,13 +803,26 @@ class CellInteractionTest(unittest.TestCase):
                 self.assertEqual(app.store.count, 1)
                 self.assertEqual(app.saves, [(SID, frozenset({("S", 1, 1), ("S", 2, 1)}))])
 
-    def test_blank_only_selection_cannot_reach_the_share_confirmation(self):
+    def test_blank_only_selection_can_reach_share_confirmation(self):
+        self.app.include_blanks = mock.Mock()
+        self.app.include_blanks.get.return_value = True
         self.select_sample("C1")
-        with mock.patch.object(self.app, "confirm_values") as review:
+        with mock.patch.object(self.app, "confirm_values", return_value="share"):
             self.app.save()
-        review.assert_not_called()
-        self.assertIsNone(self.app.release)
-        self.assertIn("セルを追加してください", self.app.status.get())
+        self.assertEqual(self.app.release[0]["cells"][0]["value_type"], "blank")
+        self.assertIsNone(self.app.release[0]["cells"][0]["value"])
+        self.assertEqual(self.app.release[0]["cells"][0]["display_value"], "")
+
+    def test_denial_cancel_and_subsequent_selection(self):
+        app = self.app
+        self.select_sample()
+        app.pending_denials = {("S", 1, 1), ("S", 2, 1)}
+        with mock.patch.object(app, "confirm_denials", side_effect=[False, True]) as confirm:
+            app.confirm_release(app.store.payload())
+            self.assertIsNone(app.release)
+            app.confirm_release(app.store.payload())
+            confirm.assert_called_with({("S", 2, 1)})
+        self.assertEqual(app.confirmed_denials, {("S", 2, 1)})
 
     def test_decline_and_private_save_never_release_or_choose_a_project_path(self):
         app = self.app
@@ -823,7 +849,9 @@ class CellInteractionTest(unittest.TestCase):
         app = self.app
         self.select_sample()
         payload = app.store.payload()
-        for invalid in (dict(payload, cells=[]), dict(payload, cells=[{"value_type": "blank"}]),
+        blank_payload = dict(payload, cells=[{"sheet": "名簿", "cell": "A2", "source": "blank",
+                                              "value_type": "blank", "value": None, "display_value": ""}])
+        for invalid in (dict(payload, cells=[]),
                         dict(payload, spreadsheet_id="Z" * 24)):
             app.confirm_release(invalid)
             self.assertIsNone(app.release)
@@ -831,6 +859,11 @@ class CellInteractionTest(unittest.TestCase):
         app.confirm_release(payload)
         app.root.destroy.assert_called_once()
         self.assertEqual(app.release, (payload, None))
+
+        app.root.destroy.reset_mock()
+        app.release = None
+        app.confirm_release(blank_payload)
+        self.assertEqual(app.release, (blank_payload, None))
 
         existing = Path(self.enterContext(tempfile.TemporaryDirectory())) / "taken.json"
         existing.write_bytes(b"{}")

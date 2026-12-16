@@ -98,7 +98,7 @@ def _probe(port, key, request):
         return _exchange(sock, stream, key, nonce, encode(request), 5)
 
 
-def submit(request):
+def submit(request, *, proposals=()):
     ref = outcome.request_ref.get()
 
     def fail(status, *, stage=None):
@@ -138,7 +138,19 @@ def submit(request):
                                         grant_result=result.get("grant_result"), release_handle=result.get("release_handle"),
                                         public_artifact_ref=result.get("public_artifact_ref"),
                                         reason=result.get("reason"), stage=result.get("stage"),
-                                        proposed_count=result.get("proposed_count"))
+                                        proposed_count=result.get("proposed_count"),
+                                        denied_cells=result.get("denied_cells"))
+                if value.denied_cells:
+                    from . import cell
+                    if request.get("read") not in ("cells", "header"):
+                        raise ValueError
+                    allowed = {}
+                    for index, area in enumerate(proposals, 1):
+                        for row in range(area.first_row, area.last_row + 1):
+                            for col in range(area.first_col, area.last_col + 1):
+                                allowed.setdefault((area.sheet, cell(row, col)), index)
+                    if not set(map(tuple, value.denied_cells)) <= {(i, a) for (_, a), i in allowed.items()}:
+                        raise ValueError
                 if value.code != code or value.project("read" if "read" in request else "write", ref) != result:
                     raise ValueError
                 return outcome.finish(value)

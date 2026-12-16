@@ -32,7 +32,7 @@ INLINE_DEPTH = 6  # containers at this nesting depth or deeper are written on on
 INLINE_WIDTH = 80  # shorter containers are written on one line at any depth
 
 LIST_SECTIONS = ("formulas", "dependencies", "dynamic_references", "formula_analysis_issues",
-                 "errors", "data_validations", "conditional_formats", "setting_dependencies")
+                 "errors", "data_validations", "cell_formats", "conditional_formats", "setting_dependencies")
 PROPERTY_KEYS = {"sheetId", "title", "index", "hidden", "sheetType", "gridProperties"}
 GRID_KEYS = {"rowCount", "columnCount", "frozenRowCount", "frozenColumnCount"}
 _VERTICAL_RANGE = re.compile(r"([A-Z]{1,3})([0-9]+)(?::([A-Z]{1,3})([0-9]+))?")

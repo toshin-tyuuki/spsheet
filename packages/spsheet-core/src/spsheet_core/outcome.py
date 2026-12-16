@@ -7,7 +7,7 @@ import sys
 
 from . import projects
 
-SCHEMA = "spsheet.result/4"
+SCHEMA = "spsheet.result/5"
 HEADER_NAME = re.compile(r"header-\d{8}-\d{6}-\d{6}-[0-9a-f]{10}\.json")
 request_ref = ContextVar("request_ref", default=None)
 current = ContextVar("current", default=None)
@@ -142,7 +142,7 @@ class Outcome(str):
     """Keep v1 display compatibility while carrying an independent verdict."""
     def __new__(cls, status, message="", *, selected_count=0, unselected_count=0,
                 grant_result="unchanged", attempt_id=None, backend=None, release_handle=None,
-                public_artifact_ref=None, reason=None, stage=None, proposed_count=None):
+                public_artifact_ref=None, reason=None, stage=None, proposed_count=None, denied_cells=None):
         if reason is not None and reason not in REASONS:
             raise ValueError
         if stage is not None and stage not in STAGES:
@@ -150,6 +150,15 @@ class Outcome(str):
         if proposed_count is not None and (type(proposed_count) is not int or proposed_count < 0):
             raise ValueError
         self = super().__new__(cls, message)
+        if denied_cells is not None:
+            if (status not in ("artifact_released", "declined") or not isinstance(denied_cells, list)
+                    or not 1 <= len(denied_cells) <= min(2400, unselected_count)
+                    or any(not isinstance(pair, list) or len(pair) != 2 or type(pair[0]) is not int
+                           or not 1 <= pair[0] <= 12 or not isinstance(pair[1], str)
+                           or not re.fullmatch(r"[A-Z]{1,3}[1-9][0-9]{0,9}", pair[1]) for pair in denied_cells)
+                    or len(set(map(tuple, denied_cells))) != len(denied_cells)):
+                raise ValueError
+        self.denied_cells = denied_cells
         self.reason, self.stage, self.proposed_count = reason, stage, proposed_count
         self.code, self.effect = RESULTS[status]
         if grant_result not in ("unchanged", "saved", "conflict", "failed"):
@@ -198,6 +207,10 @@ class Outcome(str):
         for key in ("release_handle", "public_artifact_ref", "reason", "stage", "proposed_count"):
             if getattr(self, key) is not None:
                 result[key] = getattr(self, key)
+        if self.denied_cells is not None:
+            if command != "read":
+                raise ValueError
+            result["denied_cells"] = self.denied_cells
         if self.proposed_count is not None and command == "write":
             # The DB uses (0, N) for a proposal without approval.
             # This is not a decision to exclude N operations.

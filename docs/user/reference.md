@@ -99,6 +99,7 @@ uv run --locked --no-sync spsheet-read structure スプレッドシートID --he
 | --- | --- |
 | `formulas` | 式の位置を基準に相対参照を正規化して，同じ形の式を集約した結果．`formula` は代表式，`count` は式のセル数，`ranges` は実際に式が入力された位置． |
 | `errors` | エラーの種別，件数 `count`，セル範囲 `ranges`．範囲が20を超える種別は，セル数の多い20範囲だけを `ranges` に残し，省いた個数を `ranges_omitted`，列ごとのセル数を `by_column` に示す．`count` は常に全体の件数． |
+| `cell_formats` | 空欄を含むセルの直接書式を `format` と同じ書式の範囲 `ranges` にまとめる．限定開示でもフォント名，太字，塗りつぶし，配置，罫線，表示形式の種類などが含まれる．独自の表示パターンは詳細開示のみ．リンクや実効書式は取得しない． |
 | `data_validations`，`conditional_formats` | 規則の `type`，`values`，適用範囲 `ranges`．書式は `format`，グラデーションは `gradient` に入る．範囲はA1形式で，条件付き書式と名前付き範囲にはシート名が付く． |
 | `dependencies` | 静的に読めるシート間参照と `IMPORTRANGE` の参照先． |
 | `setting_dependencies` | 入力規則・条件付き書式の式が参照するシートと `IMPORTRANGE` の参照先． |

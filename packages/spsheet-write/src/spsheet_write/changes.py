@@ -96,20 +96,73 @@ def color(value):
     return dict(zip(("red", "green", "blue"), [int(value[i:i+2], 16) / 255 for i in (1, 3, 5)]))
 
 
+def color_style(value):
+    if value in ("TEXT", "BACKGROUND", "ACCENT1", "ACCENT2", "ACCENT3", "ACCENT4", "ACCENT5", "ACCENT6", "LINK"):
+        return {"themeColor": value}
+    return {"rgbColor": color(value)}
+
+
 def style(options, conditional=False):
-    check(isinstance(options, dict) and options and set(options) <= {"bold", "background", "number"})
+    check(isinstance(options, dict) and options and set(options) <= {
+        "bold", "italic", "underline", "strikethrough", "fontFamily", "fontSize", "textColor",
+        "background", "horizontalAlignment", "verticalAlignment", "wrap", "number", "pattern", "borders",
+    })
     result, fields = {}, []
-    if "bold" in options:
-        check(type(options["bold"]) is bool)
-        result["textFormat"] = {"bold": options["bold"]}
-        fields.append("userEnteredFormat.textFormat.bold")
+    if conditional:
+        check(set(options) <= {"bold", "italic", "strikethrough", "background", "textColor"})
+    text_format = {}
+    for key in ("bold", "italic", "underline", "strikethrough"):
+        if key in options:
+            check(type(options[key]) is bool)
+            text_format[key] = options[key]
+            fields.append(f"userEnteredFormat.textFormat.{key}")
+    if "fontFamily" in options:
+        check(label(options["fontFamily"], 100)
+              and not any(ord(c) < 32 for c in options["fontFamily"]))
+        text_format["fontFamily"] = options["fontFamily"]
+        fields.append("userEnteredFormat.textFormat.fontFamily")
+    if "fontSize" in options:
+        check(integer(options["fontSize"], 1, 400))
+        text_format["fontSize"] = options["fontSize"]
+        fields.append("userEnteredFormat.textFormat.fontSize")
+    if "textColor" in options:
+        text_format["foregroundColorStyle"] = color_style(options["textColor"])
+        fields.append("userEnteredFormat.textFormat.foregroundColorStyle")
+    if text_format:
+        result["textFormat"] = text_format
     if "background" in options:
-        result["backgroundColorStyle"] = {"rgbColor": color(options["background"])}
+        result["backgroundColorStyle"] = color_style(options["background"])
         fields.append("userEnteredFormat.backgroundColorStyle")
-    if "number" in options:
-        check(not conditional and options["number"] in ("NUMBER", "PERCENT", "DATE", "TIME", "CURRENCY", "TEXT"))
-        result["numberFormat"] = {"type": options["number"]}
+    if "number" in options or "pattern" in options:
+        kind = options.get("number", "NUMBER")
+        check(kind in ("NUMBER", "PERCENT", "DATE", "TIME", "DATE_TIME", "CURRENCY", "TEXT", "SCIENTIFIC"))
+        result["numberFormat"] = {"type": kind}
+        if "pattern" in options:
+            check(label(options["pattern"], 250))
+            result["numberFormat"]["pattern"] = options["pattern"]
         fields.append("userEnteredFormat.numberFormat")
+    if "borders" in options:
+        borders = options["borders"]
+        check(isinstance(borders, dict) and borders and set(borders) <= {"top", "bottom", "left", "right"})
+        result["borders"] = {}
+        for edge, spec in borders.items():
+            check(isinstance(spec, dict) and set(spec) <= {"style", "color"})
+            check(spec.get("style") in ("NONE", "DOTTED", "DASHED", "SOLID", "SOLID_MEDIUM", "SOLID_THICK", "DOUBLE"))
+            border = {"style": spec["style"]}
+            if "color" in spec:
+                border["colorStyle"] = color_style(spec["color"])
+            result["borders"][edge] = border
+            fields.append(f"userEnteredFormat.borders.{edge}")
+    for key, allowed in (("horizontalAlignment", ("LEFT", "CENTER", "RIGHT")),
+                         ("verticalAlignment", ("TOP", "MIDDLE", "BOTTOM"))):
+        if key in options:
+            check(not conditional and options[key] in allowed)
+            result[key] = options[key]
+            fields.append(f"userEnteredFormat.{key}")
+    if "wrap" in options:
+        check(not conditional and options["wrap"] in ("OVERFLOW_CELL", "CLIP", "WRAP"))
+        result["wrapStrategy"] = options["wrap"]
+        fields.append("userEnteredFormat.wrapStrategy")
     return result, ",".join(fields)
 
 
@@ -166,6 +219,9 @@ OPERATIONS = {
 
 
 LABELS = {
+    "italic": "斜体", "underline": "下線", "strikethrough": "取り消し線", "fontFamily": "フォント",
+    "fontSize": "文字サイズ", "textColor": "文字色", "horizontalAlignment": "水平配置",
+    "verticalAlignment": "垂直配置", "wrap": "折り返し", "pattern": "表示パターン", "borders": "罫線",
     "rows": "行数", "cols": "列数", "title": "名前", "before": "移動先（この位置の前）",
     "column": "基準列", "order": "順序", "bold": "太字", "background": "背景色",
     "number": "表示形式", "formula": "条件式", "choices": "選択肢", "kind": "種類",

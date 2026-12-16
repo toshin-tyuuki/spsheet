@@ -35,6 +35,8 @@ description: Analyze Google Sheets, maintain analysis notes, and prepare or subm
 | `request gas` | `--id` または `--standalone` の一方．照合時はさらに `--verify` |
 | `plan` | `-o` と，`--changes` または[ピボット用の全8項目](../../../docs/operator/write.md) |
 
+既存のデザインに合わせるときは，構造出力の `cell_formats` で同じ役割のセルのフォント名・サイズ・太字・文字色・塗りつぶし等を確認し，[書式の指定方法](../../../docs/operator/write.md#既存の書式に合わせる)に従う．値だけの更新で既存の書式を無用に上書きしない．共有された `blank` は空欄，`denied_cells` は人が明示した却下座標である．未共有を空欄や却下とみなさない．
+
 正式なタブ名と範囲は利用できる構造出力で確認する．仮名で代用せず，特定できない部分だけ人に確認する．
 
 書き込み側で使うコマンドは `spsheet-write plan`．提案だけの依頼では送信しない．適用を依頼され，人の確認を経て送信する場合は `--send-for-review`，自動適用まで明確に委任された場合だけ `--send` を使う．

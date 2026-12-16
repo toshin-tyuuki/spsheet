@@ -47,7 +47,7 @@ KNOWN_TOP = {"format_version", "extracted_at_utc", "spreadsheets", "unfollowed_i
 KNOWN_SPREADSHEET = {"spreadsheet_id", "title", "overview", "named_ranges", "sheets", "headers"}
 KNOWN_SHEET = {
     "name", "sheet_id", "type", "hidden", "rows", "cols", "frozen_rows", "frozen_cols", "extra_properties",
-    "conditional_formats", "data_validations", "dependencies", "dynamic_references",
+    "cell_formats", "conditional_formats", "data_validations", "dependencies", "dynamic_references",
     "formulas", "formula_analysis_issues", "errors", "setting_dependencies", "grid_extraction",
 }
 RULE_NON_TEXT = {"ranges", "type", "strict", "dropdown"}
@@ -61,7 +61,7 @@ KNOWN_ITEM_KEYS = {
 }
 KNOWN_NAMED_RANGE_KEYS = {"namedRangeId", "name", "range"}
 # Sections of a sheet that must be lists (the first group is checked item by item through KNOWN_ITEM_KEYS).
-LIST_SECTIONS = ("data_validations", "conditional_formats", "dynamic_references")
+LIST_SECTIONS = ("cell_formats", "data_validations", "conditional_formats", "dynamic_references")
 KNOWN_OVERVIEW_KEYS = {"sheet", "rows", "cols", "formula_groups", "formula_cells", "error_cells",
                        "refers_to", "imports", "dynamic_cells", "unparsed_cells",
                        "unresolved_cells", "ambiguous_cells"}
@@ -287,6 +287,8 @@ def collect(document) -> Report:
             for item in _list(report, sheet, "data_validations"):
                 if isinstance(item, dict):
                     _add_setting_text(report, "validation", item, _where(title, item.get("ranges")))
+            for index, rule in enumerate(_list(report, sheet, "cell_formats"), 1):
+                _add_setting_text(report, "format", rule, f"{title} の直接書式 #{index}")
             for index, rule in enumerate(_list(report, sheet, "conditional_formats"), 1):
                 _add_setting_text(report, "format", rule, f"{title} の条件付き書式 #{index}")
 

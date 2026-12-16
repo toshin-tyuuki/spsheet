@@ -63,8 +63,8 @@ AIは保存先，対象と変更内容，削除・消去の有無を人に伝え
 | append | 最終データ行の下にA列から追記．`values` は同じ列数の行を並べた二次元配列．文字列・数値・真偽値に限る．例 `{"op":"append","sheet":"記録","values":[["2026-12-14",42]]}` |
 | insert / remove / move | `axis` は ROWS または COLUMNS．`start` は1から数えた位置，`count` は行数・列数．移動は操作前の位置 `before` の直前へ |
 | sort | `range` を `column`（例 C）で並べ替える．`order` は ASCENDING または DESCENDING．見出しを除いて指定する |
-| format | `range` と `style`．太字の `bold`，背景色の `background`，表示形式の `number`（NUMBER，PERCENT，DATE，TIME，CURRENCY，TEXT）を指定 |
-| conditional | `range`，条件式 `formula`，`style`（太字・背景色）．最優先の規則として追加 |
+| format | `range` と `style`．フォント名・太字・斜体・下線・取り消し線，罫線，文字サイズ，文字色・背景色，水平・垂直配置，折返し，定義済み表示形式またはSheets APIの数値書式 `pattern` を指定 |
+| conditional | `range`，条件式 `formula`，`style`（`bold`，`italic`，`strikethrough`，`textColor`，`background` のみ）．最優先の規則として追加 |
 | validation | `range` の入力規則を文字列配列 `choices` の選択肢に置換 |
 | chart | `range` の先頭行を見出し，先頭列を分類とする．`kind` は LINE，COLUMN，BAR，AREA．`title` と配置先セル `anchor` も指定 |
 | pivot | 新規タブのA1へ作成．既存タブ名 `source`，見出し込みの `area`（例 B1:F），`groups`（例 ["B"]），`metrics`（例 [["SUM","F","合計"]]）を指定 |
@@ -77,6 +77,20 @@ AIは保存先，対象と変更内容，削除・消去の有無を人に伝え
 名前付き範囲の変更・解除と，その参照を含む数式変更は分けて提案する．参照先が未確定な `INDIRECT` は同じ提案で拒否される．別タブの構造変更と数式変更も，参照の自動追従を保証できないため分けて適用する．
 
 行・列・タブの削除でコメント位置や構成物を確認できなければ，取得項目を減らしたり，セル消去で代用したりしない．[確認できる範囲](../user/write.md#確認できる範囲)と，対象・未送信か結果不明かを人に伝える．
+
+## 既存の書式に合わせる
+
+値の書き込みは周囲の書式をコピーしない．同じ役割の行・列の `cell_formats` を参照し，変更したい属性だけを `format` に指定する．例えば次の操作で見出しに合わせる．
+
+```json
+{"op":"format","sheet":"受付","range":"A1:C1","style":{"fontFamily":"Arial","fontSize":11,"bold":true,"background":"ACCENT1","textColor":"#FFFFFF","horizontalAlignment":"CENTER","borders":{"bottom":{"style":"SOLID","color":"#234567"}}}}
+```
+
+- `textFormat` の `fontFamily`，`fontSize`（1〜400），`bold`，`italic`，`underline`，`strikethrough` は `style` 直下に置く．装飾は false で解除する．
+- `foregroundColorStyle` を `textColor`，`backgroundColorStyle` を `background` に対応させる．`themeColor` は TEXT，BACKGROUND，ACCENT1〜6，LINK，`rgbColor` は各成分を255倍して丸めた `#RRGGBB` を使う．
+- `horizontalAlignment` は LEFT，CENTER，RIGHT，`verticalAlignment` は TOP，MIDDLE，BOTTOM，`wrap` は OVERFLOW_CELL，CLIP，WRAP．
+- `number` は NUMBER，PERCENT，DATE，TIME，DATE_TIME，CURRENCY，TEXT，SCIENTIFIC．`pattern` で独自形式を指定できる（種類省略時は NUMBER）．
+- `borders` の top，bottom，left，right は各セルの辺に適用する．各辺に `style`（NONE，DOTTED，DASHED，SOLID，SOLID_MEDIUM，SOLID_THICK，DOUBLE）と任意の `color` を指定する．
 
 ## ピボットテーブルだけを作る場合
 
