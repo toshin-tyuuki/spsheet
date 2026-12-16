@@ -1,0 +1,357 @@
+"""Contracts for formatting/borders/validation/conditional, remote GAS base, and pre-effect diagnostics."""
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from unittest.mock import patch
+
+from offline import OfflineProject
+from spsheet_auto import server
+from spsheet_core import outcome
+from spsheet_get import cell_exports, cli as read_cli, gas as share
+from spsheet_write import cli as write_cli, gas
+from spsheet_write.changes import ChangePlan, ReviewError, compile_changes
+from test_changes import op, plan
+from test_write import SID, metadata
+
+
+def _cond(sheet="明細", **kwargs):
+    return dict(op="conditional", sheet=sheet, **kwargs)
+
+
+class FormattingAndRulesTest(unittest.TestCase):
+    def test_format_null_resets_fields_via_field_mask(self):
+        proposal = plan(op("format", range="A1:B2", style={
+            "bold": None, "italic": None, "underline": None, "strikethrough": None,
+            "fontFamily": None, "fontSize": None, "textColor": None, "background": None,
+            "horizontalAlignment": None, "verticalAlignment": None, "wrap": None,
+            "number": None, "borders": None,
+        }))
+        req = compile_changes(proposal, metadata()).requests[0]["repeatCell"]
+        self.assertEqual(req["cell"], {"userEnteredFormat": {}})
+        self.assertEqual(set(req["fields"].split(",")), {
+            "userEnteredFormat.textFormat.bold",
+            "userEnteredFormat.textFormat.italic",
+            "userEnteredFormat.textFormat.underline",
+            "userEnteredFormat.textFormat.strikethrough",
+            "userEnteredFormat.textFormat.fontFamily",
+            "userEnteredFormat.textFormat.fontSize",
+            "userEnteredFormat.textFormat.foregroundColorStyle",
+            "userEnteredFormat.backgroundColorStyle",
+            "userEnteredFormat.horizontalAlignment",
+            "userEnteredFormat.verticalAlignment",
+            "userEnteredFormat.wrapStrategy",
+            "userEnteredFormat.numberFormat",
+            "userEnteredFormat.borders",
+        })
+        edge_reset = plan(op("format", range="A1", style={"borders": {"top": None, "bottom": {"style": "SOLID"}}}))
+        edge_req = compile_changes(edge_reset, metadata()).requests[0]["repeatCell"]
+        self.assertEqual(edge_req["cell"]["userEnteredFormat"]["borders"], {"bottom": {"style": "SOLID"}})
+        self.assertEqual(edge_req["fields"], "userEnteredFormat.borders.top,userEnteredFormat.borders.bottom")
+        for bad in ({"number": None, "pattern": "0.00"},):
+            with self.assertRaises(ReviewError):
+                plan(op("format", range="A1", style=bad))
+        with self.assertRaises(ReviewError):
+            plan(_cond(range="A1", formula="=A1>0", style={"bold": None}))
+
+    def test_format_update_borders_outer_inner_and_scope(self):
+        proposal = plan(op("format", range="A1:C5", style={
+            "borders": {
+                "outer": {"style": "SOLID_MEDIUM", "color": "#112233"},
+                "inner": {"style": "DOTTED"},
+                "bottom": {"style": "DOUBLE"},
+            },
+        }))
+        req = compile_changes(proposal, metadata()).requests[0]
+        self.assertEqual(list(req), ["updateBorders"])
+        body = req["updateBorders"]
+        self.assertEqual(body["top"]["style"], "SOLID_MEDIUM")
+        self.assertEqual(body["left"]["style"], "SOLID_MEDIUM")
+        self.assertEqual(body["right"]["style"], "SOLID_MEDIUM")
+        self.assertEqual(body["bottom"], {"style": "DOUBLE"})
+        self.assertEqual(body["innerHorizontal"], {"style": "DOTTED"})
+        self.assertEqual(body["innerVertical"], {"style": "DOTTED"})
+
+        scoped = plan(op("format", range="A1:C5", style={
+            "borders": {"scope": "range", "top": {"style": "SOLID"}, "bottom": None},
+        }))
+        sbody = compile_changes(scoped, metadata()).requests[0]["updateBorders"]
+        self.assertEqual(set(sbody), {"range", "top", "bottom"})
+        self.assertEqual(sbody["bottom"], {"style": "NONE"})
+
+        # Mixing range borders with other cell style attributes must be split.
+        with self.assertRaisesRegex(ReviewError, "別の format 操作"):
+            plan(op("format", range="A1:C5", style={"bold": True, "borders": {"outer": {"style": "SOLID"}}}))
+        # Empty range border spec is rejected.
+        with self.assertRaises(ReviewError):
+            plan(op("format", range="A1:C5", style={"borders": {"scope": "range"}}))
+
+    def test_validation_boolean_one_of_range_clear_and_filtered_rows(self):
+        b_req = compile_changes(
+            plan(op("validation", range="D2:D10", type="BOOLEAN", filteredRowsIncluded=True)),
+            metadata(),
+        ).requests[0]["setDataValidation"]
+        self.assertEqual(b_req["rule"]["condition"], {"type": "BOOLEAN"})
+        self.assertTrue(b_req["filteredRowsIncluded"])
+
+        r_batch = compile_changes(
+            plan(op("validation", range="C2:C10", type="ONE_OF_RANGE", source="=明細!A2:A20",
+                    filteredRowsIncluded=False)),
+            metadata(),
+        )
+        self.assertTrue(r_batch.formulas)
+        r_req = r_batch.requests[0]["setDataValidation"]
+        self.assertEqual(r_req["rule"]["condition"],
+                         {"type": "ONE_OF_RANGE", "values": [{"userEnteredValue": "=明細!A2:A20"}]})
+        self.assertFalse(r_req["filteredRowsIncluded"])
+
+        c_req = compile_changes(
+            plan(op("validation", range="C2:C10", clear=True, filteredRowsIncluded=True)),
+            metadata(),
+        ).requests[0]["setDataValidation"]
+        self.assertNotIn("rule", c_req)
+        self.assertTrue(c_req["filteredRowsIncluded"])
+
+        for bad in (
+            op("validation", range="C2:C10", type="BOOLEAN", choices=["a"]),
+            op("validation", range="C2:C10", type="ONE_OF_RANGE", source="A2:A10"),
+            op("validation", range="C2:C10", clear=False),
+            op("validation", range="C2:C10", clear=True, choices=["a"]),
+            op("validation", range="C2:C10", choices=["a"], filteredRowsIncluded="yes"),
+            op("validation", range="C2:C10"),
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ReviewError):
+                plan(bad)
+
+    def test_conditional_update_delete_and_index_shift_prevention(self):
+        meta = metadata()
+        rule_range = {"sheetId": 0, "startRowIndex": 0, "endRowIndex": 10,
+                      "startColumnIndex": 0, "endColumnIndex": 1}
+        meta["sheets"][0]["conditionalFormats"] = [{"ranges": [rule_range]} for _ in range(4)]
+
+        ok_plan = plan(
+            _cond(range="A1:A10", action="update", index=2, formula="=A1>5", style={"bold": True}),
+            _cond(range="A1:A10", action="delete", index=3),
+            _cond(range="A1:A10", action="delete", index=1),
+            _cond(range="A1:A10", action="update", index=0, formula="=A1<0", style={"italic": True}),
+        )
+        batch = compile_changes(ok_plan, meta)
+        self.assertEqual([next(iter(r)) for r in batch.requests], [
+            "updateConditionalFormatRule", "deleteConditionalFormatRule",
+            "deleteConditionalFormatRule", "updateConditionalFormatRule",
+        ])
+        self.assertEqual(batch.requests[1]["deleteConditionalFormatRule"], {"sheetId": 0, "index": 3})
+
+        # Out-of-range index against live metadata fails with target_changed.
+        with self.assertRaises(ReviewError) as exc:
+            compile_changes(plan(_cond(range="A1", action="delete", index=4)), meta)
+        self.assertEqual(exc.exception.reason, "target_changed")
+
+        # Shift hazards on the same sheet must be rejected.
+        for bad in (
+            (_cond(range="A1", action="delete", index=1), _cond(range="A1", action="delete", index=3)),
+            (_cond(range="A1", action="delete", index=1),
+             _cond(range="A1", action="update", index=2, formula="=A1>1", style={"bold": True})),
+            (_cond(range="A1", action="update", index=1, formula="=A1>1", style={"bold": True}),
+             _cond(range="A1", action="delete", index=1)),
+            (_cond(range="A1", formula="=A1>1", style={"bold": True}),
+             _cond(range="A1", action="delete", index=0)),
+            (_cond(range="A1", action="update", index=0, formula="=A1>1", style={"bold": True}),
+             _cond(range="A1", formula="=A1>2", style={"bold": True})),
+            (_cond(range="A1", action="delete", index=0, formula="=A1>1"),),
+            (_cond(range="A1", action="delete", index=-1),),
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ReviewError):
+                plan(*bad)
+
+        # Separate sheets do not collide on conditional format indices.
+        two_sheets = ChangePlan(SID, "別タブ", {"明細": 0, "集計": 1}, [
+            _cond("明細", range="A1", action="delete", index=0),
+            _cond("集計", range="A1", action="delete", index=2),
+        ])
+        self.assertEqual(len(compile_changes(two_sheets).requests), 2)
+
+
+class RemoteGasAndDiagnosticsTest(OfflineProject):
+    project_name = "合成案件"
+
+    def _run_json(self, fn, argv):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = fn(argv)
+        data = json.loads(out.getvalue().strip())
+        return code, data, err.getvalue()
+
+    def test_gas_remote_home_plan_with_explicit_manifest_and_receiver_verification(self):
+        bound = "1BoundSheetIdAbCdEfGhIjKlMnOpQrStUvWxYz012"
+        drop = share.ensure_folder(self.project, bound, "合成ブック")
+        (drop / "gas" / "Util.gs").write_text("function util() {\n  return 1;\n}\n", encoding="utf-8", newline="\n")
+
+        def auto_share():
+            def review(project, sid, maximum, pseudonyms, full_books=None, **_):
+                return share.prepare(project, sid, "limited", pseudonyms, full_books)
+            with patch.object(share, "review", side_effect=review):
+                self.assertEqual(read_cli.main(["request", "gas", "--project", self.project.name, "--id", bound]), 0)
+            names = cell_exports.project_pseudonyms(self.project)
+            shared = share.verify(self.project, bound, names)
+            digest = hashlib.sha256((shared / "manifest.json").read_bytes()).hexdigest()
+            return names.spreadsheet(bound)[1:-1], shared, digest
+
+        label, _shared1, digest1 = auto_share()
+        draft = self.project / "changes" / "gas-draft.json"
+        plan_out = "gas-remote.plan.json"
+
+        # Simulate sender running in a separate home (no private DB or drop folder) with receiver enabled.
+        with tempfile.TemporaryDirectory() as sender_home:
+            from spsheet_core import access, receiver
+            with (patch.object(access, "home", return_value=Path(sender_home)),
+                  patch.object(receiver, "enabled", return_value=True)):
+                # Missing manifest in receiver mode -> structured write_arguments_invalid.
+                draft.write_text(json.dumps({
+                    "gas": label, "purpose": "別ホームテスト",
+                    "edits": [{"file": "Util.gs", "old": "return 1;", "new": "return 2;"}],
+                }, ensure_ascii=False), encoding="utf-8")
+                code, data, _ = self._run_json(
+                    write_cli.main,
+                    ["plan", "--project", self.project.name, "--changes", draft.name,
+                     "-o", plan_out, "--result-format=json"],
+                )
+                self.assertEqual(code, 2)
+                self.assertEqual((data["status"], data["reason"], data["stage"], data["safe_next"]),
+                                 ("invalid", "write_arguments_invalid", "prepare", "correct_arguments"))
+                self.assertIn("manifest", data["hint"])
+
+                # Explicit manifest succeeds without accessing private DB.
+                draft.write_text(json.dumps({
+                    "gas": label, "purpose": "別ホームテスト", "manifest": digest1,
+                    "edits": [{"file": "Util.gs", "old": "return 1;", "new": "return 2;"}],
+                }, ensure_ascii=False), encoding="utf-8")
+                code, data, _ = self._run_json(
+                    write_cli.main,
+                    ["plan", "--project", self.project.name, "--changes", draft.name,
+                     "-o", plan_out, "--result-format=json"],
+                )
+                self.assertEqual(code, 0, data)
+                self.assertEqual(data["status"], "proposal_saved")
+
+                self.assertEqual(list(Path(sender_home).iterdir()), [])
+
+        saved = json.loads((self.project / "changes" / plan_out).read_text(encoding="utf-8"))
+        with patch.object(gas, "review", side_effect=lambda change, export, fail: export(change.compose({1}), 1)):
+            code, body = server.dispatch({"schema": outcome.SCHEMA, "request_ref": "R-" + "c" * 32,
+                                          "payload": {"write": saved, "review": True, "project": self.project.name}})
+        self.assertEqual((code, json.loads(body)["status"]), (0, "gas_candidate_exported"))
+        self.assertIn("return 1;", (drop / "gas" / "Util.gs").read_text(encoding="utf-8"))
+
+        # Receiver side: empty manifest rejected before attempt claim.
+        ref = "R-" + "a" * 32
+        empty_payload = {"write": {"gas": label, "purpose": "空manifest", "manifest": "",
+                                   "edits": [{"file": "Util.gs", "old": "return 1;", "new": "return 2;"}]},
+                         "review": True, "project": self.project.name}
+        code, body = server.dispatch({"schema": outcome.SCHEMA, "request_ref": ref, "payload": empty_payload})
+        self.assertEqual(code, 2)
+        parsed = json.loads(body)
+        self.assertEqual((parsed["status"], parsed["reason"], parsed["stage"]), ("invalid", "request_invalid", "admission"))
+
+        # Receiver side: after republication, old manifest still in sources/ is rejected as gas_plan_stale.
+        _label2, _shared2, _digest2 = auto_share()
+        stale_plan = json.loads((self.project / "changes" / plan_out).read_text(encoding="utf-8"))
+        stale_plan["edits"][0]["new"] = "return 3;"
+        code, body = server.dispatch({"schema": outcome.SCHEMA, "request_ref": "R-" + "b" * 32,
+                                      "payload": {"write": stale_plan, "review": True, "project": self.project.name}})
+        self.assertEqual(code, 1)
+        parsed = json.loads(body)
+        self.assertEqual((parsed["status"], parsed["reason"], parsed["stage"]), ("rejected", "gas_plan_stale", "prepare"))
+
+    def test_read_pre_effect_diagnostics_and_no_canary_leak(self):
+        canary = "SECRET_CANARY_9999"
+        code, data, err = self._run_json(read_cli.main, ["request", "unknown_kind", "--result-format=json"])
+        self.assertEqual(code, 2)
+        self.assertEqual((data["status"], data["reason"], data["stage"], data["safe_next"]),
+                         ("invalid", "read_arguments_invalid", "prepare", "correct_arguments"))
+        self.assertIn("structure", data["hint"])
+
+        code, data, err = self._run_json(
+            read_cli.main,
+            ["request", "header", "--project", self.project.name, "--id", SID,
+             "--suggest", f"{canary}!A1:B2", "--result-format=json"],
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual((data["status"], data["reason"], data["stage"], data["safe_next"]),
+                         ("invalid", "read_arguments_invalid", "prepare", "correct_arguments"))
+        self.assertNotIn(canary, json.dumps(data, ensure_ascii=False))
+        self.assertNotIn(canary, err)
+
+    def test_write_plan_pre_effect_diagnostics_and_safe_locations(self):
+        canary = "PRIVATE_VALUE_CANARY_777"
+        # Missing -o/--output
+        code, data, _ = self._run_json(
+            write_cli.main,
+            ["plan", "--project", self.project.name, "--changes", "missing.json", "--result-format=json"],
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual((data["status"], data["reason"], data["stage"], data["safe_next"]),
+                         ("invalid", "write_arguments_invalid", "prepare", "correct_arguments"))
+        self.assertIn("-o/--output", data["hint"])
+
+        # Missing draft file
+        code, data, _ = self._run_json(
+            write_cli.main,
+            ["plan", "--project", self.project.name, "--changes", "missing.json",
+             "-o", "out.plan.json", "--result-format=json"],
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual((data["status"], data["reason"], data["stage"], data["safe_next"]),
+                         ("invalid", "write_arguments_invalid", "prepare", "correct_arguments"))
+        self.assertIn("見つかりません", data["hint"])
+
+        # Draft error at 2nd operation preserves safe location without leaking canary.
+        draft = self.project / "changes" / "bad-draft.json"
+        draft.write_text(json.dumps({
+            "spreadsheet_id": SID,
+            "purpose": "診断テスト",
+            "tabs": {canary: 0},
+            "changes": [
+                {"op": "write", "sheet": canary, "range": "A1", "values": [[canary]]},
+                {"op": "format", "sheet": canary, "range": "BAD_RANGE", "style": {"bold": True}},
+            ],
+        }, ensure_ascii=False), encoding="utf-8")
+        code, data, err = self._run_json(
+            write_cli.main,
+            ["plan", "--project", self.project.name, "--changes", draft.name,
+             "-o", "bad.plan.json", "--result-format=json"],
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual((data["status"], data["reason"], data["stage"], data["safe_next"]),
+                         ("invalid", "write_arguments_invalid", "prepare", "correct_arguments"))
+        self.assertIn("2 件目：", data["hint"])
+        self.assertIn("A1:C5", data["hint"])
+        self.assertNotIn(canary, json.dumps(data, ensure_ascii=False))
+        self.assertNotIn(canary, err)
+
+        # Existing output path -> write_arguments_invalid before any send.
+        good = self.project / "changes" / "good-draft.json"
+        good.write_text(json.dumps({
+            "spreadsheet_id": SID, "purpose": "正常", "tabs": {"明細": 0},
+            "changes": [{"op": "format", "sheet": "明細", "range": "A1", "style": {"bold": True}}],
+        }, ensure_ascii=False), encoding="utf-8")
+        code, data, _ = self._run_json(
+            write_cli.main,
+            ["plan", "--project", self.project.name, "--changes", good.name,
+             "-o", "dup.plan.json", "--result-format=json"],
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(data["status"], "proposal_saved")
+        code, data, _ = self._run_json(
+            write_cli.main,
+            ["plan", "--project", self.project.name, "--changes", good.name,
+             "-o", "dup.plan.json", "--result-format=json"],
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual((data["status"], data["reason"], data["stage"], data["safe_next"]),
+                         ("invalid", "write_arguments_invalid", "prepare", "correct_arguments"))
+        self.assertIn("同名のファイル", data["hint"])

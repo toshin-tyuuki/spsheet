@@ -32,9 +32,11 @@ INLINE_DEPTH = 6  # containers at this nesting depth or deeper are written on on
 INLINE_WIDTH = 80  # shorter containers are written on one line at any depth
 
 LIST_SECTIONS = ("formulas", "dependencies", "dynamic_references", "formula_analysis_issues",
-                 "errors", "data_validations", "cell_formats", "conditional_formats", "setting_dependencies")
-PROPERTY_KEYS = {"sheetId", "title", "index", "hidden", "sheetType", "gridProperties"}
-GRID_KEYS = {"rowCount", "columnCount", "frozenRowCount", "frozenColumnCount"}
+                 "errors", "data_validations", "cell_formats", "conditional_formats", "setting_dependencies",
+                 "merges", "protected_ranges", "filter_views", "tables", "row_groups", "column_groups")
+PROPERTY_KEYS = {"sheetId", "title", "index", "hidden", "sheetType", "gridProperties",
+                 "rightToLeft", "tabColorStyle"}
+GRID_KEYS = {"rowCount", "columnCount", "frozenRowCount", "frozenColumnCount", "hideGridlines"}
 _VERTICAL_RANGE = re.compile(r"([A-Z]{1,3})([0-9]+)(?::([A-Z]{1,3})([0-9]+))?")
 
 
@@ -161,6 +163,10 @@ def _sheet_properties(props: dict) -> dict:
         out["type"] = props["sheetType"]
     if props.get("hidden"):
         out["hidden"] = True
+    if props.get("rightToLeft"):
+        out["right_to_left"] = True
+    if "tabColorStyle" in props and props["tabColorStyle"]:
+        out["tab_color"] = props["tabColorStyle"]
     if "rowCount" in grid:
         out["rows"] = grid["rowCount"]
     if "columnCount" in grid:
@@ -169,6 +175,8 @@ def _sheet_properties(props: dict) -> dict:
         out["frozen_rows"] = grid["frozenRowCount"]
     if grid.get("frozenColumnCount"):
         out["frozen_cols"] = grid["frozenColumnCount"]
+    if grid.get("hideGridlines"):
+        out["hide_gridlines"] = True
     extra = {key: value for key, value in props.items() if key not in PROPERTY_KEYS}
     extra_grid = {key: value for key, value in grid.items() if key not in GRID_KEYS}
     if extra_grid:
@@ -178,11 +186,154 @@ def _sheet_properties(props: dict) -> dict:
     return out
 
 
+def _protected_range(item, titles: dict):
+    if not isinstance(item, dict):
+        return item
+    out = {}
+    if "protectedRangeId" in item:
+        out["protectedRangeId"] = item["protectedRangeId"]
+    if "range" in item:
+        out["range"] = grid_range_a1(item["range"], titles) or item["range"]
+    if "namedRangeId" in item:
+        out["namedRangeId"] = item["namedRangeId"]
+    if "warningOnly" in item or "warning_only" in item:
+        val = item.get("warningOnly", item.get("warning_only"))
+        if val:
+            out["warning_only"] = True
+    if "requestingUserCanEdit" in item or "requesting_user_can_edit" in item:
+        out["requesting_user_can_edit"] = bool(item.get("requestingUserCanEdit", item.get("requesting_user_can_edit")))
+    unprotected = item.get("unprotectedRanges", item.get("unprotected_ranges"))
+    if isinstance(unprotected, list) and unprotected:
+        out["unprotected_ranges"] = [grid_range_a1(r, titles) or r for r in unprotected]
+    if isinstance(item.get("description"), str) and item["description"]:
+        out["description"] = item["description"]
+    return out
+
+
+def _filter_specs(specs):
+    out = []
+    for spec in specs if isinstance(specs, list) else []:
+        if not isinstance(spec, dict):
+            continue
+        entry = {}
+        col = spec.get("columnIndex", spec.get("column_index"))
+        if type(col) is int and col >= 0:
+            entry["column_index"] = col
+        crit = spec.get("filterCriteria")
+        cond_type = (crit.get("condition", {}).get("type") if isinstance(crit, dict)
+                     and isinstance(crit.get("condition"), dict) else spec.get("condition_type"))
+        if isinstance(cond_type, str) and cond_type:
+            entry["condition_type"] = cond_type
+        if entry:
+            out.append(entry)
+    return out
+
+
+def _sort_specs(specs):
+    out = []
+    for spec in specs if isinstance(specs, list) else []:
+        if not isinstance(spec, dict):
+            continue
+        entry = {}
+        dim = spec.get("dimensionIndex", spec.get("dimension_index"))
+        if type(dim) is int and dim >= 0:
+            entry["dimension_index"] = dim
+        order = spec.get("sortOrder", spec.get("sort_order"))
+        if isinstance(order, str) and order:
+            entry["sort_order"] = order
+        if entry:
+            out.append(entry)
+    return out
+
+
+def _filter_obj(item, titles: dict, *, is_view: bool = False):
+    if not isinstance(item, dict):
+        return item
+    out = {}
+    if is_view:
+        if "filterViewId" in item or "filter_view_id" in item:
+            out["filter_view_id"] = item.get("filterViewId", item.get("filter_view_id"))
+        if isinstance(item.get("title"), str) and item["title"]:
+            out["title"] = item["title"]
+        if "namedRangeId" in item:
+            out["namedRangeId"] = item["namedRangeId"]
+    if "range" in item:
+        out["range"] = grid_range_a1(item["range"], titles) or item["range"]
+    sorts = _sort_specs(item.get("sortSpecs", item.get("sort_specs")))
+    if sorts:
+        out["sort_specs"] = sorts
+    filters = _filter_specs(item.get("filterSpecs", item.get("filter_specs")))
+    if filters:
+        out["filter_specs"] = filters
+    return out
+
+
+def _table(item, titles: dict):
+    if not isinstance(item, dict):
+        return item
+    out = {}
+    if "tableId" in item or "table_id" in item:
+        out["table_id"] = item.get("tableId", item.get("table_id"))
+    if isinstance(item.get("name"), str) and item["name"]:
+        out["name"] = item["name"]
+    if "range" in item:
+        out["range"] = grid_range_a1(item["range"], titles) or item["range"]
+    rows_props = item.get("rowsProperties", item.get("rows_properties"))
+    if isinstance(rows_props, dict) and rows_props:
+        out["rows_properties"] = rows_props
+    cols_props = item.get("columnProperties", item.get("column_properties"))
+    if isinstance(cols_props, list) and cols_props:
+        cleaned = []
+        for col in cols_props:
+            if not isinstance(col, dict):
+                continue
+            entry = {}
+            idx = col.get("columnIndex", col.get("column_index"))
+            if type(idx) is int and idx >= 0:
+                entry["column_index"] = idx
+            cname = col.get("columnName", col.get("column_name"))
+            if isinstance(cname, str) and cname:
+                entry["column_name"] = cname
+            ctype = col.get("columnType", col.get("column_type"))
+            if isinstance(ctype, str) and ctype:
+                entry["column_type"] = ctype
+            if entry:
+                cleaned.append(entry)
+        if cleaned:
+            out["column_properties"] = cleaned
+    return out
+
+
+def _dim_group(item):
+    if not isinstance(item, dict):
+        return item
+    out = {}
+    rng = item.get("range")
+    if isinstance(rng, dict):
+        start = rng.get("startIndex")
+        end = rng.get("endIndex")
+        if type(start) is int and type(end) is int and 0 <= start < end:
+            out["start_index"] = start
+            out["end_index"] = end
+    elif "start_index" in item and "end_index" in item:
+        out["start_index"] = item["start_index"]
+        out["end_index"] = item["end_index"]
+    if "depth" in item:
+        out["depth"] = item["depth"]
+    if item.get("collapsed"):
+        out["collapsed"] = True
+    return out
+
+
 def _sheet(sheet: dict, titles: dict) -> dict:
     out = {}
     for key, value in sheet.items():
         if key == "properties" and isinstance(value, dict):
             out.update(_sheet_properties(value))
+        elif key == "basic_filter" and isinstance(value, dict):
+            cleaned = _filter_obj(value, titles, is_view=False)
+            if cleaned:
+                out[key] = cleaned
         elif key in LIST_SECTIONS and isinstance(value, list):
             if not value:
                 continue
@@ -194,6 +345,16 @@ def _sheet(sheet: dict, titles: dict) -> dict:
                 out[key] = [_validation(item) for item in value]
             elif key == "conditional_formats":
                 out[key] = [_conditional_format(item, titles) for item in value]
+            elif key == "merges":
+                out[key] = [grid_range_a1(item, titles) or item for item in value]
+            elif key == "protected_ranges":
+                out[key] = [_protected_range(item, titles) for item in value]
+            elif key == "filter_views":
+                out[key] = [_filter_obj(item, titles, is_view=True) for item in value]
+            elif key == "tables":
+                out[key] = [_table(item, titles) for item in value]
+            elif key in ("row_groups", "column_groups"):
+                out[key] = [_dim_group(item) for item in value]
             else:
                 out[key] = value
         else:
@@ -213,6 +374,8 @@ def overview_item(sheet: dict) -> dict:
 
     formulas = listed("formulas")
     item = {"sheet": sheet.get("name")}
+    if "sheet_id" in sheet:
+        item["sheet_id"] = sheet["sheet_id"]
     for key in ("rows", "cols"):
         if key in sheet:
             item[key] = sheet[key]

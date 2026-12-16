@@ -179,6 +179,12 @@ class ShowCommandTest(unittest.TestCase):
         self.assertTrue(all("a2" in item["formula"].casefold() or "a2" in str(item["ranges"]).casefold()
                             for item in result["sheet"]["formulas"]))
 
+    def test_history_is_excluded_before_structure_display(self):
+        document = dict(self.document, reviewed_cells=[{"value": "private-canary"}],
+                        reviewed_cells_meta={"historical": True})
+        for args in ((), ("--json",)):
+            self.assertEqual(run_show(document, *args), run_show(self.document, *args))
+
     def test_unknown_sheet_and_non_default_files_are_refused(self):
         code, out, err = run_show(self.document, "--sheet", "山田の秘密")
         self.assertEqual((code, out), (2, ""))

@@ -188,6 +188,63 @@
       "sheetId": "integer",
       "startColumnIndex": "integer",
       "startRowIndex": "integer"
+    },
+    "SpreadsheetTheme": {
+      "primaryFontFamily": "string",
+      "themeColors": "ThemeColorPair"
+    },
+    "ThemeColorPair": {
+      "colorType": "string",
+      "color": "ColorStyle"
+    },
+    "ProtectedRange": {
+      "protectedRangeId": "integer",
+      "range": "GridRange",
+      "namedRangeId": "string",
+      "warningOnly": "boolean",
+      "requestingUserCanEdit": "boolean",
+      "unprotectedRanges": "GridRange",
+      "description": "string"
+    },
+    "BasicFilter": {
+      "range": "GridRange",
+      "sortSpecs": "SortSpec",
+      "filterSpecs": "FilterSpec"
+    },
+    "FilterView": {
+      "filterViewId": "integer",
+      "title": "string",
+      "range": "GridRange",
+      "namedRangeId": "string",
+      "sortSpecs": "SortSpec",
+      "filterSpecs": "FilterSpec"
+    },
+    "SortSpec": {
+      "dimensionIndex": "integer",
+      "sortOrder": "string"
+    },
+    "FilterSpec": {
+      "columnIndex": "integer",
+      "filterCriteria": "FilterCriteria"
+    },
+    "FilterCriteria": {
+      "condition": "BooleanCondition"
+    },
+    "TableRowsProperties": {
+      "headerColorStyle": "ColorStyle",
+      "firstBandColorStyle": "ColorStyle",
+      "secondBandColorStyle": "ColorStyle",
+      "footerColorStyle": "ColorStyle"
+    },
+    "TableColumnProperties": {
+      "columnIndex": "integer",
+      "columnName": "string",
+      "columnType": "string"
+    },
+    "DimensionGroup": {
+      "range": "DimensionRange",
+      "depth": "integer",
+      "collapsed": "boolean"
     }
   }
 }

@@ -233,6 +233,7 @@ class AutoTest(unittest.TestCase):
             result = self.process(mixed)
             self.assertEqual((result.status, result.reason), ("rejected", "google_bad_request"))
         self.assertEqual(self.store.history()[0][2], "送信拒否")
+        self.assertNotIn("applied_ops", result.project("write", "R-" + "a" * 32))
         self.assertEqual(self.process(mixed).status, "duplicate")
         self.http.batch_update.side_effect = None
         with patch.object(cli, "review", review_in_window):
@@ -683,6 +684,7 @@ class AutoTest(unittest.TestCase):
         chosen = selected_plan(mixed, approval_groups(mixed), [True, False])
 
         result = self.accepting(mixed, selected=chosen)
+        self.assertEqual(result.project("write", "R-" + "a" * 32)["applied_ops"], [1])
         self.assertEqual((result.status, result.selected_count, result.unselected_count), ("applied_subset", 1, 1))
         self.assertEqual(self.process(mixed).status, "duplicate")
         self.assertEqual(self.process(plan(append)).status, "duplicate")

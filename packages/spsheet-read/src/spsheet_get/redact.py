@@ -168,6 +168,73 @@ def _import_ref(ref):
     return {"spreadsheet_id": ident, "resolved": bool(ref.get("resolved") and ident)}
 
 
+def _visual_format(value: dict) -> dict:
+    """Retain visual style fields only; strip custom numberFormat patterns and links."""
+    visual = {k: value[k] for k in (
+        "backgroundColor", "backgroundColorStyle", "horizontalAlignment", "verticalAlignment",
+        "wrapStrategy", "textRotation", "textDirection", "padding", "borders"
+    ) if k in value}
+    number = value.get("numberFormat")
+    if isinstance(number, dict) and "type" in number:
+        visual["numberFormat"] = {"type": number["type"]}
+    text = value.get("textFormat")
+    if isinstance(text, dict):
+        visual["textFormat"] = {k: text[k] for k in (
+            "bold", "italic", "strikethrough", "underline", "fontFamily", "fontSize", "foregroundColor", "foregroundColorStyle"
+        ) if k in text}
+    return visual
+
+
+def _safe_filter_obj(item: dict, sheet_names, *, is_view: bool = False) -> dict:
+    safe = {}
+    if is_view:
+        if "filter_view_id" in item:
+            safe["filter_view_id"] = item["filter_view_id"]
+        if item.get("title"):
+            safe["title"] = "〈伏せ字〉"
+        if isinstance(item.get("namedRangeId"), str) and item["namedRangeId"]:
+            safe["namedRangeId"] = item["namedRangeId"]
+    if "range" in item:
+        safe["range"] = _ranges(item["range"], sheet_names)
+    if isinstance(item.get("sort_specs"), list) and item["sort_specs"]:
+        safe["sort_specs"] = [
+            {k: s[k] for k in ("dimension_index", "sort_order") if k in s}
+            for s in item["sort_specs"] if isinstance(s, dict)
+        ]
+    if isinstance(item.get("filter_specs"), list) and item["filter_specs"]:
+        safe["filter_specs"] = [
+            {k: s[k] for k in ("column_index", "condition_type") if k in s}
+            for s in item["filter_specs"] if isinstance(s, dict)
+        ]
+    return safe
+
+
+def _safe_theme(theme: dict) -> dict:
+    safe = {}
+    if isinstance(theme.get("primaryFontFamily"), str) and theme["primaryFontFamily"]:
+        safe["primaryFontFamily"] = theme["primaryFontFamily"]
+    if isinstance(theme.get("themeColors"), list):
+        safe["themeColors"] = [
+            {k: item[k] for k in ("colorType", "color") if k in item}
+            for item in theme["themeColors"] if isinstance(item, dict)
+        ]
+    return safe
+
+
+def _safe_dim_metadata(meta: dict) -> dict:
+    safe = {}
+    for key in ("hidden_by_user", "hidden_by_filter"):
+        if isinstance(meta.get(key), list) and meta[key]:
+            safe[key] = [x for x in meta[key] if isinstance(x, str)]
+    if isinstance(meta.get("pixel_sizes"), list) and meta["pixel_sizes"]:
+        safe["pixel_sizes"] = [
+            {"size": item["size"], "ranges": [r for r in item["ranges"] if isinstance(r, str)]}
+            for item in meta["pixel_sizes"]
+            if isinstance(item, dict) and type(item.get("size")) is int and isinstance(item.get("ranges"), list)
+        ]
+    return safe
+
+
 def _settings(values, sheets, names, decimal_comma, aliases):
     """Mask compact-v2 validation/formatting constants, retaining structure."""
     if not isinstance(values, list):
@@ -193,19 +260,7 @@ def _settings(values, sheets, names, decimal_comma, aliases):
             elif key == "format":
                 # Formatting can contain links and custom text; retain visual style only.
                 if isinstance(value, dict):
-                    visual = {k: value[k] for k in (
-                        "backgroundColor", "backgroundColorStyle", "horizontalAlignment", "verticalAlignment",
-                        "wrapStrategy", "textRotation", "textDirection", "padding", "borders"
-                    ) if k in value}
-                    number = value.get("numberFormat")
-                    if isinstance(number, dict) and "type" in number:
-                        visual["numberFormat"] = {"type": number["type"]}
-                    text = value.get("textFormat")
-                    if isinstance(text, dict):
-                        visual["textFormat"] = {k: text[k] for k in (
-                            "bold", "italic", "strikethrough", "underline", "fontFamily", "fontSize", "foregroundColor", "foregroundColorStyle"
-                        ) if k in text}
-                    safe[key] = visual
+                    safe[key] = _visual_format(value)
             elif key == "gradient" and isinstance(value, dict):
                 safe[key] = {point: {"type": spec["type"]} for point, spec in value.items()
                              if point in {"minpoint", "midpoint", "maxpoint"}
@@ -260,13 +315,24 @@ def limited(document: dict, dialects=(), pseudonyms: Pseudonyms | None = None) -
         range_labels = [named.get(n.get("name")) if keyed else None for n in ranges]
         aliases = Aliases()
         out = {"spreadsheet_id": spreadsheet.get("spreadsheet_id"), "title": "スプレッドシート"}
+        for key in ("locale", "time_zone", "auto_recalc"):
+            if isinstance(spreadsheet.get(key), str) and spreadsheet[key]:
+                out[key] = spreadsheet[key]
+        if isinstance(spreadsheet.get("default_format"), dict):
+            visual = _visual_format(spreadsheet["default_format"])
+            if visual:
+                out["default_format"] = visual
+        if isinstance(spreadsheet.get("theme"), dict):
+            safe_theme = _safe_theme(spreadsheet["theme"])
+            if safe_theme:
+                out["theme"] = safe_theme
         if isinstance(spreadsheet.get("overview"), list):
             overview = []
             for i, item in enumerate(spreadsheet["overview"], 1):
                 if not isinstance(item, dict):
                     continue
                 row = {k: item[k] for k in (
-                    "rows", "cols", "formula_groups", "formula_cells", "error_cells", "imports",
+                    "sheet_id", "rows", "cols", "formula_groups", "formula_cells", "error_cells", "imports",
                     "dynamic_cells", "unparsed_cells", "unresolved_cells", "ambiguous_cells"
                 ) if k in item}
                 row["sheet"] = sheet_names.get(item.get("sheet")) or f"シート{i}"
@@ -275,23 +341,30 @@ def limited(document: dict, dialects=(), pseudonyms: Pseudonyms | None = None) -
                 overview.append(row)
             out["overview"] = overview
         if isinstance(spreadsheet.get("named_ranges"), list):
-            out["named_ranges"] = [
-                {"name": label or f"名前付き範囲{i}", "range": _ranges(n.get("range"), sheet_names)}
-                for i, (n, label) in enumerate(zip(ranges, range_labels), 1)
-            ]
+            safe_named = []
+            for i, (n, label) in enumerate(zip(ranges, range_labels), 1):
+                entry = {"name": label or f"名前付き範囲{i}", "range": _ranges(n.get("range"), sheet_names)}
+                if isinstance(n.get("namedRangeId"), str) and n["namedRangeId"]:
+                    entry["namedRangeId"] = n["namedRangeId"]
+                safe_named.append(entry)
+            out["named_ranges"] = safe_named
 
         safe_sheets = []
         for i, sheet in enumerate(sheets, 1):
             if not isinstance(sheet, dict):
                 continue
             safe = {"name": sheet_names.get(sheet.get("name")) or f"シート{i}"}
+            if "format_ranges" in sheet:
+                safe["format_ranges"] = [a for a in sheet["format_ranges"]
+                                         if isinstance(a, str) and re.fullmatch(r"[A-Z]+[0-9]+:[A-Z]+[0-9]+", a)]
             if "grid_extraction" in sheet:
                 status = sheet["grid_extraction"]
                 safe["grid_extraction"] = ("metadata_only_unknown_type"
                                             if status == "not available for this sheet type"
                                             else status if status in GRID_EXTRACTION_STATES
                                             else "unavailable_grid_state")
-            for key in ("sheet_id", "rows", "cols", "hidden", "type", "frozen_rows", "frozen_cols"):
+            for key in ("sheet_id", "rows", "cols", "hidden", "type", "frozen_rows", "frozen_cols",
+                        "right_to_left", "tab_color", "hide_gridlines"):
                 if key in sheet:
                     safe[key] = sheet[key]
             for key in ("formulas", "errors", "dependencies", "dynamic_references", "formula_analysis_issues"):
@@ -334,6 +407,79 @@ def limited(document: dict, dialects=(), pseudonyms: Pseudonyms | None = None) -
             for key in ("data_validations", "conditional_formats", "cell_formats"):
                 if key in sheet:
                     safe[key] = _settings(sheet[key], sheet_names, named, decimal_comma, aliases)
+            if isinstance(sheet.get("merges"), list) and sheet["merges"]:
+                safe["merges"] = [_ranges(r, sheet_names) for r in sheet["merges"]]
+            if isinstance(sheet.get("protected_ranges"), list) and sheet["protected_ranges"]:
+                safe_prot = []
+                for item in sheet["protected_ranges"]:
+                    if not isinstance(item, dict):
+                        continue
+                    entry = {}
+                    for k in ("protectedRangeId", "namedRangeId", "warning_only", "requesting_user_can_edit"):
+                        if k in item:
+                            entry[k] = item[k]
+                    if "range" in item:
+                        entry["range"] = _ranges(item["range"], sheet_names)
+                    if isinstance(item.get("unprotected_ranges"), list) and item["unprotected_ranges"]:
+                        entry["unprotected_ranges"] = [_ranges(r, sheet_names) for r in item["unprotected_ranges"]]
+                    if item.get("description"):
+                        entry["description"] = "〈伏せ字〉"
+                    safe_prot.append(entry)
+                if safe_prot:
+                    safe["protected_ranges"] = safe_prot
+            if isinstance(sheet.get("basic_filter"), dict):
+                bf = _safe_filter_obj(sheet["basic_filter"], sheet_names, is_view=False)
+                if bf:
+                    safe["basic_filter"] = bf
+            if isinstance(sheet.get("filter_views"), list) and sheet["filter_views"]:
+                fvs = [_safe_filter_obj(fv, sheet_names, is_view=True)
+                       for fv in sheet["filter_views"] if isinstance(fv, dict)]
+                if fvs:
+                    safe["filter_views"] = fvs
+            if isinstance(sheet.get("tables"), list) and sheet["tables"]:
+                safe_tables = []
+                for tbl in sheet["tables"]:
+                    if not isinstance(tbl, dict):
+                        continue
+                    entry = {}
+                    if "table_id" in tbl:
+                        entry["table_id"] = tbl["table_id"]
+                    if isinstance(tbl.get("name"), str) and tbl["name"]:
+                        entry["name"] = aliases("table", formula.normalized_name(tbl["name"]))
+                    if "range" in tbl:
+                        entry["range"] = _ranges(tbl["range"], sheet_names)
+                    if isinstance(tbl.get("rows_properties"), dict) and tbl["rows_properties"]:
+                        entry["rows_properties"] = {
+                            k: tbl["rows_properties"][k]
+                            for k in ("headerColorStyle", "firstBandColorStyle", "secondBandColorStyle", "footerColorStyle")
+                            if k in tbl["rows_properties"]
+                        }
+                    if isinstance(tbl.get("column_properties"), list) and tbl["column_properties"]:
+                        cols = []
+                        for col in tbl["column_properties"]:
+                            if not isinstance(col, dict):
+                                continue
+                            c_entry = {k: col[k] for k in ("column_index", "column_type") if k in col}
+                            if col.get("column_name"):
+                                c_entry["column_name"] = "〈伏せ字〉"
+                            if c_entry:
+                                cols.append(c_entry)
+                        if cols:
+                            entry["column_properties"] = cols
+                    safe_tables.append(entry)
+                if safe_tables:
+                    safe["tables"] = safe_tables
+            for key in ("row_groups", "column_groups"):
+                if isinstance(sheet.get(key), list) and sheet[key]:
+                    safe[key] = [
+                        {k: g[k] for k in ("start_index", "end_index", "depth", "collapsed") if k in g}
+                        for g in sheet[key] if isinstance(g, dict)
+                    ]
+            for key in ("row_metadata", "column_metadata"):
+                if isinstance(sheet.get(key), dict):
+                    meta = _safe_dim_metadata(sheet[key])
+                    if meta:
+                        safe[key] = meta
             if isinstance(sheet.get("setting_dependencies"), list):
                 safe["setting_dependencies"] = [
                     {"location": {k: [_ranges(v, sheet_names) for v in val]
@@ -363,4 +509,10 @@ def limited(document: dict, dialects=(), pseudonyms: Pseudonyms | None = None) -
         safe_result["unfollowed_import_ids"] = result["unfollowed_import_ids"]
     if isinstance(result.get("reviewed_cells"), list):
         safe_result["reviewed_cells"] = result["reviewed_cells"]
+    if isinstance(result.get("reviewed_cells_meta"), dict):
+        safe_result["reviewed_cells_meta"] = {
+            k: result["reviewed_cells_meta"][k]
+            for k in ("format_version", "historical", "legacy", "observed_period", "pseudonymized")
+            if k in result["reviewed_cells_meta"]
+        }
     return safe_result

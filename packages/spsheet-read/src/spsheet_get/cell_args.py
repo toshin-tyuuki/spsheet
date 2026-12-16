@@ -21,8 +21,8 @@ def build_parser(prog=None, *, kind=None) -> argparse.ArgumentParser:
     projects.add_project_option(parser, required=bool(kind))
     parser.add_argument("--id", dest="spreadsheet_id", metavar="ID_OR_URL", required=bool(kind),
                         help="スプレッドシートのIDまたはURL")
-    parser.add_argument("--suggest", action="append", default=[], metavar="RANGE", required=bool(kind),
-                        help=f"確認を提案する範囲　例 \"'Sheet1'!A1:D1\" （各200セル以下，最大{MAX_SUGGESTIONS}件）")
+    parser.add_argument("--suggest", action="append", default=[], metavar="RANGE", required=False,
+                        help=f"確認を提案する範囲　例 \"'Sheet1'!A1:D1\" または \"sheet_id:0!A1:D1\"（各200セル以下，最大{MAX_SUGGESTIONS}件）")
     parser.add_argument("--purpose", default="", help="調査の目的（100文字まで）")
     parser.add_argument("--range-note", nargs=2, action="append", default=[], metavar=("RANGE", "TEXT"),
                         help="提案した範囲ごとの用途（200文字まで）")
@@ -31,6 +31,9 @@ def build_parser(prog=None, *, kind=None) -> argparse.ArgumentParser:
     parser.add_argument("--reason", default="", help=f"範囲を確認する理由（{MAX_REASON}文字まで）")
     parser.add_argument("--save-as", metavar="PATH",
                         help="保存するファイル名の候補．request header では指定しない")
+    if kind in ("cells", "header"):
+        parser.add_argument("--verify", metavar="FILE",
+                            help="共有済みのセルファイルを公開証跡と独立照合する（Googleへ接続しない）")
     return parser
 
 
@@ -55,6 +58,7 @@ class Suggestion:
     notes: tuple[tuple[CellRange, str], ...] = ()
     groups: tuple[tuple[CellRange, str], ...] = ()
     project: Path | None = field(default=None, compare=False)
+    verify: str | None = None
 
     def description(self) -> str:
         lines = []
@@ -77,28 +81,48 @@ def group_name(text: str) -> str:
     return name
 
 
+class SuggestionError(ValueError):
+    """A local validation message containing no supplied text."""
+
+
 def suggestion_from_args(parser: argparse.ArgumentParser, args: argparse.Namespace, *, share=False) -> Suggestion:
+    def fail(message):
+        if share:
+            raise SuggestionError(message)
+        parser.error(message)
+
     spreadsheet_id = None
     if args.spreadsheet_id is not None:
         spreadsheet_id = extract_spreadsheet_id(args.spreadsheet_id)
         if spreadsheet_id is None:
-            parser.error("--id: IDまたはURLの形式が正しくありません")
+            fail("--id: IDまたはURLの形式が正しくありません")
+    verify = getattr(args, "verify", None)
+    if verify is not None:
+        if any((args.suggest, args.range_note, args.mask_group, args.save_as,
+                args.purpose.strip(), args.reason.strip())):
+            fail("--verify では --project，--id，--verify だけを指定してください")
+        if args.project and share:
+            try:
+                verify = cell_exports.shared_path(args.project, verify).name
+            except ValueError:
+                fail("--verify は案件の共有JSONファイル名を指定してください")
+        return Suggestion(spreadsheet_id, (), "", None, "", (), (), args.project, verify=verify)
     if len(args.suggest) > MAX_SUGGESTIONS:
-        parser.error(f"--suggest は{MAX_SUGGESTIONS}個までです")
+        fail(f"--suggest は{MAX_SUGGESTIONS}個までです")
     ranges = []
     for text in args.suggest:
         try:
             ranges.append(parse_range(text))
-        except ValueError as exc:
-            parser.error(f"--suggest {text!r}: {exc}")
+        except ValueError:
+            fail(f"--suggest {len(ranges)+1}件目はシート指定と矩形A1範囲（200セル以下）を確認してください")
     reason = re.sub(r"\s+", " ", args.reason).strip()
     if len(reason) > MAX_REASON:
-        parser.error(f"--reason は{MAX_REASON}文字までです")
+        fail(f"--reason は{MAX_REASON}文字までです")
     if args.save_as and not args.project and not SAFE_SAVE_AS.fullmatch(args.save_as):
-        parser.error("--save-as: 使える文字は，文字・数字・空白と . - _ / \\ : ~ です")
+        fail("--save-as: 使える文字は，文字・数字・空白と . - _ / \\ : ~ です")
     purpose = " ".join(args.purpose.split())
     if len(purpose) > 100:
-        parser.error("--purpose は100文字までです")
+        fail("--purpose は100文字までです")
     notes, groups = {}, []
     assigned = {}
     try:
@@ -106,27 +130,27 @@ def suggestion_from_args(parser: argparse.ArgumentParser, args: argparse.Namespa
             area = parse_range(text)
             note = " ".join(note.split())
             if area not in ranges or area in notes or not 1 <= len(note) <= 200:
-                parser.error("--range-note は --suggest と同じ範囲に1件，1〜200文字で指定してください")
+                fail("--range-note は --suggest と同じ範囲に1件，1〜200文字で指定してください")
             notes[area] = note
         for name, text in args.mask_group:
             area, name = parse_range(text), group_name(name)
-            if not any(r.contains((area.sheet, area.first_row, area.first_col))
-                       and r.contains((area.sheet, area.last_row, area.last_col)) for r in ranges):
-                parser.error("--mask-group は --suggest の範囲内で指定してください")
+            if not any(r.encloses(area) for r in ranges):
+                fail("--mask-group は --suggest の範囲内で指定してください")
+            target_sheet = ("id", area.sheet_id) if area.sheet_id is not None else ("name", area.sheet)
             for row in range(area.first_row, area.last_row + 1):
                 for col in range(area.first_col, area.last_col + 1):
-                    key = (area.sheet, row, col)
+                    key = (target_sheet, row, col)
                     if assigned.setdefault(key, name) != name:
-                        parser.error("同じセルに異なる仮名グループは指定できません")
+                        fail("同じセルに異なる仮名グループは指定できません")
             if (area, name) not in groups:
                 groups.append((area, name))
-    except ValueError as exc:
-        parser.error(str(exc))
+    except ValueError:
+        fail("--range-note・--mask-group の範囲とグループ名を確認してください")
     if args.project and args.save_as:
         try:
             args.save_as = (cell_exports.shared_path(args.project, args.save_as) if share
                             else projects.json_path(args.project, "reviewed", args.save_as))
-        except (OSError, ValueError) as exc:
-            parser.error(str(exc))
+        except ValueError:
+            fail("--save-as は案件内のJSONファイル名を指定してください")
     return Suggestion(spreadsheet_id, tuple(ranges), reason, Path(args.save_as) if args.save_as else None,
                       purpose, tuple(notes.items()), tuple(groups), args.project)

@@ -52,8 +52,10 @@ def validate_grid_response(spec: GridReadSpec, response: dict) -> dict:
         raise ValueError("grid response identity does not match request")
 
     r0, c0, r1, c1 = spec.box
-    blocks = sheet.get("data", [])
-    if not isinstance(blocks, list) or len(blocks) > 1:
+    if "data" not in sheet:
+        raise ValueError("invalid grid response blocks")
+    blocks = sheet.get("data")
+    if not isinstance(blocks, list) or len(blocks) != 1:
         raise ValueError("invalid grid response blocks")
     for block in blocks:
         if not isinstance(block, dict):

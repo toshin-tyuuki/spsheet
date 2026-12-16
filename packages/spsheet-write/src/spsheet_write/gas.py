@@ -29,7 +29,7 @@ import secrets
 import shutil
 import sqlite3
 
-from spsheet_core import access, outcome, projects
+from spsheet_core import access, outcome, projects, receiver
 from spsheet_get import cell_exports, execution, gas as share, gas_redact
 
 from .changes import ReviewError, check, show
@@ -165,6 +165,12 @@ def locate(plan, texts, names):
 
 def with_base(project_root, plan):
     """Check a draft against the current shared copy and record which release it is written against."""
+    if receiver.enabled():
+        if not plan.manifest:
+            raise ReviewError("受信方式でGAS変更案を作成するには，--verify で得た public_artifact_ref.sha256 "
+                              "を下書きの manifest に指定してください．", reason="write_arguments_invalid")
+        # Only the receiver can resolve the active release and verify its receipt.
+        return plan
     try:
         _, raw, files = _folder(project_root, plan.gas)
         texts = {name: data.decode("utf-8") for name, data in files.items()}
@@ -757,6 +763,9 @@ def process(store, plan, project, *, retry=False):
     total = len(plan.edits)
     if project is None:
         return outcome.Outcome("invalid", "GASの変更案は案件の changes/ に保存してください．",
+                               reason="request_invalid", stage="admission", proposed_count=total)
+    if not plan.manifest:
+        return outcome.Outcome("invalid", "GASの変更案には照合済み世代の manifest が必要です．",
                                reason="request_invalid", stage="admission", proposed_count=total)
     try:
         root = projects.project(project)

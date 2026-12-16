@@ -139,7 +139,11 @@ def submit(request, *, proposals=()):
                                         public_artifact_ref=result.get("public_artifact_ref"),
                                         reason=result.get("reason"), stage=result.get("stage"),
                                         proposed_count=result.get("proposed_count"),
-                                        denied_cells=result.get("denied_cells"))
+                                        denied_cells=result.get("denied_cells"),
+                                        applied_ops=result.get("applied_ops"))
+                if (result.get("safe_next") == "correct_arguments"
+                        or (value.applied_ops and value.proposed_count != len(request.get("write", {}).get("changes", [])))):
+                    raise ValueError
                 if value.denied_cells:
                     from . import cell
                     if request.get("read") not in ("cells", "header"):
@@ -148,7 +152,7 @@ def submit(request, *, proposals=()):
                     for index, area in enumerate(proposals, 1):
                         for row in range(area.first_row, area.last_row + 1):
                             for col in range(area.first_col, area.last_col + 1):
-                                allowed.setdefault((area.sheet, cell(row, col)), index)
+                                allowed.setdefault((area.sheet or area.sheet_id, cell(row, col)), index)
                     if not set(map(tuple, value.denied_cells)) <= {(i, a) for (_, a), i in allowed.items()}:
                         raise ValueError
                 if value.code != code or value.project("read" if "read" in request else "write", ref) != result:

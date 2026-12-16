@@ -29,7 +29,7 @@ from .cell_grid import GridView, MASKED_FG
 from .cell_selection import (
     DEFAULT_GROUP, MAX_COLUMN, MAX_FETCH_CELLS, TILE_COLS, TILE_ROWS,
     Candidate, CellRange, SheetInfo, SelectionStore, approved_payload, cell,
-    column_label, parse_range, parse_user_ranges, proposal_keys, split_cell,
+    column_label, parse_range, parse_user_ranges, proposal_keys, resolve_range, split_cell,
 )
 from .grid_read import GridReadSpec, grid_cells, metadata_sheets, sheet_id, validate_grid_response
 
@@ -96,6 +96,8 @@ def candidates_from_response(response: dict, requested: CellRange, expected_gid:
                 error_type = None
                 if value_type == "blank" and source == "input":
                     value_type, value = typed_value(entered)
+                elif value_type == "blank" and source == "formula":
+                    value_type = "uncalculated"
             display = str(data.get("formattedValue", ""))
             candidates.append(Candidate(title, cell(row, col), source, value_type, value, display, error_type))
     if expected_gid is not None and not matched:
@@ -218,7 +220,7 @@ def proposal_issues(store, areas, bounds=None) -> list[str]:
         elif candidate.selectable and candidate.value_type != "blank":
             reason = "未選択"
         else:
-            reason = {"blank": "空欄", "error": "エラー"}.get(candidate.value_type, "非対応")
+            reason = {"blank": "空欄", "uncalculated": "未計算", "error": "エラー"}.get(candidate.value_type, "非対応")
         missing[reason] += 1
     issues = []
     outside = store.count - shared
@@ -226,9 +228,38 @@ def proposal_issues(store, areas, bounds=None) -> list[str]:
         issues.append(f"AIの提案範囲外のセルが {outside} 件含まれています．")
     if missing:
         counts = "，".join(f"{kind} {missing[kind]} 件"
-                          for kind in ("未取得", "空欄", "エラー", "非対応", "未選択") if missing[kind])
+                          for kind in ("未取得", "空欄", "未計算", "エラー", "非対応", "未選択") if missing[kind])
         issues.append(f"提案内 {shared}/{len(proposed)} 件．対象に含まれない位置：{counts}．")
     return issues
+
+
+def denial_candidates(store, areas, bounds: dict[str, tuple[int, int]]) -> list[tuple[str, int, int]]:
+    """Return unselected proposed keys that exist within known sheet grid bounds."""
+    return sorted(
+        key for key in proposal_keys(areas)
+        if not store.is_selected(key)
+        and key[0] in bounds
+        and 1 <= key[1] <= bounds[key[0]][0]
+        and 1 <= key[2] <= bounds[key[0]][1]
+    )
+
+
+def resolve_suggestion(suggestion: Suggestion, sheets: list[SheetInfo]) -> Suggestion:
+    """Resolve sheet_id-based ranges/notes/groups against loaded sheets for human review."""
+    if not suggestion.ranges:
+        return suggestion
+    resolved_ranges = []
+    mapping = {}
+    for area in suggestion.ranges:
+        resolved = resolve_range(area, sheets) if area.sheet_id is not None else area
+        target = resolved if resolved is not None else area
+        resolved_ranges.append(target)
+        mapping[area] = target
+    resolved_notes = tuple((mapping.get(area, resolve_range(area, sheets) or area), note)
+                           for area, note in suggestion.notes)
+    resolved_groups = tuple((resolve_range(area, sheets) or area if area.sheet_id is not None else area, name)
+                            for area, name in suggestion.groups)
+    return replace(suggestion, ranges=tuple(resolved_ranges), notes=resolved_notes, groups=resolved_groups)
 
 
 class ThreadWorker:
@@ -294,7 +325,8 @@ class ConfirmDialog(tk.Toplevel):
 
     def __init__(self, parent, candidates, masked_count: int = 0, *,
                  originals=None, groups=None, share=False, project_name: str = "", comparison="",
-                 spreadsheet_id: str = "", book_title: str = "", destination_hint: str = ""):
+                 spreadsheet_id: str = "", book_title: str = "", destination_hint: str = "",
+                 mask_sheet_names: bool = False):
         super().__init__(parent)
         self.title("共有する値の最終確認" if share else "保存する値の最終確認")
         self.transient(parent)
@@ -361,7 +393,9 @@ class ConfirmDialog(tk.Toplevel):
             if target_parts:
                 info_lines.append("　｜　".join(target_parts))
             info_lines.append("「保存のみ」は個人用フォルダに保存し，AIには共有しません．")
-        info_lines.append("シート名，位置，スプレッドシートID，値の種類・由来・表示も保存します．")
+            if mask_sheet_names:
+                info_lines.append("限定開示のため，AIにはシートの仮名とタブID（sheet_id）で渡します．")
+        info_lines.append("シート名，タブID，位置，スプレッドシートID，観測期間，値の種類・由来・表示も保存します．")
         summary = ttk.Frame(frame)
         summary.pack(fill="x", pady=(2, 8))
         info = tk.Text(summary, height=min(5, len(info_lines) + 1), wrap="char", font="TkDefaultFont",
@@ -560,10 +594,15 @@ class CellReview:
     fetch_delay = 120  # ms to wait after the last scroll before reading the cells now in view
 
     def __init__(self, root: tk.Tk | tk.Toplevel, client_factory=None, worker=None, suggestion: Suggestion | None = None,
-                 share: bool = False, on_title=None):
+                 share: bool = False, on_title=None, *, mask_sheet_names: bool = False, pseudonyms=None,
+                 pseudonyms_factory=None):
         self.root = root
         self.suggestion = suggestion or Suggestion()
+        self._resolved_suggestion: Suggestion | None = None
         self.on_title = on_title
+        self.mask_sheet_names = mask_sheet_names
+        self.pseudonyms = pseudonyms
+        self.pseudonyms_factory = pseudonyms_factory
         self.book_title = ""
         self.fetching = False
         self.view_timer = None
@@ -804,7 +843,7 @@ class CellReview:
 
     def active_suggestion(self) -> Suggestion:
         if self.suggestion.spreadsheet_id in (None, self.store.spreadsheet_id):
-            return self.suggestion
+            return getattr(self, "_resolved_suggestion", None) or self.suggestion
         return Suggestion()
 
     def cancel_source(self, _event=None):
@@ -845,7 +884,7 @@ class CellReview:
         for child in self.proposal.winfo_children():
             child.destroy()
         s = self.active_suggestion()
-        if s != self.suggestion and self.store.spreadsheet_id:
+        if self.suggestion.spreadsheet_id not in (None, self.store.spreadsheet_id) and self.store.spreadsheet_id:
             ttk.Label(self.proposal, text="スプレッドシートを切り替えたため，元のファイル用の提案範囲と保存名は使いません．",
                       style="Hint.TLabel").pack(anchor="w", pady=(0, 4))
         if not s.ranges and not s.description():
@@ -906,7 +945,7 @@ class CellReview:
         self.range_choices.current(max(0, index))
 
     def show_suggested(self, requested: CellRange) -> None:
-        if self.active_suggestion() != self.suggestion:
+        if self.suggestion.spreadsheet_id not in (None, self.store.spreadsheet_id):
             self.status.set("AIが指定したスプレッドシートを開いてください．")
             return
         if not self.sheets:
@@ -1128,10 +1167,11 @@ class CellReview:
         self.show_source()
         self.failed_box = None
         self.set_retry(False)
+        self.sheets = sheets
+        self._resolved_suggestion = resolve_suggestion(self.suggestion, sheets)
         self.refresh_suggestions()
         self.group.set(DEFAULT_GROUP)
         self.range_text.set("")
-        self.sheets = sheets
         self.current = None
         self.saved_keys = frozenset()
         self.detail_key = None
@@ -1152,7 +1192,7 @@ class CellReview:
             self._prefetch_queue = list(suggested_list[1:])
             first_sug = suggested_list[0]
             if hasattr(self, "range_choices"):
-                self.range_choices.current(self.suggestion.ranges.index(first_sug))
+                self.range_choices.current(self.active_suggestion().ranges.index(first_sug))
             self.show_suggested(first_sug)
             return
         self._prefetch_queue = []
@@ -1212,7 +1252,7 @@ class CellReview:
             return
         self.cancel_batch_load(quiet=True)
         self._begin_undo()
-        removed = self.store.set_selected((k for area in areas for k in self.store.selectable_keys_in(area)), False)
+        removed = self.store.set_selected((k for area in areas for k in self.store.selected_keys_in(area)), False)
         self._commit_undo()
         self.refresh_selection()
         self.status.set(f"{self.target_label}から {removed} 件除外しました．Ctrl+Z で元に戻せます．")
@@ -1595,9 +1635,11 @@ class CellReview:
                     self.detail_text.set(f"{name} ｜ {label}")
                     return
             self.detail_text.set(f"{name} ｜ 未取得")
-        elif candidate is None or candidate.value_type == "blank":
+        elif candidate is None or (candidate.value_type == "blank" and candidate.source == "blank"):
             state = "追加済み" if self.store.is_selected(self.detail_key) else "「空欄も追加」で選択可能"
             self.detail_text.set(f"{name} ｜ 空欄（{state}）")
+        elif candidate.value_type == "uncalculated":
+            self.detail_text.set(f"{name} ｜ 未計算の数式（選択できません）")
         elif candidate.value_type == "error":
             self.detail_text.set(f"{name} ｜ エラー: {candidate.error_type}（選択できません）")
         elif not candidate.selectable:
@@ -1699,6 +1741,7 @@ class CellReview:
             spreadsheet_id=self.store.spreadsheet_id or "",
             book_title=self.book_title,
             destination_hint=dest_hint, comparison=comparison,
+            mask_sheet_names=bool(self.share and getattr(self, "mask_sheet_names", False)),
         ).show()
 
     def choose_destination(self) -> str:
@@ -1752,7 +1795,25 @@ class CellReview:
         if self.store.spreadsheet_id != spreadsheet_id or extract_spreadsheet_id(self.id_text.get()) != spreadsheet_id:
             self.status.set("確認中に対象が変わりました．保存せず中止しました．")
             return
-        payload = approved_payload(spreadsheet_id, candidates)
+        sheet_labels = None
+        if self.share and action == "share" and getattr(self, "mask_sheet_names", False):
+            if getattr(self, "pseudonyms", None) is None and getattr(self, "pseudonyms_factory", None) is not None:
+                self.pseudonyms = self.pseudonyms_factory()
+            if getattr(self, "pseudonyms", None) is not None:
+                self.pseudonyms.remember(spreadsheet_id, {
+                    "sheets": [{"name": s.title, "sheet_id": s.id} for s in self.sheets if s.id >= 0],
+                    "named_ranges": [],
+                })
+                sheet_labels = {s.title: self.pseudonyms.sheet(spreadsheet_id, s.title) for s in self.sheets}
+        payload = approved_payload(
+            spreadsheet_id,
+            candidates,
+            sheet_ids=self.store._sheet_ids or None,
+            observed_from=self.store.observed_from,
+            observed_to=self.store.observed_to,
+            masked_info=self.store.masked_metadata(),
+            sheet_labels=sheet_labels,
+        )
         if self.share:
             if action == "share":
                 self.confirm_release(payload)
@@ -1803,7 +1864,7 @@ class CellReview:
         if self._batch_job or self.store.spreadsheet_id != self.suggestion.spreadsheet_id:
             self.status.set("対象の読み込みと追加が完了してから指定してください．")
             return
-        keys = sorted(k for k in proposal_keys(self.suggestion.ranges) if not self.store.is_selected(k))
+        keys = denial_candidates(self.store, self.active_suggestion().ranges, self._sheet_bounds())
         if not keys:
             self.status.set("却下できる提案セルはありません．共有対象から外してから指定してください．")
             return
@@ -1871,9 +1932,12 @@ class CellReview:
             name = None
         # ConfirmDialog already presented the exact cells, project, target ID and destination;
         # avoid a redundant modal dialog here. Execution re-checks grants before publishing.
-        denied = getattr(self, "pending_denials", set()) - {
-            (item["sheet"], *split_cell(item["cell"])) for item in cells
-        }
+        bounds = self._sheet_bounds()
+        selected_coords = {key for key, _ in self.store.selected_keys()}
+        denied = {
+            key for key in getattr(self, "pending_denials", set())
+            if key[0] in bounds and 1 <= key[1] <= bounds[key[0]][0] and 1 <= key[2] <= bounds[key[0]][1]
+        } - selected_coords
         if denied and not self.confirm_denials(denied):
             return
         self.confirmed_denials = denied

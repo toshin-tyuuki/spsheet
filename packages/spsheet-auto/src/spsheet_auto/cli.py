@@ -1,5 +1,6 @@
 """Permission-first management UI and CLI entry points for spsheet-auto."""
 import argparse
+import json
 import queue
 import sqlite3
 import sys
@@ -73,6 +74,15 @@ def attempt_notes(store, attempt_id):
     job = store.db.execute("SELECT operations FROM jobs WHERE digest=?", (attempt_id,)).fetchone()
     if job and job[0]:
         lines += f"\n内容　{job[0]}"
+    selection = store.db.execute(
+        "SELECT o.selected_op_ids, a.selected_count, a.state FROM attempts a "
+        "JOIN reservation_owners o ON o.owner_attempt=a.attempt_id "
+        "WHERE a.attempt_id=? AND a.action='sheets_write' AND a.selected_count>0", (attempt_id,))
+    for encoded, count, state in selection:
+        ids = json.loads(encoded)
+        if len(ids) == count:
+            lines += f"\n送信対象（原案番号）　{', '.join(str(int(i)+1) for i in ids)}　状態 {state}"
+            break
     reason = store.attempt_reason(attempt_id)
     if reason:
         stage = store.attempt_stage(attempt_id)

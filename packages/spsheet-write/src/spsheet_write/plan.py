@@ -13,6 +13,26 @@ FUNCTIONS = {
 RANGE = re.compile(r"([A-Z]{1,3})([1-9][0-9]{0,7}):([A-Z]{1,3})([1-9][0-9]{0,7})?")
 
 
+class ReviewError(ValueError):
+    """Only locally defined messages may be shown to the user."""
+
+    def __init__(self, message, *, reason):
+        super().__init__(message)
+        self.reason = reason
+
+
+def check(ok, message="変更案の項目または値が不正です．", reason="request_invalid"):
+    if not ok:
+        raise ReviewError(message, reason=reason)
+
+
+LOCAL_TAB_CELLS = 10_000_000
+
+
+def integer(n, low=1, high=LOCAL_TAB_CELLS):
+    return type(n) is int and low <= n <= high
+
+
 def label(value, size=100):
     return (isinstance(value, str) and 0 < len(value) <= size
             and value.strip() == value and all(c.isprintable() or c == "　" for c in value))
@@ -21,6 +41,8 @@ def label(value, size=100):
 def proposal_fields(plan):
     """Exclude presentation-only metadata, never operation data or reference tabs."""
     data = {f.name: getattr(plan, f.name) for f in fields(plan) if f.name != "purpose"}
+    if not data.get("checks"):
+        data.pop("checks", None)
     if "changes" in data:
         data["changes"] = [{k: v for k, v in item.items() if k != "group"} for item in plan.changes]
     return data

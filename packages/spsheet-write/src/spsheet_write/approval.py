@@ -51,6 +51,7 @@ def issue(plan, reviewed, *, allocation=None):
                 any(type(i) is not int or not 0 <= i < proposed_count for i in selected)
                 or tuple(sorted(set(selected))) != selected
                 or source.spreadsheet_id != plan.spreadsheet_id
+                or canonical(source.checks) != canonical(plan.checks)
                 or canonical(source.tabs) != canonical(plan.tabs)
                 or canonical([source.changes[i] for i in selected]) != canonical(plan.changes)):
             raise ReviewError(REASONS["selection_changed"], reason="selection_changed")
@@ -58,7 +59,7 @@ def issue(plan, reviewed, *, allocation=None):
         targets = [{"sheet": item["sheet"], "id": ids[item["sheet"]],
                     "op": item["op"], "range": item.get("range")}
                    for item in plan.changes]
-        prerequisites = plan.tabs
+        prerequisites = [plan.tabs, plan.checks]
         render = tuple(review_rows(plan, reviewed.batch, reviewed.previous, reviewed.removed))
         warnings = tuple(name for name, active in (
             ("deletion_or_clear", bool(reviewed.batch.deletions)),

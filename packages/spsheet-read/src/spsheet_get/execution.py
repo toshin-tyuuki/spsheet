@@ -1,5 +1,7 @@
 """Validate an on-demand read, check permission and report only committed results."""
 import contextlib
+from dataclasses import replace
+from datetime import datetime, timezone
 import hashlib
 import io
 import sqlite3
@@ -12,9 +14,9 @@ from .grid_read import metadata_sheets, sheet_id
 from .publication import Publication
 
 KINDS = {
-    "structure": "構造・数式・直接書式を取得し，案件の data/ に保存．引数は ID [--reviewed-cells ファイル名]",
-    "header": "許可範囲の見出し値を取得し，案件の shared/ に保存．引数は --id ID --suggest 範囲 [...]",
-    "cells": "人が共有を確定したセル値を shared/ に保存．引数は --id ID --suggest 範囲 [--reason 理由 ...]",
+    "structure": "構造・数式・直接書式を取得し，案件の data/ に保存．引数は ID [--reviewed-cells ファイル名] [--format-range 範囲 | --no-formats]",
+    "header": "許可範囲の見出し値を取得し，案件の shared/ に保存．引数は --id ID --suggest 範囲 [...]（照合は --verify ファイル名）",
+    "cells": "人が共有を確定したセル値を shared/ に保存．引数は --id ID --suggest 範囲 [--reason 理由 ...]（照合は --verify ファイル名）",
     "gas": "人が配置したGASソースを隠蔽し，共有を確定した内容を sources/ に保存．引数は --id ID または --standalone．共有済みの照合は --verify を追加",
 }
 
@@ -58,7 +60,14 @@ def read_request(kind, argv):
     args = parse(parser, argv)
     if kind == "structure":
         if args.header or args.follow_id or args.output or args.include_setting_values:
-            raise Rejected("構造の依頼には案件名，ID，--reviewed-cells，--chunk-rows，--mask-ids だけを指定できます．")
+            raise Rejected("構造の依頼には案件名，ID，--reviewed-cells，--chunk-rows，--mask-ids，--format-range，--no-formats だけを指定できます．")
+        if getattr(args, "no_formats", False) and getattr(args, "format_range", []):
+            raise Rejected("--no-formats と --format-range は同時に指定できません．")
+        for raw in getattr(args, "format_range", []):
+            try:
+                structure.parse_format_range(raw)
+            except ValueError as exc:
+                raise Rejected(f"--format-range: {exc}") from None
         structure_paths(args)
         sid = args.spreadsheet_id
     elif kind == "gas":
@@ -69,15 +78,20 @@ def read_request(kind, argv):
         sid = args.spreadsheet_id
     else:
         try:
-            with contextlib.redirect_stderr(io.StringIO()):
-                args = cell_args.suggestion_from_args(parser, args, share=True)
-        except SystemExit:
-            raise Rejected("依頼の引数が不正です．範囲や理由の指定を確認してください．") from None
+            args = cell_args.suggestion_from_args(parser, args, share=True)
+        except cell_args.SuggestionError as exc:
+            raise Rejected(str(exc)) from exc
+        except OSError:
+            raise Rejected("共有ファイルの保存先を確認してください．", "local_io") from None
         sid = args.spreadsheet_id
-        if not sid or not args.ranges:
-            raise Rejected("スプレッドシートのIDと範囲（--suggest）を指定してください．")
-        if kind == "header" and any(r.first_row != r.last_row for r in args.ranges):
-            raise Rejected("見出し行の依頼では，各範囲を1行にしてください．複数行は cells で依頼します．")
+        if args.verify:
+            if not sid:
+                raise Rejected("スプレッドシートのIDを指定してください．")
+        else:
+            if not sid or not args.ranges:
+                raise Rejected("スプレッドシートのIDと範囲（--suggest）を指定してください．")
+            if kind == "header" and any(r.first_row != r.last_row for r in args.ranges):
+                raise Rejected("見出し行の依頼では，各範囲を1行にしてください．複数行は cells で依頼します．")
     if not args.project:
         raise Rejected("--project で案件を指定してください．")
     if sid is not None and not structure.ID.fullmatch(sid):
@@ -112,16 +126,22 @@ def structure_paths(args):
 
 def fetch_structure(args, *, check=None, on_title=None, before_publish=None):
     reviewed = None
+    reviewed_meta = None
     if args.reviewed_cells:
         try:
-            raw = cell_exports.read_shared(args.reviewed_cells, args.spreadsheet_id)
-            reviewed = structure.parse_reviewed_cells(raw, args.spreadsheet_id)
-        except ValueError as exc:
-            raise Rejected("共有済みセルを照合できませんでした．", "target_changed") from None
+            _, _, doc = cell_exports.verify_shared(args.project, args.reviewed_cells.name,
+                                                   args.spreadsheet_id, kind=None)
+            reviewed = doc["cells"]
+            reviewed_meta = {k: doc[k] for k in ("format_version", "historical", "legacy", "observed_period", "pseudonymized") if doc.get(k) is not None}
+        except ValueError:
+            raise Rejected("共有済みセルを照合できませんでした．", "cells_release_mismatch", "revalidate") from None
     # The same labels as the project's shared Apps Script sources.
     args.pseudonyms = cell_exports.project_pseudonyms(args.project)
     titles = {}
-    text, failed = structure.extract(google.reader(), args, reviewed, titles=titles)
+    extract_kwargs = {"titles": titles}
+    if reviewed_meta is not None:
+        extract_kwargs["reviewed_meta"] = reviewed_meta
+    text, failed = structure.extract(google.reader(), args, reviewed, **extract_kwargs)
     if check:
         check()
     path = args.output
@@ -380,22 +400,41 @@ def _sheet_ids(client, suggestion):
         sheets = metadata_sheets(response, suggestion.spreadsheet_id)
     except ValueError:
         raise Rejected("見出しの取得元とタブを確認できません．", "observation_changed") from None
-    titles = {props["title"]: sheet_id(props) for sheet in sheets
-              if (props := sheet["properties"]).get("sheetType") == "GRID"}
-    return [(titles.get(area.sheet), area) for area in suggestion.ranges]
+    grid_sheets = [(props["title"], sheet_id(props)) for sheet in sheets
+                   if (props := sheet["properties"]).get("sheetType") == "GRID"]
+    by_title = {title: gid for title, gid in grid_sheets}
+    by_id = {gid: title for title, gid in grid_sheets}
+    resolved = []
+    for area in suggestion.ranges:
+        if area.sheet_id is not None:
+            title = by_id.get(area.sheet_id)
+            if title is not None:
+                resolved.append((area.sheet_id, replace(area, sheet=title)))
+            else:
+                resolved.append((None, area))
+        else:
+            gid = by_title.get(area.sheet)
+            resolved.append((gid, replace(area, sheet_id=gid) if gid is not None else area))
+    return resolved, grid_sheets
 
 
-def _denied_cells(args, payload, denied):
+def _denied_cells(args, payload, denied, *, resolved_ranges=None):
     from .cell_selection import proposal_keys, split_cell, cell
 
     remaining = set(denied)
     if not remaining:
         return []
+    ranges = resolved_ranges if resolved_ranges is not None else args.ranges
+    sheet_to_id = {area.sheet: area.sheet_id for area in ranges if area.sheet and area.sheet_id is not None}
+    remaining_ids = {(sheet_to_id[k[0]], k[1], k[2]) for k in remaining if k[0] in sheet_to_id}
     for item in payload["cells"]:
-        if (item["sheet"], *split_cell(item["cell"])) in remaining:
+        row, col = split_cell(item["cell"])
+        if (item["sheet"], row, col) in remaining:
+            raise Rejected("共有と却下の座標が重複しています．")
+        if "sheet_id" in item and (item["sheet_id"], row, col) in remaining_ids:
             raise Rejected("共有と却下の座標が重複しています．")
     result = []
-    for i, area in enumerate(args.ranges, 1):
+    for i, area in enumerate(ranges, 1):
         for key in sorted(remaining & proposal_keys((area,))):
             result.append([i, cell(*key[1:])])
             remaining.remove(key)
@@ -404,24 +443,29 @@ def _denied_cells(args, payload, denied):
     return result
 
 
-def _cell_counts(args, payload):
+def _cell_counts(args, payload, *, resolved_ranges=None):
     from .cell_selection import proposal_keys, split_cell
 
-    unselected = proposal_keys(args.ranges)
+    ranges = resolved_ranges if resolved_ranges is not None else args.ranges
+    unselected = proposal_keys(ranges)
     proposed_count = len(unselected)
+    id_to_sheet = {area.sheet_id: area.sheet for area in ranges if area.sheet and area.sheet_id is not None}
     # approved_payload supplies one entry per published coordinate. Keep only
     # the bounded proposal in memory, not a second copy of the full selection.
     for item in payload["cells"]:
-        unselected.discard((item["sheet"], *split_cell(item["cell"])))
+        row, col = split_cell(item["cell"])
+        sheet_key = id_to_sheet.get(item.get("sheet_id"), item["sheet"])
+        unselected.discard((sheet_key, row, col))
+        unselected.discard((item["sheet"], row, col))
     return {"selected_count": len(payload["cells"]), "unselected_count": len(unselected),
             "proposed_count": proposed_count}
 
 
 
-def _publish_cells(args, payload, name, kind, publisher, *, automatic=False):
+def _publish_cells(args, payload, name, kind, publisher, *, automatic=False, resolved_ranges=None):
     if payload["spreadsheet_id"] != args.spreadsheet_id or not payload["cells"]:
         raise Rejected("共有できる見出しがありません．" if automatic else "共有対象が依頼と一致しません．")
-    counts = _cell_counts(args, payload)
+    counts = _cell_counts(args, payload, resolved_ranges=resolved_ranges)
     try:
         path = cell_exports.publish(args.project, payload, name=name, prefix=kind, publisher=publisher)
     except FileExistsError:
@@ -432,20 +476,23 @@ def _publish_cells(args, payload, name, kind, publisher, *, automatic=False):
     return {"ok": True, "status": text, **counts}
 
 
-def _review_cells(suggestion, *, on_title=None):
+def _review_cells(suggestion, *, on_title=None, mask_sheet_names=False, pseudonyms_factory=None):
     from . import review_cells
     from spsheet_core.task_shell import TaskReviewShell
 
     shell = TaskReviewShell()
     root = shell.root
     try:
-        app = review_cells.CellReview(root, suggestion=suggestion, share=True, on_title=on_title)
+        app = review_cells.CellReview(root, suggestion=suggestion, share=True, on_title=on_title,
+                                      mask_sheet_names=mask_sheet_names, pseudonyms_factory=pseudonyms_factory)
         root.wait_window(root)
         denied = getattr(app, "confirmed_denials", ())
+        resolved_ranges = tuple(review_cells.resolve_range(area, app.sheets) or area
+                                for area in app.active_suggestion().ranges)
         if app.release is not None:
-            return {"ok": True, "release": app.release, "denied": denied}
+            return {"ok": True, "release": app.release, "denied": denied, "resolved_ranges": resolved_ranges}
         if denied:
-            return {"ok": False, "declined": True, "status": "見送り", "denied": denied}
+            return {"ok": False, "declined": True, "status": "見送り", "denied": denied, "resolved_ranges": resolved_ranges}
         failure = getattr(app, "load_failure_reason", None)
         if failure is not None and not app.saves:
             raise Rejected("セルを読み込めなかったため，共有は行っていません．", failure, "review")
@@ -623,13 +670,30 @@ def _perform(store, kind, args, mode, before_publish, policy):
             f"GASソースを共有しました　{folder.absolute().relative_to(args.project.absolute()).as_posix()}/　{len(bundle.shared)} ファイル"
             + (f"（解析できず共有しなかったファイル {withheld} 件）" if withheld else ""))}
 
+    if args.verify:
+        check()
+        try:
+            path, digest, doc = cell_exports.verify_shared(args.project, args.verify, sid, kind=kind, store=store)
+            check()
+            locator = f"shared/{path.name}"
+            before_publish.ref = dict(project=args.project.name, scope=kind, locator=locator, sha256=digest)
+        except (OSError, ValueError, sqlite3.Error):
+            raise Rejected("共有セルの公開証跡と照合できません．再公開せず管理者に照合を依頼してください．",
+                           "cells_release_mismatch", "revalidate") from None
+        label = "見出し共有記録" if kind == "header" else "セル共有記録"
+        legacy_note = "（旧版履歴）" if doc["legacy"] else ""
+        return {"ok": True, "selected_count": len(doc["cells"]),
+                "status": f"{label}と一致しました　{locator}　{len(doc['cells'])} セル{legacy_note}"}
+
+    mask_sheet_names = (policy.ceiling != "full") if policy else True
+
     header_name = args.save_as.name if kind == "header" and args.save_as else None
     if header_name and not outcome.HEADER_NAME.fullmatch(header_name):
         raise Rejected("見出しの共有名を結果に表示できません．--save-as を省くか，見出しの正規名を指定してください．")
     if kind == "header" and mode == "許可" and not args.groups:
         from . import review_cells
         client = google.reader()
-        ranges = _sheet_ids(client, args)
+        ranges, grid_sheets = _sheet_ids(client, args)
 
         def included(gid, area):
             return gid is not None and store.allows_header(
@@ -637,6 +701,7 @@ def _perform(store, kind, args, mode, before_publish, policy):
 
         check()
         if all(included(gid, area) for gid, area in ranges):
+            observed_from = datetime.now(timezone.utc).isoformat(timespec="seconds")
             candidates = []
             seen = set()
             for gid, area in ranges:
@@ -649,22 +714,45 @@ def _perform(store, kind, args, mode, before_publish, policy):
                     if key not in seen and candidate.value_type != "blank":
                         seen.add(key)
                         candidates.append(candidate)
-            payload = review_cells.approved_payload(sid, candidates)
+            observed_to = datetime.now(timezone.utc).isoformat(timespec="seconds")
             check()
             if not all(included(gid, area) for gid, area in ranges):
                 raise Rejected("見出しの許可範囲が変更されました．", "policy_changed")
-            return _publish_cells(args, payload, header_name, kind, before_publish, automatic=True)
+            sheet_ids_map = {title: gid for title, gid in grid_sheets}
+            sheet_labels = None
+            pseudonyms = None
+            if mask_sheet_names:
+                pseudonyms = cell_exports.project_pseudonyms(args.project)
+                pseudonyms.remember(sid, {
+                    "sheets": [{"name": title, "sheet_id": gid} for title, gid in grid_sheets],
+                    "named_ranges": [],
+                })
+                sheet_labels = {title: pseudonyms.sheet(sid, title) for title, _ in grid_sheets}
+            payload = review_cells.approved_payload(
+                sid, candidates,
+                sheet_ids=sheet_ids_map,
+                observed_from=observed_from,
+                observed_to=observed_to,
+                masked_info={},
+                sheet_labels=sheet_labels,
+            )
+            resolved_areas = tuple(area for _, area in ranges)
+            return _publish_cells(args, payload, header_name, kind, before_publish,
+                                       automatic=True, resolved_ranges=resolved_areas)
 
     check()
-    result = _review_cells(args, on_title=lambda t: store.set_book_title(sid, t))
+    pseudonyms_factory = (lambda: cell_exports.project_pseudonyms(args.project)) if mask_sheet_names else None
+    result = _review_cells(args, on_title=lambda t: store.set_book_title(sid, t),
+                           mask_sheet_names=mask_sheet_names, pseudonyms_factory=pseudonyms_factory)
     if result["ok"] or result.get("denied"):
         check()
+        resolved_ranges = result.get("resolved_ranges")
         payload, name = result["release"] if result["ok"] else ({"cells": []}, None)
-        denied = _denied_cells(args, payload, result.get("denied", ()))
+        denied = _denied_cells(args, payload, result.get("denied", ()), resolved_ranges=resolved_ranges)
         if result["ok"]:
-            result = _publish_cells(args, payload, name, kind, before_publish)
+            result = _publish_cells(args, payload, name, kind, before_publish, resolved_ranges=resolved_ranges)
         else:
-            result.update(_cell_counts(args, payload))
+            result.update(_cell_counts(args, payload, resolved_ranges=resolved_ranges))
         if denied:
             result["denied_cells"] = denied
             result["status"] += "　却下（提案番号:セル） " + ", ".join(f"{i}:{a}" for i, a in denied)
@@ -707,7 +795,8 @@ def execute(store, kind, args, *, report=print):
         else:
             result, status = {"ok": False, "status": "取得できませんでした．接続と設定を確認してください．"}, "取得失敗"
             reason = outcome.reason_for(exc)
-    verdict = "verified" if kind == "gas" and args.verify else "artifact_released"
+    is_verify = bool(getattr(args, "verify", False))
+    verdict = "verified" if is_verify else "artifact_released"
     if not result["ok"]:
         verdict = "published_unrecorded" if result.get("partial") else "declined" if result.get("declined") else "rejected"
     if verdict != "rejected":
@@ -720,8 +809,8 @@ def execute(store, kind, args, *, report=print):
     save_grant = result.get("save_grant")
     grant = "failed" if save_grant else "unchanged"
     try:
-        store.log(sid or gas.STANDALONE, status,
-                  "GAS共有記録の照合" if kind == "gas" and args.verify else access.READS[kind], attempt_id=attempt)
+        verify_label = {"gas": "GAS共有記録の照合", "header": "見出し共有記録の照合", "cells": "セル共有記録の照合"}.get(kind, access.READS[kind])
+        store.log(sid or gas.STANDALONE, status, verify_label if is_verify else access.READS[kind], attempt_id=attempt)
         publication.complete(state, outcome.RESULTS[verdict][1])
     except sqlite3.Error as exc:
         access.record_error(exc, stage="history", attempt_id=attempt)

@@ -42,7 +42,7 @@ def reasons_not_default(document) -> list[str]:
         reasons.append("複数の文書を含む（参照先をたどった出力）")
     if any(isinstance(item, dict) and "headers" in item for item in document["spreadsheets"]):
         reasons.append("見出しを含む")
-    if "reviewed_cells" in document:
+    if "reviewed_cells" in document or "reviewed_cells_meta" in document:
         reasons.append("承認済みセルを含む")
     if _has_setting_values(document):
         reasons.append("入力規則のヘルプテキストを含む")

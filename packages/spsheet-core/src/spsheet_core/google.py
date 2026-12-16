@@ -127,7 +127,16 @@ def _matches_batch_reply(request, reply):
         chart = response.get("chart") if isinstance(response, dict) else None
         return (set(reply) == {"addChart"} and isinstance(chart, dict)
                 and type(chart.get("chartId")) is int)
-    no_response = {"deleteSheet", "updateSheetProperties", "appendDimension", "insertDimension",
+    if request_type in ("updateConditionalFormatRule", "deleteConditionalFormatRule"):
+        result = reply.get(request_type)
+        if set(reply) != {request_type} or not isinstance(result, dict):
+            return False
+        if request_type == "deleteConditionalFormatRule":
+            return isinstance(result.get("rule"), dict) and bool(result["rule"])
+        index = result.get("newIndex", 0)
+        return (type(index) is int and index == body["index"] and "oldIndex" not in result
+                and all(isinstance(result.get(k), dict) and result[k] for k in ("newRule", "oldRule")))
+    no_response = {"updateBorders", "deleteSheet", "updateSheetProperties", "appendDimension", "insertDimension",
                    "deleteDimension", "moveDimension", "sortRange", "appendCells", "updateCells",
                    "repeatCell", "addConditionalFormatRule", "setDataValidation", "updateNamedRange",
                    "deleteNamedRange"}

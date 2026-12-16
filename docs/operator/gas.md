@@ -69,7 +69,7 @@ GASの修正を依頼された場合だけ，処理済みソースに対する�
    }
    ```
 
-3. 照合結果に `public_artifact_ref.sha256` がある場合は，下書きの `manifest` にその値を指定する．省略時は `plan` の検査時点の世代に結び付く．`gas_plan_stale` なら照合済みの最新内容を読み直し，変更の妥当性を再検討する．古い提案の `manifest` を削除・置換して通さない．
+3. 照合結果に `public_artifact_ref.sha256` がある場合は，下書きの `manifest` にその値を指定する．受信方式（別ホーム送信）では `manifest` の指定が必須であり，省略すると送信前に `write_arguments_invalid` で停止する．受信方式の `plan` は下書きの形式を検査し，指定された `manifest` を保持する．送信後に受信側が有効世代・公開記録・原本の一致と編集箇所を承認前に検査する．同一ホーム実行で省略した場合だけ `plan` の検査時点の有効世代に結び付く．`gas_plan_stale` なら照合済みの最新内容を読み直し，変更の妥当性を再検討する．古い提案の `manifest` を削除・置換して通さない．
 
    ```text
    uv run --locked --no-sync spsheet-write plan --project "案件名" --changes gas-draft.json -o gas-change.plan.json --result-format=json

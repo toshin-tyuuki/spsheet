@@ -20,7 +20,10 @@ class MetadataIdentityTest(unittest.TestCase):
         self.assertNotIn("sheetId", props)
         catalog = formula.workbook_catalog(data | {"sheets": normalized})
         self.assertEqual(catalog.sheets, (("A", 0),))
-        validate_grid_response(GridReadSpec(book, 0, "A", (0, 0, 1, 1), ("formula",), "one"), data)
+        validate_grid_response(GridReadSpec(book, 0, "A", (0, 0, 1, 1), ("formula",), "one"),
+                               {"spreadsheetId": book, "sheets": [{"properties": props, "data": [{}]}]})
+        with self.assertRaisesRegex(ValueError, "invalid grid response blocks"):
+            validate_grid_response(GridReadSpec(book, 0, "A", (0, 0, 1, 1), ("formula",), "one"), data)
         with self.assertRaises(ValueError):
             validate_grid_response(GridReadSpec(book, 1, "A", (0, 0, 1, 1), ("formula",), "one"), data)
         with self.assertRaises(ValueError):

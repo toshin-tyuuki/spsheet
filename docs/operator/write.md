@@ -13,7 +13,7 @@ uv run --locked --no-sync spsheet-write plan --project "案件名" --changes dra
 ```
 
 4. 適用を頼まれていない場合は，未適用であること，提案ファイルの場所，対象タブ・範囲，変更内容，削除・消去の有無を伝える．適用を依頼された場合の `plan` の送信方法は次節に従う．人が後から自分で適用する場合は，[人が確認する手順](../user/write.md#人が確認する手順)を案内する．人専用の `review`・`apply` はAIが起動しない．
-5. 確認画面では人が選択した操作だけが適用される．結果が不明な場合は再実行を促さず，管理画面の履歴と対象の確認を依頼する．適用後は構造取得で変更を確かめ，通常セル値や計算結果は人に確認してもらう．
+5. 確認画面では人が選択した操作だけが適用される．部分適用なら `applied_ops` にある原案の操作番号（1始まり）を適用済みとし，残りは未選択として報告する．結果が不明な場合は再実行を促さず，管理画面の履歴と対象の確認を依頼する．適用後は構造取得で変更を確かめ，通常セル値や計算結果は人に確認してもらう．
 
 ## 提案の適用を依頼された場合
 
@@ -27,7 +27,7 @@ uv run --locked --no-sync spsheet-write plan --project "案件名" --changes dra
 
 ## 下書きと提案の例
 
-以下は案件「受付管理」の例．下書きは `projects/受付管理/changes/draft.json` に保存する．既存タブは実名と構造JSONの `sheet_id` を `tabs` に指定する．新規タブだけなら空の辞書でよい．`changes` の順に処理する．
+以下は案件「受付管理」の例．下書きは `projects/受付管理/changes/draft.json` に保存する．既存タブは実名または `sheet_id:番号` と構造JSONの `sheet_id` を `tabs` に指定する．新規タブだけなら空の辞書でよい．`changes` の順に処理する．
 
 ```json
 {
@@ -51,6 +51,24 @@ uv run --locked --no-sync spsheet-write plan --project 受付管理 --changes dr
 
 AIは保存先，対象と変更内容，削除・消去の有無を人に伝える．この例で人に渡すのは `projects/受付管理/changes/reception.plan.json` だけである．下書きの `draft.json` や，読み取り時に共有したセル値のファイルは渡さない．
 
+## 照合専用範囲
+
+人別の書き戻しでは，書き込み先が空のままでも行が入れ替わる．キー，見出し，判定に使う値を `checks` に指定する．固定座標だけで意味が決まる場合は省略できる．タブIDのみで指定するときは `tabs` のキーと `sheet` に`sheet_id:` とIDを連結した文字列を使う．対象は既存タブの write，format，validation，conditional，sort と照合範囲．実行側が実名を解決し，人の確認画面に示す．
+
+```json
+{
+  "spreadsheet_id": "abcdefghijklmnopqrstuv",
+  "purpose": "受講者と点数欄を照合して記入",
+  "tabs": {"sheet_id:42": 42},
+  "checks": [{"sheet": "sheet_id:42", "range": "A2"}, {"sheet": "sheet_id:42", "range": "B1"}],
+  "changes": [{"op": "write", "sheet": "sheet_id:42", "range": "B2", "values": [[81]]}]
+}
+```
+
+範囲だけなら人が確認した時点から送信直前までを照合する．提案の判断に使った過去の値にも拘束するには，各照合項目に `artifact` として同じ案件のセル共有結果の `public_artifact_ref` 全体を加える．実行側で公開記録，ファイルのSHA-256，ブック，タブID，座標，値と由来を照合する．範囲の全セルが必要．仮名化したセルやIDのない旧記録は期待値に使えない．元の値を下書きに複写しない．部分選択時も全ての照合条件を維持する．ピボットの見出しを拘束するときは汎用案で add と pivot に checks を添える．
+
+照合は最大200範囲．照合と既存タブの書式・入力規則・並べ替えの合計は5,000セルまで．確認内容が大きいときは分割する．並べ替えには一緒に移動する列を全て含める．入力のない計算結果やピボット起点の直接更新は停止する．送信直前の照合後に発生する競合は防げない．API更新では Apps Script の編集トリガーが動かないため，通知・日付記入などを別途確認する．
+
 ## 変更案の書式
 
 提案は最大500操作，2,000,000バイト．差分だけを矩形にまとめた送信内容も，1回につき最大2,000リクエスト，UTF-8で2,000,000バイトまでとする．超過時に自動分割して送信することはない．各操作に `op` と `sheet` が必要．範囲はタブ名を含まない `A1` または `B2:F10` の形式で指定する．
@@ -64,8 +82,8 @@ AIは保存先，対象と変更内容，削除・消去の有無を人に伝え
 | insert / remove / move | `axis` は ROWS または COLUMNS．`start` は1から数えた位置，`count` は行数・列数．移動は操作前の位置 `before` の直前へ |
 | sort | `range` を `column`（例 C）で並べ替える．`order` は ASCENDING または DESCENDING．見出しを除いて指定する |
 | format | `range` と `style`．フォント名・太字・斜体・下線・取り消し線，罫線，文字サイズ，文字色・背景色，水平・垂直配置，折返し，定義済み表示形式またはSheets APIの数値書式 `pattern` を指定 |
-| conditional | `range`，条件式 `formula`，`style`（`bold`，`italic`，`strikethrough`，`textColor`，`background` のみ）．最優先の規則として追加 |
-| validation | `range` の入力規則を文字列配列 `choices` の選択肢に置換 |
+| conditional | `range`，条件式 `formula`，`style`（`bold`，`italic`，`strikethrough`，`textColor`，`background` のみ）．最優先で追加．既存の単一範囲の規則は同じ範囲と0始まりの `index` で `action` を update または delete に指定できる．削除には式・書式を付けない |
+| validation | `range` の入力規則を文字列配列 `choices`，`type` が BOOLEAN または ONE_OF_RANGE（`source` に参照式）の規則に置換．解除は `clear: true`．非表示のフィルタ行も含める場合は `filteredRowsIncluded: true` |
 | chart | `range` の先頭行を見出し，先頭列を分類とする．`kind` は LINE，COLUMN，BAR，AREA．`title` と配置先セル `anchor` も指定 |
 | pivot | 新規タブのA1へ作成．既存タブ名 `source`，見出し込みの `area`（例 B1:F），`groups`（例 ["B"]），`metrics`（例 [["SUM","F","合計"]]）を指定 |
 | name / redefine / unname | 名前付き範囲の `name`．追加・変更は `range`，変更・削除は構造JSONの `namedRangeId` を `id` に指定 |
@@ -80,7 +98,7 @@ AIは保存先，対象と変更内容，削除・消去の有無を人に伝え
 
 ## 既存の書式に合わせる
 
-値の書き込みは周囲の書式をコピーしない．同じ役割の行・列の `cell_formats` を参照し，変更したい属性だけを `format` に指定する．例えば次の操作で見出しに合わせる．
+属性を既定に戻す `null`，外枠・内枠，入力規則と条件付き書式の例は[書式ガイド](formatting.md)を参照．値の書き込みは周囲の書式をコピーしない．同じ役割の行・列の `cell_formats` を参照し，変更したい属性だけを `format` に指定する．例えば次の操作で見出しに合わせる．
 
 ```json
 {"op":"format","sheet":"受付","range":"A1:C1","style":{"fontFamily":"Arial","fontSize":11,"bold":true,"background":"ACCENT1","textColor":"#FFFFFF","horizontalAlignment":"CENTER","borders":{"bottom":{"style":"SOLID","color":"#234567"}}}}

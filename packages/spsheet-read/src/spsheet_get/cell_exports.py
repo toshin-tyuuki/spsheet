@@ -1,5 +1,5 @@
 """Keep personal saves outside the workspace and attest each deliberate release."""
-from contextlib import closing
+from contextlib import closing, nullcontext
 import hashlib
 import json
 import os
@@ -270,3 +270,35 @@ def read_shared(path, book):
     except (OSError, sqlite3.Error, ValueError):
         pass
     raise ValueError("共有記録と照合できません．共有時と同じ実行ユーザーで，同じ案件の元のファイルを指定してください．")
+
+
+def verify_shared(project, name, book, *, kind="cells", store=None):
+    """Independently verify one published cells/header file from local public evidence only."""
+    from spsheet_core import outcome
+    from . import structure
+
+    path = shared_path(project, name)
+    if kind == "header" and not outcome.HEADER_NAME.fullmatch(path.name):
+        raise ValueError("見出しの共有ファイル名が形式に一致しません．")
+    raw = read_shared(path, book)
+    digest = hashlib.sha256(raw).hexdigest()
+    doc = structure.parse_reviewed_cells_document(raw, book)
+    history = access.runtime_database(access.home())
+    if doc["legacy"] and store is None and not history.exists():
+        return path, digest, doc
+    try:
+        with (nullcontext(store.db) if store else closing(sqlite3.connect(
+                history.absolute().as_uri() + "?mode=ro", uri=True))) as db:
+            rows = db.execute(
+                "SELECT state, digest, scope FROM publication_intents WHERE project_id=? AND locator=?",
+                (gas_project_id(project), f"shared/{path.name}"),
+            ).fetchall()
+    except sqlite3.Error:
+        raise ValueError("公開履歴を照合できません．") from None
+    # Releases recorded before publication intents have only the registry receipt.
+    if not rows and doc["legacy"]:
+        return path, digest, doc
+    if (len(rows) != 1 or rows[0][:2] != ("CONFIRMED", digest)
+            or rows[0][2] not in ((kind,) if kind else ("cells", "header"))):
+        raise ValueError("履歴DBの公開証跡と一致しません．")
+    return path, digest, doc

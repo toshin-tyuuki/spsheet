@@ -9,18 +9,18 @@
 
 ## 依頼のしかた
 
-`header` と `cells` はどちらも `--project`，`--id`，`--suggest` が必須．人が画面で範囲を選び直せる場合も，理由だけでは依頼できない．先に[利用できる構造出力](read.md)で正式なタブ名と必要な範囲を確認する．限定開示の仮名は使わない．特定できない部分だけ人に確認する．
+`header` と `cells` はどちらも `--project`，`--id`，`--suggest` が必須（共有済みファイルの独立照合 `--verify` を除く）．人が画面で範囲を選び直せる場合も，理由だけでは依頼できない．先に[利用できる構造出力](read.md)で対象タブと必要な範囲を確認する．詳細開示なら正式なタブ名を使い，限定開示しか持たない場合は `show` で確認したタブIDを使い `sheet_id:<ID>!A1:D5` の形式で指定する（例：`sheet_id:12345!A1:D5`）．限定開示の仮名（`シート_…`）は使わない．特定できない部分だけ人に確認する．
 
 ```text
 uv run --locked --no-sync spsheet-read request header --project "案件名" --id SPREADSHEET_ID --suggest "'明細'!A1:D1" --reason "数式から参照列は特定できましたが，何を集計しているかは見出しがないと判断できません．" --result-format=json
 ```
 
 ```text
-uv run --locked --no-sync spsheet-read request cells --project "案件名" --id SPREADSHEET_ID --suggest "'明細'!A1:D5" --purpose "集計の仕組みを説明する" --reason "見出しだけでは単位が判断できません．" --range-note "'明細'!A1:D5" "見出しと先頭4行" --result-format=json
+uv run --locked --no-sync spsheet-read request cells --project "案件名" --id SPREADSHEET_ID --suggest "sheet_id:12345!A1:D5" --purpose "集計の仕組みを説明する" --reason "見出しだけでは単位が判断できません．" --range-note "sheet_id:12345!A1:D5" "見出しと先頭4行" --result-format=json
 ```
 
 - `--project` に案件名，`--id` にスプレッドシートのIDまたはURLを指定する．
-- `--suggest` に範囲（`'シート名'!A1:D10`，各200セル以下）を1〜12件指定する．範囲ごとに `--suggest` を繰り返す．`header` では各範囲を1行にする．
+- `--suggest` に範囲（`'シート名'!A1:D10` または `sheet_id:<ID>!A1:D10`，各200セル以下）を1〜12件指定する．範囲ごとに `--suggest` を繰り返す．`header` では各範囲を1行にする．
 - `--purpose`（100文字まで）に調査の目的，`--reason`（600文字まで）に構造・数式から判明したこと，まだ判断できないこと，値をどう使うかを書く．不要な情報や仮名化できる項目も具体的に示す．
 - `--range-note RANGE TEXT` で各 `--suggest` と同じ範囲に用途を添える（1範囲1件，200文字まで）．
 - 照合するIDなどは `--mask-group NAME RANGE` で行・列単位の仮名化を提案する．範囲は各 `--suggest` の内側に限る．別シートで照合する列には同じ名前，異なる種類のIDには別の名前を指定する（1〜40文字）．例として，両範囲を提案済みなら `--mask-group "受講者" "'成績'!B2:B4" --mask-group "受講者" "'出席'!A2:A4"` とする．同一保存内でグループ・型・値が一致すると同じ仮名になる．型の違い，別ファイルの仮名番号，同姓同名には注意する．
@@ -30,7 +30,9 @@ uv run --locked --no-sync spsheet-read request cells --project "案件名" --id 
 
 ## 結果
 
-空欄が分析に必要なら `cells` の理由に明記する．人が「空欄も追加」を選んで共有した座標は `source=blank`，`value_type=blank`，`value=null` になる．数式が返す空文字列は文字列である．自動取得の見出しに空欄は含めない．[却下通知](results.md)の `denied_cells` は提案番号と番地だけを示す．未共有の値や理由を推測しない．
+空欄が分析に必要なら `cells` の理由に明記する．人が「空欄も追加」を選んで共有した座標は `source=blank`，`value_type=blank`，`value=null` になる．数式が返す空文字列は文字列であり，未計算の数式は空欄ではなく選択不可の未計算セルとして扱う．自動取得の見出しに空欄は含めない．[却下通知](results.md)の `denied_cells` はシート境界内の提案番号と番地だけを示す．未共有の値や理由を推測しない．
+
+共有されたセルJSON（`format_version: 2`）には，各セルの `sheet_id`，観測期間（`observed_period`），仮名化来歴（`pseudonymized`，仮名化セルの `masked`・`mask_group`・`original_value_type`）が付与され，過去の観測時点のスナップショットとして現在の構造と区別される．限定開示の対象では `sheet` に案件の仮名（`シート_…`）が入り，実タブ名は出力されない．`format_version` のない旧版ファイルは旧版履歴として扱う．
 
 確認画面では，内容の確認，セルの選択，仮名化，保存を人が行う．範囲や仮名化グループは提案であり，見出しの適切さや仮名の一意性を保証しない．提案範囲は確認してほしい位置を示すもので，保存される範囲は人の選択で決まる．
 
@@ -38,9 +40,21 @@ uv run --locked --no-sync spsheet-read request cells --project "案件名" --id 
 
 見出し値が自動取得された場合は，保存先の `shared/header-日時-乱数.json` が表示される．登録された範囲の値だけを含む．
 
-## 保存されたセルの取り込み
+## 保存されたセルの照合と取り込み
 
-人が確認画面で保存したファイルは探さない．今回の依頼で共有が確定しコマンドが返したファイルか，人が会話で明示した共有済みファイルだけを使う．`reviewed/` は読まない．見出しやセル値だけを分析する場合も，`shared/` の内容は直接読まない．同じ対象の構造取得が委任されている場合に，次のコマンドで共有記録と照合する．`--reviewed-cells` には共有ファイルの名前だけを渡す．構造はGoogleから新たに取得し，セル値は保存済みの全件を取り込む．構造取得が委任されていない場合は人に確認する．成功時は返された構造JSONの `reviewed_cells` を読む．これは既定出力ではないため `show` は使えない．必要なセルがそろわない場合は人に確認する．
+人が確認画面で保存したファイルは探さない．今回の依頼で共有が確定しコマンドが返したファイルか，人が会話で明示した共有済みファイルだけを使う．`reviewed/` は読まない．見出しやセル値だけを分析する場合も，照合前に `shared/` の内容を直接読まない．
+
+既存の共有済みファイルが改ざんされていないか確かめるだけなら，構造を再取得せずに次のコマンドで実行側の公開証跡（共有記録・履歴DB・ファイル本体）と独立照合できる．Googleへの接続も人の確認画面も不要で，一致すれば `verified` と `public_artifact_ref` が返る．返された参照の保存先と SHA-256 が一致する内容だけを使う．照合は現在のシートとの一致を保証しない．
+
+```text
+uv run --locked --no-sync spsheet-read request cells --project "案件名" --id SPREADSHEET_ID --verify "ファイル名.json" --result-format=json
+```
+
+```text
+uv run --locked --no-sync spsheet-read request header --project "案件名" --id SPREADSHEET_ID --verify "header-ファイル名.json" --result-format=json
+```
+
+構造と合わせて取り込む場合は，同じ対象の構造取得が委任されている場合に次のコマンドで共有記録と照合する．`--reviewed-cells` には共有ファイルの名前だけを渡す．構造はGoogleから新たに取得し，セル値は保存済みの全件を過去の共有履歴（`reviewed_cells` と `reviewed_cells_meta`）として取り込む．構造取得が委任されていない場合は人に確認する．成功時は返された構造JSONの `reviewed_cells` を読む．`check` は非既定と判定し，`show` は共有履歴を除いた構造だけを表示する．必要なセルがそろわない場合は人に確認する．
 
 ```text
 uv run --locked --no-sync spsheet-read request structure SPREADSHEET_ID --project "案件名" --reviewed-cells "ファイル名.json" --result-format=json

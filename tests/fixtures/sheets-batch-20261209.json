@@ -168,6 +168,27 @@
       "condition": "BooleanCondition",
       "format": "CellFormat"
     },
+    "Border": {
+      "color": "Color",
+      "colorStyle": "ColorStyle",
+      "style": [
+        "STYLE_UNSPECIFIED",
+        "DOTTED",
+        "DASHED",
+        "SOLID",
+        "SOLID_MEDIUM",
+        "SOLID_THICK",
+        "DOUBLE",
+        "NONE"
+      ],
+      "width": "integer"
+    },
+    "Borders": {
+      "bottom": "Border",
+      "left": "Border",
+      "right": "Border",
+      "top": "Border"
+    },
     "CellData": {
       "dataValidation": "DataValidationRule",
       "note": "string",
@@ -178,6 +199,7 @@
     "CellFormat": {
       "backgroundColor": "Color",
       "backgroundColorStyle": "ColorStyle",
+      "borders": "Borders",
       "horizontalAlignment": [
         "HORIZONTAL_ALIGN_UNSPECIFIED",
         "LEFT",
@@ -287,6 +309,13 @@
       "inputMessage": "string",
       "showCustomUi": "boolean",
       "strict": "boolean"
+    },
+    "DeleteConditionalFormatRuleRequest": {
+      "index": "integer",
+      "sheetId": "integer"
+    },
+    "DeleteConditionalFormatRuleResponse": {
+      "rule": "ConditionalFormatRule"
     },
     "DeleteDimensionRequest": {
       "range": "DimensionRange"
@@ -441,6 +470,7 @@
       "addSheet": "AddSheetRequest",
       "appendCells": "AppendCellsRequest",
       "appendDimension": "AppendDimensionRequest",
+      "deleteConditionalFormatRule": "DeleteConditionalFormatRuleRequest",
       "deleteDimension": "DeleteDimensionRequest",
       "deleteNamedRange": "DeleteNamedRangeRequest",
       "deleteSheet": "DeleteSheetRequest",
@@ -449,14 +479,18 @@
       "repeatCell": "RepeatCellRequest",
       "setDataValidation": "SetDataValidationRequest",
       "sortRange": "SortRangeRequest",
+      "updateBorders": "UpdateBordersRequest",
       "updateCells": "UpdateCellsRequest",
+      "updateConditionalFormatRule": "UpdateConditionalFormatRuleRequest",
       "updateNamedRange": "UpdateNamedRangeRequest",
       "updateSheetProperties": "UpdateSheetPropertiesRequest"
     },
     "Response": {
       "addChart": "AddChartResponse",
       "addNamedRange": "AddNamedRangeResponse",
-      "addSheet": "AddSheetResponse"
+      "addSheet": "AddSheetResponse",
+      "deleteConditionalFormatRule": "DeleteConditionalFormatRuleResponse",
+      "updateConditionalFormatRule": "UpdateConditionalFormatRuleResponse"
     },
     "RowData": {
       "values": "CellData[]"
@@ -508,11 +542,32 @@
       "strikethrough": "boolean",
       "underline": "boolean"
     },
+    "UpdateBordersRequest": {
+      "bottom": "Border",
+      "innerHorizontal": "Border",
+      "innerVertical": "Border",
+      "left": "Border",
+      "range": "GridRange",
+      "right": "Border",
+      "top": "Border"
+    },
     "UpdateCellsRequest": {
       "fields": "string",
       "range": "GridRange",
       "rows": "RowData[]",
       "start": "GridCoordinate"
+    },
+    "UpdateConditionalFormatRuleRequest": {
+      "index": "integer",
+      "newIndex": "integer",
+      "rule": "ConditionalFormatRule",
+      "sheetId": "integer"
+    },
+    "UpdateConditionalFormatRuleResponse": {
+      "newIndex": "integer",
+      "newRule": "ConditionalFormatRule",
+      "oldIndex": "integer",
+      "oldRule": "ConditionalFormatRule"
     },
     "UpdateNamedRangeRequest": {
       "fields": "string",

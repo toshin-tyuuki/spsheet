@@ -333,6 +333,8 @@ class ArgumentTest(HookCase):
             (["show", "--sheet=a", "--", "-file"], [("-file", False)]),
             (["request", "cells", "--mask-group", "name", "A1", "--range-note", "A1", "note",
               "--save-as", "result.json"], [("result.json", True)]),
+            (["request", "cells", "--verify", "cells.json"], [("cells.json", False)]),
+            (["request", "gas", "--verify"], []),
             (["request", "structure", "ID", "--reviewed-cells", "cells.json"], [("cells.json", False)]),
             (["project", "init", "name"], []),
             (["request", "gas", "--project", "a", "--standalone"], []),

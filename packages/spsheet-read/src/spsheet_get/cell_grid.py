@@ -271,14 +271,16 @@ class GridView(ttk.Frame):
                 fill, fg, text, anchor = "white", "#222222", "", "w"
                 tx = x + pad
                 if candidate is not None:
-                    text = "空欄" if candidate.value_type == "blank" else candidate.display_value
+                    text = "空欄" if candidate.value_type == "blank" and candidate.source == "blank" else candidate.display_value
                     if candidate.value_type == "number":
                         anchor, tx = "e", right - pad
                     if candidate.value_type == "error":
                         fill, fg, text = ERROR_BG, ERROR_FG, candidate.display_value or "エラー"
                     elif not candidate.selectable:
                         fill, fg = DISABLED_BG, DISABLED_FG
-                        if candidate.value_type == "unsupported":
+                        if candidate.value_type == "uncalculated":
+                            text = "未計算"
+                        elif candidate.value_type == "unsupported":
                             text = "非対応"
                 elif self.is_loaded(title, row, col):
                     fill, fg, text = DISABLED_BG, DISABLED_FG, "空欄"

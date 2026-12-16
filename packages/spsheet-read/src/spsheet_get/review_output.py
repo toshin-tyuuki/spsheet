@@ -43,12 +43,17 @@ CATEGORIES = (
     ("id", "スプレッドシートID"),
     ("other", "未分類の文字列（入力規則・書式の中）"),
 )
-KNOWN_TOP = {"format_version", "extracted_at_utc", "spreadsheets", "unfollowed_import_ids", "failed_imports", "reviewed_cells"}
-KNOWN_SPREADSHEET = {"spreadsheet_id", "title", "overview", "named_ranges", "sheets", "headers"}
+KNOWN_TOP = {"format_version", "extracted_at_utc", "spreadsheets", "unfollowed_import_ids", "failed_imports",
+             "reviewed_cells", "reviewed_cells_meta"}
+KNOWN_SPREADSHEET = {"spreadsheet_id", "title", "overview", "named_ranges", "sheets", "headers",
+                     "locale", "time_zone", "auto_recalc", "default_format", "theme"}
 KNOWN_SHEET = {
     "name", "sheet_id", "type", "hidden", "rows", "cols", "frozen_rows", "frozen_cols", "extra_properties",
+    "right_to_left", "tab_color", "hide_gridlines",
     "cell_formats", "conditional_formats", "data_validations", "dependencies", "dynamic_references",
-    "formulas", "formula_analysis_issues", "errors", "setting_dependencies", "grid_extraction",
+    "formulas", "formula_analysis_issues", "errors", "setting_dependencies", "grid_extraction", "format_ranges",
+    "merges", "protected_ranges", "basic_filter", "filter_views", "tables",
+    "row_groups", "column_groups", "row_metadata", "column_metadata",
 }
 RULE_NON_TEXT = {"ranges", "type", "strict", "dropdown"}
 # Keys an item of each list may have. Validations and conditional formats are free-form, but their text is always listed.
@@ -61,8 +66,9 @@ KNOWN_ITEM_KEYS = {
 }
 KNOWN_NAMED_RANGE_KEYS = {"namedRangeId", "name", "range"}
 # Sections of a sheet that must be lists (the first group is checked item by item through KNOWN_ITEM_KEYS).
-LIST_SECTIONS = ("cell_formats", "data_validations", "conditional_formats", "dynamic_references")
-KNOWN_OVERVIEW_KEYS = {"sheet", "rows", "cols", "formula_groups", "formula_cells", "error_cells",
+LIST_SECTIONS = ("cell_formats", "data_validations", "conditional_formats", "dynamic_references",
+                 "merges", "protected_ranges", "filter_views", "tables", "row_groups", "column_groups")
+KNOWN_OVERVIEW_KEYS = {"sheet", "sheet_id", "rows", "cols", "formula_groups", "formula_cells", "error_cells",
                        "refers_to", "imports", "dynamic_cells", "unparsed_cells",
                        "unresolved_cells", "ambiguous_cells"}
 ENUM_LIKE = re.compile(r"^[A-Z][A-Z0-9_]*$")
@@ -221,6 +227,8 @@ def collect(document) -> Report:
                 report.note_unknown(f"スプレッドシート内の項目 {key}")
         _add_text(report, "id", spreadsheet, "spreadsheet_id", "対象")
         _add_text(report, "title", spreadsheet, "title")
+        if "default_format" in spreadsheet:
+            _add_setting_text(report, "format", {"format": spreadsheet["default_format"]}, "既定書式")
         for named in _list(report, spreadsheet, "named_ranges"):
             if isinstance(named, dict):
                 for key in named.keys() - KNOWN_NAMED_RANGE_KEYS:
@@ -291,6 +299,19 @@ def collect(document) -> Report:
                 _add_setting_text(report, "format", rule, f"{title} の直接書式 #{index}")
             for index, rule in enumerate(_list(report, sheet, "conditional_formats"), 1):
                 _add_setting_text(report, "format", rule, f"{title} の条件付き書式 #{index}")
+            for index, prot in enumerate(_list(report, sheet, "protected_ranges"), 1):
+                if isinstance(prot, dict) and isinstance(prot.get("description"), str) and prot["description"]:
+                    report.add("other", prot["description"], f"{title} の保護範囲 #{index}")
+            for index, fv in enumerate(_list(report, sheet, "filter_views"), 1):
+                if isinstance(fv, dict) and isinstance(fv.get("title"), str) and fv["title"]:
+                    report.add("other", fv["title"], f"{title} のフィルタ表示 #{index}")
+            for index, tbl in enumerate(_list(report, sheet, "tables"), 1):
+                if isinstance(tbl, dict):
+                    if isinstance(tbl.get("name"), str) and tbl["name"]:
+                        report.add("formula_name", tbl["name"], f"{title} の表 #{index}")
+                    for col in tbl.get("column_properties", []) if isinstance(tbl.get("column_properties"), list) else []:
+                        if isinstance(col, dict) and isinstance(col.get("column_name"), str) and col["column_name"]:
+                            report.add("formula_label", col["column_name"], f"{title} の表 #{index}")
 
     for value in _list(report, document, "unfollowed_import_ids"):
         report.add("id", value, "たどっていない参照先")

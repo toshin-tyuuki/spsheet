@@ -742,15 +742,16 @@ def ps_operands(name, args):
 # the real CLI parsers, which must never be imported by the hook.
 _STRUCTURE = {"spreadsheet_id": 1, "--project": 1, ("-o", "--output"): 1, "--header": 1,
               "--follow-id": 1, "--chunk-rows": 1, "--include-setting-values": 0,
-              "--mask-ids": 0, "--reviewed-cells": 1}
+              "--mask-ids": 0, "--reviewed-cells": 1, "--format-range": 1, "--no-formats": 0}
 _CELLS = {"--project": 1, "--id": 1, "--suggest": 1, "--purpose": 1, "--range-note": 2,
           "--mask-group": 2, "--reason": 1, "--save-as": 1}
 CLI_ARGS = {
     "read structure": _STRUCTURE, "read review-cells": _CELLS,
     "read request structure": {"spreadsheet_id": 1, "--project": 1, "--chunk-rows": 1,
-                               "--mask-ids": 0, "--reviewed-cells": 1, "--result-format": 1},
-    "read request header": {**_CELLS, "--result-format": 1},
-    "read request cells": {**_CELLS, "--result-format": 1},
+                               "--mask-ids": 0, "--reviewed-cells": 1, "--result-format": 1,
+                               "--format-range": 1, "--no-formats": 0},
+    "read request header": {**_CELLS, "--verify": 1, "--result-format": 1},
+    "read request cells": {**_CELLS, "--verify": 1, "--result-format": 1},
     "read request gas": {"--project": 1, "--id": 1, "--standalone": 0, "--verify": 0, "--result-format": 1},
     "read project list": {}, "read project init": {"name": 1}, "read project note": {"name": 1},
     "read show": {"path": 1, "--sheet": 1, "--json": 0, "--offset": 1, "--limit": 1,
@@ -764,7 +765,7 @@ CLI_ARGS = {
     "write retry": {"file": 1, "--new-append": 0, "--after-attempt": 1},
     "auto manage": {}, "auto start": {}, "auto check": {}, "auto check-receiver": {},
 }
-CLI_APPEND = {"--header", "--follow-id", "--suggest", "--range-note", "--mask-group", "--sheet", "--group", "--metric"}
+CLI_APPEND = {"--format-range", "--header", "--follow-id", "--suggest", "--range-note", "--mask-group", "--sheet", "--group", "--metric"}
 CLI_INPUTS = {"path", "file", "changes", "reviewed_cells"}
 CLI_OUTPUTS = {"output", "save_as"}
 
@@ -791,7 +792,7 @@ def cli_operands(name, args):
         return
     values = vars(cli_parser(signature).parse_args(args[depth:]))
     for key, value in values.items():
-        if value and (key in CLI_INPUTS or key in CLI_OUTPUTS):
+        if value and (key in CLI_INPUTS or key in CLI_OUTPUTS or (key == "verify" and isinstance(value, str))):
             yield value, key in CLI_OUTPUTS
 
 

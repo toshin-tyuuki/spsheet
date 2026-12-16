@@ -611,6 +611,8 @@ def execute_local(proposal, *, require_review, project, report=print, retry=Fals
             message += f"　理由: {results.REASONS[outcome.reason]}"
         if outcome.unselected_count and outcome.effect in ("applied", "exported"):
             message += f"　選択 {outcome.selected_count} 件，未選択 {outcome.unselected_count} 件"
+        if outcome.applied_ops:
+            message += "　適用した原案番号 " + ", ".join(map(str, outcome.applied_ops))
         if outcome.grant_result in ("failed", "conflict"):
             message += "　今後の許可は保存されていません．今回の操作は再送しないでください．"
         if outcome.stage:
@@ -620,6 +622,30 @@ def execute_local(proposal, *, require_review, project, report=print, retry=Fals
         return code
 
     return access.run(execute, store_class=engine.Store, report=report)
+
+
+def _plan_argparse_hint(error):
+    """Map plan CLI argparse failures to safe fixed hints without echoing raw arguments."""
+    for token, text in (
+        ("-o/--output", "提案の保存先を -o/--output で指定してください．"),
+        ("--send-for-review", "--send と --send-for-review は同時に指定できません．"),
+        ("--send", "--send と --send-for-review は同時に指定できません．"),
+        ("--project", "--project の案件名を確認してください．"),
+        ("--changes", "--changes に下書きJSONファイルを指定してください．"),
+        ("--source-id", "--source-id には元タブの数値ID（整数）を指定してください．"),
+        ("--metric", "--metric は 集計方法・列・表示名 の3項目で指定してください．"),
+        ("unrecognized arguments", "plan で使えない引数が指定されています．--help で引数を確認してください．"),
+    ):
+        if token in error:
+            return text
+    return "plan の必須引数と指定形式を確認してください．"
+
+
+def _plan_draft_hint(exc):
+    # Only the closed draft compiler supplies these messages. Never echo parser or I/O errors.
+    if isinstance(exc, ReviewError) and exc.reason == "request_invalid":
+        return str(exc)
+    return "下書きJSONの項目と値を確認してください．"
 
 
 def main(argv=None):
@@ -642,7 +668,7 @@ def _main(argv):
     delivery.add_argument("--send", action="store_true", help="許可設定に従って変更案を実行する")
     delivery.add_argument("--send-for-review", action="store_true", help="許可済みでも今回の確認を求めて実行する")
     plan.description = "--changes またはピボットテーブルの全8項目のいずれかと，-o が必須です．GASの変更案には --project も必要です．"
-    plan.add_argument("--changes", help="汎用またはGASの変更案のJSONファイル")
+    plan.add_argument("--changes", help="汎用またはGASの変更案JSON．既存タブは sheet_id:番号 で固定範囲を指定可能．照合専用範囲は checks")
     pivot = plan.add_argument_group("ピボットテーブルの簡易作成（全項目必須，--changes と併用不可）")
     pivot.add_argument("--id", dest="spreadsheet_id", help="対象スプレッドシートのID")
     pivot.add_argument("--source-id", type=int, help="元タブの数値ID")
@@ -664,8 +690,30 @@ def _main(argv):
     retry_parser.add_argument("--new-append", action="store_true",
                               help="--after-attempt と併用し，指定した適用済み追記と同じ内容を人が再入力する")
     retry_parser.add_argument("--after-attempt", help="直前の適用済み追記の試行ID（--new-appendと併用）")
-    args = vars(parser.parse_args(argv))
+    plan_json = results.request_ref.get() is not None and argv[:1] == ["plan"]
+    if plan_json:
+        import contextlib
+        import io
+        err = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(err):
+                args = vars(parser.parse_args(argv))
+        except SystemExit as exc:
+            if exc.code == 2:
+                line = err.getvalue().rstrip().rpartition("\n")[2]
+                return results.finish(results.Outcome("invalid", reason="write_arguments_invalid",
+                                                      stage="prepare", hint=_plan_argparse_hint(line)))
+            raise
+    else:
+        args = vars(parser.parse_args(argv))
     command = args.pop("command")
+
+    def plan_invalid(message, hint):
+        if results.request_ref.get() is not None:
+            return results.finish(results.Outcome("invalid", reason="write_arguments_invalid",
+                                                  stage="prepare", hint=hint))
+        parser.error(message)
+
     try:
         if command == "plan":
             args.pop("result_format")
@@ -674,37 +722,69 @@ def _main(argv):
             sending = args.pop("send") or require_review
             source = args.pop("changes")
             project = args.pop("project")
-            if project:
-                path = projects.json_path(project, "changes", path)
-                if source:
-                    source = projects.json_path(project, "changes", source)
-            else:
-                path = Path(path)
-                if source:
-                    source = Path(source)
+            try:
+                if project:
+                    path = projects.json_path(project, "changes", path)
+                    if source:
+                        source = projects.json_path(project, "changes", source)
+                else:
+                    path = Path(path)
+                    if source:
+                        source = Path(source)
+            except ValueError as exc:
+                return plan_invalid(str(exc), "--project またはファイル名（--changes / -o）の指定を確認してください．")
             if source:
                 if any(v is not None for v in args.values()):
-                    parser.error("--changes とピボットテーブルの引数は併用できません．")
-                proposal = load_plan(source)
+                    return plan_invalid("--changes とピボットテーブルの引数は併用できません．",
+                                        "--changes とピボットテーブルの引数は併用できません．")
+                try:
+                    proposal = load_plan(source)
+                except FileNotFoundError:
+                    return plan_invalid("提案ファイルを読み書きできません．",
+                                        "--changes で指定した下書きファイルが見つかりません．")
+                except ValueError as exc:
+                    return plan_invalid(str(exc), _plan_draft_hint(exc))
                 if isinstance(proposal, GasPlan):
                     if not project:
-                        parser.error("GASの変更案には --project が必要です．")
+                        return plan_invalid("GASの変更案には --project が必要です．",
+                                            "GASの変更案には --project が必要です．")
                     try:
                         proposal = gas.with_base(project, proposal)
                     except ReviewError as exc:
                         if results.request_ref.get() is None:
                             raise
+                        hint = ("受信方式でGAS変更案を作成するには，--verify で得た public_artifact_ref.sha256 "
+                                "を下書きの manifest に指定してください．"
+                                if exc.reason == "write_arguments_invalid" else None)
                         return results.finish(results.Outcome("invalid", reason=exc.reason, stage="prepare",
-                                                              proposed_count=len(proposal.edits)))
+                                                              proposed_count=len(proposal.edits), hint=hint))
                 elif not isinstance(proposal, ChangePlan):
-                    parser.error("changes または edits を含む変更案を指定してください．")
+                    return plan_invalid("changes または edits を含む変更案を指定してください．",
+                                        "--changes には changes または edits を含む下書きJSONを指定してください．")
             else:
                 if any(v is None for v in args.values()):
-                    parser.error("--changes またはピボットテーブルの全項目が必要です．")
+                    return plan_invalid("--changes またはピボットテーブルの全項目が必要です．",
+                                        "--changes またはピボットテーブルの全8項目（--id，--source-id，--source，"
+                                        "--range，--title，--purpose，--group，--metric）を指定してください．")
                 args["groups"] = tuple(args["groups"])
                 args["metrics"] = tuple(map(tuple, args["metrics"]))
-                proposal = Plan(**args)
-            proposal.save(path)
+                try:
+                    proposal = Plan(**args)
+                except ValueError as exc:
+                    return plan_invalid(str(exc),
+                                        "ピボットテーブルの引数（--id，--source-id，--source，--range，"
+                                        "--title，--purpose，--group，--metric）を確認してください．")
+            try:
+                proposal.save(path)
+            except FileExistsError:
+                return plan_invalid("同名のファイルがあります．別の保存先を指定してください．",
+                                    "保存先に同名のファイルがあります．-o/--output に別のファイル名を指定してください．")
+            except ValueError as exc:
+                return plan_invalid(str(exc), _plan_draft_hint(exc))
+            except OSError:
+                if results.request_ref.get() is not None:
+                    return results.finish(results.Outcome("invalid", reason="local_io", stage="prepare"))
+                parser.error("提案ファイルを読み書きできません．")
             if isinstance(proposal, Plan):
                 print(proposal.summary())
             elif isinstance(proposal, GasPlan):
@@ -728,6 +808,8 @@ def _main(argv):
     except FileExistsError:
         parser.error("同名のファイルがあります．別の保存先を指定してください．")
     except OSError:
+        if command == "plan" and results.request_ref.get() is not None:
+            return results.finish(results.Outcome("invalid", reason="local_io", stage="prepare"))
         parser.error("提案ファイルを読み書きできません．")
     except ValueError as exc:
         parser.error(str(exc))

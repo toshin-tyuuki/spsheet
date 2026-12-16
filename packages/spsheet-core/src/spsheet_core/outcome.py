@@ -7,7 +7,7 @@ import sys
 
 from . import projects
 
-SCHEMA = "spsheet.result/5"
+SCHEMA = "spsheet.result/6"
 HEADER_NAME = re.compile(r"header-\d{8}-\d{6}-\d{6}-[0-9a-f]{10}\.json")
 request_ref = ContextVar("request_ref", default=None)
 current = ContextVar("current", default=None)
@@ -39,9 +39,10 @@ REASONS = {
     "review_ui": "確認画面を開けませんでした",
     "history_db": "履歴DBを読み書きできませんでした",
     "request_invalid": "依頼または変更案の形式・指定値が不正です．案を修正してください",
+    "write_arguments_invalid": "送信前の変更案と引数を確認してください",
     "read_arguments_invalid": "送信前の読み取り依頼の引数を確認してください",
     "target_changed": "対象のタブ・範囲が見つからないか，現在の構造と一致しません．構造を取り直して案を確認してください",
-    "manual_review_required": "削除範囲に構成物があるか，影響範囲を判定できません．人がシート上で確認してください",
+    "manual_review_required": "計算結果や構成物など，変更の影響を確認できません．人がシート上で確認してください",
     "policy_changed": "確認中に許可・開示設定が変更されたか，期限が切れました．許可を確認してください",
     "gas_patch_mismatch": "GASの変更前の文字列が共有版と一致しないか，対象ファイルが合いません．最新の共有から案を作り直してください",
     "retry_available": "同じ案に適用・候補出力のない履歴があります．必要なら人が spsheet-write retry で新たに確認できます",
@@ -50,6 +51,7 @@ REASONS = {
     "gas_release_acl": "GAS共有世代のアクセス制限を確認できません",
     "gas_receipt_missing": "GAS共有世代の共有記録がありません",
     "gas_history_unconfirmed": "GAS共有の履歴が未確定です",
+    "cells_release_mismatch": "共有セルの公開証跡を確認できません．管理者に照合を依頼してください",
     "gas_release_mismatch": "GAS共有世代の内容が共有記録と一致しません",
     "internal": "内部エラーです．実行者が errors.log に記録があるか確認してください",
     "protection": "実行前の保護状態を確認できません",
@@ -142,7 +144,8 @@ class Outcome(str):
     """Keep v1 display compatibility while carrying an independent verdict."""
     def __new__(cls, status, message="", *, selected_count=0, unselected_count=0,
                 grant_result="unchanged", attempt_id=None, backend=None, release_handle=None,
-                public_artifact_ref=None, reason=None, stage=None, proposed_count=None, denied_cells=None):
+                public_artifact_ref=None, reason=None, stage=None, proposed_count=None, denied_cells=None,
+                applied_ops=None, hint=None):
         if reason is not None and reason not in REASONS:
             raise ValueError
         if stage is not None and stage not in STAGES:
@@ -158,6 +161,15 @@ class Outcome(str):
                            or not re.fullmatch(r"[A-Z]{1,3}[1-9][0-9]{0,9}", pair[1]) for pair in denied_cells)
                     or len(set(map(tuple, denied_cells))) != len(denied_cells)):
                 raise ValueError
+        if status == "applied_subset":
+            if (not isinstance(applied_ops, list) or not selected_count or not unselected_count
+                    or len(applied_ops) != selected_count or proposed_count != selected_count + unselected_count
+                    or any(type(i) is not int or not 1 <= i <= proposed_count for i in applied_ops)
+                    or applied_ops != sorted(set(applied_ops))):
+                raise ValueError
+        elif applied_ops is not None:
+            raise ValueError
+        self.applied_ops, self.hint = applied_ops, hint
         self.denied_cells = denied_cells
         self.reason, self.stage, self.proposed_count = reason, stage, proposed_count
         self.code, self.effect = RESULTS[status]
@@ -189,10 +201,10 @@ class Outcome(str):
         reconcile = (self.code == 3 or (self.status == "duplicate" and not retry_review)
                      or self.stage == "reconcile" or self.reason in {
                          "already_submitted", "gas_receipt_missing", "gas_history_unconfirmed",
-                         "gas_release_mismatch"})
+                         "gas_release_mismatch", "cells_release_mismatch"})
         action = "ask_human_reconcile" if reconcile else "none" if not self.code else "ask_human_review"
-        if (command == "read" and self.status == "invalid" and self.stage == "prepare"
-                and self.reason == "read_arguments_invalid"):
+        if (self.status == "invalid" and self.attempt_id is None and self.stage == "prepare"
+                and self.reason == f"{command}_arguments_invalid"):
             action = "correct_arguments"
         if self.status == "unsupported":
             action = "update_receiver"
@@ -207,6 +219,10 @@ class Outcome(str):
         for key in ("release_handle", "public_artifact_ref", "reason", "stage", "proposed_count"):
             if getattr(self, key) is not None:
                 result[key] = getattr(self, key)
+        if self.hint and action == "correct_arguments":
+            result["hint"] = self.hint
+        if self.applied_ops is not None:
+            result["applied_ops"] = self.applied_ops
         if self.denied_cells is not None:
             if command != "read":
                 raise ValueError
@@ -243,10 +259,9 @@ def run_json(command, invoke):
     from contextlib import redirect_stdout, redirect_stderr
     from io import StringIO
     ref = "R-" + secrets.token_hex(16)
-    err = StringIO()
     with request_ref.set(ref), current.set(None):
         print(ref, file=sys.stderr, flush=True)
-        with redirect_stdout(StringIO()), redirect_stderr(err):
+        with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
             try:
                 result = resolved(invoke())
             except SystemExit as exc:
@@ -259,21 +274,9 @@ def run_json(command, invoke):
                 if result is None:
                     result = Outcome("unknown", reason=reason_for(exc), stage="execute")
         if result.status == "invalid":
-            # argparse diagnostics can contain paths or proposal text. Select a
-            # fixed hint, never echo captured stderr onto the public channel.
-            error = err.getvalue().rstrip().rpartition("\n")[2]
-            if error:
-                hint = next((text for token, text in (
-                    ("依頼の種類", "依頼の種類は structure，header，cells，gas のいずれかです．"),
-                    ("-o/--output", "提案の保存先を -o/--output で指定してください．"),
-                    ("保存先", "保存先とその権限を確認してください．"),
-                    ("--suggest", "header と cells には --project，--id，--suggest が必要です．範囲も確認してください．"),
-                    ("--standalone", "gas には --project と，--id または --standalone の一方が必要です．"),
-                    ("--project", "--project の案件名を確認してください．"),
-                    ("--id", "--id にIDまたはURLを指定してください．"),
-                    ("spreadsheet_id", "structure には位置引数のスプレッドシートIDと --project が必要です．"),
-                    ("--changes", "--changes とピボットテーブルの全項目のどちらか一方を指定してください．"),
-                ) if token in error), "引数と提案形式を確認してください．")
-                print(hint, file=sys.stderr, flush=True)
+            # Never echo argparse stderr: it may include paths, proposal text or values.
+            hint = result.project(command, ref).get("hint")
+            print(hint or REASONS.get(result.reason, "引数と提案形式を確認してください．"),
+                  file=sys.stderr, flush=True)
         print(json.dumps(result.project(command, ref), separators=(",", ":")))
         return result.code

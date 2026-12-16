@@ -47,10 +47,15 @@ def projection(fields):
     return paths
 
 
-def grid():
+def grid(start_row=0, start_col=0):
     # Google may omit startRow/startColumn=0 and trailing empty rows.
+    block = {}
+    if start_row:
+        block["startRow"] = start_row
+    if start_col:
+        block["startColumn"] = start_col
     return {"spreadsheetId": SID, "commentsViewMode": INCLUDED, "sheets": [
-        {"properties": {"sheetId": 0, "title": "明細", "sheetType": "GRID"}, "data": [{}]}]}
+        {"properties": {"sheetId": 0, "title": "明細", "sheetType": "GRID"}, "data": [block]}]}
 
 
 def ack(request):
@@ -60,6 +65,16 @@ def ack(request):
         return {"addNamedRange": {"namedRange": dict(request["addNamedRange"]["namedRange"], namedRangeId="nr")}}
     if "addChart" in request:
         return {"addChart": {"chart": dict(request["addChart"]["chart"], chartId=7)}}
+    if "deleteConditionalFormatRule" in request:
+        return {"deleteConditionalFormatRule": {"rule": {
+            "ranges": [{"sheetId": 0}],
+            "booleanRule": {"condition": {"type": "CUSTOM_FORMULA", "values": [{"userEnteredValue": "=A1>0"}]},
+                            "format": {"textFormat": {"bold": True}}},
+        }}}
+    if "updateConditionalFormatRule" in request:
+        body = request["updateConditionalFormatRule"]
+        rule = body["rule"]
+        return {"updateConditionalFormatRule": {"newIndex": body["index"], "oldRule": rule, "newRule": rule}}
     return {}
 
 
@@ -130,8 +145,10 @@ class SheetsContract(unittest.TestCase):
         masks = {"appendCells": ("CellData", ["userEnteredValue"]),
                  "updateCells": ("CellData", ["userEnteredValue"]),
                  "repeatCell": ("CellData", ["userEnteredFormat.textFormat.bold",
+                                              "userEnteredFormat.textFormat.foregroundColorStyle",
                                               "userEnteredFormat.backgroundColorStyle",
-                                              "userEnteredFormat.numberFormat"]),
+                                              "userEnteredFormat.numberFormat",
+                                              "userEnteredFormat.borders.bottom"]),
                  "updateSheetProperties": ("SheetProperties", ["title"]),
                  "updateNamedRange": ("NamedRange", ["range"])}
         cases = {
@@ -145,26 +162,46 @@ class SheetsContract(unittest.TestCase):
             "appendDimension": plan(op("insert", axis="ROWS", start=101, count=1)),
             "moveDimension": plan(op("move", axis="ROWS", start=1, count=1, before=4)),
             "repeatCell": plan(op("format", range="A1",
-                                  style={"bold": False, "background": "#438DEF", "number": "CURRENCY"})),
+                                  style={"bold": False, "textColor": None, "background": "#438DEF",
+                                         "number": "CURRENCY", "borders": {"bottom": {"style": "SOLID", "color": "#123456"}}})),
+            "updateBorders": plan(op("format", range="A1:C5",
+                                     style={"borders": {"outer": {"style": "SOLID", "color": "#123456"},
+                                                        "inner": {"style": "DOTTED"}}})),
             "addConditionalFormatRule": plan(op("conditional", range="A1", formula="=A1>1", style={"bold": True})),
-            "setDataValidation": plan(op("validation", range="C2:C5", choices=["1", "2"])),
+            "updateConditionalFormatRule": plan(dict(op("conditional", range="A1", index=0,
+                                                        formula="=A1>2", style={"bold": True}), action="update")),
+            "deleteConditionalFormatRule": plan(dict(op("conditional", range="A1", index=0), action="delete")),
+            "setDataValidation": plan(op("validation", range="C2:C5", choices=["1", "2"], filteredRowsIncluded=True)),
+            "setDataValidation#boolean": plan(op("validation", range="C2:C5", type="BOOLEAN", filteredRowsIncluded=False)),
+            "setDataValidation#range": plan(op("validation", range="C2:C5", type="ONE_OF_RANGE", source="=明細!A2:A10")),
+            "setDataValidation#clear": plan(op("validation", range="C2:C5", clear=True, filteredRowsIncluded=True)),
             "sortRange": plan(op("sort", range="B2:C20", column="C", order="ASCENDING")),
             "updateNamedRange": plan(op("redefine", range="A2", name="合計", id="orig")),
             "deleteNamedRange": plan(op("unname", name="合計", id="orig")),
         }
         for kinds, proposal in cases.items():
+            expected_kinds = [k.split("#", 1)[0] for k in kinds.split()]
             with self.subTest(kinds=kinds):
                 meta = metadata(INCLUDED)
                 if kinds == "deleteSheet":
                     meta["sheets"].append({"properties": {"sheetId": 1, "title": "残り", "sheetType": "GRID"}})
                 if kinds in ("updateNamedRange", "deleteNamedRange"):
                     meta["namedRanges"] = [{"namedRangeId": "orig", "name": "合計", "range": {"sheetId": 0}}]
-                reviewed = cli.target(self.transport(meta, grid()), proposal, allocation=99, allocations={"入力": 99})
+                if kinds in ("updateConditionalFormatRule", "deleteConditionalFormatRule"):
+                    meta["sheets"][0]["conditionalFormats"] = [{
+                        "ranges": [{"sheetId": 0, "startRowIndex": 0, "endRowIndex": 1,
+                                    "startColumnIndex": 0, "endColumnIndex": 1}],
+                        "booleanRule": {"condition": {"type": "CUSTOM_FORMULA", "values": [{"userEnteredValue": "=A1>0"}]},
+                                        "format": {"textFormat": {"bold": True}}},
+                    }]
+                ranged = (grid(1, 2) if expected_kinds == ["setDataValidation"] else
+                          grid(1, 1) if expected_kinds == ["sortRange"] else grid())
+                reviewed = cli.target(self.transport(meta, ranged), proposal, allocation=99, allocations={"入力": 99})
                 payload = reviewed.ticket.payload
                 body = json.loads(payload)
                 self.assertEqual(body.keys(), {"requests"})
                 check(BATCH["request"], body)
-                self.assertEqual([list(r) for r in body["requests"]], [[k] for k in kinds.split()])
+                self.assertEqual([list(r) for r in body["requests"]], [[k] for k in expected_kinds])
                 replies = []
                 for request in body["requests"]:
                     (kind, data), = request.items()
@@ -181,7 +218,7 @@ class SheetsContract(unittest.TestCase):
                     replies.append(ack(request))
                 result = {"spreadsheetId": SID, "replies": replies}
                 check(BATCH["response"], result)
-                http = self.transport(meta, grid(), post=(payload, result))
+                http = self.transport(meta, ranged, post=(payload, result))
                 cli.apply_once(http, proposal, reviewed)
                 self.assertEqual(sum(c.args[0].method == "POST" for c in http.session.send.call_args_list), 1)
                 http.auth.refresh.assert_not_called()
@@ -216,13 +253,17 @@ class SheetsContract(unittest.TestCase):
 
     def test_discovery_masks_and_actual_get_parameters(self):
         for fields in (structure.META_FIELDS, structure.HEADER_FIELDS, structure.GRID_FIELDS,
+                       structure.GRID_FIELDS_NO_FORMAT, structure.FORMAT_FIELDS,
                        structure.GRID_FIELDS.replace("dataValidation(", "dataValidation(inputMessage,"),
                        review_cells.FIELDS, review_cells.SHEET_FIELDS,
                        access_scopes.BOOK_FIELDS, access_scopes.TAB_FIELDS):
             with self.subTest(fields=fields):
                 self.assertIn("sheets.properties.sheetId", projection(fields))
         write = plan(op("write", range="A1", values=[[1]]))
-        for proposal, removing, count in ((PLAN, False, 1), (write, False, 2), (plan(REMOVE), True, 2)):
+        fmt = plan(op("format", range="A1", style={"bold": True, "borders": {"bottom": {"style": "SOLID"}}}))
+        cond = plan(op("conditional", range="A1", formula="=A1>0", style={"bold": True}))
+        for proposal, removing, count in ((PLAN, False, 1), (write, False, 2), (fmt, False, 2),
+                                          (cond, False, 1), (plan(REMOVE), True, 2)):
             with self.subTest(proposal=proposal):
                 meta, data = metadata(INCLUDED), grid()
                 if not removing:

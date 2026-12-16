@@ -14,25 +14,63 @@ from collections import defaultdict, deque
 from datetime import datetime, timezone
 from pathlib import Path
 
-from spsheet_core import google, projects, ID, cell, column_number
+from spsheet_core import google, projects, ID, cell, column, column_number
 
 from . import compact
 from . import redact
 from .formula import analyze, bind, derive, uses_decimal_comma, workbook_catalog, workbook_names
-from .cell_selection import parse_range
+from .cell_selection import CellRange, parse_range
 from .grid_read import GridReadSpec, grid_cells, metadata_sheets, validate_grid_response
 from .progress import Progress
 
 READONLY = google.READONLY
-META_FIELDS = "spreadsheetId,properties(title,locale),namedRanges(namedRangeId,name,range),sheets(tables(name),properties(sheetId,title,index,hidden,sheetType,gridProperties(rowCount,columnCount,frozenRowCount,frozenColumnCount)),conditionalFormats)"
-# Request direct styles only. Effective styles can reveal conditional results, and textFormat.link contains URLs.
-GRID_FIELDS = (
-    "spreadsheetId,sheets(properties(sheetId,title,sheetType),data(startRow,startColumn,rowData(values("
-    "userEnteredValue(formulaValue),effectiveValue(errorValue(type)),"
-    "userEnteredFormat(backgroundColorStyle,backgroundColor,borders,horizontalAlignment,verticalAlignment,"
+META_FIELDS = (
+    "spreadsheetId,"
+    "properties(title,locale,timeZone,autoRecalc,"
+    "defaultFormat(backgroundColorStyle,backgroundColor,borders,horizontalAlignment,verticalAlignment,"
     "wrapStrategy,textRotation,textDirection,padding,numberFormat(type,pattern),"
     "textFormat(fontFamily,fontSize,bold,italic,underline,strikethrough,foregroundColorStyle,foregroundColor)),"
+    "spreadsheetTheme(primaryFontFamily,themeColors(colorType,color))),"
+    "namedRanges(namedRangeId,name,range),"
+    "sheets("
+    "properties(sheetId,title,index,hidden,sheetType,rightToLeft,tabColorStyle,"
+    "gridProperties(rowCount,columnCount,frozenRowCount,frozenColumnCount,hideGridlines)),"
+    "merges,"
+    "protectedRanges(protectedRangeId,range,namedRangeId,warningOnly,requestingUserCanEdit,unprotectedRanges),"
+    "basicFilter(range,sortSpecs(dimensionIndex,sortOrder),filterSpecs(columnIndex,filterCriteria(condition(type)))),"
+    "filterViews(filterViewId,title,range,namedRangeId,sortSpecs(dimensionIndex,sortOrder),filterSpecs(columnIndex,filterCriteria(condition(type)))),"
+    "tables(tableId,name,range,rowsProperties(headerColorStyle,firstBandColorStyle,secondBandColorStyle,footerColorStyle),columnProperties(columnIndex,columnType)),"
+    "rowGroups(range,depth,collapsed),"
+    "columnGroups(range,depth,collapsed),"
+    "conditionalFormats)"
+)
+# Request direct styles only. Effective styles can reveal conditional results, and textFormat.link contains URLs.
+_FORMAT_FIELDS_PART = (
+    "userEnteredFormat(backgroundColorStyle,backgroundColor,borders,horizontalAlignment,verticalAlignment,"
+    "wrapStrategy,textRotation,textDirection,padding,numberFormat(type,pattern),"
+    "textFormat(fontFamily,fontSize,bold,italic,underline,strikethrough,foregroundColorStyle,foregroundColor))"
+)
+_DIM_METADATA_PART = (
+    "rowMetadata(pixelSize,hiddenByUser,hiddenByFilter),"
+    "columnMetadata(pixelSize,hiddenByUser,hiddenByFilter)"
+)
+GRID_FIELDS = (
+    "spreadsheetId,sheets(properties(sheetId,title,sheetType),data(startRow,startColumn,"
+    f"{_DIM_METADATA_PART},"
+    "rowData(values("
+    f"userEnteredValue(formulaValue),effectiveValue(errorValue(type)),{_FORMAT_FIELDS_PART},"
     "dataValidation(condition(type,values(userEnteredValue,relativeDate)),strict,showCustomUi)))))"
+)
+GRID_FIELDS_NO_FORMAT = (
+    "spreadsheetId,sheets(properties(sheetId,title,sheetType),data(startRow,startColumn,"
+    f"{_DIM_METADATA_PART},"
+    "rowData(values("
+    "userEnteredValue(formulaValue),effectiveValue(errorValue(type)),"
+    "dataValidation(condition(type,values(userEnteredValue,relativeDate)),strict,showCustomUi)))))"
+)
+FORMAT_FIELDS = (
+    "spreadsheetId,sheets(properties(sheetId,title,sheetType),data(startRow,startColumn,rowData(values("
+    f"{_FORMAT_FIELDS_PART}))))"
 )
 HEADER_FIELDS = "spreadsheetId,sheets(properties(sheetId,title,sheetType),data(startRow,startColumn,rowData(values(userEnteredValue(stringValue),effectiveValue(stringValue)))))"
 URL_ID = re.compile(r"(?<=/spreadsheets/d/)[a-zA-Z0-9_-]{20,}")
@@ -121,6 +159,56 @@ def is_splittable_grid_error(exc):
     return grid_error_status(exc) in (503, 504) or is_grid_timeout(exc)
 
 
+def parse_format_range(value: str) -> tuple[str | None, int | None, tuple[int, int, int, int] | None]:
+    """Parse one --format-range selector: sheet name or sheet_id:<id>, with optional A1 rectangle."""
+    whole_sheet = "!" not in value
+    area = parse_range(value.strip() + "!A1" if whole_sheet else value, max_cells=None)
+    rect = None if whole_sheet else (area.first_row, area.first_col, area.last_row, area.last_col)
+    return area.sheet or None, area.sheet_id, rect
+
+
+def _compress_indices(indices: list[int], *, is_col: bool) -> list[str]:
+    if not indices:
+        return []
+    ordered = sorted(set(indices))
+    out = []
+    start = end = ordered[0]
+    fmt = column if is_col else str
+    for idx in ordered[1:]:
+        if idx == end + 1:
+            end = idx
+        else:
+            out.append(fmt(start) if start == end else f"{fmt(start)}:{fmt(end)}")
+            start = end = idx
+    out.append(fmt(start) if start == end else f"{fmt(start)}:{fmt(end)}")
+    return out
+
+
+def _summarize_dim_metadata(entries: dict[int, dict], *, is_col: bool) -> dict:
+    hidden_user = []
+    hidden_filter = []
+    sizes: dict[int, list[int]] = defaultdict(list)
+    for idx, item in entries.items():
+        if not isinstance(item, dict):
+            continue
+        if item.get("hiddenByUser") is True:
+            hidden_user.append(idx)
+        if item.get("hiddenByFilter") is True:
+            hidden_filter.append(idx)
+        px = item.get("pixelSize")
+        if type(px) is int and px > 0:
+            sizes[px].append(idx)
+    out = {}
+    if hidden_user:
+        out["hidden_by_user"] = _compress_indices(hidden_user, is_col=is_col)
+    if hidden_filter:
+        out["hidden_by_filter"] = _compress_indices(hidden_filter, is_col=is_col)
+    if sizes:
+        out["pixel_sizes"] = [{"size": px, "ranges": _compress_indices(idxs, is_col=is_col)}
+                              for px, idxs in sorted(sizes.items())]
+    return out
+
+
 def grid_payloads(client, spec: GridReadSpec, chunk_rows: int | None):
     """Read a whole sheet once, splitting only after eligible large-range failures."""
     row_count = spec.box[2] - spec.box[0]
@@ -131,7 +219,7 @@ def grid_payloads(client, spec: GridReadSpec, chunk_rows: int | None):
     def read(first: int, last: int):
         request = GridReadSpec(spec.book_id, spec.sheet_id, spec.expected_title,
                                (first - 1, spec.box[1], last, spec.box[3]), spec.projection, spec.epoch)
-        fields = GRID_FIELDS
+        fields = GRID_FIELDS if "userEnteredFormat" in spec.projection else GRID_FIELDS_NO_FORMAT
         if "inputMessage" in spec.projection:
             fields = fields.replace("dataValidation(", "dataValidation(inputMessage,")
         payload = fetch(client, spec.book_id, fields, f"'{escaped_title}'!{first}:{last}")
@@ -202,14 +290,55 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
     sheets = metadata_sheets(meta, spreadsheet_id)
     meta = meta | {"sheets": sheets}
     include_help = args.include_setting_values and getattr(args, "disclosure", "full") == "full"
-    projection = ("formula", "error", "data_validation", "userEnteredFormat") + (("inputMessage",) if include_help else ())
+    no_formats = bool(getattr(args, "no_formats", False))
+    raw_format_ranges = list(getattr(args, "format_range", None) or [])
+    if no_formats and raw_format_ranges:
+        raise ValueError("--no-formats と --format-range は同時に指定できません")
+    scoped_formats = bool(raw_format_ranges)
+    include_grid_formats = not no_formats and not scoped_formats
+    projection = (
+        ("formula", "error", "data_validation")
+        + (("userEnteredFormat",) if include_grid_formats else ())
+        + (("inputMessage",) if include_help else ())
+    )
+    format_targets: dict[int, list[tuple[int, int, int, int]]] = defaultdict(list)
+    if scoped_formats:
+        by_title = {info["properties"]["title"]: info["properties"] for info in sheets}
+        by_gid = {info["properties"]["sheetId"]: info["properties"] for info in sheets}
+        for raw in raw_format_ranges:
+            s_name, s_gid, rect = parse_format_range(raw)
+            props = by_gid.get(s_gid) if s_gid is not None else by_title.get(s_name)
+            if not props or props.get("sheetType") != "GRID":
+                raise ValueError("書式取得の対象タブを確認できません")
+            grid = props.get("gridProperties") or {}
+            max_r, max_c = grid.get("rowCount", 0), grid.get("columnCount", 0)
+            if not (isinstance(max_r, int) and isinstance(max_c, int) and max_r > 0 and max_c > 0):
+                raise ValueError("書式取得の対象シートの大きさを確認できません")
+            if rect is None:
+                rect = (1, 1, max_r, max_c)
+            elif rect[2] > max_r or rect[3] > max_c:
+                raise ValueError("書式取得範囲がシートの大きさを超えています")
+            targets = format_targets[props["sheetId"]]
+            if rect not in targets:
+                targets.append(rect)
+
     names = workbook_names(meta)
     catalog = workbook_catalog(meta)
-    decimal_comma = uses_decimal_comma(meta.get("properties", {}).get("locale", ""))
+    book_props = meta.get("properties", {}) if isinstance(meta.get("properties"), dict) else {}
+    decimal_comma = uses_decimal_comma(book_props.get("locale", ""))
     if progress:
         progress.begin([info["properties"].get("gridProperties", {}).get("rowCount", 1) for info in sheets])
-    result = {"spreadsheet_id": spreadsheet_id, "title": meta.get("properties", {}).get("title"),
+    result = {"spreadsheet_id": spreadsheet_id, "title": book_props.get("title"),
               "named_ranges": meta.get("namedRanges", []), "sheets": []}
+    for api_key, out_key in (
+        ("locale", "locale"),
+        ("timeZone", "time_zone"),
+        ("autoRecalc", "auto_recalc"),
+        ("defaultFormat", "default_format"),
+        ("spreadsheetTheme", "theme"),
+    ):
+        if book_props.get(api_key):
+            result[out_key] = book_props[api_key]
     if decimal_comma is not False:
         result["_decimal_comma"] = decimal_comma  # True, or None for an unknown locale; extract removes it
     imports = set()
@@ -222,9 +351,22 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
             progress.sheet(number)
         sheet = {"properties": props, "conditional_formats": mask_settings(info.get("conditionalFormats", []), include_help),
                  "data_validations": [], "dependencies": [], "dynamic_references": []}
+        for api_key, out_key in (
+            ("merges", "merges"),
+            ("protectedRanges", "protected_ranges"),
+            ("basicFilter", "basic_filter"),
+            ("filterViews", "filter_views"),
+            ("tables", "tables"),
+            ("rowGroups", "row_groups"),
+            ("columnGroups", "column_groups"),
+        ):
+            if info.get(api_key):
+                sheet[out_key] = info[api_key]
         rows = []
         validations = {}
         formats = {}
+        row_meta: dict[int, dict] = {}
+        col_meta: dict[int, dict] = {}
         errors = defaultdict(list)
         setting_deps = []
 
@@ -260,14 +402,24 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
             else:
                 payloads = ()
         for payload in payloads:
-            for y, x, data in grid_cells(payload["sheets"][0]):
+            sheet_payload = payload["sheets"][0]
+            for block in sheet_payload.get("data", []):
+                start_r = block.get("startRow", 0) + 1
+                start_c = block.get("startColumn", 0) + 1
+                for offset, item in enumerate(block.get("rowMetadata", [])):
+                    if isinstance(item, dict) and item:
+                        row_meta[start_r + offset] = item
+                for offset, item in enumerate(block.get("columnMetadata", [])):
+                    if isinstance(item, dict) and item:
+                        col_meta[start_c + offset] = item
+            for y, x, data in grid_cells(sheet_payload):
                 formula = data.get("userEnteredValue", {}).get("formulaValue")
                 if formula is not None:
                     rows.append((y, x, formula))
                 if "errorValue" in data.get("effectiveValue", {}):
                     error = data["effectiveValue"]["errorValue"]
                     errors[error.get("type", "ERROR_TYPE_UNSPECIFIED")].append((y, x))
-                if fmt := data.get("userEnteredFormat"):
+                if include_grid_formats and (fmt := data.get("userEnteredFormat")):
                     key = json.dumps(fmt, sort_keys=True, ensure_ascii=False)
                     formats.setdefault(key, (fmt, []))[1].append((y, x))
                 if "dataValidation" in data:
@@ -278,12 +430,36 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
                         entry = {"raw": raw_dv, "rule": mask_settings(raw_dv, include_help), "cells": []}
                         validations[key] = entry
                     entry["cells"].append((y, x))
+        if not include_grid_formats:
+            sheet["format_ranges"] = [
+                f"{cell(r0, c0)}:{cell(r1, c1)}"
+                for r0, c0, r1, c1 in format_targets.get(props["sheetId"], ())
+            ]
+        if scoped_formats and props["sheetId"] in format_targets:
+            escaped_title = title.replace("'", "''")
+            seen_fmt_cells: set[tuple[int, int]] = set()
+            for r0, c0, r1, c1 in format_targets[props["sheetId"]]:
+                a1 = f"'{escaped_title}'!{cell(r0, c0)}:{cell(r1, c1)}"
+                fmt_spec = GridReadSpec(spreadsheet_id, props["sheetId"], title,
+                                        (r0 - 1, c0 - 1, r1, c1), ("userEnteredFormat",), read_epoch)
+                fmt_payload = validate_grid_response(fmt_spec, fetch(client, spreadsheet_id, FORMAT_FIELDS, a1))
+                for y, x, data in grid_cells(fmt_payload["sheets"][0]):
+                    if (y, x) in seen_fmt_cells:
+                        continue
+                    seen_fmt_cells.add((y, x))
+                    if fmt := data.get("userEnteredFormat"):
+                        key = json.dumps(fmt, sort_keys=True, ensure_ascii=False)
+                        formats.setdefault(key, (fmt, []))[1].append((y, x))
         links, dynamic = formula_groups(sheet, rows, names, decimal_comma,
                                         catalog=catalog, sheet_id=props.get("sheetId"))
         sheet["errors"] = [{"type": typ, "count": len(cells), "ranges": ranges(cells)} for typ, cells in sorted(errors.items())]
         sheet["data_validations"] = [{"rule": x["rule"], "ranges": ranges(x["cells"])} for x in validations.values()]
         if formats:
             sheet["cell_formats"] = [{"format": fmt, "ranges": ranges(coords)} for fmt, coords in formats.values()]
+        if summarized_rows := _summarize_dim_metadata(row_meta, is_col=False):
+            sheet["row_metadata"] = summarized_rows
+        if summarized_cols := _summarize_dim_metadata(col_meta, is_col=True):
+            sheet["column_metadata"] = summarized_cols
         for item in validations.values():
             record_setting_deps(item["raw"], {"validation_ranges": ranges(item["cells"])})
         sheet["setting_dependencies"] = setting_deps
@@ -345,20 +521,56 @@ def mask_ids(result, label=None):
 
 def load_reviewed_cells(path, spreadsheet_id: str):
     """Load human-reviewed cell records without making any Sheets API calls."""
+    return load_reviewed_cells_document(path, spreadsheet_id)["cells"]
+
+
+def load_reviewed_cells_document(path, spreadsheet_id: str) -> dict:
+    """Load human-reviewed cell document (records + provenance metadata) without API calls."""
     try:
         data = path.read_bytes()
     except OSError as exc:
         raise ValueError("reviewed-cells file is not valid UTF-8 JSON") from exc
-    return parse_reviewed_cells(data, spreadsheet_id)
+    return parse_reviewed_cells_document(data, spreadsheet_id)
 
 
 def parse_reviewed_cells(data, spreadsheet_id):
+    return parse_reviewed_cells_document(data, spreadsheet_id)["cells"]
+
+
+def parse_reviewed_cells_document(data, spreadsheet_id) -> dict:
     try:
         document = json.loads(data.decode("utf-8"), parse_constant=reject_json_constant)
     except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as exc:
         raise ValueError("reviewed-cells file is not valid UTF-8 JSON") from exc
-    if (not isinstance(document, dict) or set(document) != {"spreadsheet_id", "cells"}
-            or document["spreadsheet_id"] != spreadsheet_id
+    if not isinstance(document, dict):
+        raise ValueError("reviewed-cells document has an invalid shape or spreadsheet ID")
+    keys = set(document)
+    if keys == {"spreadsheet_id", "cells"}:
+        version = 1
+        observed_period = None
+        pseudonymized = None
+    elif (document.get("format_version") == 2
+          and {"format_version", "spreadsheet_id", "cells"} <= keys
+          <= {"format_version", "spreadsheet_id", "cells", "observed_period", "pseudonymized"}):
+        version = 2
+        observed_period = document.get("observed_period")
+        if observed_period is not None:
+            if (not isinstance(observed_period, dict)
+                    or set(observed_period) != {"start_utc", "end_utc"}
+                    or not all(isinstance(observed_period[k], str) and observed_period[k] for k in ("start_utc", "end_utc"))):
+                raise ValueError("reviewed-cells document has an invalid observed_period")
+            try:
+                datetime.fromisoformat(observed_period["start_utc"])
+                datetime.fromisoformat(observed_period["end_utc"])
+            except ValueError:
+                raise ValueError("reviewed-cells document has an invalid observed_period") from None
+        pseudonymized = document.get("pseudonymized")
+        if pseudonymized is not None and type(pseudonymized) is not bool:
+            raise ValueError("reviewed-cells document has an invalid pseudonymized flag")
+    else:
+        raise ValueError("reviewed-cells document has an invalid shape or spreadsheet ID")
+
+    if (document["spreadsheet_id"] != spreadsheet_id
             or not isinstance(document["spreadsheet_id"], str)
             or not ID.fullmatch(document["spreadsheet_id"])
             or not isinstance(document["cells"], list)):
@@ -366,10 +578,18 @@ def parse_reviewed_cells(data, spreadsheet_id):
 
     records = []
     seen = set()
+    seen_ids = set()
     required = {"sheet", "cell", "source", "value_type", "value", "display_value"}
+    v2_optional = {"sheet_id", "masked", "mask_group", "original_value_type"}
     for item in document["cells"]:
-        if not isinstance(item, dict) or item.keys() != required:
+        if not isinstance(item, dict):
             raise ValueError("reviewed-cells record has an invalid shape")
+        if version == 1:
+            if item.keys() != required:
+                raise ValueError("reviewed-cells record has an invalid shape")
+        else:
+            if not (required <= item.keys() <= (required | v2_optional)):
+                raise ValueError("reviewed-cells record has an invalid shape")
         sheet, address = item["sheet"], item["cell"]
         if not isinstance(sheet, str) or not sheet.strip() or not isinstance(address, str):
             raise ValueError("reviewed-cells record has an invalid sheet or cell")
@@ -380,6 +600,13 @@ def parse_reviewed_cells(data, spreadsheet_id):
         if key in seen:
             raise ValueError("reviewed-cells document contains duplicate cells")
         seen.add(key)
+        if "sheet_id" in item:
+            gid = item["sheet_id"]
+            if type(gid) is not int or gid < 0:
+                raise ValueError("reviewed-cells record has an invalid sheet_id")
+            if (gid, address) in seen_ids:
+                raise ValueError("reviewed-cells document contains duplicate cells")
+            seen_ids.add((gid, address))
 
         source, value_type, value = item["source"], item["value_type"], item["value"]
         if (not isinstance(source, str) or source not in {"formula", "input", "calculated", "blank"}
@@ -402,8 +629,22 @@ def parse_reviewed_cells(data, spreadsheet_id):
             valid_value = isinstance(value, bool)
         if not valid_value:
             raise ValueError("reviewed-cells value does not match its declared type")
+        if "masked" in item or "mask_group" in item or "original_value_type" in item:
+            if (item.get("masked") is not True
+                    or not isinstance(item.get("mask_group"), str)
+                    or not 1 <= len(item["mask_group"].strip()) <= 40
+                    or item.get("original_value_type") not in {"string", "number"}
+                    or value_type != "string"):
+                raise ValueError("reviewed-cells record has an invalid masking provenance")
         records.append(item)
-    return records
+    return {
+        "format_version": version,
+        "historical": True,
+        "legacy": version == 1,
+        "observed_period": observed_period,
+        "pseudonymized": pseudonymized,
+        "cells": records,
+    }
 
 
 def reject_json_constant(_value):
@@ -431,6 +672,9 @@ def build_parser(prog=None, *, delegated=False):
     parser.add_argument("--chunk-rows", type=positive_rows, help="一度に取得する行数．省略時はシート単位で取得し，必要に応じて分割")
     parser.add_argument("--mask-ids", action="store_true", help="出力のスプレッドシートIDを置き換える")
     parser.add_argument("--reviewed-cells", help="人が承認したファイルの全セルを追加（値の再取得なし）")
+    parser.add_argument("--format-range", action="append", default=[], metavar="RANGE",
+                        help="直接書式を取得する範囲を絞る（複数可，例: '明細'!A1:D50 または sheet_id:0!A1:D50）")
+    parser.add_argument("--no-formats", action="store_true", help="直接書式（cell_formats）を取得しない")
     return parser
 
 
@@ -456,11 +700,21 @@ def main(argv=None, prog=None):
             output_path.parent.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
             parser.error(f"保存先のフォルダを作成できません．パスと書き込み権限を確認してください．\ncannot create the output folder ({type(exc).__name__}): {output_path.parent}")
+    if args.no_formats and args.format_range:
+        parser.error("--no-formats と --format-range は同時に指定できません")
     try:
-        reviewed_cells = load_reviewed_cells(Path(args.reviewed_cells), args.spreadsheet_id) if args.reviewed_cells else None
+        for raw in args.format_range:
+            parse_format_range(raw)
+    except ValueError as exc:
+        parser.error(f"--format-range: {exc}")
+    try:
+        reviewed_doc = load_reviewed_cells_document(Path(args.reviewed_cells), args.spreadsheet_id) if args.reviewed_cells else None
     except ValueError as exc:  # the messages are fixed text: no file content or cell value
         parser.error(f"--reviewed-cells: {exc}")
-    text, failed = extract(google.reader(), args, reviewed_cells)
+    reviewed_cells = reviewed_doc["cells"] if reviewed_doc else None
+    reviewed_meta = ({k: reviewed_doc[k] for k in ("format_version", "historical", "legacy", "observed_period", "pseudonymized")
+                      if reviewed_doc.get(k) is not None} if reviewed_doc else None)
+    text, failed = extract(google.reader(), args, reviewed_cells, reviewed_meta=reviewed_meta)
     if failed:  # the exit code stays 0: the root was read and is saved
         print(f"警告: 参照先 {failed} 件を取得できませんでした．出力は不完全です．failed_imports を確認してください．", file=sys.stderr)
     if output_path is None:
@@ -479,7 +733,7 @@ def save(path, text):
         handle.write(text)
 
 
-def extract(client, args, reviewed_cells=None, titles=None):
+def extract(client, args, reviewed_cells=None, titles=None, *, reviewed_meta=None):
     """Return the compact JSON text and how many followed spreadsheets failed.
 
     titles, when given, receives each extracted spreadsheet's title by ID, for the executor only.
@@ -518,6 +772,7 @@ def extract(client, args, reviewed_cells=None, titles=None):
     result["unfollowed_import_ids"] = sorted(set(result["unfollowed_import_ids"]) - visited)
     if reviewed_cells is not None:
         result["reviewed_cells"] = reviewed_cells
+        result["reviewed_cells_meta"] = reviewed_meta or {"format_version": 1, "historical": True, "legacy": True}
     disclosure = getattr(args, "disclosure", "full")
     pseudonyms = getattr(args, "pseudonyms", None)
     if disclosure != "limited" and pseudonyms:

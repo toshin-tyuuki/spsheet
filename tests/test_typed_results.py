@@ -238,7 +238,20 @@ else:
             enabled.assert_not_called()
             run.assert_not_called()
 
-    def test_correction_is_limited_to_local_read_validation(self):
+    def test_suggestion_diagnostics_preserve_limits_and_field_names(self):
+        for option, args, field in (
+            ("--suggest", ["Tab!A1:A201"], "200"),
+            ("--mask-group", ["private-canary", "Tab!B1"], "--mask-group"),
+            ("--range-note", ["Tab!B1", "private-canary"], "--range-note"),
+        ):
+            with self.subTest(field=field):
+                cli.main(["request", "cells", "--project", "demo", "--id", SID,
+                          "--suggest", "Tab!A1", option, *args, "--result-format=json"])
+                result = self.result("invalid")
+                self.assertEqual(result["safe_next"], "correct_arguments")
+                self.assertIn(field, result["hint"])
+
+    def test_correction_is_limited_to_local_input_validation(self):
         for command, status, stage, reason in (
             ("write", "invalid", "prepare", "read_arguments_invalid"),
             ("read", "invalid", "prepare", "request_invalid"),
@@ -333,6 +346,28 @@ else:
                 self.assertEqual(data.get("reason"), result.reason)
                 self.assertEqual(data.get("stage"), result.stage)
                 self.assertNotIn("private-canary", json.dumps(data))
+
+    def test_subset_numbers_must_match_original_on_wire(self):
+        from test_changes import op
+        proposal = plan(ADD, op("write", range="A1", values=[[1]]))
+        reply = outcome.Outcome("applied_subset", proposed_count=2, selected_count=1,
+                                unselected_count=1, applied_ops=[2])
+
+        def answer(request):
+            if "capabilities" in request:
+                return 0, outcome.SCHEMA
+            data = reply.project("write", request["request_ref"])
+            data.update(override)
+            return 0, json.dumps(data)
+
+        for override in ({}, {"applied_ops": [True]}, {"applied_ops": [0]},
+                         {"proposed_count": 3, "unselected_count": 2}, {"applied_ops": None}):
+            with self.subTest(override=override), self.loopback(peer=answer):
+                outcome.run_json("write", lambda: writer.send(proposal))
+                if override:
+                    self.assertEqual(self.result("unknown")["safe_next"], "ask_human_reconcile")
+                else:
+                    self.assertEqual(self.result("applied_subset")["applied_ops"], [2])
 
     def test_other_version_receives_no_business_payload(self):
         for answer in ((1, "old"), (0, "spsheet.result/3")):

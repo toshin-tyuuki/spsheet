@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from datetime import datetime, timezone
 import re
 
 from spsheet_core import cell, column as column_label, column_number
@@ -15,6 +16,7 @@ MAX_COLUMN = 18_278
 CELL = re.compile(r"^\$?([A-Z]{1,3})\$?([1-9][0-9]*)$")
 COL_ONLY = re.compile(r"^\$?([A-Z]{1,3})$")
 ROW_ONLY = re.compile(r"^\$?([1-9][0-9]*)$")
+SHEET_ID_PREFIX = re.compile(r"^sheet_id:([0-9]+)$")
 MASK_LABEL = "〈仮名{}〉"
 
 
@@ -25,11 +27,22 @@ class CellRange:
     first_col: int
     last_row: int
     last_col: int
+    sheet_id: int | None = None
 
     def contains(self, key) -> bool:
         sheet, row, col = key
         return (self.sheet == sheet and self.first_row <= row <= self.last_row
                 and self.first_col <= col <= self.last_col)
+
+    def same_target_sheet(self, other: CellRange) -> bool:
+        if self.sheet_id is not None or other.sheet_id is not None:
+            return self.sheet_id is not None and self.sheet_id == other.sheet_id
+        return self.sheet == other.sheet
+
+    def encloses(self, other: CellRange) -> bool:
+        return (self.same_target_sheet(other)
+                and self.first_row <= other.first_row and self.last_row >= other.last_row
+                and self.first_col <= other.first_col and self.last_col >= other.last_col)
 
     @property
     def size(self) -> int:
@@ -37,12 +50,27 @@ class CellRange:
 
     @property
     def a1(self) -> str:
+        if self.sheet_id is not None and not self.sheet:
+            return f"sheet_id:{self.sheet_id}!{self.cells_a1}"
         quoted_sheet = self.sheet.replace("'", "''")
         return f"'{quoted_sheet}'!{self.cells_a1}"
 
     @property
     def cells_a1(self) -> str:
         return f"{cell(self.first_row, self.first_col)}:{cell(self.last_row, self.last_col)}"
+
+
+def resolve_range(area: CellRange, sheets: Sequence[SheetInfo]) -> CellRange | None:
+    """Resolve a sheet_id-only or title-based range against loaded grid sheets."""
+    if area.sheet_id is not None:
+        sheet = next((s for s in sheets if s.id == area.sheet_id and s.has_grid), None)
+        if sheet is None:
+            return None
+        return replace(area, sheet=sheet.title, sheet_id=sheet.id)
+    sheet = next((s for s in sheets if s.title == area.sheet and s.has_grid), None)
+    if sheet is None:
+        return None
+    return replace(area, sheet=sheet.title, sheet_id=sheet.id if sheet.id >= 0 else None)
 
 
 def proposal_keys(areas: tuple[CellRange, ...]) -> set[tuple[str, int, int]]:
@@ -86,12 +114,17 @@ def split_cell(a1: str) -> tuple[int, int]:
     return int(match.group(2)), column_number(match.group(1))
 
 
-def parse_range(value: str) -> CellRange:
+def parse_range(value: str, *, max_cells: int | None = MAX_CELLS) -> CellRange:
     """Parse one explicit sheet-qualified A1 cell or rectangular range (strict, for AI args)."""
     if "!" not in value:
-        raise ValueError("範囲にはシート名と ! を含めてください（例: 'シート名'!A1:D10）")
+        raise ValueError("範囲にはシート名と ! を含めてください（例: 'シート名'!A1:D10，または sheet_id:0!A1:D10）")
     sheet_part, cells_part = value.rsplit("!", 1)
-    if sheet_part.startswith("'") and sheet_part.endswith("'"):
+    gid = None
+    id_match = SHEET_ID_PREFIX.fullmatch(sheet_part)
+    if id_match is not None:
+        gid = int(id_match.group(1))
+        sheet = ""
+    elif sheet_part.startswith("'") and sheet_part.endswith("'"):
         inner = sheet_part[1:-1]
         if not inner or "'" in inner.replace("''", ""):
             raise ValueError("シート名の引用符が正しくありません")
@@ -114,9 +147,9 @@ def parse_range(value: str) -> CellRange:
         raise ValueError("列番号がGoogle Sheetsの上限を超えています")
     if last_row < first_row or last_col < first_col:
         raise ValueError("終了セルは開始セル以降に指定してください")
-    result = CellRange(sheet, first_row, first_col, last_row, last_col)
-    if result.size > MAX_CELLS:
-        raise ValueError(f"範囲は{MAX_CELLS}セル以下にしてください")
+    result = CellRange(sheet, first_row, first_col, last_row, last_col, sheet_id=gid)
+    if max_cells is not None and result.size > max_cells:
+        raise ValueError(f"範囲は{max_cells}セル以下にしてください")
     return result
 
 
@@ -219,19 +252,51 @@ def parse_user_ranges(text: str, current_sheet: str,
     return [_parse_one_user_range(tok, current_sheet, sheet_bounds) for tok in tokens]
 
 
-def approved_payload(spreadsheet_id: str, selected: Sequence[Candidate]) -> dict:
+def approved_payload(spreadsheet_id: str, selected: Sequence[Candidate], *,
+                     sheet_ids: dict[str, int] | None = None,
+                     observed_from: str | None = None,
+                     observed_to: str | None = None,
+                     masked_info: dict[tuple[str, int, int], tuple[str, str]] | None = None,
+                     sheet_labels: dict[str, str] | None = None) -> dict:
+    has_v2_meta = any(item is not None for item in (sheet_ids, observed_from, observed_to, masked_info, sheet_labels))
     cells = []
+    any_masked = False
     for candidate in selected:
-        if candidate.selectable:
-            cells.append({
-                "sheet": candidate.sheet,
-                "cell": candidate.cell,
-                "source": candidate.source,
-                "value_type": candidate.value_type,
-                "value": candidate.value,
-                "display_value": candidate.display_value,
-            })
-    return {"spreadsheet_id": spreadsheet_id, "cells": cells}
+        if not candidate.selectable:
+            continue
+        sheet_label = sheet_labels.get(candidate.sheet, candidate.sheet) if sheet_labels else candidate.sheet
+        entry: dict = {
+            "sheet": sheet_label,
+            "cell": candidate.cell,
+            "source": candidate.source,
+            "value_type": candidate.value_type,
+            "value": candidate.value,
+            "display_value": candidate.display_value,
+        }
+        if sheet_ids is not None and candidate.sheet in sheet_ids:
+            gid = sheet_ids[candidate.sheet]
+            if type(gid) is int and gid >= 0:
+                entry["sheet_id"] = gid
+        if masked_info:
+            key = (candidate.sheet, *split_cell(candidate.cell))
+            if key in masked_info:
+                group, orig_type = masked_info[key]
+                entry["masked"] = True
+                entry["mask_group"] = group
+                entry["original_value_type"] = orig_type
+                any_masked = True
+        cells.append(entry)
+    if not has_v2_meta:
+        return {"spreadsheet_id": spreadsheet_id, "cells": cells}
+    payload: dict = {
+        "format_version": 2,
+        "spreadsheet_id": spreadsheet_id,
+    }
+    if observed_from and observed_to:
+        payload["observed_period"] = {"start_utc": observed_from, "end_utc": observed_to}
+    payload["pseudonymized"] = any_masked
+    payload["cells"] = cells
+    return payload
 
 
 DEFAULT_GROUP = "共通"
@@ -252,10 +317,12 @@ class SelectionStore:
         self.epoch = ""
         self.sheet_order: list[str] = []
         self._sheet_ids: dict[str, int] = {}
+        self.observed_from: str | None = None
+        self.observed_to: str | None = None
         self._cells: dict[tuple[str, int, int], Candidate] = {}
         self._selected: dict[tuple[str, int, int], Candidate] = {}
         self._masked: dict[tuple[str, int, int], str] = {}
-        self._tiles: dict[tuple[str | None, int | str, str, int, int], CellRange] = {}
+        self._tiles: dict[tuple[str | None, int | str, str, int, int], list[CellRange]] = {}
         self._plan_cursor = None
         self._pending_undo: dict[tuple[str, int, int], tuple[bool, str | None, Candidate | None]] | None = None
 
@@ -264,6 +331,8 @@ class SelectionStore:
         self.epoch = epoch
         self.sheet_order = list(sheet_titles)
         self._sheet_ids = dict(sheet_ids or {})
+        self.observed_from = None
+        self.observed_to = None
         self._cells.clear()
         self._selected.clear()
         self._masked.clear()
@@ -302,6 +371,12 @@ class SelectionStore:
             before = self._cell_state(key)
             if want_selected:
                 cand = self._cells.get(key)
+                if (cand is None and want_sig is not None and want_sig.value_type == "blank"
+                        and want_sig.source == "blank" and want_sig.selectable
+                        and self.is_loaded(*key)
+                        and want_sig == Candidate(key[0], cell(*key[1:]), "blank", "blank", None, "")):
+                    cand = want_sig
+                    self._cells[key] = cand
                 if cand is None or not cand.selectable or cand != want_sig:
                     continue
                 self._selected[key] = cand
@@ -316,10 +391,44 @@ class SelectionStore:
                 inverse[key] = before
         return inverse or None
 
+    @staticmethod
+    def _clip_to_tile(requested: CellRange, block_row: int, block_col: int) -> CellRange:
+        return CellRange(
+            requested.sheet,
+            max(requested.first_row, block_row * TILE_ROWS + 1),
+            max(requested.first_col, block_col * TILE_COLS + 1),
+            min(requested.last_row, (block_row + 1) * TILE_ROWS),
+            min(requested.last_col, (block_col + 1) * TILE_COLS),
+        )
+
+    @staticmethod
+    def _range_contains_range(outer: CellRange, inner: CellRange) -> bool:
+        return (outer.sheet == inner.sheet
+                and outer.first_row <= inner.first_row and outer.last_row >= inner.last_row
+                and outer.first_col <= inner.first_col and outer.last_col >= inner.last_col)
+
     def is_loaded(self, sheet: str, row: int, col: int) -> bool:
-        """Check actual coverage, including clipped tiles at the edge of the sheet."""
-        box = self._tiles.get(self._tile_key(sheet, (row - 1) // TILE_ROWS, (col - 1) // TILE_COLS))
-        return box is not None and box.contains((sheet, row, col))
+        """Check actual coverage, including clipped or partial tiles."""
+        boxes = self._tiles.get(self._tile_key(sheet, (row - 1) // TILE_ROWS, (col - 1) // TILE_COLS))
+        return bool(boxes) and any(box.contains((sheet, row, col)) for box in boxes)
+
+    def _tile_fully_loaded(self, sheet: str, block_row: int, block_col: int, rows: int, cols: int) -> bool:
+        boxes = self._tiles.get(self._tile_key(sheet, block_row, block_col))
+        if not boxes:
+            return False
+        r0 = block_row * TILE_ROWS + 1
+        r1 = min((block_row + 1) * TILE_ROWS, rows)
+        c0 = block_col * TILE_COLS + 1
+        c1 = min((block_col + 1) * TILE_COLS, cols)
+        if r0 > r1 or c0 > c1:
+            return True
+        if any(b.first_row <= r0 and b.last_row >= r1 and b.first_col <= c0 and b.last_col >= c1 for b in boxes):
+            return True
+        for r in range(r0, r1 + 1):
+            for c in range(c0, c1 + 1):
+                if not any(b.first_row <= r <= b.last_row and b.first_col <= c <= b.last_col for b in boxes):
+                    return False
+        return True
 
     def _tile_key(self, sheet: str, block_row: int, block_col: int) -> tuple:
         return (self.spreadsheet_id, self._sheet_ids.get(sheet, sheet), self.epoch, block_row, block_col)
@@ -327,7 +436,12 @@ class SelectionStore:
     def mark_loaded(self, requested: CellRange) -> None:
         for block_row in range((requested.first_row - 1) // TILE_ROWS, (requested.last_row - 1) // TILE_ROWS + 1):
             for block_col in range((requested.first_col - 1) // TILE_COLS, (requested.last_col - 1) // TILE_COLS + 1):
-                self._tiles[self._tile_key(requested.sheet, block_row, block_col)] = requested
+                clipped = self._clip_to_tile(requested, block_row, block_col)
+                boxes = self._tiles.setdefault(self._tile_key(requested.sheet, block_row, block_col), [])
+                if any(self._range_contains_range(existing, clipped) for existing in boxes):
+                    continue
+                boxes[:] = [existing for existing in boxes if not self._range_contains_range(clipped, existing)]
+                boxes.append(clipped)
         if self._plan_cursor is not None:
             key, cursor, pending, exhausted = self._plan_cursor
             if pending is not None and pending.sheet == requested.sheet and not (
@@ -352,7 +466,7 @@ class SelectionStore:
         if bounds is None:
             return 0
         first_row, last_row, first_col, last_col, _, _ = bounds
-        return sum(self._tile_key(window.sheet, row, col) not in self._tiles
+        return sum(not self._tile_fully_loaded(window.sheet, row, col, rows, cols)
                    for row in range(first_row, last_row + 1) for col in range(first_col, last_col + 1))
 
     def plan(self, window: CellRange, rows: int, cols: int) -> CellRange | None:
@@ -378,7 +492,7 @@ class SelectionStore:
             row_offset, col_offset = divmod(cursor, tile_cols)
             tile_row, tile_col = first_tile_row + row_offset, first_tile_col + col_offset
             cursor += 1
-            if self._tile_key(window.sheet, tile_row, tile_col) not in self._tiles:
+            if not self._tile_fully_loaded(window.sheet, tile_row, tile_col, rows, cols):
                 start = tile_row, tile_col
                 break
         if start is None:
@@ -390,7 +504,7 @@ class SelectionStore:
         end_col = tile_col
         while end_col < last_tile_col:
             next_col = end_col + 1
-            if (self._tile_key(window.sheet, tile_row, next_col) in self._tiles
+            if (self._tile_fully_loaded(window.sheet, tile_row, next_col, rows, cols)
                     or (min((next_col + 1) * TILE_COLS, cols) - first_col + 1)
                     * (min((tile_row + 1) * TILE_ROWS, rows) - first_row + 1) > MAX_FETCH_CELLS):
                 break
@@ -401,7 +515,7 @@ class SelectionStore:
             next_last_row = min((next_row + 1) * TILE_ROWS, rows)
             next_last_col = min((end_col + 1) * TILE_COLS, cols)
             if ((next_last_row - first_row + 1) * (next_last_col - first_col + 1) > MAX_FETCH_CELLS
-                    or any(self._tile_key(window.sheet, next_row, c) in self._tiles
+                    or any(self._tile_fully_loaded(window.sheet, next_row, c, rows, cols)
                            for c in range(tile_col, end_col + 1))):
                 break
             end_row = next_row
@@ -420,6 +534,15 @@ class SelectionStore:
 
     def update(self, requested: CellRange, candidates: list[Candidate]) -> int:
         """Replace what is known about a range; return how many chosen cells no longer match."""
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        if self.observed_from is None:
+            self.observed_from = now
+        self.observed_to = now
+        selected_inside = [k for k in self._selected if requested.contains(k)]
+        selected_blanks = {
+            k: self._selected[k] for k in selected_inside
+            if self._selected[k].value_type == "blank" and self._selected[k].source == "blank"
+        }
         if requested.size < len(self._cells):
             sheet = requested.sheet
             inside = [
@@ -444,8 +567,12 @@ class SelectionStore:
             k = self.key(candidate)
             self._cells[k] = candidate
             loaded_keys.append(k)
+        # Preserve explicitly selected sparse blanks when a re-fetch confirms they remain blank.
+        for key, blank_cand in selected_blanks.items():
+            if key not in self._cells:
+                self._cells[key] = blank_cand
         dropped = 0
-        touched = set(inside) | set(loaded_keys)
+        touched = set(inside) | set(loaded_keys) | set(selected_inside)
         # The display string and source are exported too, not just the typed value.
         for key in touched:
             if key in self._selected and self._selected[key] != self._cells.get(key):
@@ -497,17 +624,19 @@ class SelectionStore:
         """Add or remove cells. Adding an existing cell never changes its disclosure mode."""
         changed = 0
         for key in keys:
+            if not state:
+                if key in self._selected:
+                    self._touch(key)
+                    del self._selected[key]
+                    self._masked.pop(key, None)
+                    changed += 1
+                continue
             candidate = self._cells.get(key)
             if candidate is None or not candidate.selectable:
                 continue
-            if state and key not in self._selected:
+            if key not in self._selected:
                 self._touch(key)
                 self._selected[key] = candidate
-                changed += 1
-            elif not state and key in self._selected:
-                self._touch(key)
-                del self._selected[key]
-                self._masked.pop(key, None)
                 changed += 1
         return changed
 
@@ -616,5 +745,30 @@ class SelectionStore:
         return [replace(self._selected[key], value_type="string", value=aliases[key], display_value=aliases[key])
                 if key in aliases else self._selected[key] for key in self._ordered(self._selected)]
 
-    def payload(self) -> dict:
+    def selected_keys_in(self, area: CellRange) -> list[tuple[str, int, int]]:
+        """Return currently selected keys inside `area` in row-major order."""
+        return sorted(
+            (key for key in self._selected if area.contains(key)),
+            key=lambda k: (k[1], k[2]),
+        )
+
+    def masked_metadata(self) -> dict[tuple[str, int, int], tuple[str, str]]:
+        """Non-reversible provenance of masked cells: (group_name, original_value_type)."""
+        return {
+            key: (group, self._selected[key].value_type)
+            for key, group in self._masked.items()
+            if key in self._selected
+        }
+
+    def payload(self, *, sheet_labels: dict[str, str] | None = None) -> dict:
+        if self._sheet_ids or self.observed_from or self._masked or sheet_labels:
+            return approved_payload(
+                self.spreadsheet_id or "",
+                self.selected_candidates(),
+                sheet_ids=self._sheet_ids or None,
+                observed_from=self.observed_from,
+                observed_to=self.observed_to,
+                masked_info=self.masked_metadata(),
+                sheet_labels=sheet_labels,
+            )
         return approved_payload(self.spreadsheet_id or "", self.selected_candidates())

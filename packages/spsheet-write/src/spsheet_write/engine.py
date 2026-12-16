@@ -18,6 +18,7 @@ def fingerprint(plan, *, legacy=False):
     # Preserve the v4/v5 registry's ASCII JSON; approval also binds reference-only tabs.
     data = proposal_fields(plan)
     if isinstance(plan, ChangePlan) and not legacy:
+        data.pop("checks", None)
         used = {item["sheet"] for item in data["changes"]}
         used.update(item["source"] for item in data["changes"] if item["op"] == "pivot")
         data["tabs"] = {name: gid for name, gid in plan.tabs.items() if name in used}
@@ -28,7 +29,7 @@ def classify(plan, managed):
     if not isinstance(plan, ChangePlan):
         return {"create"}, False
     required = set()
-    manual = False
+    manual = bool(plan.checks)
     for item in plan.changes:
         op, name = item["op"], item["sheet"]
         if destructive(item):
@@ -39,6 +40,8 @@ def classify(plan, managed):
             required.add("append")
         elif op not in ("remove", "delete", "unname"):
             required.add("managed" if (plan.tabs[name], name) in managed else "edit")
+        if name in plan.tabs and op in ("format", "validation", "conditional", "sort"):
+            manual = True
         if op == "write":
             manual |= any(isinstance(v, dict) for row in item["values"] for v in row)
         elif op not in ("add", "format", "chart", "pivot", "validation", "append", "delete", "remove", "unname"):
@@ -572,6 +575,8 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
             stage = stage or session.stage
             store.set_attempt_reason(attempt_id, reason, stage)
         return outcome.Outcome(status, message, selected_count=selected, unselected_count=total - selected,
+                               applied_ops=([int(i) + 1 for i in selected_op_ids(session.submitted[0])]
+                                            if status == "applied_subset" else None),
                                proposed_count=total, grant_result=session.grant_result,
                                attempt_id=attempt_id, backend="sheets", reason=reason, stage=stage)
 
@@ -628,6 +633,9 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
         return unsent("declined", "見送り")
 
     try:
+        if isinstance(plan, ChangePlan) and any(
+                "artifact" in guard and guard["artifact"]["project"] != project for guard in plan.checks):
+            raise ReviewError("照合元の案件が一致しません．", reason="request_invalid")
         session.policy_snapshot = store.snapshot_policy(plan.spreadsheet_id)
         decision = store.decide(plan)
         if decision == "禁止":

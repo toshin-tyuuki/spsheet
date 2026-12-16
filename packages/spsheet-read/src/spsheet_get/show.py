@@ -1,8 +1,8 @@
 """Read a saved structure output in parts: an overview, or one sheet at a time.
 
 For an AI (or a person) that would rather not read a large JSON from top to
-bottom. Only a default structure output is shown (what ``check`` accepts);
-a file that holds headers or reviewed cells is for a person to hand over.
+bottom. Ignore historical reviewed cells before validating the remaining structure.
+Headers and other non-default content are still refused.
 Everything printed comes from the file; nothing is fetched.
 """
 
@@ -23,7 +23,9 @@ MAX_RANGES_SHOWN = 8
 MAX_PAGE_SIZE = 100
 SECTIONS = {"formulas": "数式", "errors": "エラー", "formula_analysis_issues": "解析・参照の確認が必要な式",
             "cell_formats": "直接書式", "data_validations": "入力規則", "conditional_formats": "条件付き書式",
-            "setting_dependencies": "規則内の式の依存"}
+            "setting_dependencies": "規則内の式の依存", "merges": "結合セル",
+            "protected_ranges": "保護範囲", "filter_views": "フィルタ表示", "tables": "表",
+            "row_groups": "行グループ", "column_groups": "列グループ"}
 
 
 def _ranges(ranges) -> str:
@@ -48,9 +50,19 @@ def _reference(ref) -> str:
 def render_overview(spreadsheet: dict, extracted_at=None, unfollowed=()) -> str:
     sheets = spreadsheet.get("overview") or []
     lines = [f"# {spreadsheet.get('title', '')}（シート {len(sheets)} 枚" + (f"，取得 {extracted_at}" if extracted_at else "") + "）"]
+    book_meta = []
+    if spreadsheet.get("locale"):
+        book_meta.append(f"ロケール {spreadsheet['locale']}")
+    if spreadsheet.get("time_zone"):
+        book_meta.append(f"タイムゾーン {spreadsheet['time_zone']}")
+    if isinstance(spreadsheet.get("theme"), dict) and spreadsheet["theme"].get("primaryFontFamily"):
+        book_meta.append(f"既定フォント {spreadsheet['theme']['primaryFontFamily']}")
+    if book_meta:
+        lines.append("  " + "  |  ".join(book_meta))
     for item in sheets:
         size = f"{item['rows']}行×{item['cols']}列" if "rows" in item and "cols" in item else "-"
-        parts = [f"{item.get('sheet')}", size,
+        sheet_label = f"{item.get('sheet')}" + (f" [sheet_id={item['sheet_id']}]" if "sheet_id" in item else "")
+        parts = [sheet_label, size,
                  f"数式 {item.get('formula_groups', 0)}種類/{item.get('formula_cells', 0)}セル",
                  f"エラー {item.get('error_cells', 0)}セル"]
         for key, label in (("dynamic_cells", "動的参照"), ("unresolved_cells", "参照未解決"),
@@ -61,6 +73,13 @@ def render_overview(spreadsheet: dict, extracted_at=None, unfollowed=()) -> str:
         if item.get("imports"):
             targets.append(f"別ファイル {item['imports']}件")
         lines.append("  " + "  |  ".join(parts) + (f"  →  {', '.join(targets)}" if targets else ""))
+    named_ranges = [item for item in spreadsheet.get("named_ranges", []) if isinstance(item, dict)]
+    if named_ranges:
+        lines.append("")
+        lines.append(f"## 名前付き範囲（{len(named_ranges)} 件）")
+        for nr in named_ranges:
+            nid = f" [namedRangeId={nr['namedRangeId']}]" if "namedRangeId" in nr else ""
+            lines.append(f"  {nr.get('name', '-')}{nid}  =  {nr.get('range', '-')}")
     if unfollowed:
         lines.append(f"たどっていない参照先ID: {len(unfollowed)} 件")
     lines.append("")
@@ -72,6 +91,21 @@ def render_sheet(sheet: dict, page: dict | None = None, searched: bool = False) 
     size = f"{sheet['rows']}行×{sheet['cols']}列" if "rows" in sheet and "cols" in sheet else "大きさ不明"
     notes = [text for key, text in (("type", f"種類 {sheet.get('type')}"), ("hidden", "非表示")) if sheet.get(key)]
     lines = [f"# {sheet.get('name')}（{size}" + ("，" + "，".join(notes) if notes else "") + "）"]
+    meta_parts = []
+    if "sheet_id" in sheet:
+        meta_parts.append(f"sheet_id={sheet['sheet_id']}")
+    if sheet.get("frozen_rows"):
+        meta_parts.append(f"固定行 {sheet['frozen_rows']}")
+    if sheet.get("frozen_cols"):
+        meta_parts.append(f"固定列 {sheet['frozen_cols']}")
+    if sheet.get("hide_gridlines"):
+        meta_parts.append("枠線非表示")
+    if sheet.get("right_to_left"):
+        meta_parts.append("右から左")
+    if meta_parts:
+        lines.append("  " + "  |  ".join(meta_parts))
+    if "format_ranges" in sheet:
+        lines.append("直接書式の取得範囲　" + ("，".join(sheet["format_ranges"]) or "未取得"))
     status = sheet.get("grid_extraction")
     if status and status != "complete":
         code = status if status in GRID_EXTRACTION_STATES else "unavailable_grid_state"
@@ -120,6 +154,24 @@ def render_sheet(sheet: dict, page: dict | None = None, searched: bool = False) 
         lines += [f"{_ranges(item.get('ranges'))}  " + _rule(item) for item in sheet["conditional_formats"] if isinstance(item, dict)]
     if sheet.get("setting_dependencies"):
         lines += ["", "## 規則内の式の依存", *[compact.flat(item) for item in sheet["setting_dependencies"]]]
+    if sheet.get("merges"):
+        lines += ["", "## 結合セル", _ranges(sheet["merges"])]
+    if sheet.get("protected_ranges"):
+        lines += ["", "## 保護範囲", *[compact.flat(item) for item in sheet["protected_ranges"] if isinstance(item, dict)]]
+    if sheet.get("basic_filter"):
+        lines += ["", "## 基本フィルタ", compact.flat(sheet["basic_filter"])]
+    if sheet.get("filter_views"):
+        lines += ["", "## フィルタ表示", *[compact.flat(item) for item in sheet["filter_views"] if isinstance(item, dict)]]
+    if sheet.get("tables"):
+        lines += ["", "## 表", *[compact.flat(item) for item in sheet["tables"] if isinstance(item, dict)]]
+    if sheet.get("row_groups"):
+        lines += ["", "## 行グループ", *[compact.flat(item) for item in sheet["row_groups"] if isinstance(item, dict)]]
+    if sheet.get("column_groups"):
+        lines += ["", "## 列グループ", *[compact.flat(item) for item in sheet["column_groups"] if isinstance(item, dict)]]
+    if sheet.get("row_metadata"):
+        lines += ["", "## 行情報", compact.flat(sheet["row_metadata"])]
+    if sheet.get("column_metadata"):
+        lines += ["", "## 列情報", compact.flat(sheet["column_metadata"])]
     if page:
         label = SECTIONS.get(page["section"], page["section"]) + ("（検索に一致）" if searched else "")
         lines += ["", f"{label} {page['total']} 件中 {page['shown']} 件を表示（offset={page['offset']}，limit={page['limit']}）"]
@@ -220,7 +272,7 @@ def _page_sheet(document: dict, sheet: dict, sheet_name: str, offset: int,
     next_offset = offset + len(items)
     next_cursor = (_encode_cursor(_document_digest(document), scope, search, next_offset, limit)
                    if next_offset < total else None)
-    selected = {key: sheet[key] for key in ("name", "rows", "cols", "type", "hidden", "grid_extraction")
+    selected = {key: sheet[key] for key in ("name", "sheet_id", "rows", "cols", "type", "hidden", "grid_extraction", "format_ranges")
                 if key in sheet}
     selected[section] = items
     page = {"offset": offset, "limit": limit, "total": total, "shown": len(items),
@@ -256,10 +308,10 @@ def main(argv=None, prog=None) -> int:
         sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(
         prog=prog,
-        description="既定出力の構造JSONを，概要またはシートごとに表示します．ファイルを読むだけで，Googleには接続しません．",
+        description="共有セルの履歴を除く既定形式の構造を，概要またはシートごとに表示します．ファイルを読むだけで，Googleには接続しません．",
     )
     parser.epilog = "--section，--offset，--limit，--search，--cursor には --sheet が1件必要です．--cursor と --offset／--limit は併用できません．"
-    parser.add_argument("path", help="構造JSON（既定出力）")
+    parser.add_argument("path", help="構造JSON（共有履歴は表示しません）")
     parser.add_argument("--sheet", action="append", default=[], metavar="NAME",
                         help="表示するシート名（複数可）．省略時は概要を表示")
     parser.add_argument("--json", action="store_true", help="テキストではなくJSONで表示")
@@ -272,6 +324,8 @@ def main(argv=None, prog=None) -> int:
     args = parser.parse_args(argv)
     try:
         document = review_output.load(Path(args.path))
+        document.pop("reviewed_cells", None)
+        document.pop("reviewed_cells_meta", None)
         reasons = check.reasons_not_default(document)
     except ValueError as exc:
         print(f"表示できません: {exc}", file=sys.stderr)
@@ -294,7 +348,11 @@ def main(argv=None, prog=None) -> int:
     sheets = spreadsheet.get("sheets") if isinstance(spreadsheet.get("sheets"), list) else []
     if not args.sheet:
         if args.json:
-            print(compact.dumps({key: spreadsheet.get(key) for key in ("title", "overview")}, depth=4), end="")
+            summary = {key: spreadsheet.get(key) for key in ("title", "overview")}
+            for key in ("spreadsheet_id", "named_ranges", "locale", "time_zone", "auto_recalc", "theme", "default_format"):
+                if key in spreadsheet:
+                    summary[key] = spreadsheet[key]
+            print(compact.dumps(summary, depth=4), end="")
         else:
             print(render_overview(spreadsheet, document.get("extracted_at_utc"), document.get("unfollowed_import_ids", [])))
         return 0
