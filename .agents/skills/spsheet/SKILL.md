@@ -30,6 +30,7 @@ description: Analyze Google Sheets, maintain analysis notes, and prepare or subm
 ## 調査
 
 1. まず構造を使う．以前の構造JSONが[読んでよい出力](../../../docs/operator/read.md#読んでよい出力)にあればそれを使い，なければ `request structure` で取得する．
+   - 伏せられた情報が必要なら，対象ファイル，必要な情報と理由を説明し，[今回だけ詳細を開示する手順](../../../docs/operator/read.md#one-time-detail)を案内する．調査のために開示上限や自動取得時の既定レベルの引き上げを求めない．継続的な自動開示の設定方法と影響は，人がそれを明示的に希望した場合だけ説明する．
 2. 構造から判断できない点だけ，`request header` か `request cells` で必要最小限のセルを依頼する．タブは構造の `sheet_id` を使い `sheet_id:42!A1:D1` の形で指定する．
 3. セル値は，今回の依頼で返された結果，人が会話で指定した共有済みファイル，または同じ案件・同じ目的の続きで案件メモの `locator` と `sha256` から特定できる過去の共有結果だけを使う．後の2つは先に `--verify` で[照合](../../../docs/operator/cells.md#共有済みファイルを再び使う)し，`verified` の場合だけ読む．`shared/` を探索せず，目的外や別案件には使わない．過去の共有値は観測時点の値として扱い，現在値と区別する．`blank` は共有された空欄，`denied_cells` は人が明示した却下である．未共有を空欄や却下とみなさない．
 4. GASは当該案件の `sources/` にある共有済みの世代だけを使い，分析前に `request gas --verify` で照合する．
