@@ -6,7 +6,7 @@ import sys
 import threading
 import time
 
-from spsheet_core import access, extract_id
+from spsheet_core import access, extract_id, outcome
 
 
 RECOVERY = {
@@ -41,6 +41,18 @@ def attempt_state(state, effect):
     if state == "HISTORY_PENDING":
         return "未適用・履歴未確定" if effect == "none" else "処理済み・履歴未確定"
     return ATTEMPT_STATES.get(state, "状態確認が必要")
+
+
+def attempt_notes(store, attempt_id):
+    """What a read attempt fetched and why an attempt stopped, as detail lines."""
+    lines = ""
+    job = store.db.execute("SELECT operations FROM jobs WHERE digest=?", (attempt_id,)).fetchone()
+    if job and job[0]:
+        lines += f"\n内容　{job[0]}"
+    reason = store.attempt_reason(attempt_id)
+    if reason:
+        lines += f"\n理由　{labelled(outcome.REASONS, reason)}"
+    return lines
 
 
 def attempt_evidence(store, attempt_id, state):
@@ -671,7 +683,8 @@ def dashboard(store, *, auto_fetch=True):
             messagebox.showinfo(
                 "試行の詳細",
                 f"状態　{attempt_state(row[6], row[9])}（{row[6]}）\n照合番号　{row[1] or '未設定'}\n"
-                f"試行ID　{row[0]}\n操作　{labelled(ATTEMPT_ACTIONS, row[5])}\n"
+                f"試行ID　{row[0]}\n操作　{labelled(ATTEMPT_ACTIONS, row[5])}"
+                f"{attempt_notes(store, attempt_id)}\n"
                 f"選択　{row[7]}件\n未選択　{row[8]}件\n"
                 f"処理結果　{labelled(EFFECTS, row[9]) if row[9] else '未確定'}"
                 + (f"\n照合結果　{labelled(RESOLUTIONS, row[10])}" if row[10] else "")

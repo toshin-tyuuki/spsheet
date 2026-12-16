@@ -131,6 +131,25 @@ else:
         handle = "rel-" + "a" * 32
         self.assertEqual(outcome.Outcome("verified", release_handle=handle).project("read", ref)["release_handle"], handle)
 
+    def test_reason_is_a_fixed_code_only_added_to_v2(self):
+        ref = "R-" + "d" * 32
+        result = outcome.Outcome("rejected", "secret-canary", reason="google_bad_request")
+        self.assertNotIn("reason", result.project("write", ref))
+        projected = result.project("write", ref, schema=outcome.SCHEMA_V2)
+        self.assertEqual(projected["reason"], "google_bad_request")
+        self.assertNotIn("secret-canary", json.dumps(projected))
+        with self.assertRaises(ValueError):
+            outcome.Outcome("rejected", reason="free text")
+        from gspread.exceptions import APIError
+        from unittest.mock import Mock
+        import sqlite3
+        for exc, code in ((APIError(Mock(status_code=403)), "google_permission"),
+                          (APIError(Mock(status_code=503)), "google_server"),
+                          (sqlite3.OperationalError(), "history_db"), (TimeoutError(), "connection"),
+                          (RuntimeError(), "internal")):
+            with self.subTest(code=code):
+                self.assertEqual(outcome.reason_for(exc), code)
+
     def test_public_locator_is_validated_and_only_added_to_v2(self):
         ref = "R-" + "d" * 32
         artifact = {"project": "demo", "scope": "structure",
@@ -244,6 +263,22 @@ else:
         self.assertEqual(json.loads(self.output.getvalue())["public_artifact_ref"]["locator"],
                          "data/structure-20261215-123456-123456.json")
         self.assertIn({"capabilities": True, "schema": outcome.SCHEMA_V2}, seen)
+
+    def test_reason_survives_the_negotiated_loopback(self):
+        def run(kind, args, report):
+            return outcome.finish(outcome.Outcome("rejected", "private-canary", reason="gas_release_acl"))
+        with patch.object(receiver, "enabled", return_value=True), \
+                patch.dict(receiver.os.environ, {"SPSHEET_RECEIVER": "1"}), \
+                patch.object(execution, "execute", side_effect=lambda store, *a, **kw: run(*a, **kw)), \
+                server.listen() as (listener, key), \
+                ThreadPoolExecutor() as pool:
+            listener.settimeout(3)
+            task = pool.submit(lambda: [server.serve_one(listener, key) for _ in range(3)])
+            self.assertEqual(cli.main(self.args), 1)
+            task.result()
+        result = self.result("rejected")
+        self.assertEqual((result["schema"], result["reason"]), (outcome.SCHEMA_V2, "gas_release_acl"))
+        self.assertNotIn("private-canary", self.output.getvalue())
 
     def test_old_peer_receives_no_business_payload(self):
         with patch.object(receiver, "enabled", return_value=True), \

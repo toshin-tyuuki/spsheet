@@ -133,7 +133,8 @@ def submit(request):
                 value = outcome.Outcome(result["status"], selected_count=result.get("selected_count"),
                                         unselected_count=result.get("unselected_count"),
                                         grant_result=result.get("grant_result"), release_handle=result.get("release_handle"),
-                                        public_artifact_ref=result.get("public_artifact_ref"))
+                                        public_artifact_ref=result.get("public_artifact_ref"),
+                                        reason=result.get("reason"))
                 if value.code != code or value.project("read" if "read" in request else "write", ref,
                                                        schema=schema) != result:
                     raise ValueError

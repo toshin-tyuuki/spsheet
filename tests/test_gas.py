@@ -506,8 +506,11 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
         import hashlib
         folder = gas.ensure_folder(self.project, BOUND, "売上")
         self.place(folder, {"lib/Code.gs": CODE})
-        self.assertEqual(self.request("--id", BOUND, review=self.confirm())[0], 0)
         names = cell_exports.project_pseudonyms(self.project)
+        with self.assertRaises(gas.VerifyFailed) as missing:
+            gas.verify(self.project, BOUND, names)
+        self.assertEqual(missing.exception.reason, "gas_release_missing")
+        self.assertEqual(self.request("--id", BOUND, review=self.confirm())[0], 0)
         shared = gas.verify(self.project, BOUND, names)
         self.assertEqual(self.request("--id", BOUND, "--verify", review=AssertionError)[0], 0)
         extra = shared / "extra.gs"
@@ -526,7 +529,11 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
         data = json.loads(manifest.read_bytes())
         data["files"][0]["sha256"] = hashlib.sha256(source.read_bytes()).hexdigest()
         manifest.write_text(json.dumps(data), encoding="utf-8")
-        self.assertNotEqual(self.request("--id", BOUND, "--verify")[0], 0)
+        code, store = self.request("--id", BOUND, "--verify")
+        self.assertNotEqual(code, 0)
+        # The stop reason is recorded for the person, not only "rejected".
+        self.assertEqual(store.db.execute("SELECT reason FROM attempt_reasons ORDER BY rowid DESC").fetchone(),
+                         ("gas_release_mismatch",))
         self.assertEqual(source.read_bytes(), b"changed")
 
     def test_manifest_lists_digests_and_a_failed_replace_keeps_the_previous_copy(self):

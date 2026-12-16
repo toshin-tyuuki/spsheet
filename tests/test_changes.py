@@ -193,6 +193,18 @@ class ChangesTest(unittest.TestCase):
         with self.assertRaises(ReviewError):
             compile_changes(plan(op("write", range="H2", values=[[1]])), metadata())
 
+    def test_structure_fields_are_requested_only_for_removals(self):
+        """A real metadata GET with the removal fields returned HTTP 400; plain edits must not need them."""
+        http = Mock()
+        http.fetch_sheet_metadata.side_effect = lambda *a, **k: existing(1) if "ranges" in k["params"] else metadata()
+        cli.target(http, plan(op("write", range="B2:C2", values=[[1, 2]])))
+        for call in http.fetch_sheet_metadata.call_args_list:
+            params = call.kwargs["params"]
+            self.assertNotIn("commentsViewMode", params)
+            for name in ("commentAnchors", "drawings", "embeddedImages", "commentsViewMode"):
+                self.assertNotIn(name, params["fields"])
+        self.assertIn("commentAnchors", cli.REMOVAL_FIELDS)
+
     def test_deletion_snapshot_and_conflict(self):
         for change, expected in [
                 (op("remove", axis="ROWS", start=2, count=1), "A2:G2"),

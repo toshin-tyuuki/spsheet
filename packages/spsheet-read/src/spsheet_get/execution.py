@@ -19,7 +19,9 @@ KINDS = {
 
 
 class Rejected(ValueError):
-    pass
+    def __init__(self, message, reason="precheck"):
+        super().__init__(message)
+        self.reason = reason
 
 
 def parse(parser, argv):
@@ -555,8 +557,9 @@ def _perform(store, kind, args, mode, before_publish, policy):
                 before_publish.ref = dict(project=args.project.name, scope="gas",
                                           locator=locator,
                                           sha256=hashlib.sha256(raw).hexdigest())
-            except (OSError, ValueError):
-                raise Rejected("GAS共有記録と照合できません．再公開せず管理者に照合を依頼してください．") from None
+            except (OSError, ValueError) as exc:
+                raise Rejected("GAS共有記録と照合できません．再公開せず管理者に照合を依頼してください．",
+                               getattr(exc, "reason", "gas_release_mismatch")) from None
             return {"ok": True, "release_handle": folder.name,
                     "status": f"GAS共有記録と一致しました　{folder.absolute().relative_to(args.project.absolute()).as_posix()}/"}
         # Detail about any spreadsheet the script touches follows that spreadsheet's own limit.
@@ -648,15 +651,18 @@ def execute(store, kind, args, *, report=print):
     attempt = store.create_attempt(sid or gas.STANDALONE, "read", request_ref=outcome.request_ref.get())
     publication = Publication(store, attempt, args.project, kind)
 
+    reason = None
     try:
         if mode == "禁止":
             result = {"ok": False, "status": "禁止"}
+            reason = "forbidden"
         else:
             result = _perform(store, kind, args, mode, publication, policy)
         status = "取得" if result["ok"] else "索引未確定" if result.get("partial") else result["status"]
     except Rejected as exc:
         result = {"ok": False, "status": str(exc)}
         status = "取得中止"
+        reason = exc.reason
     except Exception as exc:
         access.record_error(exc)
         if isinstance(exc, gas.PublicationUncertain):
@@ -667,15 +673,22 @@ def execute(store, kind, args, *, report=print):
             return outcome.finish(outcome.Outcome("published_unrecorded", attempt_id=attempt, backend=kind))
         result = {"ok": False, "status": "取得できませんでした．接続と設定を確認してください．"}
         status = "取得失敗"
+        reason = outcome.reason_for(exc)
     verdict = "verified" if kind == "gas" and args.verify else "artifact_released"
     if not result["ok"]:
         verdict = "published_unrecorded" if result.get("partial") else "declined" if result.get("declined") else "rejected"
+    if verdict != "rejected":
+        reason = None
+    if reason is not None:
+        store.set_attempt_reason(attempt, reason)
+        result["status"] += f"　理由: {outcome.REASONS[reason]}"
     state = {"published_unrecorded": "HISTORY_PENDING", "artifact_released": "PUBLISHED",
              "verified": "NOOP", "rejected": "ABORTED_PRE_SEND", "declined": "DECLINED"}[verdict]
     save_grant = result.get("save_grant")
     grant = "failed" if save_grant else "unchanged"
     try:
-        store.log(sid or gas.STANDALONE, status, access.READS[kind], attempt_id=attempt)
+        store.log(sid or gas.STANDALONE, status,
+                  "GAS共有記録の照合" if kind == "gas" and args.verify else access.READS[kind], attempt_id=attempt)
         publication.complete(state, outcome.RESULTS[verdict][1])
     except sqlite3.Error:
         report("履歴を記録できませんでした．再依頼せず，保存結果を確認してください．", file=sys.stderr)
@@ -690,7 +703,8 @@ def execute(store, kind, args, *, report=print):
     try:
         result_code = outcome.Outcome(verdict, grant_result=grant, attempt_id=attempt, backend=kind,
                                       public_artifact_ref=publication.ref if success else None,
-                                      release_handle=result.get("release_handle") if success else None)
+                                      release_handle=result.get("release_handle") if success else None,
+                                      reason=reason if verdict == "rejected" else None)
     except ValueError:
         if not publication.visible or verdict != "artifact_released":
             raise

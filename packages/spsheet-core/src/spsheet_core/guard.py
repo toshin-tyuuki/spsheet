@@ -39,6 +39,7 @@ REASONS = {
     "dev_switch": "開発用の環境への切替（SPSHEET_GUARD_DEV の設定）はAIが行えません．",
     "reviewed": "reviewed/ と旧 reviewed-cells のセル値は，AIへの共有が確定したものか判別できないため，人だけが扱えます．",
     "shared": "共有済みのセル値（shared/）とGASソース（sources/）は共有の手続きだけが書き込めます．読み取りはできます．",
+    "shared_cwd": "shared/ と sources/ へ作業フォルダを移す操作（cd，Set-Location，Push-Location）はできません．移動せず，パスを指定して読み取ってください．",
     "agent_settings": "エージェントの設定ファイルはAIが変更できません．フックの無効化や開発用の環境への切替を防ぐためです．",
     "search_root": "認証情報や許可データを含む場所（ホームフォルダとその上位，AppData，.config）は検索範囲にできません．範囲をリポジトリ内に絞ってください．",
     "network": "Google APIへの直接の通信はできません．取得は spsheet-read request を使ってください．",
@@ -987,6 +988,7 @@ def operands(name, args):
 PURE = {"formula", "syntax", "redact", "compact", "review_output", "check", "show", "progress"}
 PROFILES = re.compile(r"(?:\.bashrc|\.bash_profile|\.zshrc|\.profile|profile\.ps1)$")
 SENSITIVE_DIRS = (HOME + "/.spsheet-auto", HOME + "/appdata/roaming/gspread", HOME + "/.config/gspread")
+CHDIR = {"cd", "chdir", "pushd", "set-location", "sl", "push-location"}
 SHELL_SEARCH = {"rg", "grep", "findstr", "select-string", "sls", "find", "tree", "get-childitem", "gci", "ls", "dir"}
 ENV_COMMANDS = {":variable", ":assignment", "unset", "export", "setx", "set", "remove-item",
                 "set-item", "get-item", "clear-item", "printenv", "env"}
@@ -1101,7 +1103,8 @@ def check_command(name, args, cwd, developing):
             resolved = absolute(value, cwd)
             file_targets.append(resolved)
             if reason := check_paths((resolved,), writes, developing):
-                return reason
+                # Moving into shared/ would hide later relative writes, so it stays denied.
+                return deny("shared_cwd") if name in CHDIR and reason == deny("shared") else reason
     if name in SHELL_SEARCH:
         search_paths = file_targets or (() if name in {"select-string", "sls"} else (cwd,))
         if search_paths and (reason := check_search_roots(search_paths)):

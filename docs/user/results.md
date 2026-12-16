@@ -16,6 +16,22 @@
 
 確定した公開成果物がある場合は `spsheet.result/2` を返し，`public_artifact_ref` に案件名，範囲，案件内の場所（locator），SHA-256を含める．旧版の受信側を使う場合はv1になり，`public_artifact_ref` は含まれない．v1の項目と意味は変わらない．`release_handle` はGAS世代IDの照合用で，これだけからファイルの場所を推測しない．
 
+`rejected` と `duplicate` には，v2で理由コード `reason` が付く場合がある．固定の語彙で，例外の文面や値は含まない．同じ理由は管理画面の試行の詳細と，人向け表示の「理由:」にも出る．
+
+|reason|意味|
+|---|---|
+|forbidden|許可設定で禁止|
+|google_bad_request / google_auth / google_permission / google_not_found / google_rate_limit|Google APIの HTTP 400 / 401 / 403 / 404 / 429|
+|google_server / google_other|Google側の 5xx／その他の応答|
+|connection|Googleとの通信失敗|
+|review_ui|確認画面を開けない|
+|history_db|履歴DBの読み書き失敗|
+|precheck|送信前の照合で対象・許可・内容の不一致|
+|retry_available|同じ変更案が送信前に停止済み．人が `spsheet-write retry` で再確認できる|
+|already_submitted|同じ変更案を受付済み．以前の試行を人が照合する|
+|gas_release_missing / gas_release_acl / gas_receipt_missing / gas_history_unconfirmed / gas_release_mismatch|GAS照合の失敗．有効世代なし／アクセス制限を確認できない／共有記録なし／履歴未確定／内容不一致|
+|internal|内部エラー．実行者が `errors.log` を確認する|
+
 `locator` は案件フォルダからの相対パスである．成功結果に含まれる場合だけ，同じ案件内の共有済み成果物を開く．`scope` ごとに `structure` は `data/structure-YYYYMMDD-HHMMSS-ffffff.json`，`header` は `shared/header-YYYYMMDD-HHMMSS-ffffff-<10桁小文字16進数>.json`，`cells` は安全な1ファイル名の `shared/<name>.json`，`gas` は `sources/<label>/releases/rel-<32桁小文字16進数>` に限る．全パス要素と案件名も検証する．`scope` と `sha256` を合わせて対象を確認し，人が明示した案件の中でのみ利用する．公開証跡が未確定，履歴が未確定，拒否の場合はlocatorを返さない．
 
 |終了|status|意味と次の行動|

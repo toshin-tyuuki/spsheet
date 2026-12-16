@@ -347,6 +347,20 @@ class SelectionStoreTest(unittest.TestCase):
                                                    Candidate("名簿", "A2", "blank", "blank", None, "")])
         return store
 
+    def test_selection_outside_or_short_of_the_proposal_is_warned_before_saving(self):
+        # 2026-12-16: unrelated column cells were shared and proposed cells were left out unnoticed.
+        from spsheet_get.review_cells import proposal_issues
+        store = self.make()
+        area = CellRange("名簿", 2, 1, 2, 2)
+        store.set_selected([("評価", 1, 1)], True)
+        issues = proposal_issues(store, [area])
+        self.assertIn("提案範囲外のセルが 1 件", issues[0])
+        self.assertIn("未選択", issues[1])
+        store.set_selected([("評価", 1, 1)], False)
+        store.set_selected(store.selectable_keys_in(area), True)
+        self.assertEqual(proposal_issues(store, [area]), [])
+        self.assertEqual(proposal_issues(store, []), [])
+
     def test_bulk_mask_is_retroactive_typed_and_reversible(self):
         store = self.make()
         num, name = ("評価", 1, 1), ("名簿", 2, 2)

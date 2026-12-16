@@ -466,19 +466,27 @@ def verify_release_acl(paths):
         return False
 
 
+class VerifyFailed(ValueError):
+    """A verification failure with a fixed reason code from spsheet_core.outcome.REASONS."""
+
+    def __init__(self, message, reason):
+        super().__init__(message)
+        self.reason = reason
+
+
 def verified_contents(project, sid, pseudonyms, *, store=None):
     label = pseudonyms.spreadsheet(sid)[1:-1] if sid else STANDALONE
     folder = cell_exports.active_gas_release(project, label)
     if folder is None:
-        raise ValueError("有効なGAS公開世代がありません．内容を確認して再共有してください．")
+        raise VerifyFailed("有効なGAS公開世代がありません．内容を確認して再共有してください．", "gas_release_missing")
     expected = projects.project(project.name).absolute() / "sources" / projects.component(label) / "releases"
     if folder.absolute().parent != expected:
-        raise ValueError("GAS公開世代の案件が一致しません．")
+        raise VerifyFailed("GAS公開世代の案件が一致しません．", "gas_release_mismatch")
     if not verify_release_acl((expected.parent.parent, expected.parent, expected, folder, *folder.rglob("*"))):
-        raise ValueError("GAS公開世代のアクセス制限を確認できません．管理者に確認してください．")
+        raise VerifyFailed("GAS公開世代のアクセス制限を確認できません．管理者に確認してください．", "gas_release_acl")
     digest = cell_exports.gas_receipt(folder)
     if not digest:
-        raise ValueError("共有記録がありません．")
+        raise VerifyFailed("共有記録がありません．", "gas_receipt_missing")
     # Registry activation can precede the main ledger commit. Offline planning
     # must not initialize or migrate the ledger when checking that commit.
     locator = folder.absolute().relative_to(project.absolute()).as_posix()
@@ -489,12 +497,13 @@ def verified_contents(project, sid, pseudonyms, *, store=None):
                 "SELECT digest,state FROM publication_intents WHERE project_id=? AND scope='gas' AND locator=?",
                 (cell_exports.gas_project_id(project), locator)).fetchall()
     except sqlite3.Error:
-        raise ValueError("GAS公開履歴を照合できません．") from None
+        raise VerifyFailed("GAS公開履歴を照合できません．", "history_db") from None
     if receipts != [(digest, "CONFIRMED")]:
-        raise ValueError("GAS公開履歴が未確定です．再公開せず管理者に照合を依頼してください．")
+        raise VerifyFailed("GAS公開履歴が未確定です．再公開せず管理者に照合を依頼してください．",
+                           "gas_history_unconfirmed")
     raw, files = _verify_tree(folder, digest)
     if json.loads(raw).get("release_id") != folder.name:
-        raise ValueError("公開世代と共有記録が一致しません．")
+        raise VerifyFailed("公開世代と共有記録が一致しません．", "gas_release_mismatch")
     return folder, raw, files
 
 

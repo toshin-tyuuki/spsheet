@@ -700,7 +700,7 @@ def snapshot(http, plan, fields, *, allocations=None):
         start = end
         range_params = {
             "ranges": ["'" + name.replace("'", "''") + "'!" + a1 for name, a1, *_ in chunk],
-            "fields": "commentsViewMode,sheets(properties(sheetId,title),data(startRow,startColumn,rowData(values(userEnteredValue,textFormatRuns,chipRuns,note,dataValidation,pivotTable,dataSourceTable))))",
+            "fields": ("commentsViewMode," if batch.removals else "") + "sheets(properties(sheetId,title),data(startRow,startColumn,rowData(values(userEnteredValue,textFormatRuns,chipRuns,note,dataValidation,pivotTable,dataSourceTable))))",
         }
         if batch.removals:
             # Destructive review needs a second, ranged observation with comments

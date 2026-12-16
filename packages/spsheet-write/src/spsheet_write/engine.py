@@ -244,6 +244,14 @@ class Store(access.Store):
                             (attempt, digest, int(time.time())))
         return attempt
 
+    def stopped_before_send(self, plan):
+        """Whether the attempt holding this proposal's reservation ended without sending anything."""
+        row = self.db.execute(
+            "SELECT a.state,a.effect FROM reservation_owners o JOIN attempts a ON a.attempt_id=o.owner_attempt "
+            "WHERE o.digest=?", (fingerprint(plan),)).fetchone()
+        return bool(row) and row[0] in {"REJECTED_NOT_APPLIED", "ABORTED_PRE_SEND", "DECLINED", "NOOP"} \
+            and row[1] in ("", "none")
+
     def claim_new_append(self, plan, prior_attempt_id, book=None):
         """Consume one applied append attempt to authorize a deliberate identical re-entry."""
         if not isinstance(plan, ChangePlan) or not plan.changes or any(
@@ -501,6 +509,7 @@ class Session:
         self.submitted = None
         self.recorded = False
         self.error = None
+        self.reason = None
         self.reviewed = None
         self.reviewed_plan = None
         self.review_shell = None
@@ -577,21 +586,27 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
         message = ("指定した適用済み追記を確認できないか，すでに使用済みです"
                    if new_append_after is not None else
                    "前回の状態を確認できないため，再確認できません" if retry else "受付済み")
-        return outcome.Outcome("duplicate", message, selected_count=operation_count(plan), backend="sheets")
+        reason = ("retry_available" if not retry and new_append_after is None and store.stopped_before_send(plan)
+                  else "already_submitted")
+        # Nothing was selected or sent by this request.
+        return outcome.Outcome("duplicate", message, unselected_count=operation_count(plan),
+                               backend="sheets", reason=reason)
     attempt_id = store.attempt_for(digest)
     session = Session(store, digest, retry_of=fingerprint(plan) if retry else None,
                       attempt_id=attempt_id, proposal=plan, new_append_after=new_append_after)
     selected_count = operation_count(plan)
     unselected_count = 0
 
-    def result(status, message, chosen=None):
+    def result(status, message, chosen=None, reason=None):
         chosen = chosen or (session.submitted[0] if session.submitted else None)
         selected = operation_count(chosen) if chosen is not None else 0
         unselected = max(selected_count - selected, 0)
+        if reason is not None:
+            store.set_attempt_reason(attempt_id, reason)
         return outcome.Outcome(status, message, selected_count=selected,
                                unselected_count=unselected,
                                grant_result=session.grant_result,
-                               attempt_id=attempt_id, backend="sheets")
+                               attempt_id=attempt_id, backend="sheets", reason=reason)
 
     def _show_manual_review(http, reviewed=None):
         session.reviewed_plan = plan
@@ -628,7 +643,7 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
         if session.error:
             store.record(digest, "適用前に停止")
             store.abort_pre_send(attempt_id)
-            return result("rejected", f"適用前に停止　{session.error}")
+            return result("rejected", f"適用前に停止　{session.error}", reason=session.reason or "precheck")
         store.record(digest, "見送り")
         store.transition(attempt_id, "REVIEW", "DECLINED", "none")
         return result("declined", "見送り")
@@ -657,7 +672,7 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
                 if not store.db.execute(
                         "UPDATE jobs SET status='禁止' WHERE digest=?", (digest,)).rowcount:
                     raise sqlite3.DatabaseError("禁止された受付記録を確認できません．")
-            return result("rejected", "禁止")
+            return result("rejected", "禁止", reason="forbidden")
         http = connect()
         if (isinstance(plan, ChangePlan) and (decision != "許可" or require_review)
                 and (len(cli.approval_groups(plan)) > 1 or any(destructive(item) for item in plan.changes))):
@@ -694,6 +709,7 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
         return show_manual_review(http, reviewed)
     except SendRejected as exc:
         chosen = session.submitted[0] if session.submitted else plan
+        reason = outcome.http_reason(exc.status)
         try:
             store.rejected(digest, chosen, session.retry_of, attempt_id)
         except sqlite3.Error:
@@ -701,8 +717,8 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
                 store.mark_rejected_unrecorded(digest, attempt_id)
             except sqlite3.Error:
                 pass
-            return result("rejected", f"送信拒否　{exc}（履歴の確定を確認してください）", chosen)
-        return result("rejected", f"送信拒否　{exc}", chosen)
+            return result("rejected", f"送信拒否　{exc}（履歴の確定を確認してください）", chosen, reason)
+        return result("rejected", f"送信拒否　{exc}", chosen, reason)
     except ReviewError as exc:
         if session.submitted:
             state = "UNKNOWN"
@@ -724,7 +740,8 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
         except sqlite3.Error:
             if not session.submitted:
                 raise
-        return result(status, message, session.submitted[0] if session.submitted else None)
+        return result(status, message, session.submitted[0] if session.submitted else None,
+                      None if session.submitted else "precheck")
     except Exception as exc:
         access.record_error(exc)
         status = "unknown" if session.submitted else "rejected"
@@ -744,4 +761,5 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
         except sqlite3.Error:
             pass
         return result(status, "結果未確認" if session.submitted else "適用前に停止",
-                      session.submitted[0] if session.submitted else None)
+                      session.submitted[0] if session.submitted else None,
+                      None if session.submitted else outcome.reason_for(exc))

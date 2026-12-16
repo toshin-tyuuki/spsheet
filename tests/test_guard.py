@@ -160,6 +160,15 @@ class ArgumentTest(HookCase):
                 [(name, args)] = guard.commands(cmd)
                 self.assertEqual(list(guard.operands(name, args)), expected)
 
+    def test_moving_into_shared_folders_names_the_move_not_a_write(self):
+        # 2026-12-16: "読み取りはできます" was shown for Set-Location while Get-ChildItem with a path passed.
+        self.check([
+            (ps("Set-Location projects/a/sources/book"), "作業フォルダを移す", "作業フォルダを移す"),
+            (ps("Push-Location projects/a/shared"), "作業フォルダを移す", "作業フォルダを移す"),
+            (sh("cd projects/a/shared"), "作業フォルダを移す", "作業フォルダを移す"),
+            (ps("Get-ChildItem projects/a/sources/book -Recurse"), ALLOW, ALLOW),
+        ])
+
     def test_composed_targets(self):
         self.check([
             (ps("New-Item -Path projects/a -Name shared -Type Directory"), "shared", "shared"),

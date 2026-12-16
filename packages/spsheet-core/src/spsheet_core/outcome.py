@@ -26,6 +26,55 @@ RESULTS = {
 }
 
 
+# Why a request stopped. Fixed codes only: exception messages can contain cell values or names.
+REASONS = {
+    "forbidden": "許可設定で禁止されています",
+    "google_bad_request": "Google APIが要求を受け付けませんでした（HTTP 400）",
+    "google_auth": "Googleの認証に失敗しました（HTTP 401）",
+    "google_permission": "対象への権限がありません（HTTP 403）",
+    "google_not_found": "対象が見つかりません（HTTP 404）",
+    "google_rate_limit": "Google APIの利用上限に達しました（HTTP 429）",
+    "google_server": "Google側でエラーが起きました（HTTP 5xx）",
+    "google_other": "Google APIが想定外の応答を返しました",
+    "connection": "Googleとの通信に失敗しました",
+    "review_ui": "確認画面を開けませんでした",
+    "history_db": "履歴DBを読み書きできませんでした",
+    "precheck": "送信前の照合で対象・許可・内容の不一致を検出しました",
+    "retry_available": "同じ変更案が送信前に停止しています．人が spsheet-write retry で再確認できます",
+    "already_submitted": "同じ変更案を受付済みです．以前の試行を管理画面で照合してください",
+    "gas_release_missing": "有効なGAS共有世代がありません",
+    "gas_release_acl": "GAS共有世代のアクセス制限を確認できません",
+    "gas_receipt_missing": "GAS共有世代の共有記録がありません",
+    "gas_history_unconfirmed": "GAS共有の履歴が未確定です",
+    "gas_release_mismatch": "GAS共有世代の内容が共有記録と一致しません",
+    "internal": "内部エラーです．実行者の errors.log に例外の種類と場所があります",
+}
+HTTP_REASONS = {400: "google_bad_request", 401: "google_auth", 403: "google_permission",
+                404: "google_not_found", 429: "google_rate_limit"}
+
+
+def http_reason(status):
+    if type(status) is not int:
+        return "google_other"
+    return HTTP_REASONS.get(status, "google_server" if 500 <= status < 600 else "google_other")
+
+
+def reason_for(exc):
+    """Classify an exception by type and HTTP status only."""
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    if type(status) is int:
+        return http_reason(status)
+    names = {cls.__module__.partition(".")[0] + "." + cls.__name__ for cls in type(exc).__mro__}
+    if "sqlite3.Error" in names:
+        return "history_db"
+    if "_tkinter.TclError" in names:
+        return "review_ui"
+    if isinstance(exc, (ConnectionError, TimeoutError)) or {"requests.RequestException",
+                                                            "urllib3.HTTPError"} & names:
+        return "connection"
+    return "internal"
+
+
 READ_ONLY = {"verified", "artifact_released", "published_unrecorded", "publication_unknown"}
 WRITE_ONLY = {"proposal_saved", "applied", "applied_subset", "no_change", "gas_candidate_exported",
               "applied_unrecorded", "exported_unrecorded", "duplicate"}
@@ -66,8 +115,11 @@ class Outcome(str):
     """Keep v1 display compatibility while carrying an independent verdict."""
     def __new__(cls, status, message="", *, selected_count=0, unselected_count=0,
                 grant_result="unchanged", attempt_id=None, backend=None, release_handle=None,
-                public_artifact_ref=None):
+                public_artifact_ref=None, reason=None):
+        if reason is not None and reason not in REASONS:
+            raise ValueError
         self = super().__new__(cls, message)
+        self.reason = reason
         self.code, self.effect = RESULTS[status]
         if grant_result not in ("unchanged", "saved", "conflict", "failed"):
             raise ValueError
@@ -111,6 +163,8 @@ class Outcome(str):
                     **({"release_handle": self.release_handle} if self.release_handle else {}))
         if schema == SCHEMA_V2 and self.public_artifact_ref is not None:
             result["public_artifact_ref"] = self.public_artifact_ref
+        if schema == SCHEMA_V2 and self.reason is not None:
+            result["reason"] = self.reason
         return result
 
 
@@ -152,8 +206,8 @@ def run_json(command, invoke):
             lines = [line.strip() for line in err.getvalue().splitlines() if line.strip()]
             if lines:
                 print(lines[-1], file=sys.stderr, flush=True)
-        schema = SCHEMA_V2 if (result.public_artifact_ref is not None or result.status in (
-            "connection_unconfirmed", "not_sent")) else SCHEMA
+        schema = SCHEMA_V2 if (result.public_artifact_ref is not None or result.reason is not None
+                               or result.status in ("connection_unconfirmed", "not_sent")) else SCHEMA
         print(json.dumps(result.project(command, ref, schema=schema), separators=(",", ":")))
         return result.code
     finally:

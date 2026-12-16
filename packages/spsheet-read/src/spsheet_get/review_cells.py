@@ -216,6 +216,22 @@ def follow_up_command(spreadsheet_id: str, saved: Path, project: Path | None = N
     )
 
 
+def proposal_issues(store, areas) -> list[str]:
+    """Warn when the selection drifts from the AI-proposed ranges (both directions)."""
+    if not areas:
+        return []
+    keys = [key for key, _ in store.selected_keys()]
+    outside = sum(not any(area.contains(key) for area in areas) for key in keys)
+    missing = sum(not store.is_selected(key)
+                  for key in {k for area in areas for k in store.selectable_keys_in(area)})
+    issues = []
+    if outside:
+        issues.append(f"AIの提案範囲外のセルが {outside} 件含まれています．意図した選択か確認してください．")
+    if missing:
+        issues.append(f"提案範囲のうち読み込み済みで未選択のセルが {missing} 件あります．")
+    return issues
+
+
 class ThreadWorker:
     """Runs blocking network calls off the UI thread and delivers results on it."""
 
@@ -1786,6 +1802,7 @@ class CellReview:
         issues = self.store.warnings()
         if mismatch:
             issues.append(f"提案と仮名化の設定が異なるセルが {mismatch} 件あります．元の値で保存するセルに注意してください．")
+        issues.extend(proposal_issues(self.store, self.active_suggestion().ranges))
         originals = self.store.selected_originals()
         groups = dict(self.store.selected_keys())
         if issues and not messagebox.askokcancel("保存前の確認", "\n".join(issues) + "\n確認画面に進みますか？", parent=self.root):

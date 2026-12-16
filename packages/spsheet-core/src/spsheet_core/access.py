@@ -137,6 +137,21 @@ class Store:
             attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id), project_id TEXT NOT NULL,
             project TEXT NOT NULL, scope TEXT NOT NULL, locator TEXT NOT NULL, digest TEXT NOT NULL,
             basis TEXT NOT NULL, state TEXT NOT NULL)""")
+        # Older writers ignore this table; it only explains why an attempt stopped.
+        self.db.execute("""CREATE TABLE IF NOT EXISTS attempt_reasons (
+            attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id), reason TEXT NOT NULL)""")
+
+    def set_attempt_reason(self, attempt_id, reason):
+        """Best effort: a missing explanation must never change the result."""
+        try:
+            with self.db:
+                self.db.execute("INSERT OR REPLACE INTO attempt_reasons VALUES(?,?)", (attempt_id, reason))
+        except sqlite3.Error:
+            pass
+
+    def attempt_reason(self, attempt_id):
+        row = self.db.execute("SELECT reason FROM attempt_reasons WHERE attempt_id=?", (attempt_id,)).fetchone()
+        return row[0] if row else None
 
     def publication_receipt(self, attempt_id):
         return self.db.execute(
@@ -800,7 +815,11 @@ def record_error(exc):
             seen.add(id(exc))
             name = f"{type(exc).__module__}.{type(exc).__qualname__}"
             status = getattr(getattr(exc, "response", None), "status_code", None)
-            lines.append(f"  {name}" + (f" HTTP {status}" if type(status) is int else ""))
+            error = getattr(exc, "error", None)
+            # Google's status enum (e.g. INVALID_ARGUMENT) is API vocabulary, not request data.
+            code = error.get("status") if isinstance(error, dict) else None
+            code = code if isinstance(code, str) and re.fullmatch(r"[A-Z_]{1,40}", code) else ""
+            lines.append(f"  {name}" + (f" HTTP {status}" if type(status) is int else "") + (f" {code}" if code else ""))
             for frame in traceback.extract_tb(exc.__traceback__)[-12:]:
                 lines.append(f"    {Path(frame.filename).name}:{frame.lineno} {frame.name}")
             exc = exc.__cause__ or exc.__context__

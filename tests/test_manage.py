@@ -31,6 +31,16 @@ class ManageTest(unittest.TestCase):
         self.assertIn("未確定", text)
         self.assertNotIn("公開の記録", text)
 
+    def test_attempt_notes_show_what_was_read_and_why_it_stopped(self):
+        attempt = self.store.create_attempt("book", "read", state="ABORTED_PRE_SEND")
+        self.store.log("book", "取得中止", "GAS共有記録の照合", attempt_id=attempt)
+        self.store.set_attempt_reason(attempt, "gas_release_acl")
+        text = cli.attempt_notes(self.store, attempt)
+        self.assertIn("GAS共有記録の照合", text)
+        self.assertIn("アクセス制限", text)
+        self.assertIn("gas_release_acl", text)
+        self.assertEqual(cli.attempt_notes(self.store, self.store.create_attempt("book", "read")), "")
+
     def test_store_lists_books_from_history_and_rules(self):
         self.store.log("book-from-history", "取得", "構造")
         self.store.update("book-from-rules", {"structure": ("禁止", 0)})

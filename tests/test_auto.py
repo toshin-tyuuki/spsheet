@@ -159,6 +159,18 @@ class AutoTest(unittest.TestCase):
             review.assert_called_once()
         self.assertEqual(self.http.batch_update.call_count, 1)
 
+    def test_pre_send_failure_carries_a_fixed_reason_and_points_duplicates_to_retry(self):
+        # 2026-12-16: the review-time metadata GET answered HTTP 400 and nothing said why.
+        self.http.fetch_sheet_metadata.side_effect = self.rejection(400)
+        first = self.process(PLAN)
+        self.assertEqual((first.status, first.reason), ("rejected", "google_bad_request"))
+        self.assertEqual(self.store.attempt_reason(first.attempt_id), "google_bad_request")
+        self.assertNotIn("secret-canary", str(first.project("write", "R-" + "0" * 32, schema="spsheet.result/2")))
+        second = self.process(PLAN)
+        self.assertEqual((second.status, second.reason, second.selected_count, second.unselected_count),
+                         ("duplicate", "retry_available", 0, 1))
+        self.http.batch_update.assert_not_called()
+
     def test_server_errors_and_cancellation_stay_unknown(self):
         self.allow("create")
         # 408, 409 (ABORTED) and other 4xx outside Google's validation codes do not prove nothing was applied.

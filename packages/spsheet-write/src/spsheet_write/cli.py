@@ -16,16 +16,21 @@ from .changes import (ChangePlan, ReviewError, ReviewRow, Reviewed, SendRejected
                       describe, destructive, load_plan, selected_plan, snapshot)
 
 FIELDS = ("properties(title),namedRanges(namedRangeId,name,range),"
-          "sheets(properties(sheetId,title,sheetType,gridProperties(rowCount,columnCount)),merges,"
-          "conditionalFormats,filterViews,protectedRanges,basicFilter,charts,bandedRanges,tables,"
-          "slicers,drawings,embeddedImages,commentAnchors,rowGroups,columnGroups,developerMetadata),"
-          "commentsViewMode")
+          "sheets(properties(sheetId,title,sheetType,gridProperties(rowCount,columnCount)))")
+# Only removals compare sheet structures. A metadata GET with these fields got HTTP 400 in real use
+# (2026-12-16), so plans without removals must not depend on them.
+REMOVAL_FIELDS = ("properties(title),namedRanges(namedRangeId,name,range),"
+                  "sheets(properties(sheetId,title,sheetType,gridProperties(rowCount,columnCount)),merges,"
+                  "conditionalFormats,filterViews,protectedRanges,basicFilter,charts,bandedRanges,tables,"
+                  "slicers,drawings,embeddedImages,commentAnchors,rowGroups,columnGroups,developerMetadata),"
+                  "commentsViewMode")
 UNSENT = "適用直前の照合または送信の準備に失敗しました．変更は送信していません．通信と履歴の保存先を確認してください．"
 
 
 def target(http, plan, *, allocations=None, allocation=None):
     if isinstance(plan, ChangePlan):
-        reviewed = snapshot(http, plan, FIELDS, allocations=allocations)
+        removing = any(item["op"] in ("delete", "remove") for item in plan.changes)
+        reviewed = snapshot(http, plan, REMOVAL_FIELDS if removing else FIELDS, allocations=allocations)
         return reviewed._replace(ticket=issue(plan, reviewed, allocation=allocation))
     meta = http.fetch_sheet_metadata(plan.spreadsheet_id, params={"fields": FIELDS})
     tabs = [sheet["properties"] for sheet in meta["sheets"]]
@@ -498,6 +503,7 @@ def review_details(plan, http=None, *, can_return=False, session=None, project=N
             if session and not session.submitted:
                 # Failed before the batch was sent: not the person's choice to skip, and nothing was applied.
                 session.error = UNSENT
+                session.reason = results.reason_for(exc)
                 status.configure(text=UNSENT)
             else:
                 status.configure(text="適用結果を確認できません．再実行する前に対象ファイルを確認してください．")
@@ -589,6 +595,8 @@ def execute_local(proposal, *, require_review, project, report=print, retry=Fals
                                      project=project, retry=retry,
                                      new_append_after=new_append_after)
         message = f"実行結果　{outcome}"
+        if outcome.reason:
+            message += f"　理由: {results.REASONS[outcome.reason]}"
         if outcome.unselected_count and outcome.effect in ("applied", "exported"):
             message += f"　選択 {outcome.selected_count} 件，未選択 {outcome.unselected_count} 件"
         if outcome.grant_result in ("failed", "conflict"):
