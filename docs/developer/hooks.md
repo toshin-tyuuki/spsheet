@@ -124,7 +124,7 @@ CodexとClaude Codeは `mcp__.*`，Antigravityは `call_mcp_tool`（`ToolName` �
 | [Git](https://git-scm.com/docs/git) | [commit](https://git-scm.com/docs/git-commit) の `-F` と [grep](https://git-scm.com/docs/git-grep) の `-f` は入力．`diff --output` は出力．グローバルの `-C` は作業ディレクトリ指定 | `grep` と [log](https://git-scm.com/docs/git-log) の `-F` は値を取らない．`commit -C` はコミット，`grep -C` は行数，`commit -m` は本文 |
 | コピー・検索 | コピー元は入力，宛先は出力．検索の対象ファイル，パターンファイルは入力 | 検索語，glob，PowerShellの `Set-Content -Value` |
 | [Python](https://docs.python.org/3.14/using/cmdline.html) | `-c` はコード，`-m` はモジュール，`-` は標準入力，ファイル名はスクリプトを選ぶ．`--` はオプションを終える．`open` と直接の `Path(...).open` はモードで読み書きを区別し，`Path.home()`，`/`，`.joinpath()`，`.expanduser()`，`os.path.join()` の定数結合も解決する | 標準入力・コード・ファイル名の後にあるプログラム引数．モジュールの引数は対応するCLIだけを解析する |
-| uv・spsheet | `uv run` の実行先，`--changes`・`--reviewed-cells` の入力，`-o` の出力 | `--project`（spsheetの案件名），`--suggest`，`--reason` |
+| uv・spsheet | `uv run` の実行先，`--changes`・`--reviewed-cells`・`request header/cells --verify` の入力，`-o`・`--save-as` の出力 | `--project`（spsheetの案件名），`--suggest`，`--reason` |
 
 Gitはグローバルオプションを先に消費し，サブコマンドごとに値の有無と用途を決める．`grep` は検索語または `-e`・`-f` の後の `--` からパス指定を取り出す．区切りのないリビジョンとパスの曖昧さはGitに問い合わせて解決しない．
 

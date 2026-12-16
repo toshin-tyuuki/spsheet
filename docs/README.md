@@ -21,8 +21,8 @@
 - [構造の調査](operator/read.md)
 - [セル値の共有](operator/cells.md)
 - [GASソースの共有と変更案](operator/gas.md)
-- [変更案の作成と送信](operator/write.md)
-- [コマンドの結果と照合](operator/results.md)（機械可読の結果．連携するプログラムもこの仕様に従う）
+- [変更案の作成と送信](operator/write.md) · [書式・入力規則・条件付き書式](operator/formatting.md)
+- [コマンドの結果と次の行動](operator/results.md)（機械可読の結果．連携するプログラムもこの仕様に従う）
 
 ## 開発・設計
 

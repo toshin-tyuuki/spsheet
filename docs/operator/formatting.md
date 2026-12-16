@@ -24,6 +24,16 @@
 {"op": "format", "sheet": "受付", "range": "A2:C10", "style": {"background": null, "bold": null, "number": null}}
 ```
 
+### 構造出力から写す
+
+構造出力の `cell_formats` はSheets APIの書式の形で出る．`style` へは次のように写す．
+
+- `textFormat` の `fontFamily`，`fontSize`，`bold`，`italic`，`underline`，`strikethrough` は `style` の直下に置く．
+- `textFormat.foregroundColorStyle` は `textColor`，`backgroundColorStyle` は `background` にする．`…ColorStyle` がなく `foregroundColor`・`backgroundColor` だけがある場合も同じ．`themeColor` はその名前（`ACCENT1` など），`rgbColor` は各成分を255倍して丸めた `#RRGGBB` で書く．
+- `horizontalAlignment`，`verticalAlignment` はそのまま，`wrapStrategy` は `wrap` にする．
+- `numberFormat` の `type` は `number`，`pattern` は `pattern` にする．
+- `borders` の各辺は `style` と `color` に写す．
+
 ### 外枠・内枠の罫線（`updateBorders`）
 
 `borders` に `outer`，`inner`，`innerHorizontal`，`innerVertical`，または `scope: "range"` を指定すると，範囲全体に対する外枠・内枠の罫線（`updateBorders`）として適用する．`op` は `format` のままである．
@@ -33,7 +43,7 @@
 - 個別の辺（`top`，`bottom`，`left`，`right`，`innerHorizontal`，`innerVertical`）を併用すると，その辺が `outer` / `inner` を上書きする．
 - 各辺の `style` は `NONE`，`DOTTED`，`DASHED`，`SOLID`，`SOLID_MEDIUM`，`SOLID_THICK`，`DOUBLE` のいずれか．`color` は任意．`null` を指定すると `{"style": "NONE"}` として消去する．
 - 範囲罫線の `format` 操作では，`style` に `borders` 以外の属性（`bold` や `background` など）を混在させられない．他の書式は別の `format` 操作に分ける．
-- `top`・`bottom`・`left`・`right` だけを `scope` なしで指定した場合は，従来どおり各セルの辺（`repeatCell`）として適用する．範囲の外周の一部だけに引きたい場合は `"scope": "range"` を付ける．
+- `top`・`bottom`・`left`・`right` だけを `scope` なしで指定した場合，または `"scope": "cells"` を付けた場合は，各セルの辺（`repeatCell`）として適用し，他の書式と同じ操作に含められる．範囲の外周の一部だけに引きたい場合は `"scope": "range"` を付ける．
 
 ```json
 {"op": "format", "sheet": "受付", "range": "A1:E20", "style": {"borders": {"outer": {"style": "SOLID_MEDIUM", "color": "#234567"}, "inner": {"style": "DOTTED"}, "bottom": {"style": "DOUBLE"}}}}
@@ -78,7 +88,7 @@
 | --- | --- | --- |
 | `add`（省略時の既定） | `formula`，`style` | 先頭（`index: 0`）に条件付き書式を追加 |
 | `update` | `index`（0以上の整数），`formula`，`style` | 既存の `index` 番目の条件付き書式を置換 |
-| `delete` | `index`（0以上の整数） | 既存の `index` 番目の条件付き書式を削除（`range` も維持する） |
+| `delete` | `index`（0以上の整数） | 既存の `index` 番目の条件付き書式を削除．`formula`・`style` は付けない |
 
 ### 複数操作での `index` ずれ防止
 

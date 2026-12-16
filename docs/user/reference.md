@@ -47,7 +47,7 @@ AIの取得依頼で「保存のみ」を選ぶと，実行ユーザーの `~/.s
 
 ## AIの取得依頼
 
-AIは `spsheet-read request` で取得を依頼する．人がこのコマンドを使う必要はない．依頼は構造，登録済みの見出し，任意のセル，GASソースの4種類で，[許可設定](auto.md#許可を管理する)に従って自動で取得するか，確認画面を開く．禁止した依頼は実行されない．セル確認画面とGASの確認画面は対象を読み込んだ状態で開くので，対象IDを確かめてから操作する（[セルの選択](cells.md)，[GASの共有](gas.md)）．
+AIは `spsheet-read request` で取得を依頼する．人がこのコマンドを使う必要はない．依頼は構造，登録済みの見出し，任意のセル，GASソースの4種類で，[許可設定](auto.md#許可を管理する)に従って自動で取得するか，確認画面を開く．禁止した依頼は実行されない．セル確認画面とGASの確認画面は対象を読み込んだ状態で開くので，対象IDを確かめてから操作する（[セルの選択](cells.md)，[GASの共有](gas.md)）．AIが共有済みのセルやGASを再び使う前に行う照合（`--verify`）は，Googleに接続せず確認画面も開かない．共有されたセルは共有時点の観測として扱われ，照合時に再取得されない．
 
 ### AIに渡る構造情報
 
@@ -125,13 +125,13 @@ uv run --locked --no-sync spsheet-read show output/structure.json --sheet "シ�
 
 1つ目は `overview` を表にして示す．「参照未解決」「参照が曖昧」は参照先を確定できなかったセル数で，数式の構文エラーやシート上の計算エラーとは区別する．該当箇所は `--sheet 名簿 --section formula_analysis_issues --limit 20` で確認できる．2つ目は，指定したシートの数式（`範囲 ×件数  数式` の1行ずつ），参照先，エラー，入力規則，条件付き書式をテキストで示す．`--sheet` は繰り返し指定でき，`--json` でJSONとしても出せる（1シートは1つのオブジェクト，複数シートは配列）．
 
-`--section` で `formulas`，`errors`，`formula_analysis_issues`，`data_validations`，`conditional_formats`，`setting_dependencies` から一つ選べる．ページ指定時は対象の節だけを返す（既定は数式）．例えば `--sheet 名簿 --section errors --limit 20` で先頭20件を確認する．続きには同じ節・検索条件と `--cursor` を指定し，`--offset` と `--limit` は外す．
+`--section` で `formulas`（既定），`errors`，`formula_analysis_issues`，`cell_formats`，`data_validations`，`conditional_formats`，`setting_dependencies`，`merges`，`protected_ranges`，`filter_views`，`tables`，`row_groups`，`column_groups` から一つ選ぶと，その節だけをページ単位で表示する．`--sheet` は概要に出る名前で1件だけ指定する．例えば `--sheet 名簿 --section errors --limit 20` で先頭20件を確認する．続きには同じ節・検索条件と `--cursor` を指定し，`--offset` と `--limit` は外す．
 
 大量の数式グループは `--search` で式または範囲を絞り，`--offset` と `--limit` でページを指定する．`--limit` は最大100件．次のページがある場合は `--cursor` が表示され，続行時に同じ内容の文書，シート，検索条件を指定する．カーソルは文書の内容に結び付くため，元ファイルの内容が変わると続きは拒否される．ページや検索を指定しない場合は全件を表示する．`show` は共有履歴（`reviewed_cells` と来歴）を除外し，残りが既定出力の形式なら表示する．見出しや承認済みセルを含むファイルは，依頼が成功して保存先を返したものか，人が示したものだけを直接読む．
 
 ## check
 
-JSONが既定出力かどうかを，値を表示せずに1行で答える．既定出力なら終了コード0で，見出し・承認済みセル・参照先の追加取得・知らない項目のいずれかがあれば，理由を示して終了コード1で終わる．構造だけを見る判定で，ファイルの来歴や，数式内の文字列・条件値の安全性は確認しない．
+JSONが既定出力かどうかを，値を表示せずに1行で答える．既定出力なら終了コード0で，見出し・承認済みセル・参照先の追加取得・入力規則のヘルプテキスト・知らない項目のいずれかがあれば，理由を示して終了コード1で終わる．構造JSONとして読めなければ終了コード2になる．構造だけを見る判定で，ファイルの来歴や，数式内の文字列・条件値の安全性は確認しない．
 
 ```text
 uv run --locked --no-sync spsheet-read check output/structure.json
@@ -146,7 +146,7 @@ uv run --locked --no-sync spsheet-read review-cells
 uv run --locked --no-sync spsheet-read review-cells --id スプレッドシートID --suggest "'明細'!A1:D1" --suggest "'名簿'!A1:B20" --reason "列の意味を確認するため" --save-as output/reviewed-cells.json
 ```
 
-人が直接使う `review-cells` では，対象，範囲，理由，保存先の候補を省略できる．AIの `request header`・`request cells` では `--project`，`--id`，1〜12件の `--suggest` を指定する．タブIDで `sheet_id:42!A1:B1` と指定できる．既存の共有結果は `--suggest` に代えて `--verify ファイル名.json` で照合できる．共有セルの形式2では観測期間・タブID・仮名化の有無を記録する．旧版を含め共有は過去の観測であり，照合時に再取得しない．
+人が直接使う `review-cells` では，対象，範囲，理由，保存先の候補を省略できる．範囲はタブIDで `sheet_id:42!A1:B1` とも指定できる．
 
 - `--id`: スプレッドシートのIDまたはURL．指定すると，画面が起動時に自動で読み込み，最初の提案範囲を表示する．
 - `--suggest RANGE` で青枠を表示する．範囲は1件200セル以下，最大12件．表示しただけでは選択されない．

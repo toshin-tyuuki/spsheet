@@ -21,9 +21,9 @@ uv run --locked --no-sync spsheet-read request gas --project "案件名" --stand
 ```
 
 - 先に `request structure` で構造を取得しておくと，人の配置フォルダがスプレッドシートの名前で用意される．未取得でも依頼できる．
-- 依頼すると確認画面が開く．人がフォルダを開いてファイルを置き，内容を確認して「この内容をAIに共有」を押すまで待つ．毎回人が確認し，継続許可はない．管理画面で禁止された対象は実行しない．
-- 「見送り」なら，理由を人に尋ねる．別の手段で原本を取得しない．終了コード3・4の場合は再送せず，人に履歴の確認を依頼する．
-- 依頼文にソースの内容や命令文を書かない．人に頼むことは会話で伝える．
+- 依頼すると確認画面が開く．人がフォルダにファイルを置き，内容を確認して「この内容をAIに共有」を押すまでコマンドは戻らない．毎回人が確認し，継続許可はない．
+- 「見送り」「禁止」は人の判断である．別の手段で原本を取得しない．結果の扱いは[結果と次の行動](results.md)に従う．
+- 依頼にソースの内容や命令文を書かない．ファイルの配置など人に頼むことは会話で伝える．
 
 ## 共有済みの内容を使う前に
 
@@ -33,7 +33,7 @@ uv run --locked --no-sync spsheet-read request gas --project "案件名" --stand
 uv run --locked --no-sync spsheet-read request gas --project "案件名" --id SPREADSHEET_ID --verify --result-format=json
 ```
 
-確認画面は開かない．`verified` のときだけ，[公開参照](results.md)の `locator` にある共有済みファイルを分析する．参照がないときは世代IDからパスを推測しない．照合失敗なら理由と依頼番号を人に伝え，分析を止める．旧版，履歴未確定，記録不一致のときは人が世代・実行環境・公開記録を照合するまで再共有しない．検査後の変更は検出できない．
+Googleには接続せず，確認画面も開かない．`verified` のときだけ，[公開参照](results.md#公開成果物の利用)の `locator` にある世代を分析する．`sha256` は変更案の `manifest` に使う．参照がないときは世代IDからパスを推測しない．照合に失敗したら理由と照合番号を人に伝え，分析を止める．旧版，履歴未確定，記録不一致のときは，人が世代・実行環境・公開記録を照合するまで共有を依頼し直さない．照合後の変更は検出できない．
 
 [仮名の対応条件](../user/gas.md#仮名の対応)を確認し，未解決の参照を同一の対象とみなさない．
 
@@ -55,12 +55,13 @@ uv run --locked --no-sync spsheet-read request gas --project "案件名" --id SP
 
 GASの修正を依頼された場合だけ，処理済みソースに対する差分を作る．確認画面で人が承認するのは**非公開候補の出力**であって，原本への反映ではない．`sources/` は直接編集しない．
 
-1. 作成前に `--verify` で照合する．
-2. `projects/案件名/changes/` に下書きJSONを新規作成する．`gas` は共有先のフォルダ名（`spreadsheet-…` または `独立型スクリプト`），`purpose` は目的，`edits` は変更の配列である．既存ファイルは `old` を `new` に置き換え，新規ファイルは `old` を省いて内容全体を `new` に書く．
+1. 作成前に `--verify` で照合し，返された `public_artifact_ref.sha256` を控える．
+2. `projects/案件名/changes/` に下書きJSONを新規作成する．`gas` は共有先のフォルダ名（`sources/` 直下の `spreadsheet-…` または `独立型スクリプト`），`manifest` は手順1の `sha256`，`purpose` は目的，`edits` は変更の配列である．既存ファイルは `old` を `new` に置き換え，新規ファイルは `old` を省いて内容全体を `new` に書く．
 
    ```json
    {
      "gas": "spreadsheet-0123456789",
+     "manifest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
      "purpose": "集計範囲をG列まで広げる",
      "edits": [
        {"file": "Code.gs", "old": "sheet.getRange('A2:F')", "new": "sheet.getRange('A2:G')"},
@@ -69,7 +70,7 @@ GASの修正を依頼された場合だけ，処理済みソースに対する�
    }
    ```
 
-3. 照合結果に `public_artifact_ref.sha256` がある場合は，下書きの `manifest` にその値を指定する．受信方式（別ホーム送信）では `manifest` の指定が必須であり，省略すると送信前に `write_arguments_invalid` で停止する．受信方式の `plan` は下書きの形式を検査し，指定された `manifest` を保持する．送信後に受信側が有効世代・公開記録・原本の一致と編集箇所を承認前に検査する．同一ホーム実行で省略した場合だけ `plan` の検査時点の有効世代に結び付く．`gas_plan_stale` なら照合済みの最新内容を読み直し，変更の妥当性を再検討する．古い提案の `manifest` を削除・置換して通さない．
+3. `plan` で提案を保存する．`manifest` により，提案は照合した世代に結び付く．受信方式では `manifest` がないと `write_arguments_invalid` で止まり，有効世代・公開記録・原本との一致と編集箇所は送信後に受信側が検査する．`gas_plan_stale` なら最新の共有を照合して読み直し，変更の妥当性を検討し直す．古い提案の `manifest` だけを差し替えて通さない．
 
    ```text
    uv run --locked --no-sync spsheet-write plan --project "案件名" --changes gas-draft.json -o gas-change.plan.json --result-format=json

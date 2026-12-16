@@ -14,7 +14,7 @@ from .grid_read import metadata_sheets, sheet_id
 from .publication import Publication
 
 KINDS = {
-    "structure": "構造・数式・直接書式を取得し，案件の data/ に保存．引数は ID [--reviewed-cells ファイル名] [--format-range 範囲 | --no-formats]",
+    "structure": "構造・数式・直接書式を取得し，案件の data/ に保存．引数は ID（URL不可） [--reviewed-cells ファイル名] [--format-range 範囲 | --no-formats]",
     "header": "許可範囲の見出し値を取得し，案件の shared/ に保存．引数は --id ID --suggest 範囲 [...]（照合は --verify ファイル名）",
     "cells": "人が共有を確定したセル値を shared/ に保存．引数は --id ID --suggest 範囲 [--reason 理由 ...]（照合は --verify ファイル名）",
     "gas": "人が配置したGASソースを隠蔽し，共有を確定した内容を sources/ に保存．引数は --id ID または --standalone．共有済みの照合は --verify を追加",
@@ -105,7 +105,7 @@ def gas_parser(prog):
     parser = argparse.ArgumentParser(prog=prog, description="人が配置したGASソースを確認画面で隠蔽し，共有を確定した内容を案件の sources/ に保存します．")
     projects.add_project_option(parser, required=True)
     target = parser.add_mutually_exclusive_group(required=True)
-    target.add_argument("--id", dest="spreadsheet_id", help="GASが関連付けられたスプレッドシートのIDまたはURL")
+    target.add_argument("--id", dest="spreadsheet_id", metavar="ID_OR_URL", help="GASが関連付けられたスプレッドシートのIDまたはURL")
     parser.add_argument("--verify", action="store_true", help="共有済みGASを実行側の記録と照合する")
     target.add_argument("--standalone", action="store_true", help="案件の独立型スクリプト")
     return parser

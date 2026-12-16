@@ -27,8 +27,8 @@ def main(argv, prog):
 def _read_hint(kind, message):
     """Map pre-effect read argument errors to a safe fixed hint without echoing raw inputs."""
     for token, text in (
-        ("--project", "--project で案件名を指定してください．"),
-        ("案件", "--project で案件名を指定してください．"),
+        ("--project", "--project に既存の案件名を指定してください．新しい案件は spsheet-read project init で作成します．"),
+        ("案件", "--project に既存の案件名を指定してください．新しい案件は spsheet-read project init で作成します．"),
         ("1行", "header の --suggest は1行の範囲にしてください．複数行は cells を使います．"),
         ("--suggest", "header と cells には --project，--id，--suggest が必要です．範囲と理由の形式も確認してください．"),
         ("範囲", "header と cells には --project，--id，--suggest が必要です．範囲と理由の形式も確認してください．"),
@@ -36,9 +36,9 @@ def _read_hint(kind, message):
         ("--reviewed-cells", "--reviewed-cells には案件の shared/ 内のファイル名を指定してください．"),
         ("共有ファイル", "--reviewed-cells には案件の shared/ 内のファイル名を指定してください．"),
         ("unrecognized arguments", f"{kind} で使えない引数が指定されています．--help で引数を確認してください．"),
-        ("spreadsheet_id", "structure には位置引数のスプレッドシートID（またはURL）と --project が必要です．"),
+        ("spreadsheet_id", "structure には位置引数のスプレッドシートID（URLは不可）と --project が必要です．"),
         ("--id", "--id に有効なスプレッドシートIDまたはURLを指定してください．"),
-        ("ID", "structure には位置引数のスプレッドシートID（またはURL）と --project が必要です．"
+        ("ID", "structure には位置引数のスプレッドシートID（URLは不可）と --project が必要です．"
                if kind == "structure" else "--id に有効なスプレッドシートIDまたはURLを指定してください．"),
     ):
         if token in message:
