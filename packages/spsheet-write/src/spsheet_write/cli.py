@@ -258,13 +258,11 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
             labels = list(dict.fromkeys(plan.changes[i]["group"] for i in group if "group" in plan.changes[i]))
             caption = "・".join(labels + names)
             caption = (caption[:31] + "…" if len(caption) > 32 else caption) + f"（{len(group)}）"
-            row = ttk.Frame(cards.inner)
-            row.pack(fill="x", pady=2)
-            box = ttk.Checkbutton(row, variable=var, command=lambda: changed(),
+            # One hit target: the name toggles the group and shows its rows.
+            box = ttk.Checkbutton(cards.inner, variable=var, text=("【削除・消去】" if danger else "") + caption,
+                                  command=lambda k=index: (changed(), jump(k)),
                                   style="Danger.TCheckbutton" if danger else "TCheckbutton")
-            box.pack(side="left")
-            ttk.Button(row, text=("【削除・消去】" if danger else "") + caption, style="Plain.TButton",
-                       command=lambda k=index: jump(k)).pack(side="left", fill="x")
+            box.pack(anchor="w", fill="x", pady=2)
             controls.append(box)
     details = tk.Text(body, width=84, height=16, font="TkTextFont", wrap="none",
                       relief="flat", background=ui.SUBTLE, foreground=ui.INK,
@@ -457,7 +455,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
             read_latest()
         show()
 
-    ttk.Checkbutton(pager, text="注意のみ", variable=issues_only, command=schedule_render).pack(side="left")
+    ttk.Checkbutton(pager, text="注意だけ表示", variable=issues_only, command=schedule_render).pack(side="left")
     query.trace_add("write", schedule_render)
     root.bind("<Control-f>", lambda _: search.focus_set())
     following = ttk.Button(pager, text="次へ", command=lambda: move_page(1), style="Plain.TButton")

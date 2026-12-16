@@ -29,9 +29,9 @@ def permission_options(frame, plan, reviewed, store):
         pending = edit_permissions(panel, book, {}, future=True, store=store,
                                    title=reviewed.title if reviewed else "")
         option.set("custom" if pending else "once")
-        custom.configure(text="詳細設定を保存" if pending else "詳細を設定する")
+        custom.configure(text="設定した詳細を適用の成功後に保存する" if pending else "詳細を設定する…")
 
-    custom = ttk.Radiobutton(custom_row, variable=option, value="custom", text="詳細を設定する", command=edit)
+    custom = ttk.Radiobutton(custom_row, variable=option, value="custom", text="詳細を設定する…", command=edit)
     custom.pack(side="left")
     edit_btn = ttk.Button(custom_row, text="設定を開く…", style="Plain.TButton", command=edit)
     edit_btn.pack(side="left", padx=(8, 0))

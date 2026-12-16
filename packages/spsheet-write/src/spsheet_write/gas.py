@@ -652,16 +652,21 @@ def review(change, on_export, on_failure=None):
             details.insert("end", line + "\n", "add" if line.startswith("+") else "remove" if line.startswith("-") else ())
         details.insert("end", "\n")
         selected[edit.number] = tk.BooleanVar(root, value=not edit.problem)
-        row = ttk.Frame(choices.inner)
-        row.pack(fill="x", pady=2)
-        ttk.Checkbutton(row, variable=selected[edit.number], command=lambda: refresh(),
-                        state="disabled" if edit.problem else "normal").pack(side="left")
-        ttk.Button(row, text=f"変更{edit.number}　{edit.file}（{'適用不可' if edit.problem else kind}）", style="Plain.TButton",
-                   command=lambda n=edit.number: details.see(f"edit{n}")).pack(side="left", fill="x")
+        # One hit target: the name toggles the edit and shows its diff. An edit that cannot apply
+        # stays clickable for viewing, but its selection never changes.
+        ttk.Checkbutton(choices.inner, variable=selected[edit.number],
+                        text=f"変更{edit.number}　{edit.file}（{'適用不可' if edit.problem else kind}）",
+                        command=lambda e=edit: show_edit(e)).pack(anchor="w", fill="x", pady=2)
     details.configure(state="disabled")
 
     def chosen():
         return {number for number, var in selected.items() if var.get()}
+
+    def show_edit(edit):
+        if edit.problem:
+            selected[edit.number].set(False)
+        details.see(f"edit{edit.number}")
+        refresh()
 
     def refresh():
         """Compose the selection at once: a refusal shows here, not after the person asks to export."""
@@ -706,6 +711,12 @@ def review(change, on_export, on_failure=None):
         status.set("候補を出力しています．そのままお待ちください．")
         root.update_idletasks()
         finish(on_export(changed, len(numbers)))
+        folder = getattr(change, "exported_folder", None)
+        if folder is not None:
+            try:
+                share.open_folder(folder)  # the person goes on to compare and copy the files
+            except OSError:
+                status.set(status.get() + "\nフォルダを開けませんでした．上の保存先を開いてください．")
 
     def cancel():
         if messagebox.askyesno("GAS候補の見送り", "候補を出力せずに終了しますか？\n"
@@ -851,7 +862,9 @@ def process(store, plan, project, *, retry=False):
             # The executor's window may show more than the terminal message sent to the AI.
             return str(terminal) + " " + outcome.REASONS[reason]
         result("gas_candidate_exported", "非公開候補を出力しました．原本への取り込みと公開は別操作です．")
-        return f"非公開候補を出力しました（識別子 {candidate_id}）．原本への取り込みと公開は別操作です．"
+        # Shown and opened only in the executor's window: the path is private to this side.
+        change.exported_folder = share.private_root(root) / "candidates" / candidate_id
+        return f"非公開候補を出力しました．原本への取り込みと公開は別の操作です．\n保存先　{change.exported_folder}"
 
     def on_failure():
         if terminal is None:

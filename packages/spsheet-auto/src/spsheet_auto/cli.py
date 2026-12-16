@@ -171,7 +171,7 @@ def dashboard(store, *, auto_fetch=True):
 
     # --- Tab 1: Permissions & Disclosure (primary view) ---
     perm_tab = ttk.Frame(notebook, padding=(0, 8, 0, 0))
-    notebook.add(perm_tab, text="  権限と開示の管理  ")
+    notebook.add(perm_tab, text="  権限と開示  ")
 
     # Add / register bar
     add_bar = ttk.Frame(perm_tab)
@@ -209,9 +209,9 @@ def dashboard(store, *, auto_fetch=True):
 
     book_table = table(left, (
         ("target", "ファイル名 / ID", 150, True),
-        ("limit", "上限", 52, False),
-        ("auto", "自動", 52, False),
-        ("grants", "許/禁", 64, False),
+        ("limit", "開示上限", 68, False),
+        ("auto", "自動取得", 68, False),
+        ("grants", "許可/禁止", 72, False),
     ), minwidth=44)
 
     # Right pane: inline permission editor for the selected spreadsheet
@@ -639,7 +639,7 @@ def dashboard(store, *, auto_fetch=True):
         if reference:
             root.clipboard_clear()
             root.clipboard_append(reference)
-            footer_status.set("照合番号をコピーしました")
+            footer_status.set("照合番号をコピーしました．")
 
     def show_attempt_details():
         attempt_id, _ = selected_history()

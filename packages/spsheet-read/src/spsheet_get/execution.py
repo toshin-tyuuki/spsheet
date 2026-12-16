@@ -252,7 +252,7 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
             values=tuple(perm.DURATIONS),
         )
         grant_dur_combo.pack(side="left")
-        ttk.Label(grant_row, text="自動既定", style="Hint.TLabel").pack(side="left", padx=(10, 4))
+        ttk.Label(grant_row, text="自動取得の既定", style="Hint.TLabel").pack(side="left", padx=(10, 4))
         auto_default_combo = ttk.Combobox(
             grant_row, textvariable=auto_default_var, state="readonly", width=6,
             values=("限定", "詳細"),

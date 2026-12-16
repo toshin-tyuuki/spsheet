@@ -33,7 +33,7 @@ from .cell_selection import (
 )
 from .grid_read import GridReadSpec, grid_cells, metadata_sheets, sheet_id, validate_grid_response
 
-DETAIL_HINT = "橙枠は操作対象のみ．✓ は元の値，〈仮名〉は仮名で保存．追加・除外は上のボタンから．"
+DETAIL_HINT = "橙枠は操作対象です．✓は元の値，〈〉は仮名で扱うセルです．追加・除外は上のボタンで行います．"
 
 PREFETCH_ROWS = 20  # rows read beyond the window, so scrolling rarely shows an unread cell
 LARGE_LOAD_CONFIRM = 12_000  # ask before fetching more than this many unread cells in one bulk action
@@ -333,7 +333,7 @@ class ConfirmDialog(tk.Toplevel):
 
         # Top header & summary
         heading = f"AIに共有するセル　{len(candidates)} 件" if share else f"保存するセル　{len(candidates)} 件"
-        ttk.Label(frame, text=heading + "（絞り込み・ページ切替は表示のみ）", style="Subtitle.TLabel").pack(anchor="w")
+        ttk.Label(frame, text=heading + "（絞り込みとページ切替は表示だけを変えます）", style="Subtitle.TLabel").pack(anchor="w")
 
         counts: dict[str, int] = {}
         for c in candidates:
@@ -516,7 +516,7 @@ class CommandDialog(tk.Toplevel):
         buttons = ttk.Frame(frame)
         buttons.pack(side="bottom", fill="x")
         ttk.Button(buttons, text="閉じる", command=self.destroy).pack(side="right")
-        self.more = ttk.Button(frame, text="＋  自分で構造と統合する場合", style="Plain.TButton",
+        self.more = ttk.Button(frame, text="＋  構造の取得結果と統合する手順", style="Plain.TButton",
                                command=self.toggle_commands)
         self.more.pack(anchor="w")
         self.commands = ttk.Frame(frame)
@@ -537,7 +537,7 @@ class CommandDialog(tk.Toplevel):
     def toggle_commands(self):
         if self.commands.winfo_manager():
             self.commands.pack_forget()
-            self.more.configure(text="＋  自分で構造と統合する場合")
+            self.more.configure(text="＋  構造の取得結果と統合する手順")
             self.minsize(560, 320)
         else:
             self.commands.pack(fill="x")
@@ -551,7 +551,7 @@ class CommandDialog(tk.Toplevel):
             self.clipboard_clear()
             self.clipboard_append(command)
         except tk.TclError:
-            self.feedback.configure(text="コピーできませんでした．文字を選択してコピーしてください")
+            self.feedback.configure(text="コピーできませんでした．文字を選択してコピーしてください．")
             return
         self.feedback.configure(text="コピーしました")
 
@@ -639,7 +639,7 @@ class CellReview:
                                       command=self.save, state="disabled")
         self.save_button.pack(side="right")
         ttk.Button(footer, text="全件除外", style="Plain.TButton", command=self.clear_all).pack(side="right", padx=(0, 6))
-        ttk.Button(footer, text="操作 (F1)", style="Plain.TButton",
+        ttk.Button(footer, text="操作一覧 (F1)", style="Plain.TButton",
                    command=self.show_shortcuts).pack(side="right", padx=(0, 6))
         ttk.Label(footer, textvariable=self.count_text, style="Strong.TLabel").pack(side="left")
 
@@ -851,7 +851,7 @@ class CellReview:
         if s.ranges:
             row = ttk.Frame(card, style="CardRow.TFrame")
             row.pack(fill="x")
-            ttk.Label(row, text="AI の提案", style="Proposal.TLabel",
+            ttk.Label(row, text="AIの提案", style="Proposal.TLabel",
                       background=ui.SUBTLE).pack(side="left", padx=(0, 8))
             choices = ttk.Combobox(row, state="readonly", width=10, values=[r.a1 for r in s.ranges])
             self.range_choices = choices
@@ -901,14 +901,14 @@ class CellReview:
 
     def show_suggested(self, requested: CellRange) -> None:
         if self.active_suggestion() != self.suggestion:
-            self.status.set("AIが指定したスプレッドシートを開いてください")
+            self.status.set("AIが指定したスプレッドシートを開いてください．")
             return
         if not self.sheets:
-            self.status.set("先にスプレッドシートを読み込んでください")
+            self.status.set("先にスプレッドシートを読み込んでください．")
             return
         sheet = next((s for s in self.sheets if s.title == requested.sheet and s.has_grid), None)
         if sheet is None:
-            self.status.set(f"提案されたシート「{requested.sheet}」が，このスプレッドシートにありません")
+            self.status.set(f"提案されたシート「{requested.sheet}」が，このスプレッドシートにありません．")
             return
         if self.current is None or self.current.title != sheet.title:
             self._open_sheet(sheet, (requested.first_row, requested.first_col), requested)
@@ -1054,19 +1054,19 @@ class CellReview:
             self._idle("依頼された対象IDを変更できません．")
             return
         if spreadsheet_id is None:
-            self._idle("IDまたはURLの形式が正しくありません．URLは /spreadsheets/d/ を含むものを指定してください")
+            self._idle("IDまたはURLの形式が正しくありません．URLは /spreadsheets/d/ を含むものを指定してください．")
             return
         if spreadsheet_id == self.store.spreadsheet_id and self.sheets:
             self.id_text.set(spreadsheet_id)
             self.show_source()
-            self._idle("読み込み済みのスプレッドシートを表示しています")
+            self._idle("読み込み済みのスプレッドシートを表示しています．")
             return
         if self.store.count and not messagebox.askokcancel(
-            "確認", f"別のスプレッドシートを読み込むと，選択中の {self.store.count} 件が破棄されます．続けますか？", parent=self.root,
+            "スプレッドシートの切り替え", f"別のスプレッドシートを読み込むと，選択中の {self.store.count} 件が破棄されます．続けますか？", parent=self.root,
         ):
             self.id_text.set(self.store.spreadsheet_id)
             self.show_source()
-            self._idle("切り替えをキャンセルしました")
+            self._idle("切り替えを取り消しました．")
             return
         self.id_text.set(spreadsheet_id)
         self._busy("シート一覧を読み込み中…")
@@ -1079,7 +1079,7 @@ class CellReview:
         if token != self.request_id:
             return
         if extract_spreadsheet_id(self.id_text.get()) != spreadsheet_id:
-            self._idle("入力が変更されたため，読み込みを中止しました")
+            self._idle("入力が変更されたため，読み込みを中止しました．")
             return
         if exc is not None:
             self.load_failure_reason = outcome.reason_for(exc)
@@ -1121,15 +1121,15 @@ class CellReview:
         self.saved_keys = frozenset()
         self.detail_key = None
         self.detail_text.set(DETAIL_HINT)
-        self.grid.show_message("シートを選ぶと，先頭の範囲が表示されます")
+        self.grid.show_message("シートを選ぶと，先頭の範囲が表示されます．")
         self.refresh_sheet_list(force=True)
         self.refresh_selection()
         first = next((i for i, sheet in enumerate(sheets) if sheet.has_grid and not sheet.hidden),
                      next((i for i, sheet in enumerate(sheets) if sheet.has_grid), None))
         if first is None:
-            self._idle("セルを持つシートがありません")
+            self._idle("セルを持つシートがありません．")
             return
-        self._idle(f"シート {len(sheets)} 枚を読み込みました")
+        self._idle(f"シート {len(sheets)} 枚を読み込みました．")
         suggested_list = [r for r in self.active_suggestion().ranges
                           if any(s.title == r.sheet and s.has_grid for s in sheets)]
         if suggested_list:
@@ -1209,7 +1209,7 @@ class CellReview:
         sheet_title = self.current.title
         count = self.store.counts_by_sheet().get(sheet_title, 0)
         if not count:
-            self.status.set(f"シート「{sheet_title}」に選択中のセルはありません")
+            self.status.set(f"シート「{sheet_title}」に選択中のセルはありません．")
             return
         self._begin_undo()
         self.store.deselect_sheet(sheet_title)
@@ -1243,7 +1243,7 @@ class CellReview:
                 f"Google Sheets から読み込み，{self.target_label}に追加しますか？（読み込み中でも中止できます）",
                 parent=self.root,
             ):
-                self.status.set("読み込みをキャンセルしました")
+                self.status.set("読み込みを取り消しました．")
                 return
             if token != self._batch_token or not self.root.winfo_exists() or self.store.spreadsheet_id != spreadsheet_id:
                 return
@@ -1277,7 +1277,7 @@ class CellReview:
             self._batch_token += 1
         self._show_cancel_load(False)
         if had_job and not quiet:
-            self._idle("広範囲の読み込みを中止しました（読み込み済みのセルは利用できます）")
+            self._idle("広範囲の読み込みを中止しました．読み込み済みのセルは使えます．")
 
     def _next_batch_box(self) -> CellRange | None:
         job = self._batch_job
@@ -1306,7 +1306,7 @@ class CellReview:
                     job = self._batch_job
                     self._batch_job = None
                     self._show_cancel_load(False)
-                    self._idle(f"{job['label']} の読み込みが完了しました")
+                    self._idle(f"{job['label']} の読み込みが完了しました．")
                     job["on_complete"]()
                     self._fetch_view()
                     return
@@ -1451,7 +1451,7 @@ class CellReview:
             message += f"．シート側で値が変わったため，{dropped} 件の選択を解除しました"
         if self.failed_box:
             message += f"．未取得の範囲 {self.failed_box.a1} は「再試行」で読み込めます"
-        self._idle(message)
+        self._idle(message + "．")
         self._fetch_view()
 
     # --- context menu & shortcuts help -----------------------------------
@@ -1481,12 +1481,12 @@ class CellReview:
 
     def show_shortcuts(self) -> None:
         dialog = tk.Toplevel(self.root)
-        dialog.title("操作とショートカット")
+        dialog.title("操作一覧")
         dialog.transient(self.root)
         ui.fit_window(dialog, 520, 420, min_width=440, min_height=340)
         box = ttk.Frame(dialog, padding=18)
         box.pack(fill="both", expand=True)
-        ttk.Label(box, text="キーボード・マウス操作一覧", style="Title.TLabel").pack(anchor="w", pady=(0, 10))
+        ttk.Label(box, text="キーボードとマウスの操作", style="Title.TLabel").pack(anchor="w", pady=(0, 10))
         items = (
             ("クリック / ドラッグ", "橙枠の操作対象を変更（共有対象は変わりません）"),
             ("Shift + クリック / 矢印", "操作対象の矩形を伸縮"),
@@ -1538,7 +1538,7 @@ class CellReview:
         targets = self.store.mask_targets(areas)
         changed = {k: v for k, v in targets.items() if self.store.group_for(k) != v}
         if not changed:
-            self.status.set(f"変更なし．操作対象のうち{self.target_label}に追加済みの文字列・数値だけが対象です．")
+            self.status.set(f"変更はありません．仮名化できるのは，操作対象のうち{self.target_label}に追加済みの文字列と数値です．")
             return
         warnings = self.store.warnings(changed)
         # Only prompt when there are mixed-type warnings or explicit proposed-mask confirmation;
@@ -1672,7 +1672,7 @@ class CellReview:
         comparison = f"提案内 {inside}/{len(proposed)} 件，提案外 {len(candidates) - inside} 件" if proposed else ""
         originals = tuple(self.store.selected_originals())
         groups = dict(self.store.selected_keys())
-        if issues and not messagebox.askokcancel("保存前の確認", "\n".join(issues) + "\n確認画面に進みますか？", parent=self.root):
+        if issues and not messagebox.askokcancel("共有前の確認" if self.share else "保存前の確認", "\n".join(issues) + "\n確認画面に進みますか？", parent=self.root):
             return False
         suggested = self.suggestion.save_as
         dest_hint = f"shared/{suggested.name}" if (self.share and suggested) else ("shared/自動採番" if self.share else "")
@@ -1722,10 +1722,10 @@ class CellReview:
             self.status.set("追加が完了するか，読み込みを中止してから確認してください．")
             return
         if extract_spreadsheet_id(self.id_text.get()) != self.store.spreadsheet_id:
-            self.status.set("入力したIDが表示中のシートと一致しません．保存するシートのURLかIDを入力してください")
+            self.status.set("入力したIDが表示中のシートと一致しません．保存するシートのURLかIDを入力してください．")
             return
         if self.store.spreadsheet_id is None or not self.store.count:
-            self.status.set("保存するセルを選択してください")
+            self.status.set(f"{self.target_label}にセルを追加してください．")
             return
         spreadsheet_id = self.store.spreadsheet_id
         selected_keys = self.store.selected_keys()
@@ -1755,7 +1755,7 @@ class CellReview:
             try:
                 destination = self.choose_destination()
                 if not destination:
-                    self.status.set("保存を中止しました．選択は残っています")
+                    self.status.set("保存を中止しました．選択は残っています．")
                     return
                 if self.project:
                     root = projects.project(self.project.name).absolute()
@@ -1771,7 +1771,7 @@ class CellReview:
                 message = "同名のファイルがあります．別の名前で保存しますか？"
             except OSError:
                 message = "保存できませんでした．フォルダの場所，空き容量，書き込み権限を確認して，もう一度試しますか？"
-            self.status.set("保存できませんでした．選択は残っています")
+            self.status.set("保存できませんでした．選択は残っています．")
             if not messagebox.askokcancel("保存できませんでした", message, parent=self.root):
                 return
         self._record_save(spreadsheet_id, selected_keys)
@@ -1821,7 +1821,7 @@ class CellReview:
 
     def on_close(self) -> None:
         if self.store.count and self.store.selected_keys() != self.saved_keys and not messagebox.askokcancel(
-            "確認", f"選択内容に未保存の変更があります（現在 {self.store.count} 件）．保存せずに閉じますか？", parent=self.root,
+            "閉じる前の確認", f"選択内容に未保存の変更があります（現在 {self.store.count} 件）．保存せずに閉じますか？", parent=self.root,
         ):
             return
         self.unsaved_at_close = len(self.store.selected_keys() - self.saved_keys)

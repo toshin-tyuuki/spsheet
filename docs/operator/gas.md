@@ -31,7 +31,7 @@ uv run --locked --no-sync spsheet-read request gas --project "案件名" --stand
 uv run --locked --no-sync spsheet-read request gas --project "案件名" --id SPREADSHEET_ID --verify --result-format=json
 ```
 
-確認画面は開かない．`verified` のときだけ，[公開参照](../user/results.md)の `locator` にある共有済みファイルを分析する．参照がないときは世代IDからパスを推測しない．照合失敗なら理由と依頼番号を人に伝え，分析を止める．旧版，履歴未確定，記録不一致のときは人が世代・実行環境・公開記録を照合するまで再共有しない．検査後の変更は検出できない．
+確認画面は開かない．`verified` のときだけ，[公開参照](results.md)の `locator` にある共有済みファイルを分析する．参照がないときは世代IDからパスを推測しない．照合失敗なら理由と依頼番号を人に伝え，分析を止める．旧版，履歴未確定，記録不一致のときは人が世代・実行環境・公開記録を照合するまで再共有しない．検査後の変更は検出できない．
 
 [仮名の対応条件](../user/gas.md#仮名の対応)を確認し，未解決の参照を同一の対象とみなさない．
 

@@ -12,8 +12,7 @@
 | GASを共有・変更する | [GASソースの共有と変更](user/gas.md) |
 | 変更案を確認・適用する | [変更案の確認と適用](user/write.md) |
 | 案件の保存先や出力を調べる | [読み取りリファレンス](user/reference.md) |
-| 許可や履歴を管理する | [許可と実行履歴](user/auto.md) |
-| 結果を照合する | [結果と公開参照](user/results.md) |
+| 許可や履歴を管理し，結果を照合する | [許可と実行履歴](user/auto.md) |
 
 ## AIが参照する手順
 
@@ -23,6 +22,7 @@
 - [セル値の共有](operator/cells.md)
 - [GASソースの共有と変更案](operator/gas.md)
 - [変更案の作成と送信](operator/write.md)
+- [コマンドの結果と照合](operator/results.md)（機械可読の結果．連携するプログラムもこの仕様に従う）
 
 ## 開発・設計
 

@@ -11,7 +11,7 @@ description: Analyze Google Sheets, maintain analysis notes, and prepare or subm
 
 ## 実行前フックによる拒否
 
-[拒否時の手順](../../../AGENTS.md#実行前フックが操作を拒否したとき)に従い，拒否された操作とその結果を前提とする作業を止める．再試行，別の手段での実行，制限の変更は行わない．認証情報やセル値を含めずに，拒否された操作，理由，止めた作業を伝え，人の対応を待つ．拒否された操作に依存しない作業は続けてよい．人から返答があっても，人専用の操作は代行しない．
+[拒否時の手順](../../../AGENTS.md#実行前フックが操作を拒否したとき)に従い，拒否された操作とその結果を前提とする作業を止める．再試行，別の手段での実行，制限の変更は行わない．ただし，入力の構文を解析できなかった拒否だけは，構文を直して1回だけ送り直してよい．認証情報やセル値を含めずに，拒否された操作，理由，止めた作業を伝え，人の対応を待つ．拒否された操作に依存しない作業は続けてよい．人から返答があっても，人専用の操作は代行しない．
 
 ## 案件と共有結果
 
@@ -35,7 +35,7 @@ GASは人が共有した当該案件の `sources/` だけを使い，分析前�
 
 ## 結果と完了待ち
 
-`request` と `plan` の結果は `--result-format=json` で受け取り，[結果仕様](../../../docs/user/results.md)に従って読む．旧形式の終了コード0だけで全件適用と判断しない．成功結果が示す範囲だけを適用済みと扱う．
+`request` と `plan` の結果は `--result-format=json` で受け取り，[結果仕様](../../../docs/operator/results.md)に従って読む．終了コード0だけで全件適用と判断しない．成功結果が示す範囲だけを適用済みと扱う．
 
 `request` と送信付き `plan` は人の確認が終わるまで実行中になる．ハーネスがバックグラウンド実行へ移した場合は，別の依頼を出さず同じ実行の完了を待つ．次の場合は再送せず，人に履歴と対象の照合を依頼する．
 
@@ -44,7 +44,7 @@ GASは人が共有した当該案件の `sources/` だけを使い，分析前�
 
 `status` が `artifact_released` または `verified` のときだけ，同じ結果の `public_artifact_ref` を使う．指定された案件内で `project`，`scope`，`locator`，`sha256` を照合し，場所を補完したり周辺ファイルを探したりしない．`release_handle` だけではファイルを特定できない．
 
-失敗に `stage` や `reason` があれば，その意味を[結果仕様](../../../docs/user/results.md)の表で引いて人に伝える．原因を推測で補わない．`retry_available` で `safe_next=ask_human_review` なら，人に `spsheet-write retry` での新しい確認を案内する．`ask_human_reconcile` なら先に照合を頼む．出力名を変えて送り直さない．
+失敗に `stage` や `reason` があれば，その意味を[結果仕様](../../../docs/operator/results.md)の表で引いて人に伝える．原因を推測で補わない．`retry_available` で `safe_next=ask_human_review` なら，人に `spsheet-write retry` での新しい確認を案内する．`ask_human_reconcile` なら先に照合を頼む．出力名を変えて送り直さない．
 
 画面の操作・終了と `spsheet-write retry` は人が行う．
 

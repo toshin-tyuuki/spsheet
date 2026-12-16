@@ -31,6 +31,8 @@ uv run --locked --no-sync python tests/_manage_ui_probe.py
 
 開発環境は任意コードを実行できる．実案件のオンライン依頼や管理画面は起動せず，鍵・許可・承認データにも触れない．詳しい判定と保護範囲は[実行前フックの設計](hooks.md)にある．
 
+コマンドの入口（`spsheet-read` など）は作業ディレクトリを `sys.path` に加えずに起動する．作業ディレクトリ内の `gspread.py` などで依存モジュールを差し替えられないようにするためである．`python -m spsheet_get.structure` のようにモジュールとして実行する場合は `python -P` を付ける．
+
 ## 依存関係の保守
 
 Python 3.14以降を使う．直接使うライブラリは該当パッケージで宣言する．更新時は `uv lock --upgrade-package パッケージ名` で対象を絞り，`uv sync --locked`，全テスト，必要な性能測定を行う．`uv.lock` を管理し，移行に必要な変更を[変更履歴](../../CHANGELOG.md)に残す．
@@ -64,7 +66,7 @@ Google Sheets側には，読み取った状態と更新時点のあいだの外�
 
 ## 文書の配置
 
-利用者向けの操作は `docs/user/`，AIエージェント向けの手順は `docs/operator/`，実装と保守の判断は `docs/developer/` に置く．現行の操作方法と実装契約は各領域の文書を正本とし，過去の工程記録はGit履歴を参照する．別途委任された [2026-12-16の再監査](../audit/2026-12-16-reliability.md) と [第2次オフライン受入](../audit/2026-12-16-phase2.md) は仕様の正本ではない．
+利用者向けの操作は `docs/user/`，AIエージェント向けの手順は `docs/operator/`，実装と保守の判断は `docs/developer/` に置く．現行の操作方法と実装契約は各領域の文書を正本とする．監査や受入の記録はリポジトリに置かず，過去の工程はGit履歴を参照する．
 
 [実行方式と許可判定](on-demand.md) · [ハーネスのフック設計](hooks.md) · [GAS設計](gas.md)
 

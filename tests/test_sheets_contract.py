@@ -17,7 +17,7 @@ from spsheet_write.changes import ChangePlan, ReviewError, SendRejected
 from test_changes import ADD, WRITE, op, plan
 from test_write import PLAN, SID, metadata
 
-# Projections from Google, not from spsheet's masks. See docs/audit/2026-12-16-phase2-api.md.
+# Projections from Google's published Discovery document, not from spsheet's masks.
 FIXTURES = Path(__file__).parent / "fixtures"
 DISCOVERY = json.loads((FIXTURES / "sheets-get-20261209.json").read_text("utf-8"))
 BATCH = json.loads((FIXTURES / "sheets-batch-20261209.json").read_text("utf-8"))

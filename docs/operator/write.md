@@ -57,7 +57,7 @@ AIは保存先，対象と変更内容，削除・消去の有無を人に伝え
 | --- | --- |
 | add | `rows` 行，`cols` 列の新規タブ |
 | rename / delete | 改名先は `title`．タブ全体を削除する場合は追加項目なし |
-| write | `range` と同じ形の二次元配列 `values`．文字列，数値，真偽値，消去用の `null`，数式用の `{"formula":"=A2+B2"}` を指定．文字列の先頭の = は文字のまま |
+| write | `range` と同じ形の二次元配列 `values`．同じセルを複数の `write` で指定しない．文字列，数値，真偽値，消去用の `null`，数式用の `{"formula":"=A2+B2"}` を指定．文字列の先頭の = は文字のまま |
 | append | 最終データ行の下にA列から追記．`values` は同じ列数の行を並べた二次元配列．文字列・数値・真偽値に限る．例 `{"op":"append","sheet":"記録","values":[["2026-12-14",42]]}` |
 | insert / remove / move | `axis` は ROWS または COLUMNS．`start` は1から数えた位置，`count` は行数・列数．移動は操作前の位置 `before` の直前へ |
 | sort | `range` を `column`（例 C）で並べ替える．`order` は ASCENDING または DESCENDING．見出しを除いて指定する |

@@ -796,7 +796,7 @@ class CellInteractionTest(unittest.TestCase):
             self.app.save()
         review.assert_not_called()
         self.assertIsNone(self.app.release)
-        self.assertIn("選択してください", self.app.status.get())
+        self.assertIn("セルを追加してください", self.app.status.get())
 
     def test_decline_and_private_save_never_release_or_choose_a_project_path(self):
         app = self.app
