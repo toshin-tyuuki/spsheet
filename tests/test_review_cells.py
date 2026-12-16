@@ -1508,6 +1508,28 @@ class ScreenTest(unittest.TestCase):
         self.assertFalse(result.commands.winfo_ismapped())
         result.destroy()
 
+    def test_cell_dialogs_take_keyboard_focus_and_escape_closes_them(self):
+        self.load()
+        self.add_cell(2, 1)
+        self.app.grid.body.focus_force()
+        self.settle()
+
+        dialog = rc.ConfirmDialog(self.root, self.app.store.selected_candidates(), share=True)
+        self.settle()
+        self.assertIs(dialog.focus_get(), dialog)
+        dialog.event_generate("<Escape>")
+        self.assertFalse(dialog.winfo_exists())
+        self.assertFalse(dialog.result)
+        self.assertEqual(self.app.store.count, 1)
+
+        self.app.grid.body.focus_force()
+        self.app.show_shortcuts()
+        self.settle()
+        dialog, = [child for child in self.root.winfo_children() if isinstance(child, rc.tk.Toplevel)]
+        self.assertIs(dialog.focus_get(), dialog)
+        dialog.event_generate("<Escape>")
+        self.assertFalse(dialog.winfo_exists())
+
     def test_sharing_requires_a_separate_action_and_returns_only_metadata(self):
         from tkinter import ttk
 

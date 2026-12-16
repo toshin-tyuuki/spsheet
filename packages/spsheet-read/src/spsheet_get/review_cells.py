@@ -412,6 +412,7 @@ class ConfirmDialog(tk.Toplevel):
         self.protocol("WM_DELETE_WINDOW", self._cancel)
         self.bind("<Escape>", lambda _e: self._cancel())
         self.grab_set()
+        self.focus_set()
 
     def _populate(self) -> None:
         query = self.filter_text.get().strip().casefold()
@@ -1507,6 +1508,7 @@ class CellReview:
         ttk.Button(box, text="閉じる", style="Primary.TButton", command=dialog.destroy).pack(anchor="e", pady=(12, 0))
         dialog.bind("<Escape>", lambda _e: dialog.destroy())
         dialog.grab_set()
+        dialog.focus_set()
 
     # --- selection & masking ---------------------------------------------
     def change_mask(self, *, clear=False, proposed=False, all_sheets=False) -> None:
