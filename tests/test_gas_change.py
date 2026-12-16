@@ -3,6 +3,7 @@ from dataclasses import asdict
 import json
 import os
 import stat
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -206,6 +207,27 @@ class GasChangeTest(OfflineProject):
         self.assertEqual(self.apply(path)[0], 1)
         self.assertIn("受付済み", self.out.getvalue())
         self.assertEqual(len(self.candidates()), 1)
+
+    @unittest.skipUnless(os.name == "nt", "Windows ACL test")
+    def test_candidate_allows_read_only_ancestors_and_keeps_files_private(self):
+        def grant(path, rights):
+            subprocess.run(["icacls.exe", str(path), "/grant:r", f"*S-1-1-0:{rights}"],
+                           check=True, capture_output=True, timeout=10)
+
+        grant(self.home, "(OI)(CI)(RX)")
+        self.assertFalse(share.verify_release_acl((self.home, self.home / "sources")))
+        self.assertEqual(self.apply(self.util_plan())[0], 0, self.out.getvalue() + self.err.getvalue())
+        candidate, = self.candidates()
+        sample = candidate / "lib" / "Util.gs"
+        self.assertTrue(share.verify_release_acl((candidate, sample)))
+        grant(sample, "(RX)")
+        self.assertFalse(share.verify_release_acl((sample,), read_only_parents=(sample,)))
+
+        grant(self.home, "(OI)(CI)(M)")
+        plan = self.plan([{"file": "lib/Util.gs", "old": "return 1;", "new": "return 3;"}])
+        self.assertEqual(self.apply(plan)[0], 1)
+        self.assertIn("非公開候補のアクセス制限を確認できません", self.out.getvalue())
+        self.assertEqual(self.candidates(), [candidate])
 
     def test_candidate_preserves_line_endings_and_byte_order_mark(self):
         self.place({"lib/Util.gs": b"\xef\xbb\xbf" + UTIL.replace("\n", "\r\n").encode()})

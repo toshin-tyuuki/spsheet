@@ -387,8 +387,8 @@ def _win32_acl_api():
     return _WIN32_ACL_API
 
 
-def verify_release_acl(paths):
-    """Fail closed unless this user owns the tree and other principals cannot modify it."""
+def verify_release_acl(paths, *, read_only_parents=()):
+    """Require private paths, allowing read and traverse on designated Windows ancestors."""
     paths = [projects.direct(Path(path)) for path in paths]
     if os.name != "nt":
         owner = os.geteuid()
@@ -427,6 +427,7 @@ def verify_release_acl(paths):
             close_handle(token)
 
         trusted = {current_sid, "S-1-5-18", "S-1-5-32-544", "S-1-3-4"}
+        read_execute = 0x001200A9  # FILE_GENERIC_READ | FILE_GENERIC_EXECUTE
         allow_types = {0, 5, 9, 11}  # standard, object, callback and callback-object allow ACEs
         non_allow_types = {1, 2, 3, 6, 7, 8, 10, 12, 13, 16, 17, 18, 19, 20, 21}
         for path in paths:
@@ -460,7 +461,9 @@ def verify_release_acl(paths):
                         flags = ctypes.cast(ace.value + 8, ctypes.POINTER(wintypes.DWORD)).contents.value
                         sid_offset = 12 + (16 if flags & 1 else 0) + (16 if flags & 2 else 0)
                     if sid_string(ctypes.c_void_p(ace.value + sid_offset)) not in trusted:
-                        return False
+                        mask = ctypes.cast(ace.value + 4, ctypes.POINTER(wintypes.DWORD)).contents.value
+                        if path not in read_only_parents or not path.is_dir() or mask & ~read_execute:
+                            return False
             finally:
                 local_free(descriptor)
         return True

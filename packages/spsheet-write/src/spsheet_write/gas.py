@@ -501,21 +501,23 @@ class Change:
         root = projects.direct(private / "candidates")
         # Create each component separately: parents=True would apply the process umask to
         # intermediate directories and can leave a readable tree under umask 022.
-        for folder in (home, sources, private, root):
+        parents = (home, sources)
+        for folder in (*parents, private, root):
             if not folder.exists():
                 folder.mkdir(mode=0o700)
-            if not share.verify_release_acl((folder,)):
+            if not share.verify_release_acl((folder,), read_only_parents=parents):
                 raise ReviewError("候補の非公開領域を安全に確認できません．", reason="gas_candidate_acl")
         stage = projects.direct(root / f".stage-{candidate_id}")
         final = projects.direct(root / candidate_id)
         stage.mkdir(mode=0o700)
-        if not share.verify_release_acl((home, sources, private, root, stage)):
+        if not share.verify_release_acl((*parents, private, root, stage), read_only_parents=parents):
             shutil.rmtree(stage, ignore_errors=True)
             raise ReviewError("候補の非公開領域を安全に確認できません．", reason="gas_candidate_acl")
         try:
             for name, body in data.items():
                 share.write_private(stage, name, body)
-            if not share.verify_release_acl((home, sources, private, root, stage, *stage.rglob("*"))):
+            if not share.verify_release_acl((*parents, private, root, stage, *stage.rglob("*")),
+                                            read_only_parents=parents):
                 raise ReviewError("候補のファイル権限を安全に確認できません．", reason="gas_candidate_acl")
             # Verify again after staging, not twice before writing. The DB
             # fence serializes local policy changes, not external editors.
@@ -533,7 +535,8 @@ class Change:
             raise
         # A failure after rename is a possibly completed output. Keep it and leave the
         # durable intent unresolved for reconciliation; never retry into a second candidate.
-        if (not share.verify_release_acl((home, sources, private, root, final, *final.rglob("*")))
+        if (not share.verify_release_acl((*parents, private, root, final, *final.rglob("*")),
+                                         read_only_parents=parents)
                 or _candidate_tree_digest(final) != artifact_digest):
             raise RuntimeError("候補は配置されましたが，内容または権限を照合できません．")
         return candidate_id
