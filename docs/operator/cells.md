@@ -64,7 +64,7 @@ uv run --locked --no-sync spsheet-read request header --project "案件名" --id
 <a id="構造に取り込む"></a>
 ### 構造に取り込む
 
-構造と共有セルを一つのJSONで扱う必要があり，同じ対象の構造取得が委任されている場合は，次のコマンドで取り込む．`--reviewed-cells` には `shared/` 内のファイル名だけを渡し，渡すファイルにも上の利用条件を当てはめる．
+数式・設定と共有済みのセル値を一つのJSONで扱う必要があり，同じファイルの数式や設定の取得が委任されている場合は，次のコマンドで取り込む．`--reviewed-cells` には `shared/` 内のファイル名だけを渡し，渡すファイルにも上の利用条件を当てはめる．
 
 ```text
 uv run --locked --no-sync spsheet-read request structure SPREADSHEET_ID --project "案件名" --reviewed-cells "ファイル名.json" --result-format=json

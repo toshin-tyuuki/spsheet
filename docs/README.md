@@ -8,7 +8,8 @@
 | --- | --- |
 | Googleの認証・共有を設定する | [サービスアカウントの作成，鍵の管理，接続エラー](user/service-account.md) |
 | AI環境でspsheetを開く | [AIハーネスの導入と確認](user/agent-installation.md) |
-| 自分で取得・確認する | [構造の取得](user/reference.md#structure) · [セルの選択](user/cells.md) · [共有前の確認](user/cells.md#check-file) |
+| AIに何が見えるかを確認する | [数式とセル値の違い，限定と詳細の比較](user/reference.md#disclosure) |
+| 自分で取得・確認する | [数式や設定の取得](user/reference.md#structure) · [セルの選択](user/cells.md) · [共有前の確認](user/cells.md#check-file) |
 | GASを共有・変更する | [GASソースの共有と変更](user/gas.md) |
 | 変更案を確認・適用する | [変更案の確認と適用](user/write.md) |
 | 案件の保存先や出力を調べる | [読み取りリファレンス](user/reference.md) |
@@ -18,7 +19,7 @@
 
 [実行AI用スキル](../.agents/skills/spsheet/SKILL.md)を共通の入口とし，個別操作は以下の手順に従う．
 
-- [構造の調査](operator/read.md)
+- [タブ，数式，設定の調査](operator/read.md)
 - [セル値の共有](operator/cells.md)
 - [GASソースの共有と変更案](operator/gas.md)
 - [変更案の作成と送信](operator/write.md) · [書式・入力規則・条件付き書式](operator/formatting.md)
