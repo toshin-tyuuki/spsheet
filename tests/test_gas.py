@@ -663,6 +663,60 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
         self.assertEqual(self.request("--id", BOUND, review=full)[0], 1)
         self.assertFalse((self.project / "sources").exists())
 
+    def test_gas_target_must_be_unambiguous_before_share_or_verify(self):
+        base = ["--project", self.project.name]
+        for target in (["--standalone", ""], ["--standalone="], ["--standalone", "集計①"],
+                       ["--standalone", "申込", "--standalone=集計"],
+                       ["--standalone", "申込", "--standalone"], ["--standalone", "--standalone"],
+                       ["--id", BOUND, "--id=" + MASTER], ["--id", BOUND, "--id", BOUND]):
+            for mode in ([], ["--verify"]):
+                with self.subTest(target=target, mode=mode), self.assertRaises(execution.Rejected):
+                    execution.read_request("gas", base + target + mode)
+
+    def test_standalone_labels_allow_width_and_case_but_not_compatibility_aliases(self):
+        self.assertEqual(gas.standalone_label("ｶﾞｽＡ１"), gas.standalone_label("ガスa1"))
+        for alias, existing in (("集計①", "集計1"), ("第Ⅳ期", "第iv期"), ("㍿管理", "株式会社管理"),
+                                ("Straße", "strasse")):
+            with self.subTest(alias=alias):
+                with self.assertRaises(ValueError):
+                    gas.standalone_label(alias)
+                self.assertFalse(gas.is_standalone(f"{gas.STANDALONE}-{alias}"))
+                self.assertTrue(gas.is_standalone(f"{gas.STANDALONE}-{existing}"))
+
+    def test_standalone_detail_is_per_review_and_respects_reference_limits(self):
+        names = cell_exports.project_pseudonyms(self.project)
+        store = self.history()
+        code = (f"// 合成コメント\nconst SLACK_TOKEN = '{SLACK}';\n"
+                f"SpreadsheetApp.openById('{MASTER}').getSheetByName('顧客台帳');")
+
+        def detail(project, sid, maximum, pseudonyms, full_books, *, standalone, on_update_disclosure):
+            self.assertIsNone(sid)
+            self.assertIsNone(on_update_disclosure)
+            self.assertEqual(maximum, "full")
+            return gas.prepare(project, sid, "full", pseudonyms, full_books, standalone=standalone)
+
+        for target in (["--standalone"], ["--standalone", "申込"]):
+            label = gas.standalone_label(*target[1:])
+            self.place(gas.ensure_folder(self.project, standalone=label), {"Main.gs": code})
+            self.assertEqual(self.request(*target, review=detail)[0], 0, self.err.getvalue())
+            folder, raw, files = gas.verified_contents(self.project, None, names, standalone=label)
+            self.assertEqual(json.loads(raw)["disclosure"], "full")
+            body = files["Main.gs"].decode()
+            self.assertIn("合成コメント", body)
+            self.assertIn(names.sheet(MASTER, "顧客台帳"), body)
+            for private in (MASTER, "顧客台帳", SLACK):
+                self.assertNotIn(private, body)
+
+            def lower(*args, **kwargs):
+                bundle = detail(*args, **kwargs)
+                self.assertIn(MASTER, bundle.revealed)
+                store.update(MASTER, {}, disclosure="limited")
+                return bundle
+
+            store.update(MASTER, {}, disclosure="full")
+            self.assertEqual(self.request(*target, review=lower)[0], 1)
+            self.assertEqual(gas.verified_contents(self.project, None, names, standalone=label)[0], folder)
+
     def test_standalone_scripts_have_their_own_folder(self):
         folder = gas.ensure_folder(self.project)
         self.place(folder, {"Main.gs": "function run() { SpreadsheetApp.openById('%s').getSheetByName('顧客台帳'); "

@@ -130,7 +130,7 @@ Gitはグローバルオプションを先に消費し，サブコマンドご�
 
 `commit -am` などは既知のフラグを順に読み，値を取るオプションで残りの文字か次の引数を消費する．tag・stash push・merge・notes add/appendのメッセージや[ghのPR作成](https://cli.github.com/manual/gh_pr_create)・Issue編集などの本文はデータ，メッセージファイルや `--body-file` は入力として扱う．PowerShellの表示コマンドでもリダイレクト先は独立に検査する．[New-Item](https://learn.microsoft.com/powershell/module/microsoft.powershell.management/new-item)の `-Value` は通常は内容，リンク種別が明示されていれば参照先とする．
 
-spsheetの引数は，コマンドごとに `CLI_ARGS` に定義し，標準の `argparse` で解析する．`-o` と `--output` は同じオプションの別名で，併用した場合は最後の指定だけを出力先として検査する（`store`）．`CLI_APPEND` にあるオプションは指定順に値を蓄積する（`append`）．1回の指定で `--sheet` は1個，`--range-note`・`--mask-group` は2個の値を取る．`--send` などのフラグは値を取らない（`store_true`）．`request gas` の `--standalone` は値を省略できる（`"?"`）．
+spsheetの引数は，コマンドごとに `CLI_ARGS` に定義し，標準の `argparse` で解析する．`-o` と `--output` は同じオプションの別名で，併用した場合は最後の指定だけを出力先として検査する（`store`）．`CLI_APPEND` にあるオプションは指定順に値を蓄積する（`append`）．1回の指定で `--sheet` は1個，`--range-note`・`--mask-group` は2個の値を取る．`--send` などのフラグは値を取らない（`store_true`）．`request gas` では対象の重複をCLI側で拒否するため，`--id` と `--standalone` も `append` とする．`--standalone` は値を省略できる（`"?"`）．
 
 `CLI_INPUTS` と `CLI_OUTPUTS` には解析後の引数名を登録する．フックは実CLIのモジュールを読み込まない．値の検証や案件内の保存先の決定は実CLIが行う．CLI変更時は [ArgumentTest](../../tests/test_guard.py) で，別名の組み合わせ，引数の個数，値の処理方式が実CLIと一致することを確認する．パスを取る引数を追加したら，抽出結果と許可・拒否の両方を試験する．
 

@@ -438,10 +438,10 @@ else:
 
     def test_gas_publication_uncertain_returns_publication_unknown(self):
         from spsheet_get import gas
-        releases = Path("projects/demo/sources/standalone/releases")
+        releases = Path("projects/demo/sources") / gas.STANDALONE / "releases"
         releases.mkdir(parents=True, exist_ok=True)
-        bundle = gas.Bundle(spreadsheet_id=None, title="standalone", folder=self.folder,
-                            disclosure="limited", label="standalone", results=[], skipped=[])
+        bundle = gas.Bundle(spreadsheet_id=None, title=gas.STANDALONE, folder=self.folder,
+                            disclosure="limited", label=gas.STANDALONE, results=[], skipped=[])
 
         def uncertain(_store, _project, _bundle, _pseudonyms, *, publisher=None):
             publisher(releases / ("rel-" + "a" * 32), "b" * 64, lambda: None)

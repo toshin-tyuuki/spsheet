@@ -773,14 +773,14 @@ def cli_parser(signature):
     import argparse
 
     parser = argparse.ArgumentParser(add_help=False, exit_on_error=False)
+    # GAS collects every target to reject duplicates. Other reads still store a single --id.
+    append = CLI_APPEND | {"--id", "--standalone"} if signature == CLI_ARGS["read request gas"] else CLI_APPEND
     for key, count in signature.items():
         names = (key,) if isinstance(key, str) else key
         if count == 0:
             parser.add_argument(*names, action="store_true")
-        elif count == "?":
-            parser.add_argument(*names, nargs="?", const=True)
         else:
-            action = "append" if names[0] in CLI_APPEND else "store"
+            action = "append" if names[0] in append else "store"
             parser.add_argument(*names, action=action, nargs=None if count == 1 else count)
     return parser
 

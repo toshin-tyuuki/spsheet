@@ -658,6 +658,24 @@ class GasChangeTest(OfflineProject):
         self.assertIn("function main()", (folder / "gas" / "Main.gs").read_text(encoding="utf-8"))
         self.assertIn("function start()", (self.candidates()[-1] / "Main.gs").read_text(encoding="utf-8"))
 
+    def test_named_scripts_with_identical_code_cannot_exchange_manifests(self):
+        def review(project, sid, maximum, pseudonyms, full_books=None, *, standalone, **_):
+            return share.prepare(project, sid, "limited", pseudonyms, full_books, standalone=standalone)
+
+        labels = [share.standalone_label(name) for name in ("集計1", "集計2")]
+        for name, label in zip(("集計1", "集計2"), labels):
+            folder = share.ensure_folder(self.project, standalone=label)
+            (folder / "gas" / "Util.gs").write_text(UTIL, encoding="utf-8")
+            args = ["request", "gas", "--project", self.project.name, "--standalone", name]
+            with patch.object(share, "review", side_effect=review):
+                self.assertEqual(read.main(args), 0)
+            self.assertEqual(read.main([*args, "--verify"]), 0)
+        edits = [{"file": "Util.gs", "old": "return 1;", "new": "return 2;"}]
+        first = gas.with_base(self.project, gas.GasPlan(labels[0], "合成", edits))
+        with self.assertRaises(ReviewError) as error:
+            gas.with_base(self.project, gas.GasPlan(labels[1], "合成", edits, first.manifest))
+        self.assertEqual(error.exception.reason, "gas_plan_stale")
+
     def test_named_standalone_scripts_are_shared_and_changed_separately(self):
         unnamed = share.ensure_folder(self.project)
         named = share.ensure_folder(self.project, standalone=share.standalone_label("フォームA"))

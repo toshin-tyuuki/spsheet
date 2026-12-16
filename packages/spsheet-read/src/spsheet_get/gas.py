@@ -140,10 +140,16 @@ def find(root, spreadsheet_id):
 
 def standalone_label(name=None):
     """Drop folder and shared label of a standalone script. The unnamed one keeps its original place."""
-    if not name:
+    if name is None:
         return STANDALONE
-    # Paths are compared case-insensitively (normcase), so names differing only in case or width are one name.
-    name = unicodedata.normalize("NFKC", name).casefold()
+    # Preserve existing labels, but refuse aliases such as ① → 1 and ß → ss.
+    width_folded = "".join(unicodedata.normalize("NFKC", c)
+                           if unicodedata.decomposition(c).startswith(("<wide>", "<narrow>")) else c
+                           for c in name)
+    normalized = unicodedata.normalize("NFKC", name)
+    name = normalized.casefold()
+    if unicodedata.normalize("NFC", width_folded) != normalized or len(name) != len(normalized):
+        raise ValueError("独立型スクリプトの名前に丸数字などの互換文字や複数文字に展開される文字は使えません．")
     if not STANDALONE_NAME.fullmatch(name):
         raise ValueError("独立型スクリプトの名前は，文字か数字で始まる40文字以内（文字，数字，_，-，・，ー）にしてください．")
     return projects.component(f"{STANDALONE}-{name}")
@@ -726,13 +732,14 @@ class GasReview:
             )
             if self.maximum == "full" and self.on_update_disclosure is not None:
                 self.lower_limit_button.pack(side="right")
-            ttk.Radiobutton(
-                levels,
-                text="詳細　認証情報以外の文字列とコメントを含める（他ファイルのタブ名やIDはそのファイルの上限に従う）",
-                variable=self.choice, value="full", command=self._on_level_change,
-            ).pack(anchor="w", pady=(3, 0))
         else:
             self.lower_limit_button = None
+        detail = "詳細" if spreadsheet_id else "詳細（今回のみ）"
+        ttk.Radiobutton(
+            levels,
+            text=f"{detail}　認証情報以外の文字列とコメントを含める（参照先のタブ名やIDはそのファイルの上限に従う）",
+            variable=self.choice, value="full", command=self._on_level_change,
+        ).pack(anchor="w", pady=(3, 0))
 
         # Legend for redacted markers
         legend = ttk.Frame(frame)

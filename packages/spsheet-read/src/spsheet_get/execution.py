@@ -75,13 +75,15 @@ def read_request(kind, argv):
         structure_paths(args)
         sid = args.spreadsheet_id
     elif kind == "gas":
+        if len(args.spreadsheet_id or args.standalone) != 1:
+            raise Rejected("--id または --standalone を一度だけ指定してください．")
         if args.spreadsheet_id is not None:
-            args.spreadsheet_id = cell_args.extract_spreadsheet_id(args.spreadsheet_id)
+            args.spreadsheet_id = cell_args.extract_spreadsheet_id(args.spreadsheet_id[0])
             if args.spreadsheet_id is None:
                 raise Rejected("スプレッドシートのIDを確認してください．")
         else:
             try:
-                args.standalone = gas.standalone_label(args.standalone)
+                args.standalone = gas.standalone_label(args.standalone[0])
             except ValueError as exc:
                 raise Rejected(str(exc)) from None
         sid = args.spreadsheet_id
@@ -116,9 +118,10 @@ def gas_parser(prog):
     parser = argparse.ArgumentParser(prog=prog, description="人が配置したGASソースを確認画面で隠蔽し，共有を確定した内容を案件の sources/ に保存します．")
     projects.add_project_option(parser, required=True)
     target = parser.add_mutually_exclusive_group(required=True)
-    target.add_argument("--id", dest="spreadsheet_id", metavar="ID_OR_URL", help="GASが関連付けられたスプレッドシートのIDまたはURL")
+    target.add_argument("--id", dest="spreadsheet_id", action="append", metavar="ID_OR_URL",
+                        help="GASが関連付けられたスプレッドシートのIDまたはURL")
     parser.add_argument("--verify", action="store_true", help="共有済みGASを実行側の記録と照合する")
-    target.add_argument("--standalone", nargs="?", const="", metavar="名前",
+    target.add_argument("--standalone", action="append", nargs="?", metavar="名前",
                         help="案件の独立型スクリプト．名前を付けると別の配置フォルダと共有先を使う")
     return parser
 
@@ -541,8 +544,10 @@ class _FullBooks:
 def publish_gas(store, project, bundle, pseudonyms, *, publisher):
     """Share a confirmed bundle after rechecking every limit it relied on."""
     sid = bundle.spreadsheet_id
-    if bundle.disclosure == "full" and (not sid or store.disclosure(sid) != "full") or any(
-            store.disclosure(book) != "full" for book in bundle.revealed):
+    books = set(bundle.revealed)
+    if bundle.disclosure == "full" and sid is not None:
+        books.add(sid)
+    if any(store.disclosure(book) != "full" for book in books):
         raise Rejected("開示上限が変更されたため，詳細なGASソースの共有を中止しました．", "policy_changed")
     return gas.publish(project, bundle, pseudonyms, publisher=publisher)
 
@@ -671,13 +676,16 @@ def _perform(store, kind, args, mode, before_publish, policy):
             return True
 
         try:
-            bundle = gas.review(args.project, sid, policy.ceiling if policy else "limited", pseudonyms,
-                                full_books, on_update_disclosure=update_gas_disclosure,
+            # Standalone disclosure is chosen for this review only. No stored grant or ceiling.
+            bundle = gas.review(args.project, sid, policy.ceiling if sid is not None else "full", pseudonyms,
+                                full_books, on_update_disclosure=update_gas_disclosure if sid is not None else None,
                                 standalone=args.standalone or gas.STANDALONE)
         except gas.ReviewFailed:
             raise Rejected("GASの確認画面で処理を継続できませんでした．", "review_ui", "review") from None
         if bundle is None:
             return {"ok": False, "declined": True, "status": "見送り"}
+        if bundle.spreadsheet_id != sid or (sid is None and bundle.label != args.standalone):
+            raise Rejected("確認したGASと依頼の対象が一致しません．", "gas_release_mismatch", "review")
         if policy:
             before_publish.basis.update(book_rev=policy.book_rev)
         before_publish.basis.update(references=full_books.versions)
