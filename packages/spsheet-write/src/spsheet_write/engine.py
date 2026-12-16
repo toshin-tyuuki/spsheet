@@ -155,6 +155,62 @@ class Store(access.Store):
                             (digest, book or plan.spreadsheet_id, int(time.time()), "確認中", operations(plan)))
         return digest
 
+    def _retry_history(self, digest, legacy):
+        """Read-only decision shared by duplicate guidance and the locked human retry.
+
+        The caller holds the execution lock. A previous review left unfinished
+        by an interrupted process did not cross the dispatch boundary.
+        """
+        owner = self.db.execute(
+            "SELECT owner_attempt FROM reservation_owners WHERE digest=?", (digest,)
+        ).fetchone()
+        opaque = self.db.execute("SELECT 1 FROM reservations WHERE digest=?", (digest,)).fetchone()
+        if opaque and not owner and not self.db.execute(
+                "SELECT 1 FROM legacy_job_aliases WHERE canonical_digest=? AND reservation_owned=1",
+                (digest,)).fetchone():
+            return None
+        attempts = self.db.execute(
+            "SELECT attempt_id,state,effect FROM attempts WHERE proposal_ref IN (?,?)",
+            (digest, legacy),
+        ).fetchall()
+        if owner and not any(identifier == owner[0] for identifier, _, _ in attempts):
+            return None
+        safe = {"PREPARED", "REVIEW", "READY", "REJECTED_NOT_APPLIED",
+                "ABORTED_PRE_SEND", "DECLINED", "NOOP"}
+        if any(state not in safe or effect not in ("", "none") for _, state, effect in attempts):
+            return None
+        statuses = self.db.execute(
+            """SELECT status FROM jobs
+               WHERE digest IN (?,?) OR digest IN
+                 (SELECT digest FROM retry_attempts WHERE proposal_digest IN (?,?))""",
+            (digest, legacy, digest, legacy)
+        ).fetchall()
+        # Old jobs without a typed attempt have no durable dispatch boundary.
+        retryable = {"見送り", "禁止", "適用前に停止", "送信拒否", "候補出力前に拒否", "候補出力前に停止"}
+        if attempts:
+            retryable.update(("確認中", "再確認中", "変更なし"))
+        if (not attempts and not statuses) or any(status not in retryable for (status,) in statuses):
+            return None
+        return owner, opaque
+
+    def duplicate(self, plan, *, retry=False, new_append_after=None):
+        """This request has no selection, no effect and no new attempt."""
+        digest = fingerprint(plan)
+        legacy = fingerprint(plan, legacy=True) if isinstance(plan, ChangePlan) else digest
+        review = not retry and new_append_after is None and self._retry_history(digest, legacy) is not None
+        if review and (key := append_semantic_key(plan)) is not None:
+            # A numerically equivalent append may already have succeeded or be
+            # unresolved even when this exact proposal failed before sending.
+            history, _ = self.append_history(plan.spreadsheet_id, key, append_semantic_key(plan, legacy=True))
+            review = history in ("none", "rejected")
+        message = ("指定した適用済み追記を確認できないか，すでに使用済みです"
+                   if new_append_after is not None else
+                   "前回の状態を確認できないため，再確認できません" if retry else "受付済み")
+        count = operation_count(plan)
+        return outcome.Outcome("duplicate", message, unselected_count=count, proposed_count=count,
+                               backend="gas" if hasattr(plan, "edits") else "sheets",
+                               reason="retry_available" if review else "already_submitted", stage="admission")
+
     def claim_retry(self, plan, book=None):
         """Create a human-confirmed attempt only after a known pre-send outcome."""
         digest = fingerprint(plan)
@@ -162,58 +218,10 @@ class Store(access.Store):
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             self._bind_legacy(legacy, digest)
-            owner = self.db.execute(
-                "SELECT owner_attempt FROM reservation_owners WHERE digest=?", (digest,)
-            ).fetchone()
-            opaque = self.db.execute("SELECT 1 FROM reservations WHERE digest=?", (digest,)).fetchone()
-            if opaque and owner is None:
-                alias = self.db.execute(
-                    "SELECT 1 FROM legacy_job_aliases WHERE canonical_digest=? AND reservation_owned=1",
-                    (digest,),
-                ).fetchone()
-                if not alias:
-                    return None
-            if owner:
-                previous = self.db.execute(
-                    "SELECT proposal_ref,state,effect FROM attempts WHERE attempt_id=?", (owner[0],)
-                ).fetchone()
-                safe_owner_states = {"PREPARED", "REVIEW", "READY", "REJECTED_NOT_APPLIED",
-                                     "ABORTED_PRE_SEND", "DECLINED", "NOOP"}
-                if (previous is None or previous[0] not in (digest, legacy)
-                        or previous[1] not in safe_owner_states or previous[2] not in ("", "none")):
-                    return None
-            attempts = self.db.execute(
-                "SELECT state,effect FROM attempts WHERE proposal_ref IN (?,?) ORDER BY created,attempt_id",
-                (digest, legacy),
-            ).fetchall()
-            if owner and not self.db.execute(
-                    "SELECT 1 FROM attempts WHERE attempt_id=? AND proposal_ref IN (?,?)",
-                    (owner[0], digest, legacy)).fetchone():
+            history = self._retry_history(digest, legacy)
+            if history is None:
                 return None
-            if attempts:
-                safe = {"PREPARED", "REVIEW", "READY", "REJECTED_NOT_APPLIED",
-                        "ABORTED_PRE_SEND", "DECLINED", "NOOP"}
-                if any(state not in safe or effect not in ("", "none") for state, effect in attempts):
-                    return None
-            else:
-                statuses = self.db.execute(
-                    """SELECT status FROM jobs
-                       WHERE digest IN (?,?) OR digest IN
-                         (SELECT digest FROM retry_attempts WHERE proposal_digest=?)
-                       ORDER BY rowid""", (digest, legacy, digest)
-                ).fetchall()
-                retryable = {"見送り", "禁止", "適用前に停止", "送信拒否",
-                             "候補出力前に拒否", "候補出力前に停止"}
-                if not statuses or any(status not in retryable for (status,) in statuses):
-                    return None
-            unsafe_history = {"自動適用", "確認して適用", "適用済み・履歴未確定",
-                              "結果未確認", "送信中・結果未確認", "候補出力済み",
-                              "索引未確定", "公開済み"}
-            old_statuses = self.db.execute(
-                "SELECT status FROM jobs WHERE digest IN (?,?)", (digest, legacy)
-            ).fetchall()
-            if any(status in unsafe_history for (status,) in old_statuses):
-                return None
+            owner, opaque = history
             attempt = "retry-" + secrets.token_hex(24)
             attempt_id = self.create_attempt(book or plan.spreadsheet_id,
                                              attempt_action(plan),
@@ -243,14 +251,6 @@ class Store(access.Store):
             self.db.execute("INSERT INTO retry_attempts VALUES(?,?,?)",
                             (attempt, digest, int(time.time())))
         return attempt
-
-    def stopped_before_send(self, plan):
-        """Whether the attempt holding this proposal's reservation ended without sending anything."""
-        row = self.db.execute(
-            "SELECT a.state,a.effect FROM reservation_owners o JOIN attempts a ON a.attempt_id=o.owner_attempt "
-            "WHERE o.digest=?", (fingerprint(plan),)).fetchone()
-        return bool(row) and row[0] in {"REJECTED_NOT_APPLIED", "ABORTED_PRE_SEND", "DECLINED", "NOOP"} \
-            and row[1] in ("", "none")
 
     def claim_new_append(self, plan, prior_attempt_id, book=None):
         """Consume one applied append attempt to authorize a deliberate identical re-entry."""
@@ -306,9 +306,28 @@ class Store(access.Store):
     def transition(self, attempt_id, expected, state, effect=None):
         return self.transition_attempt(attempt_id, expected, state, effect=effect)
 
-    def abort_pre_send(self, attempt_id):
-        return (self.transition(attempt_id, "REVIEW", "ABORTED_PRE_SEND", "none")
-                or self.transition(attempt_id, "PREPARED", "ABORTED_PRE_SEND", "none"))
+    def close_attempt(self, digest, attempt_id, status, state):
+        """Record both views atomically. Never downgrade a dispatched attempt to unsent."""
+        if state == "UNKNOWN":
+            expected, effect = "state='DISPATCHING'", "unknown"
+        elif state == "HISTORY_PENDING":  # A private GAS candidate was placed; keep the intent.
+            expected, effect = "action='gas' AND state='DISPATCHING'", "exported"
+        elif state in {"DECLINED", "NOOP", "ABORTED_PRE_SEND"}:
+            expected, effect = "state IN ('PREPARED','REVIEW','READY')", "none"
+        else:
+            raise ValueError
+        try:
+            with self.db:
+                if not self.db.execute(
+                        f"UPDATE attempts SET state=?,effect=? WHERE attempt_id=? AND {expected}",
+                        (state, effect, attempt_id)).rowcount:
+                    raise sqlite3.DatabaseError("試行状態を確定できません．")
+                if not self.db.execute("UPDATE jobs SET status=? WHERE digest=?", (status, digest)).rowcount:
+                    raise sqlite3.DatabaseError("受付状態を確定できません．")
+            return True
+        except sqlite3.Error as exc:
+            access.record_error(exc)
+            return False
 
     def start_send(self, digest, plan, *, attempt_id, automatic=False, retry_of=None,
                    total_count=None, policy_snapshot=None, new_append_after=None):
@@ -319,7 +338,7 @@ class Store(access.Store):
             self.db.execute("BEGIN IMMEDIATE")
             original = getattr(plan, "_source_proposal", plan)
             if original is not plan and self.decide(original) == "禁止":
-                raise ReviewError("元の提案に禁止された操作があります．適用を中止しました．")
+                raise ReviewError("元の提案に禁止された操作があります．適用を中止しました．", reason="forbidden")
             if automatic and policy_snapshot is not None and (
                 policy_snapshot.book != plan.spreadsheet_id
                 or self.policy_revision(plan.spreadsheet_id) != policy_snapshot.book_rev
@@ -328,7 +347,8 @@ class Store(access.Store):
                 raise ReviewError("確認中に許可設定が更新されました．自動適用を中止しました．")
             verdict = self.decide(plan)
             if verdict == "禁止" or (automatic and verdict != "許可"):
-                raise ReviewError("許可が変更されたか期限が切れました．適用を中止しました．")
+                raise ReviewError("許可が変更されたか期限が切れました．適用を中止しました．",
+                                  reason="forbidden" if verdict == "禁止" else "precheck")
             proposal_ref = fingerprint(original)
             op_ids = selected_op_ids(plan)
             try:
@@ -377,15 +397,16 @@ class Store(access.Store):
             closed = self.db.execute(
                 "UPDATE jobs SET status='送信拒否' WHERE digest=? AND status='送信中・結果未確認'",
                 (digest,)).rowcount
+            if not closed:
+                raise sqlite3.DatabaseError("拒否された受付状態を確認できません．")
             # start_send reserved this selection itself; it raises instead when one already exists.
-            if closed and selected not in (digest, retry_of):
+            if selected not in (digest, retry_of):
                 self.release_owned_reservation(selected, attempt_id)
-            if closed:
-                if not self.db.execute(
-                        "UPDATE attempts SET state='REJECTED_NOT_APPLIED',effect='none' "
-                        "WHERE attempt_id=? AND state='DISPATCHING'", (attempt_id,)).rowcount:
-                    raise sqlite3.DatabaseError("拒否された試行状態を確認できません．")
-                self.release_append_reservation(attempt_id)
+            if not self.db.execute(
+                    "UPDATE attempts SET state='REJECTED_NOT_APPLIED',effect='none' "
+                    "WHERE attempt_id=? AND state='DISPATCHING'", (attempt_id,)).rowcount:
+                raise sqlite3.DatabaseError("拒否された試行状態を確認できません．")
+            self.release_append_reservation(attempt_id)
 
     def sent(self, digest, plan, reviewed, gid, status, attempt_id):
         book = plan.spreadsheet_id
@@ -460,6 +481,8 @@ def selected_op_ids(plan):
     if isinstance(plan, ChangePlan):
         ids = getattr(plan, "_op_ids", tuple(range(len(plan.changes))))
         return tuple(str(value) for value in ids)
+    if hasattr(plan, "edits"):
+        return tuple(str(number) for number in range(1, len(plan.edits) + 1))
     return ("0",)
 
 
@@ -508,8 +531,11 @@ class Session:
         self.pending = {}
         self.submitted = None
         self.recorded = False
+        self.no_change = False
         self.error = None
         self.reason = None
+        self.stage = "admission"
+        self.approved_count = 0
         self.reviewed = None
         self.reviewed_plan = None
         self.review_shell = None
@@ -519,7 +545,7 @@ class Session:
         self.new_append_after = new_append_after
         self.rejected = None
         self.attempt_id = attempt_id
-        self.proposal = proposal
+        self.total = operation_count(proposal)
         self.grant_result = "unchanged"
         self.remote_applied = False
 
@@ -532,10 +558,22 @@ class Session:
         self.pending = self.collect()
         self.collect = None
 
+    def on_approval(self, approved):
+        """Capture the decision before a fresh observation can fail. Not authority to send."""
+        self.stage = "revalidate"
+        total = self.total
+        count = len(approved.ticket.ordered_op_ids)
+        if not 0 < count <= total or len(approved.ticket.selection.proposal.ordered_op_ids) != total:
+            raise ReviewError(outcome.REASONS["selection_changed"], reason="selection_changed")
+        self.approved_count = count
+        if not self.store.update_attempt_selection(self.attempt_id, count, total - count):
+            raise ReviewError("試行の選択件数を確定できません．", reason="history_db")
+
     def applied(self, gid):
         chosen, reviewed = self.submitted
         self.remote_applied = True
-        self.store.sent(self.digest, chosen, reviewed, gid, "確認して適用", self.attempt_id)
+        self.store.sent(self.digest, chosen, reviewed, gid,
+                        "自動適用" if self.automatic else "確認して適用", self.attempt_id)
         self.recorded = True
         if self.pending:
             try:
@@ -566,11 +604,16 @@ class Session:
                 self.grant_result = "failed"
 
     def before_send(self, plan, reviewed):
+        count = operation_count(plan)
+        if not 0 < count <= self.total or (self.approved_count and count != self.approved_count):
+            raise ReviewError(outcome.REASONS["selection_changed"], reason="selection_changed")
         self.store.start_send(self.digest, plan, automatic=self.automatic,
                               retry_of=self.retry_of, attempt_id=self.attempt_id,
-                              total_count=operation_count(self.proposal), policy_snapshot=self.policy_snapshot,
+                              total_count=self.total, policy_snapshot=self.policy_snapshot,
                               new_append_after=self.new_append_after)
+        self.approved_count = count
         self.submitted = plan, reviewed
+        self.stage = "dispatch"
 
 
 def process(store, plan, connect, *, require_review=False, project=None, retry=False,
@@ -583,183 +626,127 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
     else:
         digest = store.claim_retry(plan) if retry else store.claim(plan)
     if not digest:
-        message = ("指定した適用済み追記を確認できないか，すでに使用済みです"
-                   if new_append_after is not None else
-                   "前回の状態を確認できないため，再確認できません" if retry else "受付済み")
-        reason = ("retry_available" if not retry and new_append_after is None and store.stopped_before_send(plan)
-                  else "already_submitted")
-        # Nothing was selected or sent by this request.
-        return outcome.Outcome("duplicate", message, unselected_count=operation_count(plan),
-                               backend="sheets", reason=reason)
+        return store.duplicate(plan, retry=retry, new_append_after=new_append_after)
     attempt_id = store.attempt_for(digest)
     session = Session(store, digest, retry_of=fingerprint(plan) if retry else None,
                       attempt_id=attempt_id, proposal=plan, new_append_after=new_append_after)
-    selected_count = operation_count(plan)
-    unselected_count = 0
+    total = session.total
 
-    def result(status, message, chosen=None, reason=None):
-        chosen = chosen or (session.submitted[0] if session.submitted else None)
-        selected = operation_count(chosen) if chosen is not None else 0
-        unselected = max(selected_count - selected, 0)
+    def result(status, message, reason=None, stage=None):
+        selected = session.approved_count
         if reason is not None:
-            store.set_attempt_reason(attempt_id, reason)
-        return outcome.Outcome(status, message, selected_count=selected,
-                               unselected_count=unselected,
-                               grant_result=session.grant_result,
-                               attempt_id=attempt_id, backend="sheets", reason=reason)
+            stage = stage or session.stage
+            store.set_attempt_reason(attempt_id, reason, stage)
+        return outcome.Outcome(status, message, selected_count=selected, unselected_count=total - selected,
+                               proposed_count=total, grant_result=session.grant_result,
+                               attempt_id=attempt_id, backend="sheets", reason=reason, stage=stage)
 
-    def _show_manual_review(http, reviewed=None):
+    def unsent(status, message, reason=None):
+        state = {"declined": "DECLINED", "no_change": "NOOP", "rejected": "ABORTED_PRE_SEND"}[status]
+        label = "適用前に停止" if status == "rejected" and message != "禁止" else message
+        if store.close_attempt(digest, attempt_id, label, state):
+            return result(status, message, reason)
+        return result("rejected" if status == "no_change" else status,
+                      message + "（履歴を確認してください）", reason or "history_db", "reconcile")
+
+    def applied():
+        if not session.recorded:
+            try:
+                store.mark_applied_unrecorded(digest, attempt_id)
+            except sqlite3.Error as exc:
+                access.record_error(exc)
+            if session.pending:
+                session.grant_result = "failed"
+            return result("applied_unrecorded", "変更は適用済みです．履歴の確定を確認してください．",
+                          session.reason or "history_db", "reconcile")
+        subset = session.approved_count < total
+        return result("applied_subset" if subset else "applied", "自動適用" if session.automatic else "確認して適用")
+
+    def unknown(reason):
+        store.close_attempt(digest, attempt_id, "結果未確認", "UNKNOWN")
+        return result("unknown", "結果未確認", reason, "dispatch")
+
+    def show_manual_review(http, reviewed=None):
+        session.stage = "review"
         session.reviewed_plan = plan
-        if reviewed is not None:
-            # Reuse the exact observation that made an automatically eligible proposal
-            # fall back to a human review. This avoids a redundant GET and keeps the
-            # review ticket bound to the same observed state.
-            session.reviewed = reviewed
+        session.reviewed = reviewed  # Reuse the exact observation that made auto-approval ineligible.
         try:
             cli.review(plan, http, session=session, project=project)
-        except Exception as exc:
-            if not session.remote_applied:
-                raise
-            access.record_error(exc)
-        if session.recorded or session.remote_applied:
-            chosen = session.submitted[0] if session.submitted else plan
-            if session.remote_applied and not session.recorded:
+        finally:
+            # Release Tk variables on their owning thread. Teardown is not a new verdict.
+            session.collect = None
+            shell, session.review_shell = session.review_shell, None
+            if shell is not None:
                 try:
-                    store.mark_applied_unrecorded(digest, attempt_id)
-                except sqlite3.Error:
-                    pass
-                return result("applied_unrecorded", "変更は適用済みです．履歴の確定を確認してください．",
-                              chosen)
-            status = "applied_subset" if operation_count(chosen) < selected_count else "applied"
-            return result(status, "確認して適用", chosen)
+                    shell.destroy()
+                except Exception as exc:
+                    access.record_error(exc)
+        if session.remote_applied:
+            return applied()
         if session.rejected is not None:
             raise session.rejected
         if session.submitted:
-            # The GUI can return after the human closes its result view. Once the
-            # request crossed the dispatch boundary, that is never a decline.
-            store.transition(attempt_id, "DISPATCHING", "UNKNOWN", "unknown")
-            store.record(digest, "結果未確認")
-            return result("unknown", "結果未確認", session.submitted[0])
+            return unknown(session.reason or "internal")
         if session.error:
-            store.record(digest, "適用前に停止")
-            store.abort_pre_send(attempt_id)
-            return result("rejected", f"適用前に停止　{session.error}", reason=session.reason or "precheck")
-        store.record(digest, "見送り")
-        store.transition(attempt_id, "REVIEW", "DECLINED", "none")
-        return result("declined", "見送り")
-
-    def show_manual_review(http, reviewed=None):
-        try:
-            return _show_manual_review(http, reviewed)
-        finally:
-            # The collector closes over a Tk StringVar. Release it on the UI thread
-            # even if the user declined before freeze or a worker retained the session.
-            session.collect = None
-            shell = session.review_shell
-            if shell is not None:
-                session.review_shell = None
-                shell.destroy()
+            return unsent("rejected", f"適用前に停止　{session.error}", session.reason or "precheck")
+        if session.no_change:
+            return unsent("no_change", "変更なし")
+        return unsent("declined", "見送り")
 
     try:
         session.policy_snapshot = store.snapshot_policy(plan.spreadsheet_id)
         decision = store.decide(plan)
         if decision == "禁止":
-            with store.db:
-                if not store.db.execute(
-                        "UPDATE attempts SET state='DECLINED',effect='none' "
-                        "WHERE attempt_id=? AND state='PREPARED'", (attempt_id,)).rowcount:
-                    raise sqlite3.DatabaseError("禁止された試行状態を確認できません．")
-                if not store.db.execute(
-                        "UPDATE jobs SET status='禁止' WHERE digest=?", (digest,)).rowcount:
-                    raise sqlite3.DatabaseError("禁止された受付記録を確認できません．")
-            return result("rejected", "禁止", reason="forbidden")
+            return unsent("rejected", "禁止", "forbidden")
+        session.stage = "prepare"
         http = connect()
+        if not store.transition(attempt_id, "PREPARED", "REVIEW"):
+            raise ReviewError("試行状態を確認できません．", reason="history_db")
         if (isinstance(plan, ChangePlan) and (decision != "許可" or require_review)
                 and (len(cli.approval_groups(plan)) > 1 or any(destructive(item) for item in plan.changes))):
-            store.transition(attempt_id, "PREPARED", "REVIEW")
             return show_manual_review(http)
         reviewed = Reviewed.from_value(cli.target(http, plan))
-        store.transition(attempt_id, "PREPARED", "REVIEW")
         if reviewed.title:
             try:
                 store.set_book_title(plan.spreadsheet_id, reviewed.title)
             except sqlite3.Error:
                 pass
         if reviewed.batch is not None and not reviewed.batch.requests:
-            store.record(digest, "変更なし")
-            store.transition(attempt_id, "REVIEW", "NOOP", "none")
-            return result("no_change", "変更なし")
+            return unsent("no_change", "変更なし")
         if decision == "許可" and not require_review:
             batch = reviewed.batch
             if not batch or not (batch.rich or batch.formulas or batch.overwrites):
                 session.automatic = True
                 gid = cli.apply_once(http, plan, reviewed, before_send=session.before_send,
-                                     approval_origin="policy")
-                session.remote_applied = True
-                try:
-                    store.sent(digest, plan, reviewed, gid, "自動適用", attempt_id)
-                    session.recorded = True
-                except sqlite3.Error:
-                    try:
-                        store.mark_applied_unrecorded(digest, attempt_id)
-                    except sqlite3.Error:
-                        pass
-                    return result("applied_unrecorded", "変更は適用済みです．履歴の確定を確認してください．", plan)
-                return result("applied", "自動適用")
+                                     on_approval=session.on_approval, approval_origin="policy")
+                session.applied(gid)
+                return applied()
         return show_manual_review(http, reviewed)
     except SendRejected as exc:
-        chosen = session.submitted[0] if session.submitted else plan
-        reason = outcome.http_reason(exc.status)
-        try:
-            store.rejected(digest, chosen, session.retry_of, attempt_id)
-        except sqlite3.Error:
-            try:
-                store.mark_rejected_unrecorded(digest, attempt_id)
-            except sqlite3.Error:
-                pass
-            return result("rejected", f"送信拒否　{exc}（履歴の確定を確認してください）", chosen, reason)
-        return result("rejected", f"送信拒否　{exc}", chosen, reason)
-    except ReviewError as exc:
-        if session.submitted:
-            state = "UNKNOWN"
-            status = "unknown"
-            message = f"結果未確認　{exc}"
-            try:
-                store.transition(attempt_id, "DISPATCHING", state, "unknown")
-            except sqlite3.Error:
-                pass
-        else:
-            status = "rejected"
-            message = f"適用前に停止　{exc}"
-            try:
-                store.abort_pre_send(attempt_id)
-            except sqlite3.Error:
-                pass
-        try:
-            store.record(digest, "結果未確認" if session.submitted else "適用前に停止")
-        except sqlite3.Error:
-            if not session.submitted:
-                raise
-        return result(status, message, session.submitted[0] if session.submitted else None,
-                      None if session.submitted else "precheck")
+        refusal = exc
     except Exception as exc:
+        if not isinstance(exc, ReviewError):
+            access.record_error(exc)
+        if session.remote_applied:
+            session.reason = outcome.reason_for(exc)
+            return applied()
+        if not session.rejected:
+            if session.submitted:
+                return unknown(outcome.reason_for(exc))
+            if isinstance(exc, ReviewError):
+                return unsent("rejected", f"適用前に停止　{exc}", exc.reason)
+            return unsent("rejected", "適用前に停止", outcome.reason_for(exc))
+        refusal = session.rejected
+
+    # A definite refusal is not a timeout, even if recording it subsequently fails.
+    reason = outcome.http_reason(refusal.status)
+    try:
+        store.rejected(digest, session.submitted[0], session.retry_of, attempt_id)
+    except sqlite3.Error as exc:
         access.record_error(exc)
-        status = "unknown" if session.submitted else "rejected"
-        state = "DISPATCHING" if session.submitted else "REVIEW"
-        if session.submitted:
-            try:
-                store.transition(attempt_id, state, "UNKNOWN", "unknown")
-            except sqlite3.Error:
-                pass
-        else:
-            try:
-                store.abort_pre_send(attempt_id)
-            except sqlite3.Error:
-                pass
         try:
-            store.record(digest, "結果未確認" if session.submitted else "適用前に停止")
-        except sqlite3.Error:
-            pass
-        return result(status, "結果未確認" if session.submitted else "適用前に停止",
-                      session.submitted[0] if session.submitted else None,
-                      None if session.submitted else outcome.reason_for(exc))
+            store.mark_rejected_unrecorded(digest, attempt_id)
+        except sqlite3.Error as pending:
+            access.record_error(pending)
+        return result("rejected", f"送信拒否　{refusal}（履歴の確定を確認してください）", reason, "reconcile")
+    return result("rejected", f"送信拒否　{refusal}", reason, "dispatch")

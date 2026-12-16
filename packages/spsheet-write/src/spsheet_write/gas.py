@@ -25,8 +25,9 @@ import os
 import re
 import secrets
 import shutil
+import sqlite3
 
-from spsheet_core import access, projects
+from spsheet_core import access, outcome, projects
 from spsheet_get import cell_exports, execution, gas as share, gas_redact
 
 from .changes import ReviewError, check, show
@@ -41,6 +42,15 @@ TOKENS = re.compile(MARKER.pattern + r"|\w+|\s+|[^\w\s]")
 UNSAFE = re.compile(r"[\\'\"`\n\r  ]|\$\{")
 REVEALS = ("この候補を後で共有すると，伏せていた値やその伏せ方がAIに見える形で変わります．"
            "選択を見直すか，原本を直接編集してください．")
+
+
+def _checked_manifest(plan, raw, *, bind=False):
+    digest = hashlib.sha256(raw).hexdigest()
+    # Only a fresh draft can acquire a base. Never silently rebase a saved plan.
+    if digest != plan.manifest and not (bind and not plan.manifest):
+        raise ReviewError("変更案と現在のGAS共有世代が異なります．照合後に変更案を作り直してください．",
+                          reason="gas_plan_stale")
+    return digest
 
 
 def _candidate_tree_digest(folder):
@@ -152,10 +162,15 @@ def with_base(project_root, plan):
     try:
         _, raw, files = _folder(project_root, plan.gas)
         texts = {name: data.decode("utf-8") for name, data in files.items()}
+    except share.VerifyFailed as exc:
+        raise ReviewError("再公開せず，管理者にGASの公開履歴の照合を依頼してください．", reason=exc.reason) from None
+    except sqlite3.Error:
+        raise ReviewError("GASの公開記録を読み出せません．管理者に確認してください．", reason="history_db") from None
     except (OSError, ValueError, KeyError, TypeError):
-        raise ReviewError("共有済みのGASを読めません．gas のフォルダ名を確認し，管理者に公開履歴の照合を依頼してください．") from None
-    locate(plan, texts, {item["name"] for item in json.loads(raw)["files"]})
-    return replace(plan, manifest=hashlib.sha256(raw).hexdigest())
+        raise ReviewError("gas のフォルダ名と公開記録を確認してください．", reason="gas_release_mismatch") from None
+    digest = _checked_manifest(plan, raw, bind=True)
+    locate(plan, texts, set(texts))
+    return replace(plan, manifest=digest)
 
 
 # --- executor ----------------------------------------------------------------------------------
@@ -204,9 +219,15 @@ class GasReviewVM:
             before = original.get(name, b"")
             yield f"◆ {name}　{len(data):,} B"
             yield "  " + encoding_label(before) + " → " + encoding_label(data)
-            old, new = (raw.decode("utf-8-sig").splitlines() for raw in (before, data))
+            old, new = (_source_lines(raw.decode("utf-8-sig")) for raw in (before, data))
             yield from difflib.unified_diff(old, new, fromfile=f"before/{name}",
                                             tofile=f"candidate/{name}", lineterm="")
+
+
+def _source_lines(text):
+    # str.splitlines() also swallows JS line separators and form feeds:
+    # two different scripts could otherwise have an empty diff.
+    return text.replace("\r\n", "\n").removesuffix("\n").split("\n") if text else []
 
 
 def encoding_label(data):
@@ -224,7 +245,7 @@ class Change:
         try:
             self.sid = share.spreadsheet_of(project_root, plan.gas, pseudonyms)
         except (OSError, ValueError):
-            raise ReviewError("共有元のスプレッドシートを特定できません．gas のフォルダ名を確認してください．") from None
+            raise ReviewError("共有元と gas のフォルダ名を確認してください．", reason="gas_source_changed") from None
         self.folder = share.ensure_folder(project_root, self.sid)
         self.source_id = cell_exports.gas_source_id(project_root, self.sid, self.folder)
         self.title = share._metadata(self.folder).get("title", "") if self.sid else STANDALONE
@@ -237,9 +258,10 @@ class Change:
         expected = {f["name"]: f.get("sha256") for f in manifest["files"]}
         found = {name: hashlib.sha256(r.text.encode()).hexdigest()
                  for name, r in results.items() if r.text is not None}
-        check(found == expected, "共有時の隠蔽結果を再現できません．開示上限の変更のほか，共有後に構造を再取得して"
-              "タブ名・名前付き範囲の仮名が変わった場合（タブの追加・改名など）にも起こります．"
-              "人にGASの再共有を依頼し，最新の共有から変更案を作り直してください．")
+        if found != expected:
+            raise ReviewError("共有時の隠蔽結果を再現できません．開示上限を変更した場合や，構造を再取得して"
+                              "仮名が変わった場合があります．人が共有範囲を確認し，最新の共有から案を作り直してください．",
+                              reason="gas_redaction_changed")
         aliases = {}
         for result in results.values():
             for key, values in result.aliases.items():
@@ -269,13 +291,15 @@ class Change:
         try:
             shared, raw, _ = share.verified_contents(self.project, self.sid, self.pseudonyms, store=self.store)
             recorded = cell_exports.gas_originals(shared)
+        except share.VerifyFailed as exc:
+            raise ReviewError("再公開せず，管理者にGASの公開履歴の照合を依頼してください．", reason=exc.reason) from None
         except (OSError, ValueError):
-            raise ReviewError("共有記録と照合できません．再公開せず管理者に公開履歴の照合を依頼してください．") from None
-        check(hashlib.sha256(raw).hexdigest() == self.plan.manifest,
-              "変更案の作成後にGASが再共有されています．最新の共有から変更案を作り直してください．")
+            raise ReviewError("共有記録と照合できません．管理者に確認してください．", reason="gas_release_mismatch") from None
+        _checked_manifest(self.plan, raw)
         files, self.skipped, originals = share.read_sources(self.folder)
-        check(recorded is not None and recorded == share.digests(originals),
-              "共有後に原本が変更されたか，原本の記録がありません．人にGASの再共有を依頼してください．")
+        if recorded is None or recorded != share.digests(originals):
+            raise ReviewError("共有後に原本が変更されたか，原本の記録がありません．人が配置先と原本を確認してください．",
+                              reason="gas_source_changed")
         return json.loads(raw), files, originals
 
     def _restore(self, edit, text, aliases):
@@ -420,7 +444,7 @@ class Change:
         """A unified diff of the originals for one edit, for the person only."""
         before = self.files.get(edit.file, "")
         after, _ = self._apply(before, edit.hunks)
-        lines = difflib.unified_diff(before.splitlines(), after.splitlines(), lineterm="", n=2)
+        lines = difflib.unified_diff(_source_lines(before), _source_lines(after), lineterm="", n=2)
         return [line for index, line in enumerate(lines) if index >= 2]
 
     def encode(self, name, text):
@@ -434,11 +458,8 @@ class Change:
 
     def candidate_artifact(self, changed, candidate_id):
         """Return the exact candidate tree bytes and a stable digest before any output is created."""
-        self.current()  # the release and the originals are still those the person reviewed
         check(changed is self.composed and changed.manifest == self.plan.manifest,
               "候補が変わりました．最終差分を確認し直してください．")
-        check(cell_exports.gas_source_id(self.project, self.sid, self.folder) == self.source_id,
-              "原本の登録が変更されました．")
         data = dict(changed.files)
         manifest = {
             "format": "spsheet-gas-candidate-v1",
@@ -480,13 +501,13 @@ class Change:
             if not folder.exists():
                 folder.mkdir(mode=0o700)
             if not share.verify_release_acl((folder,)):
-                raise ReviewError("候補の非公開領域を安全に確認できません．")
+                raise ReviewError("候補の非公開領域を安全に確認できません．", reason="gas_candidate_acl")
         stage = projects.direct(root / f".stage-{candidate_id}")
         final = projects.direct(root / candidate_id)
         stage.mkdir(mode=0o700)
         if not share.verify_release_acl((home, sources, private, root, stage)):
             shutil.rmtree(stage, ignore_errors=True)
-            raise ReviewError("候補の非公開領域を安全に確認できません．")
+            raise ReviewError("候補の非公開領域を安全に確認できません．", reason="gas_candidate_acl")
         try:
             for name, body in sorted(data.items()):
                 target = share.private_parent(stage, name)
@@ -500,10 +521,19 @@ class Change:
                 os.fsync(out.fileno())
             tree = tuple(stage.rglob("*"))
             if not share.verify_release_acl((home, sources, private, root, stage, *tree)):
-                raise ReviewError("候補のファイル権限を安全に確認できません．")
-            os.rename(stage, final)
-            if on_placed:
-                on_placed()
+                raise ReviewError("候補のファイル権限を安全に確認できません．", reason="gas_candidate_acl")
+            # Verify again after staging, not twice before writing. The DB
+            # fence serializes local policy changes, not external editors.
+            self.current()
+            if cell_exports.gas_source_id(self.project, self.sid, self.folder) != self.source_id:
+                raise ReviewError("原本の登録が変更されました．", reason="gas_source_changed")
+            with self.store.db:
+                self.store.db.execute("BEGIN IMMEDIATE")
+                if self.sid and self.store.mode(self.sid, "gas_edit") == "禁止":
+                    raise ReviewError("許可が変更されたため候補を出力しません．", reason="forbidden")
+                os.rename(stage, final)
+                if on_placed:
+                    on_placed()
         except BaseException:
             shutil.rmtree(stage, ignore_errors=True)
             raise
@@ -585,6 +615,11 @@ def diff_view(dialog, lines, ui):
             dialog.after_cancel(pending)
         pending = dialog.after(180, render, 0)
 
+    def cancel_search(event):
+        if event.widget is dialog and pending:
+            dialog.after_cancel(pending)
+
+    dialog.bind("<Destroy>", cancel_search, add="+")
     query.trace_add("write", search)
     entry.bind("<Return>", lambda _: render(0))
     dialog.bind("<Control-f>", lambda _: entry.focus_set())
@@ -598,7 +633,7 @@ def review(change, on_export, on_failure=None):
     on_failure(): an unexpected error in the window, so that closing it is not recorded as declined.
     """
     import tkinter as tk
-    from tkinter import ttk
+    from tkinter import messagebox, ttk
     from spsheet_core import review_style as ui
 
     from spsheet_core.task_shell import TaskReviewShell
@@ -608,9 +643,22 @@ def review(change, on_export, on_failure=None):
     ui.configure(root)
     ui.fit_window(root, 1080, 720, min_width=760, min_height=480)
 
+    def finish(message):
+        # Display the executor-only outcome until acknowledged. A terminal
+        # review (including a failed one) must not offer a second export.
+        body.destroy()
+        apply_button.destroy()
+        status.set(message)
+        close.configure(text="閉じる", command=root.destroy)
+        root.bind("<Escape>", lambda _e: root.destroy())
+        root.protocol("WM_DELETE_WINDOW", root.destroy)
+
     def failed(_type, exc, _traceback):
         access.record_error(exc)
-        status.set("処理できませんでした．原本と配置フォルダを確認してください．")
+        for child in root.winfo_children():
+            if isinstance(child, tk.Toplevel):
+                child.destroy()
+        finish("確認画面で処理を継続できません．再出力せず，履歴と候補の有無を確認してください．")
         if on_failure:
             on_failure()
 
@@ -703,211 +751,201 @@ def review(change, on_export, on_failure=None):
         ui.fit_window(dialog, 920, 560, min_width=640, min_height=420)
         dialog.grab_set()
         dialog.bind("<Escape>", lambda _event: dialog.destroy())
-        summary = ttk.Label(dialog, text=f"{len(numbers)} 件の変更，{len(changed.files)} ファイル．この内容を非公開の候補に出力します．",
-                            wraplength=760)
+        summary = ttk.Label(dialog, text=f"案件　{change.project.name}　｜　対象　{target}\n"
+                            f"選択 {len(numbers)} / {len(change.edits)} 件，{len(changed.files)} ファイル．"
+                            "表示の絞り込みにかかわらず，選択分すべてを非公開候補に出力します．", wraplength=760)
         summary.pack(fill="x", padx=12, pady=10)
         ui.wrap_to(summary, dialog, 24)
         buttons = ttk.Frame(dialog, padding=12)
         buttons.pack(side="bottom", fill="x")
         diff_view(dialog, diff, ui)
-        ttk.Button(buttons, text="戻る", command=dialog.destroy).pack(side="left")
+        ttk.Button(buttons, text="選択に戻る", command=dialog.destroy).pack(side="left")
         def export():
-            try:
-                status.set(on_export(changed, len(numbers)))
-            except Exception as exc:
-                access.record_error(exc)
-                status.set("候補を出力できませんでした．原本と共有済み内容は変更していません．")
-                if on_failure:
-                    on_failure()
             dialog.destroy()
-            apply_button.destroy()
-            close.configure(text="閉じる")
-            root.quit()
+            if change.composed is not changed or numbers != chosen():
+                status.set("選択が変わったため出力しませんでした．最終差分を確認し直してください．")
+                return
+            apply_button.configure(state="disabled")
+            status.set("候補を出力しています．そのままお待ちください．")
+            root.update_idletasks()
+            finish(on_export(changed, len(numbers)))
         ttk.Button(buttons, text="この差分を候補に出力", style="Primary.TButton", command=export).pack(side="right")
 
-    close = ttk.Button(footer, text="今回は見送る", command=root.destroy)
+    def cancel():
+        dialog = root.grab_current()
+        if isinstance(dialog, tk.Toplevel):
+            dialog.destroy()
+        elif messagebox.askyesno("GAS候補の見送り", "候補を出力せずに終了しますか？\n"
+                                  "「いいえ」で選択に戻ります．同じ案の再確認は人が行います．",
+                                  parent=root, default="no"):
+            root.destroy()
+
+    close = ttk.Button(footer, text="候補出力を見送る…", command=cancel)
     close.pack(side="left")
     apply_button = ttk.Button(footer, style="Primary.TButton", command=submit)
     apply_button.pack(side="right")
     refresh()
-    root.bind("<Escape>", lambda _e: root.destroy())
+    root.bind("<Escape>", lambda _e: cancel())
+    root.protocol("WM_DELETE_WINDOW", cancel)
     try:
         shell.wait()
     finally:
         shell.destroy()
 
 
+def _candidate_effect(root, candidate_id, expected_digest):
+    """After a failed placement call, distinguish absent, matching and unverifiable output."""
+    try:
+        final = projects.direct(share.private_root(root) / "candidates" / candidate_id)
+        try:
+            final.lstat()
+        except FileNotFoundError:
+            return "none"
+        if _candidate_tree_digest(final) == expected_digest:
+            return "exported"
+    except Exception as exc:
+        access.record_error(exc)
+    return "unknown"
+
+
 def process(store, plan, project, *, retry=False):
     """Verify, review the final diff, export a private candidate and record the result."""
-    from spsheet_core.outcome import Outcome
+    total = len(plan.edits)
     if project is None:
-        return Outcome("invalid", "GASの変更案は案件の changes/ に保存してください．")
-    root = projects.project(project)
-    pseudonyms = cell_exports.project_pseudonyms(root)
+        return outcome.Outcome("invalid", "GASの変更案は案件の changes/ に保存してください．",
+                               reason="precheck", stage="admission", proposed_count=total)
     try:
+        root = projects.project(project)
+        pseudonyms = cell_exports.project_pseudonyms(root)
         sid = share.spreadsheet_of(root, plan.gas, pseudonyms)
     except (OSError, ValueError):
-        return Outcome("invalid", "共有元を特定できません．")
+        return outcome.Outcome("invalid", "共有元を特定できません．",
+                               reason="gas_release_mismatch", stage="admission", proposed_count=total)
     book = sid or STANDALONE
     digest = store.claim_retry(plan, book) if retry else store.claim(plan, book)
     if not digest:
-        return Outcome("duplicate", "受付済み")
+        return store.duplicate(plan, retry=retry)
     attempt_id = store.attempt_for(digest)
-    state = {"status": "declined", "candidate_id": None, "selected": 0}
+    selected, terminal = 0, None
+    stage = "admission"
 
-    def allowed():
-        return not sid or store.mode(sid, "gas_edit") != "禁止"
+    def result(status, message, reason=None, *, at=None):
+        nonlocal terminal
+        if reason:
+            at = at or stage
+            store.set_attempt_reason(attempt_id, reason, at)
+        terminal = outcome.Outcome(status, message, selected_count=selected,
+                                   unselected_count=total - selected, proposed_count=total,
+                                   attempt_id=attempt_id, backend="gas", reason=reason, stage=at)
+        return terminal
 
-    def abort_candidate_intent():
-        if store.abort_gas_candidate_intent(attempt_id, digest):
-            return
-        intent = store.gas_candidate_intent(attempt_id)
-        row = store.attempt(attempt_id)
-        if not intent or intent[3] != "ABORTED" or not row or row[6] != "REJECTED_NOT_APPLIED":
-            raise RuntimeError("GAS候補のintentを未適用として確定できません．")
+    def stopped(label, reason, message="候補出力前に停止しました．"):
+        if store.close_attempt(digest, attempt_id, label, "ABORTED_PRE_SEND"):
+            return result("rejected", message, reason)
+        return result("rejected", message + " 履歴を確認してください．", reason, at="reconcile")
+
+    def check_policy():
+        if sid and store.mode(sid, "gas_edit") == "禁止":
+            raise ReviewError("GASの変更は許可されていません．", reason="forbidden")
 
     def on_export(changed, selected_count):
+        nonlocal selected, stage
+        if terminal is not None:
+            return str(terminal)
+        stage = "revalidate"
         candidate_id = secrets.token_hex(16)
-        intent_created = False
+        intent_started = exporting = placed = False
+
+        def acknowledge():
+            nonlocal placed
+            placed = True
+
         try:
-            check(selected_count == len(changed.selection), "選択件数が一致しません．")
-            check(allowed(), "許可が変更されました．候補の出力を中止しました．")
-            check(attempt_id is not None, "候補の試行識別子を確認できません．")
-            check(store.update_attempt_selection(attempt_id, selected_count, len(plan.edits) - selected_count),
-                  "試行の選択件数を確定できません．")
-            check(store.transition_attempt(attempt_id, "REVIEW", "READY"), "試行状態を確認できません．")
+            if (changed is not change.composed or type(selected_count) is not int
+                    or not 0 < selected_count <= total or selected_count != len(changed.selection)):
+                raise ReviewError("最終確認した内容と選択が一致しません．", reason="selection_changed")
+            selected = selected_count
+            if (not store.update_attempt_selection(attempt_id, selected, total - selected)
+                    or not store.transition_attempt(attempt_id, "REVIEW", "READY")):
+                raise ReviewError("試行の選択件数を確定できません．", reason="history_db")
+            check_policy()
+            change.current()
             _, _, candidate_digest = change.candidate_artifact(changed, candidate_id)
-            check(allowed(), "許可が変更されました．候補の出力を中止しました．")
+            check_policy()
+            stage = "history"
+            intent_started = True
             store.create_gas_candidate_intent(
                 attempt_id, digest, candidate_id, candidate_digest, change.release_id,
-                selected_count, len(plan.edits) - selected_count)
-            intent_created = True
-            change.export_candidate(changed, candidate_id, candidate_digest,
-                                    on_placed=lambda: state.update(placed=True))
-        except ReviewError as exc:
-            if state.get("placed"):
-                state.update(status="exported_unrecorded", candidate_id=candidate_id,
-                             selected=selected_count, unselected=len(plan.edits) - selected_count)
-                return "候補は配置されましたが，照合または履歴の確認に失敗しました．再出力せず履歴を確認してください．"
-            state.update(status="rejected", message=str(exc))
-            if intent_created:
-                try:
-                    abort_candidate_intent()
-                except Exception as record_exc:
-                    access.record_error(record_exc)
-                    state.update(status="unknown", message="候補の出力状態を照合できません．再実行せず履歴を確認してください．")
-            else:
-                store.record(digest, "候補出力前に拒否")
-                if attempt_id:
-                    row = store.attempt(attempt_id)
-                    if row and row[6] in ("REVIEW", "READY"):
-                        store.transition_attempt(attempt_id, row[6], "REJECTED_NOT_APPLIED", effect="none")
-            return f"候補を出力できませんでした．{exc}"
-        except Exception as exc:
-            access.record_error(exc)
-            if state.get("placed"):
-                state.update(status="exported_unrecorded", candidate_id=candidate_id,
-                             selected=selected_count, unselected=len(plan.edits) - selected_count)
-                return "候補は配置されましたが，照合または履歴の確認に失敗しました．再出力せず履歴を確認してください．"
-            final = share.private_root(root) / "candidates" / candidate_id
-            try:
-                final.lstat()
-            except FileNotFoundError:
-                pass
-            except OSError:
-                state.update(status="unknown", message="候補の配置状態を確認できません．再出力せず履歴を確認してください．")
-                return state["message"]
-            else:
-                try:
-                    placed_matches = _candidate_tree_digest(final) == candidate_digest
-                except Exception:
-                    placed_matches = False
-                if placed_matches:
-                    state.update(status="exported_unrecorded", candidate_id=candidate_id,
-                                 selected=selected_count, unselected=len(plan.edits) - selected_count)
-                    return "候補は配置されましたが，照合または履歴の確認に失敗しました．再出力せず履歴を確認してください．"
-                state.update(status="unknown", message="候補の配置状態を照合できません．再出力せず履歴を確認してください．")
-                return state["message"]
-            # If a commit failed after SQLite may have committed, consult the durable
-            # intent before deciding whether the filesystem effect is safe to abort.
-            intent = None
-            try:
-                intent = store.gas_candidate_intent(attempt_id) if attempt_id else None
-            except Exception:
-                pass
-            if intent and intent[0] == candidate_id:
-                try:
-                    abort_candidate_intent()
-                    state.update(status="rejected", message="候補を確定できませんでした．原本と共有済み内容は変更していません．")
-                except Exception as record_exc:
-                    access.record_error(record_exc)
-                    state.update(status="unknown", message="候補の出力状態を照合できません．再実行せず履歴を確認してください．")
-            else:
-                state.update(status="rejected", message="候補を確定できませんでした．原本と共有済み内容は変更していません．")
-                try:
-                    store.record(digest, "候補出力前に停止")
-                    row = store.attempt(attempt_id) if attempt_id else None
-                    if row and row[6] in ("REVIEW", "READY"):
-                        store.transition_attempt(attempt_id, row[6], "REJECTED_NOT_APPLIED", effect="none")
-                except Exception:
-                    state.update(status="unknown", message="試行履歴を確定できません．再実行せず履歴を確認してください．")
-            return state["message"]
-        state.update(status="gas_candidate_exported", candidate_id=candidate_id,
-                     selected=selected_count, unselected=len(plan.edits) - selected_count)
-        try:
+                selected, total - selected)
+            stage = "publish"
+            exporting = True
+            change.export_candidate(changed, candidate_id, candidate_digest, on_placed=acknowledge)
+            placed = True
+            stage = "reconcile"
             store.finish_gas_candidate_intent(attempt_id, digest)
         except Exception as exc:
-            access.record_error(exc)
-            state["status"] = "exported_unrecorded"
-            return "候補を出力しましたが，履歴を確定できませんでした．再実行せず履歴を確認してください．"
+            if isinstance(exc, ReviewError):
+                reason = exc.reason
+            else:
+                access.record_error(exc)
+                reason = outcome.reason_for(exc)
+            effect = "exported" if placed else (
+                _candidate_effect(root, candidate_id, candidate_digest) if exporting else "none")
+            if effect == "exported":
+                store.close_attempt(digest, attempt_id, "候補出力済み・履歴未確定", "HISTORY_PENDING")
+                return str(result("exported_unrecorded",
+                                  "候補は配置されましたが，照合または履歴の確認に失敗しました．再出力せず履歴を確認してください．",
+                                  reason, at="reconcile"))
+            if effect == "unknown":
+                store.close_attempt(digest, attempt_id, "結果未確認", "UNKNOWN")
+                return str(result("unknown", "候補の配置状態を照合できません．再出力せず履歴を確認してください．",
+                                  reason, at="reconcile"))
+            # A failed intent commit can leave a durable INTENT even before export.
+            # Abort only after excluding placement; otherwise leave it unresolved.
+            if intent_started:
+                try:
+                    intent = store.gas_candidate_intent(attempt_id)
+                    if intent is not None:
+                        if intent[0] != candidate_id or not store.abort_gas_candidate_intent(attempt_id, digest):
+                            raise sqlite3.DatabaseError("候補出力の記録を照合できません．")
+                        result("rejected", "候補出力前に停止しました．", reason)
+                except Exception as record_exc:
+                    access.record_error(record_exc)
+                    result("rejected", "候補出力前に停止しました．再実行せず履歴を確認してください．",
+                           reason, at="reconcile")
+            if terminal is None:
+                stopped("候補出力前に拒否" if isinstance(exc, ReviewError) else "候補出力前に停止", reason)
+            # The executor's window may show more than the terminal message sent to the AI.
+            return str(terminal) + " " + outcome.REASONS[reason]
+        result("gas_candidate_exported", "非公開候補を出力しました．原本への取り込みと公開は別操作です．")
         return f"非公開候補を出力しました（識別子 {candidate_id}）．原本への取り込みと公開は別操作です．"
 
     def on_failure():
-        # Export callbacks record their own outcome; this covers errors before export begins.
-        if state["status"] == "declined":
-            state.update(status="rejected", message="候補出力前に停止しました．")
-            store.record(digest, "候補出力前に停止")
-            if attempt_id:
-                store.transition_attempt(attempt_id, "REVIEW", "REJECTED_NOT_APPLIED", effect="none")
+        if terminal is None:
+            stopped("候補出力前に停止", "review_ui")
 
     try:
-        if not allowed():
-            store.record(digest, "禁止")
-            if attempt_id:
-                store.transition_attempt(attempt_id, "PREPARED", "REJECTED_NOT_APPLIED", effect="none")
-            return Outcome("rejected", "GASの変更は許可されていません．")
-        if attempt_id:
-            check(store.transition_attempt(attempt_id, "PREPARED", "REVIEW"), "試行状態を確認できません．")
+        check_policy()
+        stage = "prepare"
+        if not store.transition_attempt(attempt_id, "PREPARED", "REVIEW"):
+            raise ReviewError("試行状態を確認できません．", reason="history_db")
         change = Change(store, root, plan, pseudonyms)
+        stage = "review"
         review(change, on_export, on_failure)
-    except ReviewError as exc:
-        store.record(digest, "候補出力前に拒否")
-        if attempt_id:
-            row = store.attempt(attempt_id)
-            if row and row[6] in ("PREPARED", "REVIEW", "READY"):
-                store.transition_attempt(attempt_id, row[6], "REJECTED_NOT_APPLIED", effect="none")
-        return Outcome("rejected", f"候補出力前に停止しました．{exc}", attempt_id=attempt_id)
     except Exception as exc:
-        if state["status"] not in ("declined", "rejected"):
-            raise
-        access.record_error(exc)
-        store.record(digest, "候補出力前に停止")
-        if attempt_id:
-            row = store.attempt(attempt_id)
-            if row and row[6] in ("PREPARED", "REVIEW", "READY"):
-                store.transition_attempt(attempt_id, row[6], "REJECTED_NOT_APPLIED", effect="none")
-        return Outcome("rejected", "候補出力前に停止しました．", attempt_id=attempt_id)
-    if state["status"] == "declined":
-        store.record(digest, "見送り")
-        if attempt_id:
-            store.transition_attempt(attempt_id, "REVIEW", "DECLINED", effect="none")
-        return Outcome("declined", "見送りました．原本と共有済み内容は変更していません．", attempt_id=attempt_id)
-    if state["status"] == "rejected":
-        return Outcome("rejected", "候補出力前に停止しました．", attempt_id=attempt_id)
-    if state["status"] == "unknown":
-        return Outcome("unknown", state.get("message", "候補の出力状態を照合できません．"), attempt_id=attempt_id)
-    message = ("非公開候補を出力しました．原本への取り込みと公開は別操作です．"
-               if state["status"] == "gas_candidate_exported" else
-               "候補を出力しましたが，履歴を確定できませんでした．再実行せず履歴を確認してください．")
-    return Outcome(state["status"], message, selected_count=state["selected"],
-                   unselected_count=state.get("unselected", 0), attempt_id=attempt_id)
+        if not isinstance(exc, ReviewError):
+            access.record_error(exc)
+        if terminal is not None:
+            return terminal  # A later window error cannot undo an observed placement.
+        if isinstance(exc, ReviewError):
+            label = "禁止" if stage == "admission" and exc.reason == "forbidden" else "候補出力前に拒否"
+            message = "候補出力前に停止しました．"
+            if stage == "prepare" and exc.reason == "precheck":
+                message += str(exc)
+            return stopped(label, exc.reason, message)
+        return stopped("候補出力前に停止", outcome.reason_for(exc))
+    if terminal is not None:
+        return terminal
+    if not store.close_attempt(digest, attempt_id, "見送り", "DECLINED"):
+        return result("declined", "見送りました．履歴を確認してください．", "history_db", at="reconcile")
+    return result("declined", "見送りました．原本と共有済み内容は変更していません．")

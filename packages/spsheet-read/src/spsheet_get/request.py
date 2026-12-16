@@ -9,9 +9,7 @@ from .cli import command_help
 def main(argv, prog):
     argv = list(argv)
     if outcome.json_requested(argv):
-        if not argv or argv[0] not in execution.KINDS:
-            return outcome.run_json("read", lambda: _submit(argv[0] if argv else "", argv[1:]))
-        return outcome.run_json("read", lambda: _submit(argv[0], argv[1:]))
+        return outcome.run_json("read", lambda: _submit(argv[0] if argv else "", argv[1:]))
     if not argv or argv[0] not in execution.KINDS:
         asked = argv[:1] in (["-h"], ["--help"])
         command_help(prog, f"{prog} <種類> --project 案件名 [引数]", execution.KINDS,

@@ -1,6 +1,7 @@
 """Sheet coordinates, selection state, user range parsing and per-export pseudonyms. No GUI or network."""
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 import re
 
@@ -42,6 +43,13 @@ class CellRange:
     @property
     def cells_a1(self) -> str:
         return f"{cell(self.first_row, self.first_col)}:{cell(self.last_row, self.last_col)}"
+
+
+def proposal_keys(areas: tuple[CellRange, ...]) -> set[tuple[str, int, int]]:
+    """Union of AI suggestions (at most 12 × 200 positions); not for human ranges."""
+    return {(area.sheet, row, col) for area in areas
+            for row in range(area.first_row, area.last_row + 1)
+            for col in range(area.first_col, area.last_col + 1)}
 
 
 @dataclass(frozen=True)
@@ -134,7 +142,7 @@ def _split_user_range_tokens(text: str) -> list[str]:
 
 
 def _parse_one_user_range(token: str, current_sheet: str,
-                          sheet_bounds: dict[str, tuple[int, int]]) -> tuple[CellRange, bool]:
+                          sheet_bounds: dict[str, tuple[int, int]]) -> CellRange:
     """Parse one human-typed A1 selector (cell, rect, columns, rows, open-ended, optional sheet)."""
     raw = token.strip()
     if not raw:
@@ -164,17 +172,14 @@ def _parse_one_user_range(token: str, current_sheet: str,
     if len(parts) not in (1, 2) or any(not p for p in parts):
         raise ValueError("A1形式でセルまたは範囲を入力してください（例: D25，A1:D20，B:D，1:5）")
 
-    single = len(parts) == 1
     p1, p2 = parts[0], parts[-1]
     c1_cell, c2_cell = CELL.fullmatch(p1), CELL.fullmatch(p2)
     c1_col, c2_col = COL_ONLY.fullmatch(p1), COL_ONLY.fullmatch(p2)
     c1_row, c2_row = ROW_ONLY.fullmatch(p1), ROW_ONLY.fullmatch(p2)
 
-    is_single_cell = False
     if c1_cell and c2_cell:
         r1, col1 = int(c1_cell.group(2)), column_number(c1_cell.group(1))
         r2, col2 = int(c2_cell.group(2)), column_number(c2_cell.group(1))
-        is_single_cell = single
     elif c1_col and c2_col:
         r1, r2 = 1, max_rows
         col1, col2 = column_number(c1_col.group(1)), column_number(c2_col.group(1))
@@ -200,11 +205,11 @@ def _parse_one_user_range(token: str, current_sheet: str,
         raise ValueError(
             f"指定範囲がシート「{sheet}」の大きさ（{max_rows}行 × {max_cols}列）を超えています"
         )
-    return CellRange(sheet, first_row, first_col, last_row, last_col), is_single_cell
+    return CellRange(sheet, first_row, first_col, last_row, last_col)
 
 
 def parse_user_ranges(text: str, current_sheet: str,
-                      sheet_bounds: dict[str, tuple[int, int]]) -> list[tuple[CellRange, bool]]:
+                      sheet_bounds: dict[str, tuple[int, int]]) -> list[CellRange]:
     """Parse one or more comma-separated human-typed A1 selectors."""
     tokens = _split_user_range_tokens(text)
     if not tokens:
@@ -212,7 +217,7 @@ def parse_user_ranges(text: str, current_sheet: str,
     return [_parse_one_user_range(tok, current_sheet, sheet_bounds) for tok in tokens]
 
 
-def approved_payload(spreadsheet_id: str, candidates: list[Candidate], selected: list[bool]) -> dict:
+def approved_payload(spreadsheet_id: str, candidates: Sequence[Candidate], selected: list[bool]) -> dict:
     cells = []
     for candidate, approved in zip(candidates, selected, strict=True):
         if approved and candidate.selectable:
@@ -234,7 +239,7 @@ class SelectionStore:
     """What the person has seen (per cell) and what they have chosen to hand over.
 
     Chosen cells are kept as the snapshot the person saw, so the saved JSON is
-    exactly what was on screen when they clicked. Selected strings and numbers can be
+    exactly what they approved. Selected strings and numbers can be
     replaced with pseudonyms such as 〈仮名1〉. Equal values of the same type and group
     get the same pseudonym within a save.
     Pseudonyms are one-way: no mapping is stored anywhere.
@@ -250,7 +255,7 @@ class SelectionStore:
         self._masked: dict[tuple[str, int, int], str] = {}
         self._tiles: set[tuple[str | None, int | str, str, int, int]] = set()
         self._plan_cursor = None
-        self._pending_undo: dict[tuple[str, int, int], tuple[bool, str | None, tuple | None]] | None = None
+        self._pending_undo: dict[tuple[str, int, int], tuple[bool, str | None, Candidate | None]] | None = None
 
     def reset(self, spreadsheet_id: str, sheet_titles: list[str], *, epoch: str = "", sheet_ids=None) -> None:
         self.spreadsheet_id = spreadsheet_id
@@ -264,11 +269,11 @@ class SelectionStore:
         self._plan_cursor = None
         self._pending_undo = None
 
-    def _cell_state(self, key: tuple[str, int, int]) -> tuple[bool, str | None, tuple | None]:
+    def _cell_state(self, key: tuple[str, int, int]) -> tuple[bool, str | None, Candidate | None]:
         cand = self._selected.get(key)
         if cand is None:
             return False, None, None
-        return True, self._masked.get(key), (cand.value_type, cand.value)
+        return True, self._masked.get(key), cand
 
     def _touch(self, key: tuple[str, int, int]) -> None:
         if self._pending_undo is not None and key not in self._pending_undo:
@@ -279,7 +284,7 @@ class SelectionStore:
         if self._pending_undo is None:
             self._pending_undo = {}
 
-    def end_change(self) -> dict[tuple[str, int, int], tuple[bool, str | None, tuple | None]] | None:
+    def end_change(self) -> dict[tuple[str, int, int], tuple[bool, str | None, Candidate | None]] | None:
         """Finish recording and return only keys whose selection/mask state actually changed."""
         pending = self._pending_undo
         self._pending_undo = None
@@ -288,14 +293,14 @@ class SelectionStore:
         delta = {key: before for key, before in pending.items() if self._cell_state(key) != before}
         return delta or None
 
-    def apply_delta(self, delta: dict[tuple[str, int, int], tuple[bool, str | None, tuple | None]]):
+    def apply_delta(self, delta: dict[tuple[str, int, int], tuple[bool, str | None, Candidate | None]]):
         """Apply an undo/redo delta while verifying current cell values; return the inverse delta."""
-        inverse: dict[tuple[str, int, int], tuple[bool, str | None, tuple | None]] = {}
+        inverse: dict[tuple[str, int, int], tuple[bool, str | None, Candidate | None]] = {}
         for key, (want_selected, want_group, want_sig) in delta.items():
             before = self._cell_state(key)
             if want_selected:
                 cand = self._cells.get(key)
-                if cand is None or not cand.selectable or (cand.value_type, cand.value) != want_sig:
+                if cand is None or not cand.selectable or cand != want_sig:
                     continue
                 self._selected[key] = cand
                 if want_group and cand.value_type in ("number", "string"):
@@ -435,9 +440,9 @@ class SelectionStore:
             non_blank_keys.append(k)
         dropped = 0
         touched = set(inside) | set(non_blank_keys)
-        for key in [k for k in self._selected if k in touched]:
-            old, new = self._selected[key], self._cells.get(key)
-            if new is None or not new.selectable or (new.value_type, new.value) != (old.value_type, old.value):
+        # The display string and source are exported too, not just the typed value.
+        for key in touched:
+            if key in self._selected and self._selected[key] != self._cells.get(key):
                 del self._selected[key]
                 self._masked.pop(key, None)
                 dropped += 1
@@ -474,8 +479,8 @@ class SelectionStore:
     def is_masked(self, key: tuple[str, int, int]) -> bool:
         return key in self._masked
 
-    def set_selected(self, keys, state: bool, masked: bool = False) -> int:
-        """Choose or release cells. `masked` applies to newly chosen string cells only."""
+    def set_selected(self, keys, state: bool) -> int:
+        """Add or remove cells. Adding an existing cell never changes its disclosure mode."""
         changed = 0
         for key in keys:
             candidate = self._cells.get(key)
@@ -484,8 +489,6 @@ class SelectionStore:
             if state and key not in self._selected:
                 self._touch(key)
                 self._selected[key] = candidate
-                if masked and candidate.value_type == "string":
-                    self._masked[key] = DEFAULT_GROUP
                 changed += 1
             elif not state and key in self._selected:
                 self._touch(key)
@@ -502,26 +505,21 @@ class SelectionStore:
             self._masked.pop(k, None)
         return len(keys)
 
-    def restore(self, key: tuple[str, int, int], selected: bool, masked: bool | str) -> None:
-        """Put one cell back to an earlier (chosen, masked) state, e.g. when a drag shrinks."""
-        self._touch(key)
-        self.set_selected([key], False)
-        if selected:
-            self.set_selected([key], True)
-            if masked and key in self._selected and self._selected[key].value_type in ("number", "string"):
-                self._masked[key] = masked if isinstance(masked, str) else DEFAULT_GROUP
-
-    def restore_many(self, items) -> None:
-        for key, selected, masked in items:
-            self.restore(key, selected, masked)
-
     def group_for(self, key):
         return self._masked.get(key)
 
     def mask_targets(self, areas):
         """Return only selected cells. A None area means the entire selection."""
-        return {key: name for area, name in areas for key, item in self._selected.items()
-                if (area is None or area.contains(key)) and item.value_type in ("number", "string")}
+        targets = {}
+        for area, name in areas:
+            if area is not None and area.size < self.count:
+                keys = self.selectable_keys_in(area)
+            else:
+                keys = (k for k in self._selected if area is None or area.contains(k))
+            for key in keys:
+                if key in self._selected and self._selected[key].value_type in ("number", "string"):
+                    targets[key] = name
+        return targets
 
     def apply_groups(self, targets):
         for key, name in targets.items():
@@ -571,40 +569,38 @@ class SelectionStore:
     def selected_keys(self) -> frozenset:
         return frozenset((key, self.group_for(key)) for key in self._selected)
 
+    def _ordered(self, keys):
+        ranks = {title: idx for idx, title in enumerate(self.sheet_order)}
+        return sorted(keys, key=lambda k: (ranks.get(k[0], len(ranks)), k[1], k[2]))
+
     def selected_originals(self) -> list[Candidate]:
-        """Unmasked selected snapshots in the exact order of `selected_candidates()`."""
-        sheet_rank = {title: idx for idx, title in enumerate(self.sheet_order)}
-        fallback = len(self.sheet_order)
-        return [
-            self._selected[key]
-            for key in sorted(self._selected, key=lambda k: (sheet_rank.get(k[0], fallback), k[1], k[2]))
-        ]
+        return [self._selected[key] for key in self._ordered(self._selected)]
+
+    def aliases(self) -> dict:
+        """Assign once per type/value/group in sheet order. Never use a literal in the export."""
+        if not self._masked:
+            return {}
+        aliases, pseudonyms = {}, {}
+        reserved = {item.value for item in self._selected.values() if item.value_type == "string"}
+        next_label = 1
+        for key in self._ordered(self._masked):
+            candidate = self._selected[key]
+            identity = (self._masked[key], candidate.value_type, candidate.value)
+            if identity not in pseudonyms:
+                while MASK_LABEL.format(next_label) in reserved:
+                    next_label += 1
+                pseudonyms[identity] = MASK_LABEL.format(next_label)
+                next_label += 1
+            aliases[key] = pseudonyms[identity]
+        return aliases
 
     def selected_candidates(self) -> list[Candidate]:
         """Exactly what would be saved: sheet order, then row, then column, with masking applied."""
-        sheet_rank = {title: idx for idx, title in enumerate(self.sheet_order)}
-        fallback = len(self.sheet_order)
-
-        def order(key):
-            return sheet_rank.get(key[0], fallback), key[1], key[2]
-
-        pseudonyms: dict[tuple, str] = {}
-        reserved = {item.value for item in self._selected.values() if item.value_type == "string"}
-        next_label = 1
-        result = []
-        for key in sorted(self._selected, key=order):
-            candidate = self._selected[key]
-            if key in self._masked:
-                identity = (self._masked[key], candidate.value_type, candidate.value)
-                if identity not in pseudonyms:
-                    while MASK_LABEL.format(next_label) in reserved:
-                        next_label += 1
-                    pseudonyms[identity] = MASK_LABEL.format(next_label)
-                    next_label += 1
-                label = pseudonyms[identity]
-                candidate = replace(candidate, value_type="string", value=label, display_value=label)
-            result.append(candidate)
-        return result
+        if not self._masked:
+            return self.selected_originals()
+        aliases = self.aliases()
+        return [replace(self._selected[key], value_type="string", value=aliases[key], display_value=aliases[key])
+                if key in aliases else self._selected[key] for key in self._ordered(self._selected)]
 
     def payload(self) -> dict:
         candidates = self.selected_candidates()

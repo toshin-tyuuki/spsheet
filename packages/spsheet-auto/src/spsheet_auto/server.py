@@ -23,12 +23,12 @@ def dispatch(request):
     if type(request) is dict and set(request) == {"capabilities"} and request["capabilities"] is True:
         return 0, outcome.SCHEMA
     if (type(request) is dict and set(request) == {"capabilities", "schema"}
-            and request["capabilities"] is True and request["schema"] == outcome.SCHEMA_V2):
-        return 0, outcome.SCHEMA_V2
+            and request["capabilities"] is True and request["schema"] in (outcome.SCHEMA_V2, outcome.SCHEMA_V3)):
+        return 0, request["schema"]
     if type(request) is dict and set(request) == {"schema", "request_ref", "payload"}:
         ref, payload = request["request_ref"], request["payload"]
         schema = request["schema"]
-        if schema not in (outcome.SCHEMA, outcome.SCHEMA_V2) or type(payload) is not dict or set(payload) not in (
+        if schema not in (outcome.SCHEMA, outcome.SCHEMA_V2, outcome.SCHEMA_V3) or type(payload) is not dict or set(payload) not in (
                 {"read", "args"}, {"write", "review", "project"}):
             raise ValueError
         command = "read" if "read" in payload else "write"
@@ -40,6 +40,11 @@ def dispatch(request):
             result = outcome.resolved(code)
         except _InvalidRequest:
             result = outcome.Outcome("invalid")
+        except Exception as exc:
+            # The unwrapped dispatch owns the pre-execution validation. After
+            # that point an unexpected failure cannot prove no side effect.
+            access.record_error(exc, stage="execute")
+            result = outcome.Outcome("unknown", reason=outcome.reason_for(exc), stage="execute")
         finally:
             outcome.current.reset(previous)
             outcome.request_ref.reset(token)

@@ -4,6 +4,9 @@ import hashlib
 import json
 import secrets
 
+from spsheet_core.outcome import REASONS
+from .changes import ChangePlan, ReviewError, ReviewRow, review_rows
+
 
 def canonical(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True,
@@ -81,8 +84,6 @@ def proposal_ref(plan):
 
 
 def issue(plan, reviewed, *, allocation=None):
-    from .changes import ChangePlan, ReviewError, ReviewRow, review_rows
-
     observed = observation(reviewed)
     if isinstance(plan, ChangePlan):
         requests = reviewed.batch.requests
@@ -99,7 +100,7 @@ def issue(plan, reviewed, *, allocation=None):
                 or source.spreadsheet_id != plan.spreadsheet_id
                 or canonical(source.tabs) != canonical(plan.tabs)
                 or canonical([source.changes[i] for i in selected]) != canonical(plan.changes)):
-            raise ValueError("選択と元の提案が一致しません．")
+            raise ReviewError(REASONS["selection_changed"], reason="selection_changed")
         ids = {**plan.tabs, **dict(allocations)}
         targets = [{"sheet": item["sheet"], "id": ids[item["sheet"]],
                     "op": item["op"], "range": item.get("range")}
@@ -166,6 +167,17 @@ def validate(approved, plan, reviewed):
         batch = compile_changes(plan, reviewed.meta, allocations=dict(ticket.allocations))
         omit_unchanged(plan, batch, reviewed.previous or {})
         reviewed = reviewed._replace(batch=batch)
-    if issue(plan, reviewed, allocation=ticket.allocation) != ticket:
-        raise ValueError("承認後に提案・観測・送信内容が変わりました．再レビューしてください．")
+    fresh = issue(plan, reviewed, allocation=ticket.allocation)
+    if fresh != ticket:
+        # Diagnose only after the full immutable-ticket comparison failed. Never
+        # return differing values, sheet names, labels or raw payload bytes.
+        if fresh.proposal_ref != ticket.proposal_ref or fresh.ordered_op_ids != ticket.ordered_op_ids:
+            reason = "selection_changed"
+        elif fresh.observed != ticket.observed:
+            reason = "observation_changed"
+        elif fresh.payload != ticket.payload:
+            reason = "payload_mismatch"
+        else:
+            reason = "approval_mismatch"
+        raise ReviewError(REASONS[reason], reason=reason)
     return ticket.payload

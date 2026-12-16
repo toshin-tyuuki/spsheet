@@ -74,13 +74,13 @@ class SparseBudgetTest(unittest.TestCase):
 
     def test_write_observation_checks_identity_and_extent(self):
         proposal = plan(op("write", range="A1", values=[[1]]))
-        for props, data in [({}, [{}]), ({"sheetId": False}, [{}]), ({"sheetId": 0}, [{"rowData": [{}, {}]}]),
+        for props, data in [({"sheetId": None}, [{}]), ({"sheetId": False}, [{}]), ({"sheetId": 0}, [{"rowData": [{}, {}]}]),
                             ({"sheetId": 0}, [{"rowData": [{"values": [{}, {}]}]}])]:
             http = Mock()
-            http.fetch_sheet_metadata.side_effect = [metadata(), {"sheets": [
-                {"properties": dict(props, title="明細"), "data": data}]}]
+            http.fetch_sheet_metadata.side_effect = [metadata(), {"spreadsheetId": proposal.spreadsheet_id, "sheets": [
+                {"properties": dict(props, title="明細", sheetType="GRID"), "data": data}]}]
             with self.assertRaises(c.ReviewError):
-                c.snapshot(http, proposal, "properties(title)")
+                c.snapshot(http, proposal)
             http.batch_update.assert_not_called()
 
     def test_existing_writes_split_before_fetch(self):
@@ -90,9 +90,9 @@ class SparseBudgetTest(unittest.TestCase):
             if "ranges" not in params:
                 return metadata_for(2010, 100)
             blocks = [{"startRow": int(a1.split("!A")[1].split(":")[0]) - 1} for a1 in params["ranges"]]
-            return {"sheets": [{"properties": {"title": "明細", "sheetId": 0}, "data": blocks}]}
+            return {"spreadsheetId": book, "sheets": [{"properties": {"title": "明細", "sheetId": 0, "sheetType": "GRID"}, "data": blocks}]}
         http.fetch_sheet_metadata.side_effect = fetch
-        reviewed = c.snapshot(http, proposal, "properties(title)")
+        reviewed = c.snapshot(http, proposal)
         ranges = [call.kwargs["params"]["ranges"] for call in http.fetch_sheet_metadata.call_args_list[1:]]
         self.assertEqual(ranges, [["'明細'!A1:CV500", "'明細'!A501:CV1000", "'明細'!A1001:CV1500",
                                    "'明細'!A1501:CV2000"], ["'明細'!A2001:CV2010"]])

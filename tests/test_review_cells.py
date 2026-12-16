@@ -60,6 +60,8 @@ class CellReviewTest(unittest.TestCase):
             app.store.update(initial, [item])
             app.store.set_selected([("S", 1, 1)], True)
             app.current = SheetInfo("S", 40, 10, id=8)
+            app.target_label = "共有対象"
+            app.detail_key = None
             app.grid = mock.Mock()
             app.status = mock.Mock()
             app._begin_undo = mock.Mock()
@@ -78,8 +80,7 @@ class CellReviewTest(unittest.TestCase):
                               "on_complete": lambda: resumed.append(
                                   app.store.set_selected(app.store.selectable_keys_in(pending), True))}
             if action == "range":
-                app._parse_range_entry = mock.Mock(return_value=[(pending, False)])
-                app._focus_area_start = mock.Mock()
+                app._parse_range_entry = mock.Mock(return_value=[pending])
                 app.select_range_input(select=False)
             elif action == "sheet":
                 CellReview.clear_current_sheet(app)
@@ -211,26 +212,31 @@ class CellReviewTest(unittest.TestCase):
         })
         self.assertIs(type(payload["cells"][1]["value"]), bool)
 
-    def test_non_finite_number_is_not_selectable(self):
-        self.assertEqual(typed_value({"numberValue": math.inf}), ("unsupported", None))
+    def test_non_finite_number_and_unsupported_scalars_are_not_selectable(self):
+        for value in ({"numberValue": math.inf}, {"numberValue": False}, {"stringValue": None},
+                      {"boolValue": 1}, {"futureType": 1}):
+            self.assertEqual(typed_value(value), ("unsupported", None))
 
 
 
 class SheetListTest(unittest.TestCase):
     def test_fetch_sheets_reads_grid_size_hidden_and_non_grid_sheets(self):
-        response = {"sheets": [
+        response = {"spreadsheetId": "sheet-id", "sheets": [
             {"properties": {"title": "名簿", "sheetType": "GRID", "gridProperties": {"rowCount": 1000, "columnCount": 26}}},
-            {"properties": {"title": "旧", "hidden": True, "gridProperties": {"rowCount": 5, "columnCount": 3}}},
-            {"properties": {"title": "グラフ", "sheetType": "OBJECT"}},
+            {"properties": {"sheetId": 5, "title": "旧", "sheetType": "GRID", "hidden": True, "gridProperties": {"rowCount": 5, "columnCount": 3}}},
+            {"properties": {"sheetId": 7, "title": "グラフ", "sheetType": "OBJECT"}},
         ]}
         client = SimpleNamespace(http_client=SimpleNamespace(fetch_sheet_metadata=mock.Mock(return_value=response)))
         self.assertEqual(fetch_sheets(client, "sheet-id"), [
-            SheetInfo("名簿", 1000, 26, False, True),
-            SheetInfo("旧", 5, 3, True, True),
-            SheetInfo("グラフ", 0, 0, False, False),
+            SheetInfo("名簿", 1000, 26, False, True, 0),
+            SheetInfo("旧", 5, 3, True, True, 5),
+            SheetInfo("グラフ", 0, 0, False, False, 7),
         ])
         params = client.http_client.fetch_sheet_metadata.call_args.kwargs["params"]
         self.assertNotIn("data", params["fields"])
+        self.assertIn("spreadsheetId", params["fields"])
+        with self.assertRaises(ValueError):
+            fetch_sheets(client, "another-sheet")
 
 
 class PureHelperTest(unittest.TestCase):
@@ -347,19 +353,21 @@ class SelectionStoreTest(unittest.TestCase):
                                                    Candidate("名簿", "A2", "blank", "blank", None, "")])
         return store
 
-    def test_selection_outside_or_short_of_the_proposal_is_warned_before_saving(self):
-        # 2026-12-16: unrelated column cells were shared and proposed cells were left out unnoticed.
-        from spsheet_get.review_cells import proposal_issues
+    def test_proposal_uses_the_union_and_distinguishes_reasons_for_absence(self):
         store = self.make()
-        area = CellRange("名簿", 2, 1, 2, 2)
-        store.set_selected([("評価", 1, 1)], True)
-        issues = proposal_issues(store, [area])
-        self.assertIn("提案範囲外のセルが 1 件", issues[0])
-        self.assertIn("未選択", issues[1])
+        row = CellRange("名簿", 1, 1, 1, 5)
+        store.mark_loaded(row)
+        store.update(row, [string("名簿", "A1", "private-canary"), number("名簿", "B1", 1),
+                           Candidate("名簿", "C1", "formula", "error", None, "#N/A"),
+                           Candidate("名簿", "D1", "input", "unsupported", None, "")])
+        store.set_selected([("評価", 1, 1), ("名簿", 1, 2)], True)
+        issues = " ".join(rc.proposal_issues(store, [row, row, CellRange("名簿", 21, 1, 21, 1)]))
+        for item in ("提案範囲外", "提案内 1/6", "未取得 1", "空欄 1", "未選択 1", "エラー 1", "非対応 1"):
+            self.assertIn(item, issues)
+        self.assertNotIn("private-canary", issues)
         store.set_selected([("評価", 1, 1)], False)
-        store.set_selected(store.selectable_keys_in(area), True)
-        self.assertEqual(proposal_issues(store, [area]), [])
-        self.assertEqual(proposal_issues(store, []), [])
+        self.assertEqual(rc.proposal_issues(store, [parse_range("'名簿'!B1")]), [])
+        self.assertEqual(rc.proposal_issues(store, []), [])
 
     def test_bulk_mask_is_retroactive_typed_and_reversible(self):
         store = self.make()
@@ -369,7 +377,6 @@ class SelectionStoreTest(unittest.TestCase):
         self.assertFalse(store.is_masked(num))
         self.assertTrue(store.is_masked(name))
         store.apply_groups({num: "標準"})
-        store.restore(num, True, True)
         store.set_selected([("名簿", 1, 1)], True)
         self.assertEqual([(c.value_type, c.value) for c in store.selected_candidates()],
                          [("string", "氏名"), ("string", "〈仮名1〉"), ("string", "〈仮名2〉")])
@@ -381,7 +388,8 @@ class SelectionStoreTest(unittest.TestCase):
         store.reset(SID, ["A", "B"])
         for tab in store.sheet_order:
             store.update(CellRange(tab, 1, 1, 1, 1), [string(tab, "A1", "〈仮名1〉")])
-            store.set_selected([(tab, 1, 1)], True, masked=True)
+            store.set_selected([(tab, 1, 1)], True)
+            store.apply_groups({(tab, 1, 1): "生徒"})
         self.assertEqual([c.value for c in store.selected_candidates()], ["〈仮名2〉"] * 2)
 
     def test_groups_keep_types_and_domains_distinct_and_skip_literal_aliases(self):
@@ -407,7 +415,7 @@ class SelectionStoreTest(unittest.TestCase):
         keys = store.selected_keys()
         store.apply_groups({("A", 1, 1): "別"})
         self.assertNotEqual(keys, store.selected_keys())
-        store.restore(("A", 1, 1), True, "生徒")
+        store.apply_groups({("A", 1, 1): "生徒"})
         self.assertEqual(keys, store.selected_keys())
 
     def test_only_cells_that_were_shown_and_can_be_taken_are_selectable(self):
@@ -442,67 +450,6 @@ class SelectionStoreTest(unittest.TestCase):
                              for col in range(next_box.first_col, next_box.last_col + 1, 10)))
         self.assertIsNone(store.plan(CellRange("大表", 1001, 1, 1100, 10), 1000, 1000))
 
-    def test_shift_keyboard_range_reuses_anchor_and_restores_cells_when_shrunk(self):
-        store = SelectionStore()
-        store.reset(SID, ["S"])
-        area = CellRange("S", 1, 1, 2, 2)
-        store.update(area, [string("S", "A1", "a"), string("S", "B1", "b"),
-                            string("S", "A2", "c"), string("S", "B2", "d")])
-        grid = object.__new__(rc.GridView)
-        grid.sheet, grid.focus_pos, grid.n_rows, grid.n_cols = SimpleNamespace(title="S"), (1, 1), 2, 2
-        grid._shift_anchor, grid._shift_keys, grid._shift_states = None, set(), {}
-        grid.on_before_change = grid.on_after_change = None
-        grid.on_restore = store.restore_many
-        grid.on_toggle = store.set_selected
-        grid.is_selected, grid.group_for = store.is_selected, store.group_for
-        grid._keys = lambda rows, cols: [("S", row, col) for row in rows for col in cols
-                                         if store.get("S", row, col) is not None]
-        grid._set_focus = lambda pos: setattr(grid, "focus_pos", pos)
-        grid._see = grid.refresh = lambda *_args: None
-        grid._shift_move(0, 1)
-        grid._shift_move(1, 0)
-        self.assertEqual(store.count, 4)
-        grid._shift_move(-1, 0)
-        self.assertEqual(store.selected_keys(), frozenset({(("S", 1, 1), None), (("S", 1, 2), None)}))
-
-    def test_move_keeps_prior_shift_selection_and_updates_cell_focus(self):
-        store = SelectionStore()
-        store.reset(SID, ["S"])
-        area = CellRange("S", 1, 1, 4, 5)
-        store.update(area, [string("S", f"{rc.column_label(col)}{row}", f"v{row}:{col}")
-                            for row in range(1, 5) for col in range(1, 6)])
-        app = object.__new__(rc.CellReview)
-        app.current = SheetInfo("S", 4, 5)
-        app.sheets = [app.current]
-        app.range_text = SimpleNamespace(get=lambda: "D4")
-        app.status = mock.Mock()
-        app.store = store
-        app.detail_text = mock.Mock()
-        grid = object.__new__(rc.GridView)
-        grid.sheet, grid.focus_pos, grid.n_rows, grid.n_cols = SimpleNamespace(title="S"), (1, 1), 4, 5
-        grid.cell_w, grid.cell_h = 60, 20
-        grid._shift_anchor, grid._shift_keys, grid._shift_states = None, set(), {}
-        grid.on_before_change = grid.on_after_change = None
-        grid.on_restore = store.restore_many
-        grid.on_toggle = store.set_selected
-        grid.is_selected, grid.group_for = store.is_selected, store.group_for
-        grid.get_cell, grid.on_focus = store.get, app.on_focus_cell
-        grid._keys = lambda rows, cols: [("S", row, col) for row in rows for col in cols
-                                         if store.get("S", row, col) is not None]
-        grid.body, grid._schedule = mock.Mock(), mock.Mock()
-        grid._see = grid.refresh = lambda *_args: None
-        app.grid = grid
-        grid._shift_move(0, 1)
-        rc.CellReview.goto_range_input(app)
-        self.assertEqual(grid.focus_pos, (4, 4))
-        self.assertIn("D4", app.detail_text.set.call_args.args[0])
-        self.assertEqual(app.detail_key, ("S", 4, 4))
-        grid._shift_move(0, 1)
-        self.assertEqual(store.selected_keys(), frozenset({
-            (("S", 1, 1), None), (("S", 1, 2), None),
-            (("S", 4, 4), None), (("S", 4, 5), None),
-        }))
-
     def test_reloading_a_range_drops_choices_whose_value_changed(self):
         store = self.make()
         store.set_selected([("名簿", 1, 1), ("名簿", 2, 2)], True)
@@ -515,8 +462,8 @@ class SelectionStoreTest(unittest.TestCase):
     def test_masked_strings_get_stable_pseudonyms_and_numbers_stay_readable(self):
         store = self.make()
         store.set_selected([("名簿", 1, 1)], True)                                   # header, kept as is
-        store.set_selected([("名簿", 2, 2), ("評価", 1, 2)], True, masked=True)      # same name in two sheets
-        store.set_selected([("評価", 1, 1)], True, masked=True)                       # number: masking does not apply
+        store.set_selected([("名簿", 2, 2), ("評価", 1, 2), ("評価", 1, 1)], True)
+        store.apply_groups({("名簿", 2, 2): "生徒", ("評価", 1, 2): "生徒"})
         cells = {(c["sheet"], c["cell"]): c for c in store.payload()["cells"]}
         self.assertEqual(cells[("名簿", "A1")]["value"], "氏名")
         self.assertEqual(cells[("名簿", "B2")]["value"], "〈仮名1〉")
@@ -530,31 +477,34 @@ class SelectionStoreTest(unittest.TestCase):
         store = SelectionStore()
         store.reset(SID, ["S"])
         store.update(CellRange("S", 1, 1, 3, 1), [string("S", "A1", "甲"), string("S", "A2", "乙"), string("S", "A3", "甲")])
-        store.set_selected([("S", 1, 1), ("S", 2, 1), ("S", 3, 1)], True, masked=True)
+        store.set_selected([("S", 1, 1), ("S", 2, 1), ("S", 3, 1)], True)
+        store.apply_groups(store.mask_targets([(None, "共通")]))
         self.assertEqual([c.value for c in store.selected_candidates()], ["〈仮名1〉", "〈仮名2〉", "〈仮名1〉"])
         # the cached snapshot (what is on screen for the person) is untouched
         self.assertEqual(store.get("S", 1, 1).value, "甲")
 
-    def test_releasing_a_cell_clears_its_mask_and_restore_puts_back_both_flags(self):
+    def test_removal_undo_and_refresh_include_the_exported_display_and_source(self):
         store = self.make()
-        key = ("名簿", 2, 2)
-        store.set_selected([key], True, masked=True)
-        store.restore(key, True, False)
-        self.assertTrue(store.is_selected(key))
-        self.assertFalse(store.is_masked(key))
-        store.restore(key, False, False)
-        self.assertFalse(store.is_selected(key))
-        store.set_selected([key], True, masked=True)
+        area, key = parse_range("'名簿'!B2"), ("名簿", 2, 2)
+        store.set_selected([key], True)
+        store.apply_groups({key: "生徒"})
+        store.begin_change()
         store.set_selected([key], False)
+        delta = store.end_change()
         self.assertFalse(store.is_masked(key))
-
-    def test_reset_for_another_spreadsheet_forgets_everything(self):
-        store = self.make()
-        store.set_selected([("名簿", 1, 1)], True, masked=True)
+        store.apply_delta(delta)
+        self.assertEqual(store.group_for(key), "生徒")
+        for item in (Candidate("名簿", "B2", "input", "string", "山田", "別表示"),
+                     Candidate("名簿", "B2", "formula", "string", "山田", "山田")):
+            self.assertEqual(store.update(area, [item]), 1)
+            store.apply_delta(delta)
+            self.assertFalse(store.is_selected(key))
+            store.set_selected([key], True)
+            self.assertFalse(store.is_masked(key))
+        store.apply_groups({key: "生徒"})
         store.reset("z" * 30, ["他"])
         self.assertEqual((store.count, store.masked_count), (0, 0))
-        self.assertIsNone(store.get("名簿", 1, 1))
-
+        self.assertIsNone(store.get(*key))
 
     def test_unread_blocks_are_planned_as_one_aligned_request_and_not_asked_twice(self):
         store = SelectionStore()
@@ -701,10 +651,12 @@ class SheetSwitchTest(unittest.TestCase):
         self.app.store.reset(SID, ["名簿"])
         self.app.on_focus_cell("名簿", 1, 1, None)
         self.assertIn("未取得", self.app.detail_text.set.call_args.args[0])
-        self.app._box_loaded(SID, box, None, TimeoutError())
+        self.app._box_loaded(SID, box, None, TimeoutError("private-canary"))
+        self.assertEqual(self.app.load_failure_reason, "connection")
         self.assertIn("読み込み失敗", self.app.detail_text.set.call_args.args[0])
         self.app.worker.submit.assert_not_called()
         self.app.retry()
+        self.assertEqual(self.app.load_failure_reason, "connection")
         self.assertEqual(self.app.loading_box, box)
         self.assertIn("読み込み中", self.app.detail_text.set.call_args.args[0])
         self.app.refresh_selection = self.app.refresh_detail
@@ -712,6 +664,7 @@ class SheetSwitchTest(unittest.TestCase):
         self.app.worker.submit.call_args.args[1]([], None)
         self.assertIn("空欄", self.app.detail_text.set.call_args.args[0])
         self.assertIsNone(self.app.failed_box)
+        self.assertIsNone(self.app.load_failure_reason)
 
     def test_detail_follows_selection_and_mask(self):
         self.app.store = SelectionStore()
@@ -741,6 +694,7 @@ class SheetSwitchTest(unittest.TestCase):
     def test_failed_switch_restores_loaded_id(self):
         self.app.on_id_submit()
         self.app.worker.submit.call_args.args[1](None, RuntimeError())
+        self.assertEqual(self.app.load_failure_reason, "internal")
         self.app.id_text.set.assert_called_with(SID)
         self.app.store.reset.assert_not_called()
 
@@ -769,6 +723,126 @@ class SheetSwitchTest(unittest.TestCase):
         self.app.status = mock.Mock()
         self.app.save()
         self.app.status.set.assert_called_once()
+
+
+class CellInteractionTest(unittest.TestCase):
+    """Real handlers and Tcl variables. Replace device drawing and network only."""
+
+    def setUp(self):
+        app = self.app = object.__new__(CellReview)
+        app.root, app.store = mock.Mock(), SelectionStore()
+        app.store.reset(SID, ["S"])
+        app.current = SheetInfo("S", 300, 4)
+        app.sheets = [app.current]
+        app._batch_token, app._batch_job = 0, None
+        app._undo_stack, app._redo_stack = [], []
+        app.detail_key = app.loading_box = app.failed_box = None
+        app.view_timer = app.submit_timer = None
+        app.target_label, app.share, app.release = "共有対象", True, None
+        app.project, app.book_title = Path("projects/demo"), "合成表"
+        app.suggestion = rc.Suggestion(SID, project=app.project)
+        tcl = tk.Tcl()
+        app.id_text, app.group = tk.StringVar(tcl, SID), tk.StringVar(tcl, "受講者")
+        app.status, app.detail_text, app.range_text = (tk.StringVar(tcl) for _ in range(3))
+        app.refresh_selection = mock.Mock()
+        grid = app.grid = object.__new__(rc.GridView)
+        grid.sheet, grid.n_rows, grid.n_cols = app.current, 300, 4
+        grid.on_focus, grid.get_cell, grid.on_target = app.on_focus_cell, app.store.get, app.range_text.set
+        grid.default_cell_w, grid.cell_h, grid.head_h = 120, 20, 20
+        grid._widths, grid._shift_anchor, grid.focus_pos = {}, None, (1, 1)
+        grid.cols, grid.rows, grid.body = mock.Mock(), mock.Mock(), mock.Mock()
+        grid.body.canvasx = grid.cols.canvasx = grid.body.canvasy = grid.rows.canvasy = float
+        grid._view = lambda: (0, 0, 400, 300)
+        grid._schedule = grid.refresh = mock.Mock()
+        grid._layout_columns()
+        app.range_text.trace_add("write", app._target_changed)
+
+    def test_header_masking_preserves_a1_c269_even_with_more_rows(self):
+        app = self.app
+        for rows in (269, 300):
+            with self.subTest(rows=rows):
+                store, grid = app.store, app.grid
+                store.reset(SID, ["S"])
+                box = CellRange("S", 1, 1, 300, 4)
+                store.update(box, [string("S", f"{c}{r}", f"{c}-private-{r}") for r in range(1, rows + 1)
+                                   for c in "ABC"])
+                store.mark_loaded(box)
+                app.range_text.set("A1:C269")
+                app.goto_range_input()
+                self.assertEqual(store.count, 0)
+                app.select_range_input()
+                self.assertEqual(store.count, 807)
+                grid._column_press(SimpleNamespace(x=20))
+                self.assertEqual(grid.targets, (CellRange("S", 1, 1, 300, 1),))
+                app.change_mask()
+                self.assertEqual((store.count, store.masked_count), (807, 269))
+                app.undo()
+                self.assertEqual((store.count, store.masked_count), (807, 0))
+                app.redo()
+                app.range_text.set("1:2")
+                app.goto_range_input()
+                before = store.selected_keys()
+                grid._shift_move(1, 1)
+                grid._press(SimpleNamespace(x=8, y=8))
+                grid._motion(SimpleNamespace(x=245, y=55))
+                grid._release(None)
+                self.assertEqual(app.range_text.get(), "A1:C3")
+                self.assertEqual(store.selected_keys(), before)
+                with mock.patch.object(rc, "ConfirmDialog") as dialog:
+                    def accept():
+                        store.clear()
+                        return "share"
+                    dialog.return_value.show.side_effect = accept
+                    app.save()
+                shown = dialog.call_args.args[1]
+                payload, _ = app.release
+                self.assertEqual([c["value"] for c in payload["cells"]], [c.value for c in shown])
+                self.assertEqual({c["cell"] for c in payload["cells"]},
+                                 {f"{c}{r}" for c in "ABC" for r in range(1, 270)})
+                self.assertNotIn("A-private-", json.dumps(payload))
+                self.assertEqual(payload["cells"][1]["value"], "B-private-1")
+                self.assertEqual(payload["cells"][-1]["value"], "C-private-269")
+                app.release = None
+
+    def test_overlapping_ranges_and_second_add_cannot_commit_an_old_batch(self):
+        app = self.app
+        box = CellRange("S", 1, 1, 20, 4)
+        app.store.update(box, [number("S", "A1", 1), number("S", "B1", 2)])
+        app.store.mark_loaded(box)
+        app.fetching = True  # another request is already in flight
+        app.range_text.set("A1:A90")
+        app.select_range_input()
+        self.assertIsNotNone(app._batch_job)
+        with mock.patch.object(rc, "ConfirmDialog") as dialog:
+            app.save()
+            dialog.assert_not_called()
+        app.range_text.set("B1, B1:B2")
+        app.select_range_input()
+        self.assertIsNone(app._batch_job)
+        self.assertEqual(app.store.selected_keys(), frozenset({(("S", 1, 2), None)}))
+
+    def test_column_width_drag_boundaries_scroll_and_reset(self):
+        grid = self.app.grid
+        event = SimpleNamespace(x=240)
+        grid._column_press(event)
+        grid._column_motion(SimpleNamespace(x=293))
+        grid._column_release(event)
+        grid._column_press(SimpleNamespace(x=413))
+        grid._column_motion(SimpleNamespace(x=383))
+        grid._column_release(event)
+        self.assertEqual(grid.body.configure.call_args.kwargs["scrollregion"], (0, 0, 503, 6000))
+        for x, col in ((0, 1), (119, 1), (120, 2), (292, 2), (293, 3), (382, 3), (383, 4)):
+            self.assertEqual(grid._pos(SimpleNamespace(x=x, y=5)), (1, col))
+        self.assertIsNone(grid._pos(SimpleNamespace(x=503, y=5)))
+        grid._view = lambda: (125, 0, 168, 60)
+        self.assertEqual(grid.window(), (1, 3, 2, 2))
+        grid._see(1, 3)
+        grid.body.xview_moveto.assert_called_with((383 - 168) / 503)
+        grid.goto(1, 3)
+        grid.body.xview_moveto.assert_called_with(293 / 503)
+        grid._column_double_click(SimpleNamespace(x=293))
+        self.assertEqual(grid.body.configure.call_args.kwargs["scrollregion"], (0, 0, 450, 6000))
+        self.assertEqual(grid._pos(SimpleNamespace(x=330, y=5)), (1, 4))
 
 
 class ScreenTest(unittest.TestCase):
@@ -815,55 +889,34 @@ class ScreenTest(unittest.TestCase):
     def at(self, row, col):
         """Mouse event on a cell, for a view scrolled to the top left."""
         grid = self.app.grid
-        return SimpleNamespace(x=(col - 1) * grid.cell_w + 5, y=(row - 1) * grid.cell_h + 5)
+        return SimpleNamespace(x=grid._edges[col - 1] + 5, y=(row - 1) * grid.cell_h + 5)
 
-    def click(self, row, col):
+    def add_cell(self, row, col):
         grid = self.app.grid
         grid._press(self.at(row, col))
         grid._release(self.at(row, col))
+        self.app.add_button.invoke()
 
     def requested(self):
         return [params["ranges"] for _id, params in self.log if "ranges" in params]
 
-    def test_shift_arrows_keep_one_anchor_and_shrink_the_selected_rectangle(self):
+    def test_shift_arrows_and_move_only_change_the_target(self):
         self.load()
-        grid, store = self.app.grid, self.app.store
-        area = CellRange("名簿", 1, 1, 2, 2)
-        store.update(area, [string("名簿", "A1", "a"), string("名簿", "B1", "b"),
-                            string("名簿", "A2", "c"), string("名簿", "B2", "d")])
-        store.mark_loaded(area)
-        grid._set_focus((1, 1))
+        grid = self.app.grid
         grid._shift_move(0, 1)
         grid._shift_move(1, 0)
-        self.assertEqual(store.count, 4)
-        self.assertEqual(grid.last_range, area)
+        self.assertEqual(grid.targets, (CellRange("名簿", 1, 1, 2, 2),))
         grid._shift_move(-1, 0)
-        self.assertEqual(store.count, 2)
-        self.assertTrue(store.is_selected(("名簿", 1, 1)))
-        self.assertTrue(store.is_selected(("名簿", 1, 2)))
-        self.assertFalse(store.is_selected(("名簿", 2, 1)))
-        self.assertFalse(store.is_selected(("名簿", 2, 2)))
-
-    def test_moving_cells_preserves_prior_range_and_updates_focus_detail(self):
-        self.load()
-        grid, store = self.app.grid, self.app.store
-        area = CellRange("名簿", 1, 1, 4, 5)
-        store.update(area, [string("名簿", f"{rc.column_label(col)}{row}",
-                                  f"合成{row}:{col}")
-                            for row in range(1, 5) for col in range(1, 6)])
-        store.mark_loaded(area)
-
-        grid._set_focus((1, 1))
-        grid._shift_move(0, 1)
+        self.assertEqual(self.app.range_text.get(), "A1:B1")
+        self.assertEqual(self.app.store.count, 0)
+        self.app.add_button.invoke()
         self.app.range_text.set("D4")
         self.app.goto_range_input()
         self.assertEqual(grid.focus_pos, (4, 4))
         self.assertIn("D4", self.app.detail_text.get())
         grid._shift_move(0, 1)
-        self.assertEqual(store.selected_keys(), frozenset({
-            (("名簿", 1, 1), None), (("名簿", 1, 2), None),
-            (("名簿", 4, 4), None), (("名簿", 4, 5), None),
-        }))
+        self.assertEqual(self.app.range_text.get(), "D4:E4")
+        self.assertEqual(self.app.store.count, 2)
 
     def test_pasting_a_url_lists_sheets_and_reads_what_fits_in_the_window_without_further_input(self):
         self.load()
@@ -911,7 +964,9 @@ class ScreenTest(unittest.TestCase):
         self.assertEqual(grid.focus_pos, (1, 1))
         self.assertEqual(grid.hover_pos, (1, 2))
         self.assertEqual(self.app.detail_key, ("名簿", 1, 1))
-        grid.toggle_focused()
+        grid._move(0, 0)
+        self.assertEqual(self.app.store.count, 0)
+        self.app.add_button.invoke()
         self.assertTrue(self.app.store.is_selected(("名簿", 1, 1)))
         self.assertFalse(self.app.store.is_selected(("名簿", 1, 2)))
         grid._leave()
@@ -956,22 +1011,24 @@ class ScreenTest(unittest.TestCase):
     def test_typing_a_cell_moves_the_view_there(self):
         self.load()
         self.app.range_text.set("D25")
-        self.app.on_range_submit()
+        self.app.goto_range_input()
         self.settle()
         first_row, _last_row, first_col, _last_col = self.app.grid.window()
         self.assertEqual((first_row, first_col), (25, 4))
         self.app.range_text.set("zz")
-        self.app.on_range_submit()
+        self.app.goto_range_input()
         self.assertIn("超えています", self.app.status.get())
         self.app.range_text.set("1A??")
-        self.app.on_range_submit()
+        self.app.goto_range_input()
         self.assertIn("A1形式", self.app.status.get())
 
     def test_a1_range_input_selects_deselects_and_loads_unread_ranges(self):
         self.load()
         # Multi-range input including unread rows (row 60..62) and another sheet
         self.app.range_text.set("A1:B2, A60:B61, '評価'!A1:B2")
-        self.app.on_range_submit()
+        self.app.goto_range_input()
+        self.assertEqual(self.app.store.count, 0)
+        self.app.add_button.invoke()
         self.settle()
         # A1:B2 (4 cells) + A60:B61 (4 cells) + 評価!A1:B2 (4 cells) = 12 selectable cells
         self.assertEqual(self.app.store.count, 12)
@@ -988,11 +1045,12 @@ class ScreenTest(unittest.TestCase):
         # Switch to smaller sheet 評価 (30x5): row 1 has 5 headers, rows 2..30 have cols A,B = 29*2=58 => 63 selectable cells
         self.app.select_sheet(1)
         self.settle()
-        self.app.toggle_current_sheet()
+        self.app.grid._corner_click()
+        self.assertEqual(self.app.store.count, 0)
+        self.app.add_button.invoke()
         self.settle()
         self.assertEqual(self.app.store.count, 63)
-        # Toggle again deselects the whole sheet
-        self.app.toggle_current_sheet()
+        self.app.remove_button.invoke()
         self.assertEqual(self.app.store.count, 0)
         # Undo restores all 63 selected cells
         self.app.undo()
@@ -1001,15 +1059,17 @@ class ScreenTest(unittest.TestCase):
         self.app.redo()
         self.assertEqual(self.app.store.count, 0)
         # Full column selection (col A across all 30 rows)
-        self.app.toggle_columns(1, 1)
+        self.app.grid._column_click(self.at(1, 1))
+        self.app.add_button.invoke()
         self.assertEqual(self.app.store.count, 30)
         # Full row selection (row 1 across all 5 cols -> adds 4 more cells)
-        self.app.toggle_rows(1, 1)
+        self.app.grid._row_click(self.at(1, 1))
+        self.app.add_button.invoke()
         self.assertEqual(self.app.store.count, 34)
         # Clear only current sheet while keeping another sheet's selections
         self.app.select_sheet(0)
         self.settle()
-        self.click(1, 1)
+        self.add_cell(1, 1)
         self.assertEqual(self.app.store.count, 35)
         self.app.clear_current_sheet()
         self.assertEqual(self.app.store.count, 34)
@@ -1032,7 +1092,7 @@ class ScreenTest(unittest.TestCase):
 
     def test_confirm_dialog_search_and_filter(self):
         self.load()
-        self.app.on_toggle([("名簿", 1, 1), ("名簿", 2, 1), ("名簿", 2, 2)], True)
+        self.app.store.set_selected([("名簿", 1, 1), ("名簿", 2, 1), ("名簿", 2, 2)], True)
         self.app.store.apply_groups({("名簿", 2, 1): "生徒"})
         candidates = self.app.store.selected_candidates()
         originals = [self.app.store.get(*self.app.store.key(c)) for c in candidates]
@@ -1057,79 +1117,49 @@ class ScreenTest(unittest.TestCase):
         self.assertIn("形式", self.app.status.get())
         self.assertEqual(self.log, [])
 
-    def test_click_drag_and_header_selection_then_switching_sheets_keeps_choices(self):
-        self.load()
-        self.click(1, 1)
-        self.assertEqual(self.app.store.count, 1)
-        self.click(1, 1)                                # clicking again releases
-        self.assertEqual(self.app.store.count, 0)
-        grid = self.app.grid
-        last_row = grid.window()[1]
-        grid._toggle_all(grid._column_keys(2))          # column B as far as it is in view: the header string + numbers
-        self.assertEqual(self.app.store.count, last_row)
-        before = self.app.store.count
-        grid._toggle_all(grid._row_keys(1))             # header row in view
-        self.assertGreater(self.app.store.count, before)
-        self.app.store.clear()
-        self.app.refresh_selection()
-
-        self.click(2, 2)
-        self.app.select_sheet(1)
-        self.settle()
-        self.assertEqual(self.app.current.title, "評価")
-        self.assertEqual(self.app.sheet_list.curselection(), (1,))
-        self.click(1, 1)
-        self.assertEqual(self.app.store.sheet_count, 2)
-        self.assertIn("✓1", self.app.sheet_list.get(0))
-        self.assertIn("選択中 2 件", self.app.count_text.get())
-
-    def test_dragging_paints_a_rectangle_and_shrinking_restores_cells(self):
+    def test_grid_and_header_gestures_do_not_decide_what_is_shared(self):
         self.load()
         grid = self.app.grid
+        self.add_cell(2, 2)
         grid._press(self.at(2, 1))
         grid._motion(self.at(4, 2))
-        self.assertEqual(self.app.store.count, 6)       # 3 rows x (name, number)
+        self.assertEqual(self.app.range_text.get(), "A2:B4")
         grid._motion(self.at(3, 1))
-        self.assertEqual(self.app.store.count, 2)       # shrinking gives cells back
         grid._release(self.at(3, 1))
-        self.assertEqual(self.app.store.count, 2)
-
-    def test_shift_click_takes_the_rectangle_from_the_previous_click(self):
-        self.load()
-        self.click(2, 1)
-        grid = self.app.grid
+        self.assertEqual(self.app.range_text.get(), "A2:A3")
         event = self.at(4, 2)
-        event.state = 1                                  # Shift
+        event.state = 1
         grid._press(event)
         grid._release(event)
-        self.assertEqual(self.app.store.count, 6)        # A2:B4, each a name and a number
+        self.assertEqual(self.app.range_text.get(), "A2:B4")
+        grid._column_press(self.at(1, 1))
+        self.assertEqual(self.app.range_text.get(), "A")
+        self.assertEqual(self.app.store.selected_keys(), frozenset({(("名簿", 2, 2), None)}))
+        self.app.select_sheet(1)
+        self.settle()
+        self.assertEqual(self.app.sheet_list.curselection(), (1,))
+        self.assertEqual(self.app.range_text.get(), "A1")
+        self.add_cell(1, 1)
+        self.assertEqual(self.app.store.sheet_count, 2)
+        self.assertIn("✓1", self.app.sheet_list.get(0))
 
-    def test_cells_not_read_yet_cannot_be_chosen_and_the_person_is_told(self):
-        self.load()
-        grid = self.app.grid
-        self.assertIsNone(grid._selectable(90, 1))       # row 90 was never read
-        grid.focus_pos = (2, 1)
-        grid.body.yview_moveto(0.89)                     # scrolled far away, nothing read there yet
-        grid._press(SimpleNamespace(x=5, y=5, state=1))  # Shift+click on row 90
-        self.assertIn("まだ読み込んでいない", self.app.status.get())
     def test_mask_scope_limits_changes_to_selected_cells(self):
         self.load()
         app = self.app
-        app.on_toggle([("名簿", 2, 1), ("名簿", 2, 2), ("名簿", 3, 1)], True)
+        app.store.set_selected([("名簿", 2, 1), ("名簿", 2, 2), ("名簿", 3, 1)], True)
         app.group.set("受講者")
         with mock.patch.object(rc.messagebox, "askokcancel", return_value=True):
-            app.scope.set("A")
+            app.range_text.set("A")
             app.change_mask()
             self.assertEqual(app.store.masked_count, 2)
-            app.scope.set("2")
+            app.range_text.set("2")
             app.change_mask(clear=True)
             self.assertEqual(app.store.masked_count, 1)
             self.assertEqual(app.store.group_for(("名簿", 3, 1)), "受講者")
-            app.scope.set("B2:B50")
+            app.range_text.set("B2:B50")
             app.change_mask()
             self.assertEqual(app.store.masked_count, 2)
-            app.scope.set("全シート")
-            app.change_mask(clear=True)
+            app.change_mask(all_sheets=True, clear=True)
         self.assertEqual((app.store.count, app.store.masked_count), (3, 0))
 
     def test_proposed_group_never_selects_or_masks_other_cells(self):
@@ -1140,7 +1170,7 @@ class ScreenTest(unittest.TestCase):
         for area in areas:
             app.show_suggested(area)
             self.settle()
-            app.on_toggle([(area.sheet, 2, 1), (area.sheet, 2, 2)], True)
+            app.store.set_selected([(area.sheet, 2, 1), (area.sheet, 2, 2)], True)
         with mock.patch.object(rc.messagebox, "askokcancel", return_value=False):
             app.change_mask(proposed=True)
         self.assertEqual(app.store.masked_count, 0)
@@ -1152,12 +1182,12 @@ class ScreenTest(unittest.TestCase):
 
     def test_mask_existing_strings_then_add_header(self):
         self.load()
-        self.click(2, 1)
-        self.click(2, 2)
+        self.add_cell(2, 1)
+        self.add_cell(2, 2)
         with mock.patch.object(rc.messagebox, "askokcancel", return_value=True):
-            self.app.scope.set("A")
+            self.app.range_text.set("A")
             self.app.change_mask()
-        self.click(1, 1)
+        self.add_cell(1, 1)
         self.assertEqual(self.app.store.masked_count, 1)
         self.assertIn("仮名化 1", self.app.count_text.get())
         with tempfile.TemporaryDirectory() as directory:
@@ -1176,20 +1206,20 @@ class ScreenTest(unittest.TestCase):
 
     def test_saves_and_unsaved_choices_are_recorded_for_the_report_to_the_ai(self):
         self.load()
-        self.click(1, 1)
+        self.add_cell(1, 1)
         with tempfile.TemporaryDirectory() as directory, \
              mock.patch.object(CellReview, "confirm_values", return_value=True), \
              mock.patch.object(CellReview, "choose_destination", return_value=str(Path(directory) / "r.json")), \
              mock.patch.object(rc, "CommandDialog"):
             self.app.save()
         self.assertEqual(self.app.saves, [(SID, frozenset({("名簿", 1, 1)}))])
-        self.click(2, 1)                                 # chosen after the save, never saved
+        self.add_cell(2, 1)                                 # chosen after the save, never saved
         saved ={key for key, _m in self.app.saved_keys}
         self.assertEqual(len({k for k, _m in self.app.store.selected_keys()} - saved), 1)
 
     def test_a_cell_chosen_again_with_another_masking_counts_as_unsaved(self):
         self.load()
-        self.click(1, 1)                                 # the name column holds strings: saved as they are
+        self.add_cell(1, 1)                                 # the name column holds strings: saved as they are
         with tempfile.TemporaryDirectory() as directory, \
              mock.patch.object(CellReview, "confirm_values", return_value=True), \
              mock.patch.object(CellReview, "choose_destination", return_value=str(Path(directory) / "r.json")), \
@@ -1197,15 +1227,16 @@ class ScreenTest(unittest.TestCase):
             self.app.save()
         key = ("名簿", 1, 1)
         self.app.store.set_selected([key], False)
-        self.app.store.set_selected([key], True, masked=True)
+        self.app.store.set_selected([key], True)
+        self.app.store.apply_groups({key: "生徒"})
         with mock.patch.object(rc.messagebox, "askokcancel", return_value=True), mock.patch.object(self.app.root, "destroy"):
             self.app.on_close()
         self.assertEqual(self.app.unsaved_at_close, 1)
 
     def test_the_saved_file_is_what_was_confirmed_even_if_a_background_load_changes_the_store(self):
         self.load()
-        self.click(1, 1)
-        self.click(2, 1)
+        self.add_cell(1, 1)
+        self.add_cell(2, 1)
 
         def change_the_store_while_the_dialog_is_open(candidates):
             self.app.store.set_selected([("名簿", 2, 1)], False)  # what a finished background load can do
@@ -1226,8 +1257,8 @@ class ScreenTest(unittest.TestCase):
         self.app.share = True
         self.app.project = Path("projects/demo")
         self.app.suggestion = rc.Suggestion(spreadsheet_id=SID, project=self.app.project)
-        self.click(1, 1)
-        self.click(2, 1)
+        self.add_cell(1, 1)
+        self.add_cell(2, 1)
 
         def change_selection(candidates):
             self.app.store.set_selected([("名簿", 2, 1)], False)
@@ -1242,7 +1273,7 @@ class ScreenTest(unittest.TestCase):
 
     def test_declining_the_final_confirmation_writes_nothing(self):
         self.load()
-        self.click(1, 1)
+        self.add_cell(1, 1)
         with mock.patch.object(CellReview, "confirm_values", return_value=False), \
              mock.patch.object(CellReview, "choose_destination") as choose:
             self.app.save()
@@ -1250,7 +1281,7 @@ class ScreenTest(unittest.TestCase):
 
     def test_loading_another_spreadsheet_asks_before_discarding_choices(self):
         self.load()
-        self.click(1, 1)
+        self.add_cell(1, 1)
         self.app.id_text.set("z" * 30)
         with mock.patch.object(rc.messagebox, "askokcancel", return_value=False) as ask:
             self.app.on_id_submit()
@@ -1319,20 +1350,20 @@ class ScreenTest(unittest.TestCase):
                  mock.patch.object(self.app, "confirm_values", return_value=True), \
                  mock.patch.object(rc.projects, "timestamp", return_value="same-time"), \
                  mock.patch.object(rc, "CommandDialog") as dialog:
-                self.click(1, 1)
+                self.add_cell(1, 1)
                 self.app.save()
                 self.assertIn(f"--project '{name}' --reviewed-cells '選択 (1).json'", dialog.call_args.args[-1])
                 self.assertEqual(retry.call_count, 2)
                 self.assertFalse(Path("outside.json").exists())
                 self.assertFalse((folder / "invalid!.json").exists())
                 self.assertTrue((folder / "選択 (1).json").is_file())
-                self.click(2, 1)
+                self.add_cell(2, 1)
                 self.app.save()
                 self.app.id_text.set("Z" * 24)
                 self.app.on_id_submit()
                 self.settle()
                 self.assertFalse(self.app.active_suggestion().ranges)
-                self.click(1, 1)
+                self.add_cell(1, 1)
                 self.app.save()
             self.assertEqual(len(self.app.saves), 3)
             self.assertEqual(len(set(initial[-3:])), 3)
@@ -1364,7 +1395,7 @@ class ScreenTest(unittest.TestCase):
 
     def test_detail_does_not_keep_a_cell_scrolled_out_of_view(self):
         self.load()
-        self.click(1, 1)
+        self.add_cell(1, 1)
         self.app.grid.goto(50, 1)
         self.settle()
         self.assertNotIn("名簿!A1", self.app.detail_text.get())
@@ -1384,7 +1415,7 @@ class ScreenTest(unittest.TestCase):
 
     def test_confirmation_result_and_optional_commands(self):
         self.load()
-        self.click(2, 1)
+        self.add_cell(2, 1)
         dialog = rc.ConfirmDialog(self.root, self.app.store.selected_candidates())
         self.settle()
         self.assertEqual(len(dialog.table.get_children()), 1)
@@ -1413,7 +1444,7 @@ class ScreenTest(unittest.TestCase):
                 yield from widgets(child)
 
         self.load()
-        self.click(1, 1)
+        self.add_cell(1, 1)
         for label, action in [("この内容をAIに共有", "share"), ("保存のみ", "private"), ("戻って選び直す", False)]:
             dialog = rc.ConfirmDialog(self.root, self.app.store.selected_candidates(), share=True)
             next(w for w in widgets(dialog) if isinstance(w, ttk.Button) and w.cget("text") == label).invoke()
@@ -1421,7 +1452,7 @@ class ScreenTest(unittest.TestCase):
 
     def test_private_save_does_not_create_an_export_or_ask_for_a_project_path(self):
         self.load()
-        self.click(1, 1)
+        self.add_cell(1, 1)
         self.app.share = True
         with mock.patch.object(self.app, "confirm_values", return_value="private"), \
              mock.patch.object(rc.cell_exports, "save_private", return_value=Path("private.json")) as save, \
@@ -1438,7 +1469,7 @@ class ScreenTest(unittest.TestCase):
         self.app.share = True
         self.app.project = Path("projects/demo")
         self.app.suggestion = rc.Suggestion(spreadsheet_id=SID, project=self.app.project)
-        self.click(1, 1)
+        self.add_cell(1, 1)
         payload = self.app.store.payload()
         with mock.patch.object(self.root, "destroy") as close:
             for invalid in (dict(payload, cells=[]), dict(payload, cells=[{"value_type": "blank"}])):
@@ -1476,7 +1507,7 @@ class ScreenTest(unittest.TestCase):
         width, height = self.root.minsize()
         self.root.geometry(f"{width}x{height}")
         self.root.update()
-        self.click(1, 1)
+        self.add_cell(1, 1)
         self.root.update()
         button = self.app.save_button
         bottom = button.winfo_rooty() - self.root.winfo_rooty() + button.winfo_height()
@@ -1556,9 +1587,7 @@ class ScreenTest(unittest.TestCase):
         self.assertIn("選択してください", self.app.status.get())
 
     def test_batch_load_cancel_and_switch_during_large_confirm_do_not_leak(self):
-        self.sheets = [
-            (SheetInfo("大表", 400, 30), {("大表", 1, 1): ("literal", "string", "x", "x")}),
-        ]
+        self.sheets = [SheetInfo("大表", 1000, 30)]
         self.load()
         called = []
 
@@ -1566,9 +1595,10 @@ class ScreenTest(unittest.TestCase):
             self.app.store.spreadsheet_id = "Y" * 30
             return True
 
-        large = CellRange("大表", 1, 1, 400, 30)
-        with mock.patch.object(rc.messagebox, "askokcancel", side_effect=switch_during_confirm):
+        large = CellRange("大表", 1, 1, 1000, 30)
+        with mock.patch.object(rc.messagebox, "askokcancel", side_effect=switch_during_confirm) as ask:
             self.app._load_ranges_then([large], lambda: called.append(True), label="大表全体")
+        ask.assert_called_once()
         self.assertEqual(called, [])
         self.assertIsNone(self.app._batch_job)
 

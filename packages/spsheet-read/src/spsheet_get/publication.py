@@ -15,6 +15,7 @@ class Publication:
         self.scope = scope
         self.phase = "PREPARED"
         self.visible = False
+        self.exposure_started = False
         self.ref = None
         self.basis = {}
         self.check = None
@@ -63,7 +64,13 @@ class Publication:
             if path.exists():
                 raise FileExistsError
             self.check()
-            expose()
+            self.exposure_started = True
+            try:
+                expose()
+            except FileExistsError:
+                # Atomic no-replace operations explicitly refused a collision.
+                self.exposure_started = False
+                raise
             self.visible = True
         self.ref = ref
 

@@ -81,7 +81,7 @@ class PublicationTest(unittest.TestCase):
         store = access.Store(home / "history.sqlite")
         self.addCleanup(store.db.close)
         self.enterContext(patch.object(access.protection, "warning", return_value=None))
-        payload = {"spreadsheet_id": book, "cells": [{"cell": "A1", "value": "synthetic"}]}
+        payload = {"spreadsheet_id": book, "cells": [{"sheet": "Tab", "cell": "A1", "value": "synthetic"}]}
         args = ["request", "header", "--project", "demo", "--id", book,
                 "--suggest", "Tab!A1", "--result-format=json"]
         for name in (None, "manual.json", "header-20261215-123456-123456-abcdef1234.json"):
@@ -136,7 +136,7 @@ class PublicationTest(unittest.TestCase):
             "spreadsheetId": book, "sheets": [{"properties": props, "data": [
                 {"rowData": [{"values": [{"userEnteredValue": {"stringValue": "synthetic"}}]}]}]}]}
         self.enterContext(patch.object(execution.structure, "extract", return_value=("{}", 0)))
-        payload = {"spreadsheet_id": book, "cells": [{"cell": "A1", "value": "synthetic"}]}
+        payload = {"spreadsheet_id": book, "cells": [{"sheet": "Tab", "cell": "A1", "value": "synthetic"}]}
         self.enterContext(patch.object(execution, "_review_cells",
                                        return_value={"ok": True, "release": (payload, "cell.json")}))
         folder = gas.ensure_folder(self.project, book)

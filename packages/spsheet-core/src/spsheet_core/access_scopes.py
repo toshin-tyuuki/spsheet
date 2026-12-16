@@ -4,8 +4,9 @@ import re
 from . import column, column_number, google
 
 MAX_COLUMN = 18_278
-TAB_FIELDS = "sheets(properties(sheetId,title,gridProperties(rowCount,columnCount)))"
-BOOK_FIELDS = "properties(title)," + TAB_FIELDS
+_TABS = "sheets(properties(sheetId,title,sheetType,gridProperties(rowCount,columnCount)))"
+TAB_FIELDS = "spreadsheetId," + _TABS
+BOOK_FIELDS = "spreadsheetId,properties(title)," + _TABS
 
 
 def parse_header_range(value):
@@ -24,18 +25,15 @@ def parse_header_range(value):
 column_label = column
 
 
-def _parse_tabs(response):
+def _parse_tabs(response, spreadsheet_id):
     tabs = []
-    for sheet in response.get("sheets", []):
-        props = sheet.get("properties", {})
-        grid = props.get("gridProperties", {})
-        if type(props.get("sheetId")) is int and isinstance(props.get("title"), str):
-            tabs.append({
-                "id": props["sheetId"],
-                "name": props["title"],
-                "rows": grid.get("rowCount", 0),
-                "columns": grid.get("columnCount", 0),
-            })
+    for sheet in google.metadata_sheets(response, spreadsheet_id):
+        props = sheet["properties"]
+        grid = props.get("gridProperties")
+        if (props.get("sheetType") == "GRID" and isinstance(grid, dict)
+                and all(type(grid.get(key)) is int and grid[key] > 0 for key in ("rowCount", "columnCount"))):
+            tabs.append({"id": props["sheetId"], "name": props["title"],
+                         "rows": grid["rowCount"], "columns": grid["columnCount"]})
     return sorted(tabs, key=lambda tab: (tab["name"].casefold(), tab["id"]))
 
 
@@ -45,7 +43,7 @@ def fetch_tabs(spreadsheet_id):
         spreadsheet_id,
         params={"fields": TAB_FIELDS},
     )
-    return _parse_tabs(response)
+    return _parse_tabs(response, spreadsheet_id)
 
 
 def fetch_book_info(spreadsheet_id):
@@ -54,7 +52,7 @@ def fetch_book_info(spreadsheet_id):
         spreadsheet_id,
         params={"fields": BOOK_FIELDS},
     )
-    title = response.get("properties", {}).get("title", "")
-    if not isinstance(title, str):
-        title = ""
-    return title, _parse_tabs(response)
+    tabs = _parse_tabs(response, spreadsheet_id)
+    properties = response.get("properties")
+    title = properties.get("title") if isinstance(properties, dict) else None
+    return (title if isinstance(title, str) else ""), tabs

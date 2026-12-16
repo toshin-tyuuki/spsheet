@@ -1,10 +1,12 @@
 """The pre-tool hook, with synthetic events only: no real keys, settings or approval data."""
+from functools import cache
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -37,6 +39,13 @@ def agy(tool_name, /, **args):
     return {"toolCall": {"name": tool_name, "args": args}}
 
 
+def guard_platform(name):
+    # Model shell defaults and aliases only. pathlib and the real pwsh process
+    # must still see the host OS when locating and running the parser.
+    host = SimpleNamespace(name=name, path=os.path, getcwd=os.getcwd, environ=os.environ)
+    return patch.object(guard, "os", host)
+
+
 class HookCase(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ, {"SPSHEET_GUARD_DEV": "", "SPSHEET_WRITE_KEY": ""}))
@@ -45,17 +54,26 @@ class HookCase(unittest.TestCase):
 
     def check(self, cases):
         """cases: (event, expected in normal use, expected in development). Expected: None or a phrase of the reason."""
-        for event, normal, dev in cases:
-            for developing, expected in ((False, normal), (True, dev)):
-                with self.subTest(event=event, developing=developing):
-                    with patch.dict(os.environ, SPSHEET_GUARD_DEV="1" if developing else ""):
-                        reason = inspect_event(event)
-                    if expected is None:
-                        self.assertIsNone(reason)
-                    else:
-                        self.assertIsNotNone(reason)
-                        self.assertIn(expected, reason)
-                        self.assertTrue(reason.endswith(guard.STOP))
+        # A command has the same immutable syntax in both modes. Keep real
+        # parser errors and both policy checks; discard this cache after the table.
+        parse = guard.syntax.powershell
+
+        @cache
+        def parsed(source):
+            return tuple(parse(source))
+
+        with patch.object(guard.syntax, "powershell", lambda source: iter(parsed(source))):
+            for event, normal, dev in cases:
+                for developing, expected in ((False, normal), (True, dev)):
+                    with self.subTest(event=event, developing=developing):
+                        with patch.dict(os.environ, SPSHEET_GUARD_DEV="1" if developing else ""):
+                            reason = inspect_event(event)
+                        if expected is None:
+                            self.assertIsNone(reason)
+                        else:
+                            self.assertIsNotNone(reason)
+                            self.assertIn(expected, reason)
+                            self.assertTrue(reason.endswith(guard.STOP))
 
 
 class ArgumentTest(HookCase):
@@ -84,7 +102,7 @@ class ArgumentTest(HookCase):
     def test_alias_scope(self):
         parsed = list(guard.syntax.powershell("cp -LP a,b -Dest c; cp.exe a b; /bin/cp a b; sc x note"))
         for platform in ("nt", "posix"):
-            with patch.object(guard.os, "name", platform):
+            with guard_platform(platform):
                 names = [next(guard.commands(cmd))[0] for cmd in parsed]
                 self.assertEqual(names, ["copy-item" if platform == "nt" else "cp", "cp", "cp", "sc"])
                 self.assertEqual(next(guard.commands(parsed[-1], windows_ps=True))[0],
@@ -93,7 +111,7 @@ class ArgumentTest(HookCase):
         self.assertEqual(next(guard.commands(guard.syntax.Command(("ni", "x")))), ("ni", ["x"]))
         for alias, cmdlet in (guard.PS_ALIASES | guard.PS_WINDOWS_ALIASES).items():
             cmd = guard.syntax.Command((alias, "-Path", "a,b"), ps_args=("-Path", ("a", "b")))
-            with patch.object(guard.os, "name", "nt"):
+            with guard_platform("nt"):
                 self.assertEqual(next(guard.commands(cmd)), (cmdlet, cmd.ps_args))
         self.check([
             (ps("ni projects/a -Name shared -Type Directory"), "shared", "shared"),
@@ -781,7 +799,7 @@ class EventTest(HookCase):
         ])
 
     def test_antigravity_windows_ps51_sc_and_undetermined_diagnostics(self):
-        with patch.object(guard.os, "name", "nt"):
+        with guard_platform("nt"):
             self.check([
                 (agy("run_command", CommandLine="sc projects/a/shared/x.json hi"), "shared", "shared"),
                 (agy("run_command", CommandLine="sc note.txt 'see token.json'"), ALLOW, ALLOW),

@@ -7,7 +7,26 @@ import unittest
 
 from spsheet_get import structure as s
 from spsheet_get import formula
-from spsheet_get.grid_read import GridReadSpec, validate_grid_response
+from spsheet_get.grid_read import GridReadSpec, metadata_sheets, validate_grid_response
+
+
+class MetadataIdentityTest(unittest.TestCase):
+    def test_omitted_default_id_requires_exact_book_and_unique_sheet(self):
+        book = "synthetic"
+        props = {"title": "A", "sheetType": "GRID"}
+        data = {"spreadsheetId": book, "sheets": [{"properties": props}]}
+        normalized = metadata_sheets(data, book)
+        self.assertEqual(normalized[0]["properties"]["sheetId"], 0)
+        self.assertNotIn("sheetId", props)
+        catalog = formula.workbook_catalog(data | {"sheets": normalized})
+        self.assertEqual(catalog.sheets, (("A", 0),))
+        validate_grid_response(GridReadSpec(book, 0, "A", (0, 0, 1, 1), ("formula",), "one"), data)
+        with self.assertRaises(ValueError):
+            validate_grid_response(GridReadSpec(book, 1, "A", (0, 0, 1, 1), ("formula",), "one"), data)
+        with self.assertRaises(ValueError):
+            metadata_sheets(data, "other")
+        with self.assertRaises(ValueError):
+            metadata_sheets({**data, "sheets": [*data["sheets"], {"properties": {"title": "B", "sheetId": 0}}]}, book)
 
 
 class FakeHTTP:
@@ -19,7 +38,7 @@ class FakeHTTP:
         self.calls.append(params)
         fields = params["fields"]
         if fields == s.META_FIELDS:
-            return {"properties": {"title": "対象"}, "sheets": [{"properties": {"sheetId": 1, "title": "明細", "sheetType": "GRID", "gridProperties": {"rowCount": 2, "columnCount": 3}}, "conditionalFormats": []}]}
+            return {"spreadsheetId": spreadsheet_id, "properties": {"title": "対象"}, "sheets": [{"properties": {"sheetId": 1, "title": "明細", "sheetType": "GRID", "gridProperties": {"rowCount": 2, "columnCount": 3}}, "conditionalFormats": []}]}
         if fields == s.GRID_FIELDS:
             return {"spreadsheetId": spreadsheet_id, "sheets": [{"properties": {"sheetId": 1, "title": "明細", "sheetType": "GRID"}, "data": [{"rowData": [
                 {"values": [{"userEnteredValue": {"formulaValue": "=B1+1"}, "effectiveValue": {"errorValue": {"type": "REF"}}}, {"dataValidation": {"condition": {"values": [{"userEnteredValue": "非公開"}]}}}]},
@@ -55,7 +74,7 @@ class GridHTTP:
         self.calls.append(params)
         fields = params["fields"]
         if fields == s.META_FIELDS:
-            return {"properties": {"title": "対象"}, "sheets": [{
+            return {"spreadsheetId": spreadsheet_id, "properties": {"title": "対象"}, "sheets": [{
                 "properties": {"sheetId": 1, "title": self.title, "sheetType": "GRID", "gridProperties": {"rowCount": self.row_count, "columnCount": 2}},
                 "conditionalFormats": [],
             }]}
@@ -144,7 +163,7 @@ class StructureTest(unittest.TestCase):
                     props = {"sheetId": 7, "title": "対象"}
                     if sheet_type is not None:
                         props["sheetType"] = sheet_type
-                    return {"sheets": [{"properties": props}]}
+                    return {"spreadsheetId": spreadsheet_id, "sheets": [{"properties": props}]}
 
             args = argparse.Namespace(chunk_rows=None, include_setting_values=False, header=[])
             result, _ = s.inspect_one(fake_client(MetadataHTTP()), "abcdefghijklmnopqrstuv", args)

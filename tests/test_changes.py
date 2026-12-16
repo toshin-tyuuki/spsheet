@@ -24,8 +24,8 @@ WRITE = op("write", range="B2:C3", values=[["=文字", {"formula": "=B2"}], [Fal
 
 
 def existing(number):
-    return {"commentsViewMode": "COMMENTS_VIEW_MODE_INCLUDED",
-            "sheets": [{"properties": {"sheetId": 0, "title": "明細"}, "data": [{
+    return {"spreadsheetId": SID, "commentsViewMode": "COMMENTS_VIEW_MODE_INCLUDED",
+            "sheets": [{"properties": {"sheetId": 0, "title": "明細", "sheetType": "GRID"}, "data": [{
         "startRow": 1, "startColumn": 1, "rowData": [{"values": [
             {"userEnteredValue": {"numberValue": number}},
             {"userEnteredValue": {"formulaValue": "=B1"}},
@@ -193,18 +193,6 @@ class ChangesTest(unittest.TestCase):
         with self.assertRaises(ReviewError):
             compile_changes(plan(op("write", range="H2", values=[[1]])), metadata())
 
-    def test_structure_fields_are_requested_only_for_removals(self):
-        """A real metadata GET with the removal fields returned HTTP 400; plain edits must not need them."""
-        http = Mock()
-        http.fetch_sheet_metadata.side_effect = lambda *a, **k: existing(1) if "ranges" in k["params"] else metadata()
-        cli.target(http, plan(op("write", range="B2:C2", values=[[1, 2]])))
-        for call in http.fetch_sheet_metadata.call_args_list:
-            params = call.kwargs["params"]
-            self.assertNotIn("commentsViewMode", params)
-            for name in ("commentAnchors", "drawings", "embeddedImages", "commentsViewMode"):
-                self.assertNotIn(name, params["fields"])
-        self.assertIn("commentAnchors", cli.REMOVAL_FIELDS)
-
     def test_deletion_snapshot_and_conflict(self):
         for change, expected in [
                 (op("remove", axis="ROWS", start=2, count=1), "A2:G2"),
@@ -242,7 +230,7 @@ class ChangesTest(unittest.TestCase):
         proposal = plan(op("write", range="A1:E1", values=[[2, "保持", 4, 5, None]]))
         http = Mock()
         rich = {"userEnteredValue": {"stringValue": "保持"}, "textFormatRuns": [{"startIndex": 0}]}
-        data = {"sheets": [{"properties": {"title": "明細", "sheetId": 0}, "data": [{"rowData": [{"values": [
+        data = {"spreadsheetId": SID, "sheets": [{"properties": {"title": "明細", "sheetId": 0, "sheetType": "GRID"}, "data": [{"rowData": [{"values": [
             {}, rich, {}, rich, rich,
         ]}]}]}]}
         http.fetch_sheet_metadata.side_effect = [metadata(), data, metadata(), data]
@@ -341,8 +329,8 @@ class ChangesTest(unittest.TestCase):
 
         proposal = plan(op("write", range="A1", values=[["approved"]]))
         http = Mock()
-        http.fetch_sheet_metadata.side_effect = [metadata(), {"properties": {"title": "合成データ"},
-            "sheets": [{"properties": {"sheetId": 0, "title": "明細"}, "data": [
+        http.fetch_sheet_metadata.side_effect = [metadata(), {"spreadsheetId": SID,
+            "sheets": [{"properties": {"sheetId": 0, "title": "明細", "sheetType": "GRID"}, "data": [
                 {"startRow": 0, "startColumn": 0, "rowData": [{"values": [{}]}]}]}]}]
         reviewed = cli.target(http, proposal)
         ticket = reviewed.ticket
@@ -394,23 +382,57 @@ class ChangesTest(unittest.TestCase):
                                                   allow_nan=False, sort_keys=True,
                                                   separators=(",", ":")).encode("utf-8"))
 
-    def test_range_deletion_stops_when_it_intersects_a_chart_anchor(self):
+    def test_removal_checks_object_position_and_independent_data_range(self):
         from spsheet_write.changes import validate_destructive_structure
 
         meta = metadata()
-        meta["sheets"][0]["charts"] = [{"position": {"overlayPosition": {"anchorCell": {
-            "sheetId": 0, "rowIndex": 1, "columnIndex": 2}}}}]
+        anchor = {"sheetId": 0, "rowIndex": 1, "columnIndex": 2}
+        source = {"sheetId": 0, "startRowIndex": 4, "endRowIndex": 6,
+                  "startColumnIndex": 0, "endColumnIndex": 1}
+        position = {"overlayPosition": {"anchorCell": anchor}}
+        chart = {"position": position, "spec": {"basicChart": {"series": [
+            {"series": {"sourceRange": {"sources": [source]}}}]}}}
+        meta["sheets"][0]["charts"] = [chart]
         batch = compile_changes(plan(op("remove", axis="ROWS", start=2, count=1)), meta)
         with self.assertRaisesRegex(ReviewError, "グラフ"):
             validate_destructive_structure(meta, batch)
+        anchor["rowIndex"] = 3
+        validate_destructive_structure(meta, batch)
+        source["startRowIndex"] = 1
+        meta["sheets"][0]["charts"] = []
+        meta["sheets"][0]["slicers"] = [{"position": position, "spec": {"dataRange": source}}]
+        with self.assertRaisesRegex(ReviewError, "スライサー"):
+            validate_destructive_structure(meta, batch)
+        del meta["sheets"][0]["slicers"]
+        anchor["sheetId"] = 1
+        meta["sheets"].append({"properties": {"sheetId": 1, "title": "グラフ"}, "charts": [chart]})
+        for change in (op("delete"), op("remove", axis="ROWS", start=2, count=1)):
+            with self.subTest(change=change), self.assertRaisesRegex(ReviewError, "グラフ"):
+                validate_destructive_structure(meta, compile_changes(plan(change), meta))
+
+    def test_dimension_groups_use_half_open_intervals_on_the_same_axis(self):
+        from spsheet_write.changes import validate_destructive_structure
+
+        meta = metadata()
+        for key, axis, other in (("rowGroups", "ROWS", "COLUMNS"), ("columnGroups", "COLUMNS", "ROWS")):
+            span = {"dimension": axis, "sheetId": 0, "startIndex": 2, "endIndex": 4}
+            meta["sheets"][0][key] = [{"range": span, "depth": 1}]
+            for dimension, start in ((axis, 2), (axis, 5), (other, 3)):
+                batch = compile_changes(plan(op("remove", axis=dimension, start=start, count=1)), meta)
+                validate_destructive_structure(meta, batch)
+            for start in (3, 4):
+                batch = compile_changes(plan(op("remove", axis=axis, start=start, count=1)), meta)
+                with self.assertRaisesRegex(ReviewError, "グループ"):
+                    validate_destructive_structure(meta, batch)
+            del meta["sheets"][0][key]
 
     def test_cell_projection_detects_pivot_and_validation_in_deleted_rows(self):
         for artifact in ("pivotTable", "dataValidation"):
             proposal = plan(op("remove", axis="ROWS", start=1, count=1))
             http = Mock()
             http.fetch_sheet_metadata.side_effect = [metadata("COMMENTS_VIEW_MODE_INCLUDED"), {
-                "commentsViewMode": "COMMENTS_VIEW_MODE_INCLUDED", "sheets": [{
-                "properties": {"sheetId": 0, "title": "明細"},
+                "spreadsheetId": SID, "commentsViewMode": "COMMENTS_VIEW_MODE_INCLUDED", "sheets": [{
+                "properties": {"sheetId": 0, "title": "明細", "sheetType": "GRID"},
                 "data": [{"startRow": 0, "startColumn": 0,
                           "rowData": [{"values": [{artifact: {"synthetic": True}}]}]}],
             }]}]
@@ -485,8 +507,8 @@ class ChangesTest(unittest.TestCase):
                 rows = [{"values": [grid.get((y, x), {}) for x in range(left, right + 1)]}
                         for y in range(int(top) - 1, int(bottom))]
                 data.append({"startRow": int(top) - 1, "startColumn": left, "rowData": rows})
-            return {"commentsViewMode": "COMMENTS_VIEW_MODE_INCLUDED",
-                    "sheets": [{"properties": {"sheetId": 0, "title": "明細"}, "data": data}]}
+            return {"spreadsheetId": SID, "commentsViewMode": "COMMENTS_VIEW_MODE_INCLUDED",
+                    "sheets": [{"properties": {"sheetId": 0, "title": "明細", "sheetType": "GRID"}, "data": data}]}
 
         proposal = plan(ADD, op("delete"))
         http = Mock()
@@ -522,8 +544,8 @@ class ChangesTest(unittest.TestCase):
         http = Mock()
 
         def note(text):
-            return {"commentsViewMode": "COMMENTS_VIEW_MODE_INCLUDED",
-                    "sheets": [{"properties": {"title": "明細", "sheetId": 0}, "data": [
+            return {"spreadsheetId": SID, "commentsViewMode": "COMMENTS_VIEW_MODE_INCLUDED",
+                    "sheets": [{"properties": {"title": "明細", "sheetId": 0, "sheetType": "GRID"}, "data": [
                 {"rowData": [{"values": [{"note": text}]}]}
             ]}]}
         http.fetch_sheet_metadata.side_effect = [metadata("COMMENTS_VIEW_MODE_INCLUDED"), note("確認中"),

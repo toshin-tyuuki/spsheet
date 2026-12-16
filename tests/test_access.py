@@ -9,7 +9,7 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-from spsheet_core import access
+from spsheet_core import access, outcome
 
 
 class AccessTest(unittest.TestCase):
@@ -53,7 +53,7 @@ class AccessTest(unittest.TestCase):
                 raise RuntimeError("path-canary C:/secret/projects") from exc
 
         output = io.StringIO()
-        self.assertEqual(access.run(fail, report=lambda message, **_: output.write(message)), 1)
+        self.assertEqual(access.run(fail, report=lambda message, **_: output.write(message)), 3)
         log = (self.folder / "errors.log").read_text(encoding="utf-8")
         self.assertIn("builtins.RuntimeError", log)
         self.assertIn("builtins.KeyError", log)
@@ -66,6 +66,22 @@ class AccessTest(unittest.TestCase):
         access.record_error(ValueError("again"))
         self.assertTrue((self.folder / "errors.log.1").exists())
         self.assertLess((self.folder / "errors.log").stat().st_size, 1000)
+
+    def test_callback_fault_is_not_reported_as_pre_execution_rejection(self):
+        t = outcome.request_ref.set("R-" + "0" * 32)
+        current = outcome.current.set(None)
+        try:
+            with redirect_stderr(io.StringIO()):
+                self.assertEqual(access.run(Mock(side_effect=RuntimeError("synthetic-private"))), 3)
+            observed = outcome.current.get()
+            self.assertEqual((observed.status, observed.effect, observed.stage),
+                             ("unknown", "unknown", "execute"))
+            log = (self.folder / "errors.log").read_text(encoding="utf-8")
+            self.assertIn("request=R-" + "0" * 32, log)
+            self.assertNotIn("synthetic-private", log)
+        finally:
+            outcome.current.reset(current)
+            outcome.request_ref.reset(t)
 
     def test_failed_migration_rolls_back_schema_and_data(self):
         with closing(sqlite3.connect(self.path)) as db:
@@ -171,7 +187,7 @@ with exclusive(Path(sys.argv[1])):
             self.home.assert_not_called()
             callback.assert_not_called()
             self.warning.return_value = None
-            self.assertEqual(access.run(callback), 1)
+            self.assertEqual(access.run(callback), 3)
         self.assertNotIn("synthetic-private-data", err.getvalue())
 
     def test_v2_to_v3_migration_preserves_disclosures_scopes_and_auto_fallback(self):

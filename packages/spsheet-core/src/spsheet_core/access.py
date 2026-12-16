@@ -10,7 +10,7 @@ import sqlite3
 import sys
 import time
 
-from . import protection
+from . import protection, outcome
 
 ACTIONS = {
     "create": "新しいタブの作成と初期設定",
@@ -140,14 +140,28 @@ class Store:
         # Older writers ignore this table; it only explains why an attempt stopped.
         self.db.execute("""CREATE TABLE IF NOT EXISTS attempt_reasons (
             attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id), reason TEXT NOT NULL)""")
+        # Do not add a column to attempt_reasons: older writers use INSERT ... VALUES(?,?).
+        self.db.execute("""CREATE TABLE IF NOT EXISTS attempt_stages (
+            attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id), stage TEXT NOT NULL)""")
 
-    def set_attempt_reason(self, attempt_id, reason):
+    def set_attempt_reason(self, attempt_id, reason, stage=None):
         """Best effort: a missing explanation must never change the result."""
+        from .outcome import REASONS, STAGES
+        if reason not in REASONS or (stage is not None and stage not in STAGES):
+            return
         try:
             with self.db:
                 self.db.execute("INSERT OR REPLACE INTO attempt_reasons VALUES(?,?)", (attempt_id, reason))
+                if stage:
+                    self.db.execute("INSERT OR REPLACE INTO attempt_stages VALUES(?,?)", (attempt_id, stage))
+                else:
+                    self.db.execute("DELETE FROM attempt_stages WHERE attempt_id=?", (attempt_id,))
         except sqlite3.Error:
             pass
+
+    def attempt_stage(self, attempt_id):
+        row = self.db.execute("SELECT stage FROM attempt_stages WHERE attempt_id=?", (attempt_id,)).fetchone()
+        return row[0] if row else None
 
     def attempt_reason(self, attempt_id):
         row = self.db.execute("SELECT reason FROM attempt_reasons WHERE attempt_id=?", (attempt_id,)).fetchone()
@@ -796,9 +810,15 @@ def runtime_database(folder):
 
 
 ERROR_LOG_LIMIT = 256 * 1024
+GOOGLE_STATUS = frozenset({
+    "CANCELLED", "UNKNOWN", "INVALID_ARGUMENT", "DEADLINE_EXCEEDED", "NOT_FOUND",
+    "ALREADY_EXISTS", "PERMISSION_DENIED", "RESOURCE_EXHAUSTED", "FAILED_PRECONDITION",
+    "ABORTED", "OUT_OF_RANGE", "UNIMPLEMENTED", "INTERNAL", "UNAVAILABLE",
+    "DATA_LOSS", "UNAUTHENTICATED",
+})
 
 
-def record_error(exc):
+def record_error(exc, *, stage=None, attempt_id=None):
     """Keep where an unexpected exception came from, for the person who runs the executor.
 
     Only exception class names, HTTP status codes and code locations are written. Messages,
@@ -810,6 +830,13 @@ def record_error(exc):
 
     try:
         lines = [datetime.now(timezone.utc).isoformat(timespec="seconds")]
+        request = outcome.request_ref.get()
+        if isinstance(request, str) and re.fullmatch(r"R-[0-9a-f]{32}", request):
+            lines.append(f"  request={request}")
+        if isinstance(attempt_id, str) and re.fullmatch(r"att-[0-9a-f]{32}", attempt_id):
+            lines.append(f"  attempt={attempt_id}")
+        if stage in outcome.STAGES:
+            lines.append(f"  stage={stage}")
         seen = set()
         while exc is not None and id(exc) not in seen and len(seen) < 8:
             seen.add(id(exc))
@@ -818,7 +845,7 @@ def record_error(exc):
             error = getattr(exc, "error", None)
             # Google's status enum (e.g. INVALID_ARGUMENT) is API vocabulary, not request data.
             code = error.get("status") if isinstance(error, dict) else None
-            code = code if isinstance(code, str) and re.fullmatch(r"[A-Z_]{1,40}", code) else ""
+            code = code if isinstance(code, str) and code in GOOGLE_STATUS else ""
             lines.append(f"  {name}" + (f" HTTP {status}" if type(status) is int else "") + (f" {code}" if code else ""))
             for frame in traceback.extract_tb(exc.__traceback__)[-12:]:
                 lines.append(f"    {Path(frame.filename).name}:{frame.lineno} {frame.name}")
@@ -856,30 +883,44 @@ def exclusive(folder):
 
 
 def run(callback, *, store_class=Store, manage=False, report=print):
-    """Check the installation before opening any user state. Never echo raw exceptions."""
+    """Run one operation; only pre-callback failures prove no submission."""
+    def verdict(status, *, reason=None, stage=None):
+        if not manage and outcome.request_ref.get():
+            return outcome.finish(outcome.Outcome(status, reason=reason, stage=stage))
+        return outcome.RESULTS[status][0]
+
     issue = protection.warning()
     if issue:
         report(issue, file=sys.stderr)
-        return 1
+        return verdict("rejected", reason="protection", stage="admission")
+    callback_started = False
     try:
         folder = home()
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         with nullcontext() if manage else exclusive(folder):
             store = store_class(runtime_database(folder))
             with closing(store.db):
-                try:
-                    return callback(store)
-                except (ConnectionError, TimeoutError) as exc:
-                    record_error(exc)
-                    report("処理を完了できません．認証設定，共有権限，画面を表示できる環境かを確認してください．", file=sys.stderr)
-                    return 1
-    except Busy:
-        report("別の依頼を処理中です．今回の依頼は実行していません．", file=sys.stderr)
-        return 4
-    except (sqlite3.Error, OSError) as exc:
-        record_error(exc)
-        report("設定・履歴または保存先を利用できません．再実行前に保存先と履歴を確認してください．", file=sys.stderr)
-    except Exception as exc:
-        record_error(exc)
-        report("処理を完了できません．認証設定，共有権限，画面を表示できる環境かを確認してください．", file=sys.stderr)
-    return 1
+                callback_started = True
+                return callback(store)
+    except Busy as error:
+        if not callback_started:
+            report("別の依頼を処理中です．今回の依頼は実行していません．", file=sys.stderr)
+            return verdict("busy")
+        exc = error
+        reason = "internal"
+    except Exception as error:
+        exc = error
+        reason = outcome.reason_for(error)
+
+    # An exception variable bound by 'except ... as exc' is cleared afterwards.
+    # Retain a separate reference above so log failure cannot alter the verdict.
+    stage = "execute" if callback_started else "history"
+    record_error(exc, stage=stage)
+    if callback_started:
+        if not manage and outcome.request_ref.get() and (known := outcome.current.get()) is not None:
+            return known.code
+        report("処理を完了できません．結果を確認できないため，再実行せず履歴と対象を照合してください．",
+               file=sys.stderr)
+        return 1 if manage else verdict("unknown", reason=reason, stage=stage)
+    report("処理は開始していません．設定・履歴または保存先を確認してください．", file=sys.stderr)
+    return verdict("rejected", reason=reason, stage=stage)

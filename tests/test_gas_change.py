@@ -34,6 +34,12 @@ HTML = "<html><body><h1>社外秘</h1></body></html>\n"
 CANARIES = (SLACK, "山田", "売上明細", "完了", "T0/B0", "Zx9Zx9", "tokyoSales")
 
 
+def widgets(window):
+    for child in window.winfo_children():
+        yield child
+        yield from widgets(child)
+
+
 class GasChangeTest(unittest.TestCase):
     def setUp(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -89,7 +95,7 @@ class GasChangeTest(unittest.TestCase):
         self.assertEqual(code, 0, self.out.getvalue() + self.err.getvalue())
         return self.project / "changes" / name
 
-    def apply(self, path, choose=None, reshare=None):
+    def apply(self, path, choose=None):
         """Exercise candidate review with a synthetic human selection."""
         seen = {}
 
@@ -97,7 +103,12 @@ class GasChangeTest(unittest.TestCase):
             seen["change"] = change
             numbers = {e.number for e in change.edits} if choose is None else choose(change)
             if numbers:
-                seen["message"] = on_export(change.compose(numbers), len(numbers))
+                try:
+                    changed = change.compose(numbers)
+                except ReviewError as exc:
+                    seen["error"] = str(exc)  # confined to the person's review
+                    return
+                seen["message"] = on_export(changed, len(numbers))
         with patch.object(gas, "review", side_effect=review):
             code = write.main(["apply", str(path)])
         return code, seen
@@ -125,7 +136,50 @@ class GasChangeTest(unittest.TestCase):
         code, seen = self.apply(path)
         self.assertNotEqual(code, 0)
         self.assertEqual(seen, {})
+        attempt = store.db.execute("SELECT attempt_id FROM attempts WHERE action='gas'").fetchone()[0]
+        self.assertEqual((store.attempt_reason(attempt), store.attempt_stage(attempt)),
+                         ("gas_history_unconfirmed", "prepare"))
         self.assertEqual(self.candidates(), [])
+
+    def test_saved_plan_cannot_be_silently_rebased_after_republication(self):
+        edits = [{"file": "lib/Util.gs", "old": "return 1;", "new": "return 2;"}]
+        path = self.plan(edits)
+        saved = write.load_plan(path)
+        self.assertEqual(gas.with_base(self.project, saved).manifest, saved.manifest)
+        self.share()  # same bytes, different release
+        with self.assertRaises(ReviewError) as stale:
+            gas.with_base(self.project, saved)
+        self.assertEqual(stale.exception.reason, "gas_plan_stale")
+        self.assertNotEqual(write.load_plan(self.plan(edits)).manifest, saved.manifest)
+        self.assertEqual(self.candidates(), [])
+        self.assert_no_leak()
+
+    def test_candidate_rechecks_original_and_permission_after_staging(self):
+        store = self.history()
+        open_private = share.private_open
+
+        def during_stage(path):
+            if path.name == "manifest.json":
+                if event == "original":
+                    self.place({"lib/Util.gs": UTIL.replace("1;", "7;")})
+                else:
+                    store.update(BOUND, {"gas_edit": ("禁止", 0)})
+            return open_private(path)
+
+        for event, new in (("original", "return 2;"), ("policy", "return 3;")):
+            with self.subTest(event=event):
+                self.place({"lib/Util.gs": UTIL})
+                path = self.plan([{"file": "lib/Util.gs", "old": "return 1;", "new": new}])
+                with patch.object(share, "private_open", side_effect=during_stage):
+                    self.assertEqual(self.apply(path)[0], 1)
+                self.assertEqual(store.db.execute(
+                    "SELECT state FROM gas_candidate_intents ORDER BY rowid DESC LIMIT 1").fetchone(),
+                    ("ABORTED",))
+                self.assertEqual(self.candidates(), [])
+                self.assertEqual(self.shared_text("lib/Util.gs"), UTIL)
+                self.assertEqual(self.original("lib/Util.gs").decode(),
+                                 UTIL.replace("1;", "7;") if event == "original" else UTIL)
+                self.assert_no_leak()
 
     def test_an_edit_exports_private_candidate_without_changing_original_or_shared_copy(self):
         text = self.shared_text()
@@ -224,8 +278,13 @@ class GasChangeTest(unittest.TestCase):
         for edit, message in cases:
             with self.subTest(message=message):
                 code, seen = self.apply(self.plan([edit]))
+                self.assertEqual(code, 1)
                 self.assertEqual(self.original().decode(), CODE)
-                self.assertIn(message, self.out.getvalue() + seen.get("message", ""))
+                if "error" in seen:
+                    self.assertIn(message, seen["error"])
+                    self.assertNotIn(message, self.out.getvalue() + self.err.getvalue())
+                else:
+                    self.assertIn(message, self.out.getvalue())
         self.assert_no_leak()
 
     def test_compose_refuses_a_selection_that_does_not_parse(self):
@@ -234,17 +293,9 @@ class GasChangeTest(unittest.TestCase):
             {"file": "lib/Util.gs", "old": "  return 1;\n}", "new": "  return 1;\n  }\n}"},
         ])
 
-        refused = []
-
-        def first_only(change):
-            try:
-                change.compose({1})
-            except ReviewError as exc:
-                refused.append(str(exc))
-            return set()
-        self.assertEqual(self.apply(path, first_only)[0], 1, self.out.getvalue())
-        self.assertEqual(len(refused), 1, self.out.getvalue())
-        self.assertIn("解析できません", refused[0])
+        code, seen = self.apply(path, lambda _: {1})
+        self.assertEqual(code, 1)
+        self.assertIn("解析できません", seen["error"])
         self.assertEqual(self.original("lib/Util.gs").decode(), UTIL)
         self.assertEqual(self.history().history()[0][2], "見送り")
 
@@ -348,7 +399,7 @@ class GasChangeTest(unittest.TestCase):
         candidate = self.candidates()[-1]
         self.assertIn(b"return 2;", (candidate / "lib/Util.gs").read_bytes())
         self.assertEqual(self.history().db.execute("SELECT state,effect FROM attempts WHERE action='gas'").fetchall(),
-                         [("DISPATCHING", "")])
+                         [("HISTORY_PENDING", "exported")])
         intent = self.history().db.execute("SELECT state,candidate_id,candidate_digest FROM gas_candidate_intents").fetchone()
         self.assertEqual(intent, ("INTENT", candidate.name, gas._candidate_tree_digest(candidate)))
         with patch.object(gas, "review", side_effect=AssertionError):
@@ -391,7 +442,7 @@ class GasChangeTest(unittest.TestCase):
     def assert_one_candidate_after_restart(self, path):
         self.assertEqual(len(self.candidates()), 1)
         self.assertEqual(self.history().db.execute(
-            "SELECT state FROM attempts WHERE action='gas'").fetchone(), ("DISPATCHING",))
+            "SELECT state,effect FROM attempts WHERE action='gas'").fetchone(), ("HISTORY_PENDING", "exported"))
         state = self.history()
         attempt, = state.db.execute("SELECT attempt_id FROM attempts WHERE action='gas'").fetchone()
         self.assertEqual(state.gas_candidate_intent(attempt)[3], "INTENT")
@@ -417,6 +468,8 @@ class GasChangeTest(unittest.TestCase):
         self.assertEqual(len(self.candidates()), 1)
         self.assertIn("照合できません", seen["message"])
         state = self.history()
+        self.assertEqual(state.db.execute(
+            "SELECT state,effect FROM attempts WHERE action='gas'").fetchone(), ("UNKNOWN", "unknown"))
         attempt, = state.db.execute("SELECT attempt_id FROM attempts WHERE action='gas'").fetchone()
         self.assertEqual(state.gas_candidate_intent(attempt)[3], "INTENT")
         state.db.close()
@@ -454,6 +507,16 @@ class GasChangeTest(unittest.TestCase):
         line = next(line for line in self.shared_text().splitlines() if f"const {constant} " in line)
         return line.split("'")[1]
 
+    def assert_hidden_edits_refused(self, edits):
+        for edit in edits:
+            with self.subTest(edit=edit["new"][:40]):
+                code, seen = self.apply(self.plan([edit]))
+                self.assertEqual(code, 1)
+                self.assertIn("AIに見える", seen["error"])
+                self.assertNotIn(seen["error"], self.out.getvalue() + self.err.getvalue())
+                self.assertEqual(self.candidates(), [])
+                self.assertEqual(self.original().decode(), CODE)
+
     def test_candidate_selection_never_makes_hidden_values_visible(self):
         team = self.label_of("TEAM")
         cases = [
@@ -465,19 +528,7 @@ class GasChangeTest(unittest.TestCase):
              "new": "  PropertiesService.getScriptProperties().getProperty(TEAM);\n  return rows.filter"},
             {"file": "lib/Use.gs", "new": "function use() {\n  return ScriptApp.newTrigger(TEAM);\n}\n"},
         ]
-        for edit in cases:
-            with self.subTest(edit=edit["new"][:40]):
-                seen = {}
-
-                def review(change, on_apply, _on_failure=None):
-                    try:
-                        change.compose({1})
-                    except ReviewError as exc:
-                        seen["error"] = str(exc)
-                with patch.object(gas, "review", side_effect=review):
-                    self.assertEqual(write.main(["apply", str(self.plan([edit]))]), 1)
-                self.assertIn("AIに見える", seen.get("error", ""))
-                self.assertEqual(self.original().decode(), CODE)
+        self.assert_hidden_edits_refused(cases)
         # Kept inside a string where the redaction hides it again, the same label is fine.
         path = self.plan([{"file": "Code.gs", "old": "  return rows.filter",
                            "new": f"  Logger.log('{team}');\n  return rows.filter"}])
@@ -499,18 +550,7 @@ class GasChangeTest(unittest.TestCase):
             # The value was visible elsewhere; moving it shows which hidden constant holds it.
             {"file": "lib/Extra.gs", "old": "getProperty('osakaTeam')", "new": "getProperty(OWNER)"},
         ]
-        for edit in cases:
-            with self.subTest(edit=edit["new"][:30]):
-                seen = {}
-
-                def review(change, on_apply, _on_failure=None):
-                    try:
-                        change.compose({1})
-                    except ReviewError as exc:
-                        seen["error"] = str(exc)
-                with patch.object(gas, "review", side_effect=review):
-                    self.assertEqual(write.main(["apply", str(self.plan([edit]))]), 1)
-                self.assertIn("AIに見える", seen.get("error", ""))
+        self.assert_hidden_edits_refused(cases)
 
     def test_values_that_cannot_be_restored_are_shown_to_the_person_not_answered_to_the_ai(self):
         team = self.label_of("TEAM")
@@ -578,11 +618,6 @@ class GasChangeTest(unittest.TestCase):
                           {"file": "lib/Util.gs", "old": "return 1;", "new": "return 2;"}])
         shown = {}
 
-        def widgets(window):
-            for child in window.winfo_children():
-                yield child
-                yield from widgets(child)
-
         def operate(root):
             root.update()
             if os.name == "nt":
@@ -596,12 +631,23 @@ class GasChangeTest(unittest.TestCase):
             next(w for w in found if w.winfo_class() == "TCheckbutton" and not w.cget("text")).invoke()  # uncheck 1
             apply_button = next(w for w in found if w.winfo_class() == "TButton" and "選択した変更" in w.cget("text"))
             shown["label"] = apply_button.cget("text")
+            with patch("tkinter.messagebox.askyesno", return_value=False) as confirm:
+                next(w for w in found if w.winfo_class() == "TButton" and "見送" in w.cget("text")).invoke()
+                self.assertEqual(confirm.call_args.kwargs["default"], "no")
+            apply_button.invoke()
+            dialog = next(w for w in root.winfo_children() if isinstance(w, tk.Toplevel))
+            next(w for w in widgets(dialog) if w.winfo_class() == "TButton" and "戻る" in w.cget("text")).invoke()
+            self.assertEqual(self.candidates(), [])
+            self.assertEqual(apply_button.cget("text"), shown["label"])
             apply_button.invoke()
             dialog = next(w for w in root.winfo_children() if isinstance(w, tk.Toplevel))
             if os.name == "nt":
                 dialog.title("spsheet-test-gas-final-diff")
                 capture_tk_window(dialog, "gas-final-diff.png")
             next(w for w in widgets(dialog) if w.winfo_class() == "TButton" and "候補に出力" in w.cget("text")).invoke()
+            root.update_idletasks()
+            self.assertFalse(apply_button.winfo_exists())
+            shown["result"] = "".join(w.cget("text") for w in widgets(root) if w.winfo_class() == "TLabel")
             root.destroy()
 
         real = tk.Tk.mainloop
@@ -613,6 +659,8 @@ class GasChangeTest(unittest.TestCase):
         self.assertEqual(self.original().decode(), CODE)
         self.assertEqual(self.original("lib/Util.gs"), UTIL.encode())
         candidate = self.candidates()[-1]
+        self.assertIn(candidate.name, shown["result"])
+        self.assertNotIn(candidate.name, self.out.getvalue() + self.err.getvalue())
         self.assertFalse((candidate / "Code.gs").exists())
         self.assertIn(b"return 2;", (candidate / "lib/Util.gs").read_bytes())
 
@@ -623,11 +671,6 @@ class GasChangeTest(unittest.TestCase):
         except tk.TclError:
             self.skipTest("no display")
         path = self.plan([{"file": "lib/Util.gs", "old": "return 1;", "new": "return 2;"}])
-
-        def widgets(window):
-            for child in window.winfo_children():
-                yield child
-                yield from widgets(child)
 
         def operate(root):
             root.update()

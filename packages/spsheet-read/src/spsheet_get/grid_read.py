@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 
+from spsheet_core.google import metadata_sheets, sheet_id
+
 GRID_EXTRACTION_STATES = frozenset({
     "complete", "metadata_only_object", "metadata_only_data_source",
     "metadata_only_unknown_type", "metadata_only_missing_type",
@@ -44,10 +46,8 @@ def validate_grid_response(spec: GridReadSpec, response: dict) -> dict:
         raise ValueError("grid response must contain exactly one sheet")
     sheet = sheets[0]
     props = sheet.get("properties") if isinstance(sheet, dict) else None
-    response_sheet_id = props.get("sheetId") if isinstance(props, dict) else None
-    if (not isinstance(props, dict) or isinstance(response_sheet_id, bool) or
-        not isinstance(response_sheet_id, int) or
-        (response_sheet_id, props.get("title"), props.get("sheetType")) !=
+    if (not isinstance(props, dict) or
+        (sheet_id(props), props.get("title"), props.get("sheetType")) !=
         (spec.sheet_id, spec.expected_title, "GRID")):
         raise ValueError("grid response identity does not match request")
 

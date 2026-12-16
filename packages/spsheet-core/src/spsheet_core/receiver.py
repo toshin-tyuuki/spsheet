@@ -95,6 +95,25 @@ def check_receiver():
     return 0
 
 
+def _capability(port, key, request):
+    with socket.create_connection((HOST, port), timeout=5) as sock, sock.makefile("rb") as stream:
+        nonce = _authenticate(sock, stream, key)
+        return _exchange(sock, stream, key, nonce, encode(request), 5)
+
+
+def _negotiate(port, key):
+    # New peers agree in one handshake. Older peers answer the probe but ignore
+    # the unknown schema; never send the actual request until one is confirmed.
+    cap = _capability(port, key, {"capabilities": True, "schema": outcome.SCHEMA_V3})
+    if cap == (0, outcome.SCHEMA_V3):
+        return outcome.SCHEMA_V3
+    if _capability(port, key, {"capabilities": True}) != (0, outcome.SCHEMA):
+        return None
+    if _capability(port, key, {"capabilities": True, "schema": outcome.SCHEMA_V2}) == (0, outcome.SCHEMA_V2):
+        return outcome.SCHEMA_V2
+    return outcome.SCHEMA
+
+
 def submit(request):
     issue = protection.warning()
     if issue or os.environ.get("SPSHEET_RECEIVER") != "1":
@@ -107,17 +126,11 @@ def submit(request):
             raise ValueError
         port, key = _session()
         ref = outcome.request_ref.get()
-        schema = outcome.SCHEMA
+        schema = None
         if ref:
-            with socket.create_connection((HOST, port), timeout=5) as sock, sock.makefile("rb") as stream:
-                nonce = _authenticate(sock, stream, key)
-                if _exchange(sock, stream, key, nonce, encode({"capabilities": True}), 5) != (0, outcome.SCHEMA):
-                    return outcome.finish(outcome.Outcome("unsupported"))
-            with socket.create_connection((HOST, port), timeout=5) as sock, sock.makefile("rb") as stream:
-                nonce = _authenticate(sock, stream, key)
-                if _exchange(sock, stream, key, nonce,
-                             encode({"capabilities": True, "schema": outcome.SCHEMA_V2}), 5) == (0, outcome.SCHEMA_V2):
-                    schema = outcome.SCHEMA_V2
+            schema = _negotiate(port, key)
+            if schema is None:
+                return outcome.finish(outcome.Outcome("unsupported"))
             raw = encode({"schema": schema, "request_ref": ref, "payload": request})
             if len(raw) + 1 > LIMIT:
                 raise ValueError
@@ -134,7 +147,8 @@ def submit(request):
                                         unselected_count=result.get("unselected_count"),
                                         grant_result=result.get("grant_result"), release_handle=result.get("release_handle"),
                                         public_artifact_ref=result.get("public_artifact_ref"),
-                                        reason=result.get("reason"))
+                                        reason=result.get("reason"), stage=result.get("stage"),
+                                        proposed_count=result.get("proposed_count"))
                 if value.code != code or value.project("read" if "read" in request else "write", ref,
                                                        schema=schema) != result:
                     raise ValueError
@@ -144,6 +158,6 @@ def submit(request):
     except (OSError, ValueError, TypeError, RecursionError, KeyboardInterrupt):
         if sent:
             print("受信側の結果を確認できません．再送せず，履歴と対象を確認してください．", file=sys.stderr)
-            return 3
+            return outcome.finish(outcome.Outcome("unknown", stage="reconcile")) if outcome.request_ref.get() else 3
         print("依頼は未送信です．受信側の状態を確認できません．処理中の可能性もあります．", file=sys.stderr)
         return outcome.finish(outcome.Outcome("connection_unconfirmed")) if outcome.request_ref.get() else 1

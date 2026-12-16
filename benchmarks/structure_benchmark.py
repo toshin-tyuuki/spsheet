@@ -41,11 +41,11 @@ class SyntheticClient:
         self.calls.append((spreadsheet_id, params.copy()))
         if "ranges" not in params:
             if spreadsheet_id == ROOT_ID:
-                return {"properties": {"title": "Synthetic root"}, "namedRanges": [
+                return {"spreadsheetId": spreadsheet_id, "properties": {"title": "Synthetic root"}, "namedRanges": [
                     {"namedRangeId": "nr1", "name": "Metrics", "range": {"sheetId": 1, "startRowIndex": 0, "endRowIndex": 1}}],
                     "sheets": [sheet_meta(0, "Summary", self.rows, 4), sheet_meta(1, "Data", 8, 3)]}
             if spreadsheet_id == CHILD_ID:
-                return {"properties": {"title": "Synthetic imported"}, "namedRanges": [],
+                return {"spreadsheetId": spreadsheet_id, "properties": {"title": "Synthetic imported"}, "namedRanges": [],
                         "sheets": [sheet_meta(2, "Source", 8, 2)]}
             raise AssertionError("unexpected synthetic spreadsheet id")
 

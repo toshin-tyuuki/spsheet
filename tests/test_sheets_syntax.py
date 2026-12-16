@@ -124,6 +124,7 @@ class SheetsSyntaxTest(unittest.TestCase):
             def fetch_sheet_metadata(self, spreadsheet_id, params):
                 if params["fields"] == structure.META_FIELDS:
                     return {
+                        "spreadsheetId": spreadsheet_id,
                         "properties": {"locale": "de_DE", "title": "PrivateBook"},
                         "namedRanges": [{"name": "PrivateRange", "range": {"sheetId": 1}}],
                         "sheets": [

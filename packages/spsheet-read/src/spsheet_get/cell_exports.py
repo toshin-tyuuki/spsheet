@@ -171,20 +171,23 @@ def gas_release(project, label, release_id, folder, digest, state, *, expected=N
 
 
 def active_gas_release(project, label):
-    """Return only the generation selected by the private registry, never a discovered folder."""
+    """Return (folder, expected digest) from the active pointer, not a verified release.
+
+    gas.verified_contents checks the independent receipt, ledger and files. Keep a
+    missing or inconsistent receipt distinct from a genuinely absent pointer.
+    """
     identity = gas_project_id(project)
     with _registry() as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gas_active_releases'").fetchone():
             return None
-        row = db.execute("SELECT g.path,g.digest,g.state FROM gas_active_releases a "
-                         "JOIN gas_release_generations g USING(project,label,release_id) "
+        row = db.execute("SELECT g.path,g.digest,g.state,a.release_id FROM gas_active_releases a "
+                         "LEFT JOIN gas_release_generations g USING(project,label,release_id) "
                          "WHERE a.project=? AND a.label=?", (identity, label)).fetchone()
-    if not row or row[2] != "PUBLISHED":
+    if not row:
         return None
-    folder = projects.direct(Path(row[0]))
-    if not folder.is_dir() or gas_receipt(folder) != row[1]:
-        return None
-    return folder
+    if row[2] != "PUBLISHED" or Path(row[0]).name != row[3]:
+        raise ValueError("有効世代とGASの公開記録が一致しません．")
+    return projects.direct(Path(row[0])), row[1]
 
 
 def publish_bytes(path, raw, publisher):
@@ -238,7 +241,9 @@ def publish(project, payload, *, name=None, prefix="cells", publisher=None):
                 publish_bytes(path, raw, publisher)
             except Exception:
                 # A confirmed pre-visibility cancellation does not consume a requested name.
-                if publisher is not None and not publisher.visible and not os.path.lexists(path):
+                if (publisher is not None and not publisher.visible
+                        and not getattr(publisher, "exposure_started", False)
+                        and not os.path.lexists(path)):
                     db.execute("DELETE FROM pending_cells WHERE path=?", identity[:1])
                     db.commit()
                 raise

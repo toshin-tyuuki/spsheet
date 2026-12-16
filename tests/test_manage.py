@@ -74,11 +74,12 @@ class ManageTest(unittest.TestCase):
     def test_tab_metadata_lookup_is_explicit_and_read_only(self):
         reader = Mock()
         reader.return_value.http_client.fetch_sheet_metadata.return_value = {
-            "sheets": [
-                {"properties": {"sheetId": 4, "title": "合計",
+            "spreadsheetId": "synthetic-id", "sheets": [
+                {"properties": {"sheetId": 4, "title": "合計", "sheetType": "GRID",
                                 "gridProperties": {"rowCount": 200, "columnCount": 12}}},
-                {"properties": {"sheetId": 0, "title": "受付",
+                {"properties": {"title": "受付", "sheetType": "GRID",
                                 "gridProperties": {"rowCount": 100, "columnCount": 8}}},
+                {"properties": {"sheetId": 5, "title": "対象外", "sheetType": "OBJECT"}},
             ]
         }
         with patch("spsheet_core.google.reader", reader):
@@ -86,9 +87,11 @@ class ManageTest(unittest.TestCase):
         reader.assert_called_once_with()
         reader.return_value.http_client.fetch_sheet_metadata.assert_called_once_with(
             "synthetic-id",
-            params={"fields": "sheets(properties(sheetId,title,gridProperties(rowCount,columnCount)))"},
+            params={"fields": "spreadsheetId,sheets(properties(sheetId,title,sheetType,gridProperties(rowCount,columnCount)))"},
         )
         self.assertEqual([tab["id"] for tab in tabs], [0, 4])
+        with patch("spsheet_core.google.reader", reader), self.assertRaises(ValueError):
+            access_scopes.fetch_tabs("different-id")
 
     @unittest.skipIf(__import__("os").environ.get("SPSHEET_SKIP_GUI_TESTS"), "GUI disabled")
     def test_scope_change_requires_confirmation_and_cancel_discards_it(self):

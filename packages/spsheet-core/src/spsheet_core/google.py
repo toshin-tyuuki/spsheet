@@ -20,6 +20,33 @@ MAX_WAIT = 64
 TRANSIENT = {429, 500, 502}
 
 
+def sheet_id(props):
+    # Numeric protobuf defaults may be omitted. Only callers with independently
+    # validated workbook / title / grid context use this value.
+    value = props.get("sheetId", 0) if isinstance(props, dict) else None
+    return value if type(value) is int and value >= 0 else None
+
+
+def metadata_sheets(response, book_id):
+    if not isinstance(response, dict) or response.get("spreadsheetId") != book_id:
+        raise ValueError("metadata response book does not match request")
+    sheets = response.get("sheets", [])
+    if not isinstance(sheets, list):
+        raise ValueError("invalid metadata sheets")
+    ids, titles, normalized = set(), set(), []
+    for sheet in sheets:
+        props = sheet.get("properties") if isinstance(sheet, dict) else None
+        gid = sheet_id(props)
+        title = props.get("title") if isinstance(props, dict) else None
+        if (gid is None or gid in ids or not isinstance(title, str)
+                or not title or title in titles):
+            raise ValueError("metadata sheet identity is not unique")
+        ids.add(gid)
+        titles.add(title)
+        normalized.append(sheet if "sheetId" in props else sheet | {"properties": props | {"sheetId": gid}})
+    return normalized
+
+
 class RetryingReader(HTTPClient):
     """Retry rate limits and transient server errors with capped exponential backoff."""
     sleep = staticmethod(time.sleep)

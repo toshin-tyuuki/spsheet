@@ -476,17 +476,20 @@ class VerifyFailed(ValueError):
 
 def verified_contents(project, sid, pseudonyms, *, store=None):
     label = pseudonyms.spreadsheet(sid)[1:-1] if sid else STANDALONE
-    folder = cell_exports.active_gas_release(project, label)
-    if folder is None:
-        raise VerifyFailed("有効なGAS公開世代がありません．内容を確認して再共有してください．", "gas_release_missing")
+    active = cell_exports.active_gas_release(project, label)
+    if active is None:
+        raise VerifyFailed("有効なGAS公開世代がありません．案件と実行ユーザーを確認してください．", "gas_release_missing")
+    folder, expected_digest = active
     expected = projects.project(project.name).absolute() / "sources" / projects.component(label) / "releases"
-    if folder.absolute().parent != expected:
-        raise VerifyFailed("GAS公開世代の案件が一致しません．", "gas_release_mismatch")
+    if folder.absolute().parent != expected or not folder.is_dir():
+        raise VerifyFailed("GAS公開世代の配置が記録と一致しません．", "gas_release_mismatch")
     if not verify_release_acl((expected.parent.parent, expected.parent, expected, folder, *folder.rglob("*"))):
         raise VerifyFailed("GAS公開世代のアクセス制限を確認できません．管理者に確認してください．", "gas_release_acl")
     digest = cell_exports.gas_receipt(folder)
     if not digest:
         raise VerifyFailed("共有記録がありません．", "gas_receipt_missing")
+    if digest != expected_digest:
+        raise VerifyFailed("有効世代と共有記録が一致しません．", "gas_release_mismatch")
     # Registry activation can precede the main ledger commit. Offline planning
     # must not initialize or migrate the ledger when checking that commit.
     locator = folder.absolute().relative_to(project.absolute()).as_posix()
@@ -514,6 +517,10 @@ def verify(project, sid, pseudonyms):
 class PublicationRejected(OSError):
     """The release stayed private and was not made visible."""
 
+    def __init__(self, message, reason="precheck"):
+        super().__init__(message)
+        self.reason = reason
+
 
 class PublicationUncertain(OSError):
     """A generation became visible, but the active release was not confirmed."""
@@ -535,15 +542,15 @@ def publish(project, bundle, pseudonyms, *, before_visible=None, publisher=None)
     staging = projects.direct(private / token)
     final = projects.direct(releases / release_id)
     if staging.parent.stat().st_dev != releases.stat().st_dev:
-        raise PublicationRejected("非公開ステージと公開先が同じボリュームではありません．")
+        raise PublicationRejected("非公開ステージと公開先が同じボリュームではありません．", "gas_publish_volume")
     if not verify_release_acl((root, base, parent, releases, private.parent, private)):
-        raise PublicationRejected("この環境ではGAS公開先のアクセス制限を確認できないため，共有を中止しました．")
+        raise PublicationRejected("GAS公開先のアクセス制限を確認できません．", "gas_release_acl")
     archive = projects.direct(private.parent / "archive")
     archive.mkdir(mode=0o700, exist_ok=True)
     if not verify_release_acl((archive,)):
-        raise PublicationRejected("非公開の世代保存先を確認してください．")
+        raise PublicationRejected("非公開の世代保存先を確認してください．", "gas_release_acl")
     staging.mkdir(mode=0o700)
-    visible = False
+    may_be_visible = False
     gate_error = False
     try:
         validate_relative_names([result.name for result in bundle.shared])
@@ -563,7 +570,7 @@ def publish(project, bundle, pseudonyms, *, before_visible=None, publisher=None)
         _verify_tree(staging, digest)
         if not verify_release_acl((parent, releases, private, staging,
                                    *staging.rglob("*"))):
-            raise PublicationRejected("この環境ではGAS公開世代のアクセス制限を確認できないため，共有を中止しました．")
+            raise PublicationRejected("GAS公開世代のアクセス制限を確認できません．", "gas_release_acl")
         # An independent copy survives replacement or loss of the public directory.
         retained = projects.direct(archive / release_id)
         retained.mkdir(mode=0o700)
@@ -573,7 +580,7 @@ def publish(project, bundle, pseudonyms, *, before_visible=None, publisher=None)
                 output.flush()
                 os.fsync(output.fileno())
         if not verify_release_acl((retained, *retained.rglob("*"))):
-            raise PublicationRejected("世代の保存先のアクセス制限を確認できません．")
+            raise PublicationRejected("世代の保存先のアクセス制限を確認できません．", "gas_release_acl")
         _verify_tree(retained, digest)
         cell_exports.gas_release(project, bundle.label, release_id, final, digest, "READY")
         if before_visible is not None:
@@ -583,9 +590,10 @@ def publish(project, bundle, pseudonyms, *, before_visible=None, publisher=None)
                 gate_error = True
                 raise
         def expose():
-            nonlocal visible
+            nonlocal may_be_visible
+            # A filesystem error may be raised *after* rename took effect.
+            may_be_visible = True
             staging.rename(final)
-            visible = True
 
         if publisher:
             publisher(final, digest, expose)
@@ -600,13 +608,14 @@ def publish(project, bundle, pseudonyms, *, before_visible=None, publisher=None)
         cell_exports.gas_release(project, bundle.label, release_id, final, digest,
                                  "PUBLISHED", expected="VISIBLE_UNCONFIRMED", activate=True)
     except BaseException as exc:
-        if not visible:
+        if not may_be_visible:
             shutil.rmtree(staging, ignore_errors=True)
             if gate_error:
                 raise
             if isinstance(exc, PublicationRejected):
                 raise
-            raise PublicationRejected("GAS公開世代を確定できませんでした．公開内容は切り替えていません．") from None
+            reason = "history_db" if isinstance(exc, sqlite3.Error) else "precheck"
+            raise PublicationRejected("GAS公開世代を確定できませんでした．公開内容は切り替えていません．", reason) from None
         raise PublicationUncertain("GAS公開先から見える可能性がありますが，有効世代は確定していません．") from None
     return final
 
@@ -624,6 +633,10 @@ _PREVIEW_PATTERNS = (
     ("pseudonym", re.compile(r"<spreadsheet-[0-9a-f]+>|(?<!未解決)(?:シート|名前付き範囲)_[0-9a-f]+")),
     ("redacted", re.compile(r"〈(?:文字列|テキスト|正規表現|ファイルID|スクリプトID|コメント|パス|クエリ|伏せ字)[^〉]*〉")),
 )
+
+
+class ReviewFailed(RuntimeError):
+    """The person closed a broken preview, not a successful review."""
 
 
 class GasReview:
@@ -659,7 +672,7 @@ class GasReview:
         self.summary.pack(side="bottom", anchor="w", pady=(6, 0))
         ui.wrap_to(self.summary, frame, 40)
 
-        ttk.Button(buttons, text="今回は見送る", command=root.destroy).pack(side="left")
+        ttk.Button(buttons, text="共有を見送る…", command=self.cancel).pack(side="left")
         self.share_button = ttk.Button(buttons, text="この内容をAIに共有", style="Primary.TButton", command=self.share)
         self.share_button.pack(side="right")
 
@@ -680,8 +693,8 @@ class GasReview:
         self.folder.pack(side="left", fill="x", expand=True)
 
         # Disclosure level switcher (supports switching between limited and full in place)
-        initial_level = "full" if (maximum == "full" and spreadsheet_id) else "limited"
-        self.choice = tk.StringVar(root, value=initial_level)
+        # The ceiling permits a choice; it is not consent to the detailed preview.
+        self.choice = tk.StringVar(root, value="limited")
         levels = ttk.LabelFrame(frame, text="開示レベル（認証情報は常に伏せます）", padding=(10, 6))
         levels.pack(fill="x", pady=(0, 8))
         row_limited = ttk.Frame(levels)
@@ -748,10 +761,10 @@ class GasReview:
         self.preview.tag_configure("redacted", background=ui.OK_BG, foreground=ui.OK_FG)
         body.add(preview_frame, weight=1)
 
-        root.bind("<Escape>", lambda _e: root.destroy())
+        root.bind("<Escape>", lambda _e: self.cancel())
         root.bind("<F5>", lambda _e: self.reload())
         root.bind("<FocusIn>", self._check_folder_changes, add="+")
-        root.protocol("WM_DELETE_WINDOW", root.destroy)
+        root.protocol("WM_DELETE_WINDOW", self.cancel)
         # Tk prints callback tracebacks to stderr, which the AI may read: keep only the type, in the executor's log.
         root.report_callback_exception = self.failed
         self.reload()
@@ -835,6 +848,8 @@ class GasReview:
         access.record_error(exc)
         self.bundle = None
         self.share_button.configure(state="disabled")
+        self.files.delete(0, "end")
+        self.show()
         self.summary.configure(text="ソースを処理できませんでした．ファイルを確認して「再読み込み」を押してください．")
 
     def reload(self):
@@ -901,10 +916,20 @@ class GasReview:
             pass
 
     def open(self):
+        if not self.bundle:
+            return
         try:
             open_folder(self.bundle.folder / "gas")
         except OSError:
-            pass
+            self.summary.configure(text="配置先を開けません．「パスをコピー」で場所を確認してください．")
+
+    def cancel(self):
+        from tkinter import messagebox
+        if self.bundle is None or messagebox.askyesno(
+                "GAS共有の見送り", "今回はAIに共有せずに終了しますか？\n"
+                "「いいえ」で確認画面に戻ります．変更済みの開示上限は元に戻りません．",
+                parent=self.root, default="no"):
+            self.root.destroy()
 
     def share(self):
         from tkinter import messagebox
@@ -912,8 +937,10 @@ class GasReview:
         if not bundle or not bundle.shared:
             return
         level = "詳細" if bundle.disclosure == "full" else "限定"
-        if messagebox.askyesno("AIに共有", f"案件　{self.project.name}\n{len(bundle.shared)} ファイルを{level}開示でAIに共有します．"
-                               "新しい世代を公開します．以前に共有した世代も残ります．", parent=self.root):
+        if messagebox.askyesno("AIに共有", f"{self.target.cget('text')}\n{len(bundle.shared)} ファイルを{level}開示でAIに共有します．"
+                               "新しい世代を公開します．以前に共有した世代も残ります．", parent=self.root, default="no"):
+            if bundle is not self.bundle:
+                return  # A reload during the dialog invalidates this confirmation.
             self.result = bundle
             self.root.destroy()
 
@@ -927,6 +954,8 @@ def review(project, spreadsheet_id, maximum, pseudonyms, full_books=None, *, on_
         app = GasReview(root, project, spreadsheet_id, maximum, pseudonyms, full_books,
                         on_update_disclosure=on_update_disclosure)
         root.wait_window(root)
+        if app.bundle is None:
+            raise ReviewFailed()
         return app.result
     finally:
         shell.destroy()

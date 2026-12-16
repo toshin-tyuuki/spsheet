@@ -13,26 +13,16 @@ from .gas import GasPlan
 from .plan import FUNCTIONS, Plan
 from .approval import approve, issue, validate
 from .changes import (ChangePlan, ReviewError, ReviewRow, Reviewed, SendRejected, approval_groups, compile_changes,
-                      describe, destructive, load_plan, selected_plan, snapshot)
+                      describe, destructive, load_plan, observe, selected_plan, snapshot)
 
-FIELDS = ("properties(title),namedRanges(namedRangeId,name,range),"
-          "sheets(properties(sheetId,title,sheetType,gridProperties(rowCount,columnCount)))")
-# Only removals compare sheet structures. A metadata GET with these fields got HTTP 400 in real use
-# (2026-12-16), so plans without removals must not depend on them.
-REMOVAL_FIELDS = ("properties(title),namedRanges(namedRangeId,name,range),"
-                  "sheets(properties(sheetId,title,sheetType,gridProperties(rowCount,columnCount)),merges,"
-                  "conditionalFormats,filterViews,protectedRanges,basicFilter,charts,bandedRanges,tables,"
-                  "slicers,drawings,embeddedImages,commentAnchors,rowGroups,columnGroups,developerMetadata),"
-                  "commentsViewMode")
 UNSENT = "適用直前の照合または送信の準備に失敗しました．変更は送信していません．通信と履歴の保存先を確認してください．"
 
 
 def target(http, plan, *, allocations=None, allocation=None):
     if isinstance(plan, ChangePlan):
-        removing = any(item["op"] in ("delete", "remove") for item in plan.changes)
-        reviewed = snapshot(http, plan, REMOVAL_FIELDS if removing else FIELDS, allocations=allocations)
+        reviewed = snapshot(http, plan, allocations=allocations)
         return reviewed._replace(ticket=issue(plan, reviewed, allocation=allocation))
-    meta = http.fetch_sheet_metadata(plan.spreadsheet_id, params={"fields": FIELDS})
+    meta = observe(http, plan.spreadsheet_id)
     tabs = [sheet["properties"] for sheet in meta["sheets"]]
     if any(tab["title"].casefold() == plan.title.casefold() for tab in tabs):
         raise ReviewError("同名のタブがあります．既存タブは変更しません．")
@@ -61,11 +51,13 @@ def send_batch(http, spreadsheet_id, body):
         raise SendRejected(status) from None
 
 
-def apply_once(http, plan, reviewed, *, before_send=None, approval_origin="human"):
+def apply_once(http, plan, reviewed, *, before_send=None, on_approval=None, approval_origin="human"):
     reviewed = Reviewed.from_value(reviewed)
     if reviewed.ticket is None:
         raise ReviewError("承認対象の観測がありません．再レビューしてください．")
     approved = approve(reviewed.ticket, approval_origin)
+    if on_approval:
+        on_approval(approved)
     if isinstance(plan, ChangePlan):
         if approved.ticket.payload == b'{"requests":[]}':
             return None
@@ -76,8 +68,10 @@ def apply_once(http, plan, reviewed, *, before_send=None, approval_origin="human
         gid = approved.ticket.allocation
     try:
         payload = validate(approved, plan, fresh)
-    except ValueError as exc:
-        raise ReviewError(str(exc)) from None
+    except ReviewError:
+        raise
+    except ValueError:
+        raise ReviewError(results.REASONS["approval_mismatch"], reason="approval_mismatch") from None
     google.prepare_write(http, plan.spreadsheet_id)
     if before_send:
         before_send(plan, reviewed)
@@ -235,6 +229,13 @@ def review(plan, http=None, *, session=None, project=None):
         # The engine records the terminal outcome before it tears down this root.
         # That keeps result persistence independent of how long a Tk window stays open.
         session.review_shell = shell
+        def callback_error(_kind, exc, _traceback):
+            access.record_error(exc)
+            if not session.submitted and not session.error:
+                session.error = "確認画面の処理に失敗しました．変更は送信していません．"
+                session.reason = "review_ui"
+            shell.finish(1)
+        shell.root.report_callback_exception = callback_error
     try:
         if not isinstance(plan, ChangePlan) or http is None:
             return review_details(plan, http, shell=shell, **options)
@@ -270,7 +271,11 @@ def review_details(plan, http=None, *, can_return=False, session=None, project=N
     elif session and session.reviewed is not None and session.reviewed_plan is plan:
         reviewed = session.reviewed
     else:
+        if session:
+            session.stage = "prepare"
         reviewed = target(http, plan)
+        if session:
+            session.stage = "review"
     batch = reviewed.batch if reviewed else None
     if shell:
         root = shell.root
@@ -418,15 +423,19 @@ def review_details(plan, http=None, *, can_return=False, session=None, project=N
     render_page()
 
     def close_review():
+        if session and batch and not batch.requests:
+            session.no_change = True
         if shell:
             shell.finish(result)
         else:
             root.destroy()
 
-    close = ttk.Button(footer, text="今回は見送る" if session else "閉じる", command=close_review)
+    close = ttk.Button(footer, text="今回は見送る" if session and (not batch or batch.requests) else "閉じる",
+                       command=close_review)
     close.pack(side="left")
     result = 1 if reviewed else 0
     submitting = [False]
+    pending = None
 
     def back():
         nonlocal result
@@ -444,6 +453,7 @@ def review_details(plan, http=None, *, can_return=False, session=None, project=N
         back_button.pack(side="left", padx=8)
 
     def submit():
+        nonlocal pending
         if submitting[0]:
             return
         if batch and (batch.deletions or batch.formulas or batch.rich):
@@ -462,12 +472,7 @@ def review_details(plan, http=None, *, can_return=False, session=None, project=N
                                        parent=root, default="no", icon="warning"):
                 return
         if session:
-            try:
-                session.freeze()
-            except Exception as exc:
-                access.record_error(exc)
-                status.configure(text="許可の下書きを確認できません．変更は送信していません．")
-                return
+            session.freeze()
         submitting[0] = True
         create.destroy()
         if can_return:
@@ -478,57 +483,60 @@ def review_details(plan, http=None, *, can_return=False, session=None, project=N
         # Finalize cycles from earlier Tk reviews on their owning thread before
         # the executor can trigger cyclic collection while preparing the request.
         gc.collect()
-        future = pool.submit(apply_once, http, plan, reviewed,
-                             before_send=session.before_send if session else None)
-        root.after(50, finish, future)
+        pending = pool.submit(apply_once, http, plan, reviewed,
+                              before_send=session.before_send if session else None,
+                              on_approval=session.on_approval if session else None)
+        root.after(50, finish)
 
-    def finish(future):
-        nonlocal result
-        if not future.done():
-            root.after(50, finish, future)
-            return
-        submitting[0] = False
+    def settle():
+        """Consume a worker result exactly once, before touching any result widgets."""
+        nonlocal result, pending
+        future, pending = pending, None
         try:
             gid = future.result()
         except ReviewError as exc:
             if session and not session.submitted:
-                session.error = str(exc)
-            status.configure(text=str(exc))
+                session.error, session.reason = str(exc), exc.reason
+            return str(exc)
         except SendRejected as exc:
             if session:
                 session.rejected = exc
-            status.configure(text=str(exc))
+            return str(exc)
         except Exception as exc:
             access.record_error(exc)
-            if session and not session.submitted:
-                # Failed before the batch was sent: not the person's choice to skip, and nothing was applied.
-                session.error = UNSENT
-                session.reason = results.reason_for(exc)
-                status.configure(text=UNSENT)
-            else:
-                status.configure(text="適用結果を確認できません．再実行する前に対象ファイルを確認してください．")
-        else:
-            result = 0
-            status.configure(text="変更を適用しました．シートを開いて結果を確認してください．")
             if session:
-                try:
-                    session.applied(gid)
-                except Exception:
-                    result = 3
-                    status.configure(text="変更は適用済みです．履歴と許可の保存状態を確認してください．")
-                else:
-                    if session.grant_result == "conflict":
-                        status.configure(text="変更は適用済みです．許可の更新が競合しました．今回の変更を再送せず，管理画面で許可を確認してください．")
-                    elif session.grant_result == "failed":
-                        status.configure(text="変更は適用済みです．許可を保存できませんでした．今回の変更を再送せず，管理画面で許可を確認してください．")
-        finally:
-            root.protocol("WM_DELETE_WINDOW", shell._cancel if shell else root.destroy)
-            close.configure(state="normal", text="閉じる")
-            if shell:
-                # Return control to the receiver as soon as the operation has a
-                # terminal UI result. The engine persists that result before it
-                # destroys the retained shell.
-                shell.finish(result if result is not None else 1)
+                session.reason = results.reason_for(exc)
+                if not session.submitted:
+                    session.error = UNSENT
+                    return UNSENT
+            result = 3
+            return "適用結果を確認できません．再送せず対象ファイルと履歴を確認してください．"
+        result = 0
+        if session:
+            try:
+                session.applied(gid)
+            except Exception as exc:
+                access.record_error(exc)
+                session.reason = results.reason_for(exc)
+                result = 3
+                return "変更は適用済みです．履歴と許可の保存状態を確認してください．"
+            if session.grant_result == "conflict":
+                return "変更は適用済みです．許可の更新が競合しました．今回の変更を再送せず，管理画面で許可を確認してください．"
+            if session.grant_result == "failed":
+                return "変更は適用済みです．許可を保存できませんでした．今回の変更を再送せず，管理画面で許可を確認してください．"
+        return "変更を適用しました．シートを開いて結果を確認してください．"
+
+    def finish():
+        if not pending.done():
+            root.after(50, finish)
+            return
+        submitting[0] = False
+        message = settle()
+        status.configure(text=message)
+        root.protocol("WM_DELETE_WINDOW", shell._cancel if shell else root.destroy)
+        close.configure(state="normal", text="閉じる")
+        if shell:
+            shell.finish(result)
 
     if reviewed and (not batch or batch.requests):
         create = ttk.Button(footer, text="確認して適用" if batch else "確認してタブを追加",
@@ -538,13 +546,19 @@ def review_details(plan, http=None, *, can_return=False, session=None, project=N
         shell._cancel = lambda: None if submitting[0] else close_review()
     else:
         root.bind("<Escape>", lambda _e: None if submitting[0] else root.destroy())
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        if shell:
-            shell.wait()
-        elif session:
-            root.wait_window(root)
-        else:
-            root.mainloop()
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            if shell:
+                shell.wait()
+            elif session:
+                root.wait_window(root)
+            else:
+                root.mainloop()
+    finally:
+        if pending is not None:
+            # A Tk callback may have terminated the loop while work was in flight.
+            # The executor has joined; preserve the result even with no window left.
+            settle()
     return result
 
 
@@ -601,8 +615,11 @@ def execute_local(proposal, *, require_review, project, report=print, retry=Fals
             message += f"　選択 {outcome.selected_count} 件，未選択 {outcome.unselected_count} 件"
         if outcome.grant_result in ("failed", "conflict"):
             message += "　今後の許可は保存されていません．今回の操作は再送しないでください．"
+        if outcome.stage:
+            message += f"　段階: {results.STAGES[outcome.stage]}"
+        code = results.finish(outcome)
         report(message)
-        return results.finish(outcome)
+        return code
 
     return access.run(execute, store_class=engine.Store, report=report)
 
@@ -673,7 +690,13 @@ def _main(argv):
                 if isinstance(proposal, GasPlan):
                     if not project:
                         parser.error("GASの変更案には --project が必要です．")
-                    proposal = gas.with_base(project, proposal)
+                    try:
+                        proposal = gas.with_base(project, proposal)
+                    except ReviewError as exc:
+                        if results.request_ref.get() is None:
+                            raise
+                        return results.finish(results.Outcome("invalid", reason=exc.reason, stage="prepare",
+                                                              proposed_count=len(proposal.edits)))
                 elif not isinstance(proposal, ChangePlan):
                     parser.error("changes または edits を含む変更案を指定してください．")
             else:

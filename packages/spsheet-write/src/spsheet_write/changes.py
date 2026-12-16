@@ -6,13 +6,19 @@ import math
 import re
 import secrets
 from typing import Any, NamedTuple
+from urllib.parse import quote_plus
 
 from spsheet_core import ID, cell, column_number
+from spsheet_core.google import metadata_sheets
 from .plan import Plan, label
 
 
 class ReviewError(ValueError):
     """Only locally defined messages may be shown to the user."""
+
+    def __init__(self, message, *, reason="precheck"):
+        super().__init__(message)
+        self.reason = reason
 
 
 class SendRejected(Exception):
@@ -591,7 +597,7 @@ def review_rows(plan, batch, previous=None, removed=()):
             yield ReviewRow("    " + ref, "warn")
     counts = {number: count for number, count, _ in removed}
     if batch.removals:
-        yield ReviewRow("通常書式と他のファイルからの参照は未確認です．削除すると書式や参照先が失われる場合があります．", "danger")
+        yield ReviewRow("通常書式や他のセル・ファイルからの参照は未確認です．削除すると書式や参照先が失われる場合があります．", "danger")
     for number, name, _, _ in batch.removals:
         gid = plan.tabs[name]
         notes = []
@@ -650,17 +656,54 @@ class Reviewed(NamedTuple):
 RANGE_CELLS = 50_000
 REQUEST_CELLS = 200_000
 SHOWN_REMOVED = 200
+# Local GET budget. Reserve space for the endpoint, spreadsheet ID, fields and other parameters.
+RANGE_QUERY_BYTES = 12_000
+
+_CATALOG = "spreadsheetId,properties(title),namedRanges(namedRangeId,name,range),"
+_TAB = "properties(sheetId,title,sheetType,gridProperties(rowCount,columnCount))"
+FIELDS = _CATALOG + f"sheets({_TAB})"
+REMOVAL_FIELDS = (_CATALOG + "commentsViewMode,"
+                  f"sheets({_TAB},merges,conditionalFormats,filterViews,protectedRanges,basicFilter,"
+                  "charts,bandedRanges,tables,slicers,drawings,embeddedImages,commentAnchors,"
+                  "rowGroups,columnGroups,developerMetadata)")
+_GRID = ("startRow,startColumn,rowData(values(userEnteredValue,textFormatRuns,chipRuns,"
+         "note,dataValidation,pivotTable,dataSourceTable))")
+GRID_FIELDS = f"spreadsheetId,sheets(properties(sheetId,title,sheetType),data({_GRID}))"
+REMOVAL_GRID_FIELDS = (f"spreadsheetId,commentsViewMode,sheets(properties(sheetId,title,sheetType),commentAnchors,data({_GRID},"
+                       "rowMetadata(developerMetadata(metadataId)),columnMetadata(developerMetadata(metadataId))))")
+INCLUDED = "COMMENTS_VIEW_MODE_INCLUDED"
 
 
-def snapshot(http, plan, fields, *, allocations=None):
-    metadata_fields = fields if "namedRanges(" in fields else fields + ",namedRanges(namedRangeId,name,range)"
-    params = {"fields": metadata_fields}
-    if any(item["op"] in ("delete", "remove") for item in plan.changes):
-        params["commentsViewMode"] = "COMMENTS_VIEW_MODE_INCLUDED"
-    meta = http.fetch_sheet_metadata(plan.spreadsheet_id, params=params)
+def observe(http, spreadsheet_id, *, removing=False, ranges=None):
+    """Bind the projection and comment permission check to one spreadsheets.get call."""
+    if ranges is None:
+        params = {"fields": REMOVAL_FIELDS if removing else FIELDS}
+    else:
+        params = {"fields": REMOVAL_GRID_FIELDS if removing else GRID_FIELDS, "ranges": ranges}
+    if removing:
+        params["commentsViewMode"] = INCLUDED
+    result = http.fetch_sheet_metadata(spreadsheet_id, params=params)
+    try:
+        sheets = metadata_sheets(result, spreadsheet_id)
+    except ValueError:
+        raise ReviewError("対象ファイルとタブを確認できません．変更を適用しません．") from None
+    check(sheets, "対象タブを確認できません．変更を適用しません．")
+    if removing:
+        check(result.get("commentsViewMode") == INCLUDED,
+              "コメントを含む削除対象を確認できません．変更を適用しません．")
+    for sheet in result["sheets"]:
+        props = sheet["properties"]
+        # A missing zero-valued ID can be normalized only after checking the book,
+        # unique IDs/titles and positive grid evidence. Callers still bind ID + title.
+        if ranges is not None or "sheetId" not in props:
+            check(props.get("sheetType") == "GRID", "対象タブの種類を確認できません．")
+    return result | {"sheets": sheets}
+
+
+def snapshot(http, plan, *, allocations=None):
+    removing = any(item["op"] in ("delete", "remove") for item in plan.changes)
+    meta = observe(http, plan.spreadsheet_id, removing=removing)
     batch = compile_changes(plan, meta, allocations=allocations)
-    if batch.removals and meta.get("commentsViewMode") != "COMMENTS_VIEW_MODE_INCLUDED":
-        raise ReviewError("コメントを含む削除対象を確認できません．変更を適用しません．")
     validate_destructive_structure(meta, batch)
     previous = {}
     # (tab, A1, (first row, first column) as 0-based, cell count, removal number or None)
@@ -689,33 +732,39 @@ def snapshot(http, plan, fields, *, allocations=None):
                 left, right = start, end
         bands(name, top, left, bottom, right, number)
     removed = {number: [0, {}] for number, *_ in batch.removals}
+    dimensions = {number: (("rowMetadata", "columnMetadata") if item["op"] == "delete" else
+                           ("rowMetadata",) if item["axis"] == "ROWS" else ("columnMetadata",))
+                  for number, _, _, item in batch.removals}
     shown = {number: 0 for number in removed}
     start = 0
     while start < len(ranges):
-        end, cells = start, 0
+        end, cells, query_bytes = start, 0, 0
+        requested = []
         while end < len(ranges) and end - start < 30 and (end == start or cells + ranges[end][3] <= REQUEST_CELLS):
+            name, a1 = ranges[end][:2]
+            address = "'" + name.replace("'", "''") + "'!" + a1
+            query_bytes += len("&ranges=") + len(quote_plus(address))
+            if requested and query_bytes > RANGE_QUERY_BYTES:
+                break
+            requested.append(address)
             cells += ranges[end][3]
             end += 1
         chunk = ranges[start:end]
         start = end
-        range_params = {
-            "ranges": ["'" + name.replace("'", "''") + "'!" + a1 for name, a1, *_ in chunk],
-            "fields": ("commentsViewMode," if batch.removals else "") + "sheets(properties(sheetId,title),data(startRow,startColumn,rowData(values(userEnteredValue,textFormatRuns,chipRuns,note,dataValidation,pivotTable,dataSourceTable))))",
-        }
-        if batch.removals:
-            # Destructive review needs a second, ranged observation with comments
-            # explicitly included; the default GET mode omits comment anchors.
-            range_params["commentsViewMode"] = "COMMENTS_VIEW_MODE_INCLUDED"
-        result = http.fetch_sheet_metadata(plan.spreadsheet_id, params=range_params)
-        if batch.removals and result.get("commentsViewMode") != "COMMENTS_VIEW_MODE_INCLUDED":
-            raise ReviewError("削除対象のコメントを含む観測を確認できません．変更を適用しません．")
+        removed_tabs = {r[0] for r in chunk if r[4] is not None}
+        result = observe(http, plan.spreadsheet_id, removing=bool(removed_tabs), ranges=requested)
         expected = {name for name, *_ in chunk}
-        check(len(result["sheets"]) == len(expected) and {sheet["properties"]["title"] for sheet in result["sheets"]} == expected,
+        check({sheet["properties"]["title"] for sheet in result["sheets"]} == expected,
               "入力対象をすべて確認できませんでした．")
         for sheet in result["sheets"]:
             props = sheet["properties"]
             gid = plan.tabs[props["title"]]
-            check(type(props.get("sheetId")) is int and props["sheetId"] == gid, "確認中にタブが変わりました．")
+            check(props["sheetId"] == gid, "確認中にタブが変わりました．")
+            # A ranged GET returns only anchors in the requested ranges. A removal is
+            # exclusive on its tab, so even newly added anchors here must stop dispatch.
+            if props["title"] in removed_tabs:
+                check(sheet.get("commentAnchors", []) == [],
+                      "削除範囲のコメントを確認してください．変更を適用しません．")
             owners = {pos: (number, size // width, width)
                       for name, _, pos, size, number, width in chunk if name == props["title"]}
             starts = [(b.get("startRow", 0), b.get("startColumn", 0)) for b in sheet.get("data", [])]
@@ -723,12 +772,19 @@ def snapshot(http, plan, fields, *, allocations=None):
             for block in sorted(sheet["data"], key=lambda b: (b.get("startRow", 0), b.get("startColumn", 0))):
                 origin = (block.get("startRow", 0), block.get("startColumn", 0))
                 number, height, width = owners[origin]
-                check(all(type(v) is int for v in origin) and len(block.get("rowData", [])) <= height,
+                if number is not None:
+                    for key in dimensions[number]:
+                        check(all(d.get("developerMetadata", []) == [] for d in block.get(key, [])),
+                              "削除対象の行・列に開発者メタデータがあります．手動で確認してください．")
+                check(all(type(v) is int for v in origin) and isinstance(block.get("rowData", []), list)
+                      and len(block.get("rowData", [])) <= height,
                       "対象範囲外の行が返されました．変更は適用しません．")
                 digest = hashlib.sha256() if number is not None else None
                 for y, row in enumerate(block.get("rowData", []), origin[0]):
-                    check(len(row.get("values", [])) <= width, "対象範囲外の列が返されました．変更は適用しません．")
+                    check(isinstance(row.get("values", []), list) and len(row.get("values", [])) <= width,
+                          "対象範囲外の列が返されました．変更は適用しません．")
                     for x, value in enumerate(row.get("values", []), origin[1]):
+                        check(isinstance(value, dict), "対象セルの内容を確認できません．変更は適用しません．")
                         if not value:
                             continue
                         if number is not None and any(key in value for key in ("pivotTable", "dataSourceTable")):
@@ -774,13 +830,42 @@ def _intersects(a, b, gid, size):
 
 
 def _anchor_range(item, gid):
-    position = item.get("position", {})
-    anchor = position.get("overlayPosition", {}).get("anchorCell") or position.get("anchorCell")
+    anchor = item.get("position", {}).get("overlayPosition", {}).get("anchorCell")
     if not isinstance(anchor, dict):
         return None
     return {"sheetId": anchor.get("sheetId", gid),
             "startRowIndex": anchor.get("rowIndex", 0), "endRowIndex": anchor.get("rowIndex", 0) + 1,
             "startColumnIndex": anchor.get("columnIndex", 0), "endColumnIndex": anchor.get("columnIndex", 0) + 1}
+
+
+def _chart_sources(value):
+    """All chart types represent grid inputs as ChartData.sourceRange.sources."""
+    if isinstance(value, list):
+        for member in value:
+            yield from _chart_sources(member)
+    elif isinstance(value, dict):
+        for key, child in value.items():
+            if key == "sourceRange":
+                sources = child.get("sources") if isinstance(child, dict) else None
+                check(isinstance(sources, list) and sources, "グラフの参照範囲を判定できません．")
+                yield from sources
+            else:
+                yield from _chart_sources(child)
+
+
+def _referenced_ranges(meta):
+    """Object location and data source are independent, including across tabs."""
+    for named in meta.get("namedRanges", []):
+        yield "名前付き範囲", named.get("range")
+    for sheet in meta["sheets"]:
+        for slicer in sheet.get("slicers", []):
+            yield "スライサーの参照範囲", slicer.get("spec", {}).get("dataRange")
+        for chart in sheet.get("charts", []):
+            spec = chart.get("spec", {})
+            sources = list(_chart_sources(spec))
+            check(sources or "dataSourceChartProperties" in spec, "グラフの参照範囲を判定できません．")
+            for source in sources:
+                yield "グラフの参照範囲", source
 
 
 def validate_destructive_structure(meta, batch):
@@ -790,13 +875,19 @@ def validate_destructive_structure(meta, batch):
     arrays = ("merges", "conditionalFormats", "filterViews", "protectedRanges", "charts",
               "bandedRanges", "tables", "slicers", "drawings", "embeddedImages",
               "commentAnchors", "rowGroups", "columnGroups", "developerMetadata")
+    references = {}
+    for label, area in _referenced_ranges(meta):
+        check(isinstance(area, dict) and integer(area.get("sheetId", 0), 0, 2**31 - 1),
+              f"{label}の影響範囲を判定できません．手動で確認してください．")
+        references.setdefault(area.get("sheetId", 0), []).append((label, area))
     for number, name, (height, width), item in batch.removals:
         sheet = next((s for s in meta["sheets"] if s["properties"]["title"] == name), None)
-        check(sheet is not None, "削除対象の構成を取得できませんでした．")
+        check(sheet is not None and all(isinstance(sheet.get(key, []), list) for key in arrays),
+              "削除対象の構成を取得できませんでした．")
         sheet_id = sheet["properties"].get("sheetId", 0)
         whole_sheet = item["op"] == "delete"
         if whole_sheet:
-            if any(sheet.get(key) for key in arrays) or sheet.get("basicFilter"):
+            if any(sheet.get(key) for key in arrays) or "basicFilter" in sheet:
                 raise ReviewError(f"{number} 件目　タブに書式・保護・グラフ等の構成物があります．内容を確認できる手動経路を使ってください．")
         if item["op"] == "remove":
             if sheet.get("developerMetadata"):
@@ -808,16 +899,24 @@ def validate_destructive_structure(meta, batch):
                          "startColumnIndex": start, "endColumnIndex": end})
             structures = []
             structures.extend(("結合範囲", r) for r in sheet.get("merges", []))
-            structures.extend(("条件付き書式", r) for obj in sheet.get("conditionalFormats", [])
-                              for r in obj.get("ranges", []))
+            for rule in sheet.get("conditionalFormats", []):
+                check(rule.get("ranges"), "条件付き書式の影響範囲を判定できません．")
+                structures.extend(("条件付き書式", r) for r in rule["ranges"])
             structures.extend(("フィルタ", obj.get("range")) for obj in sheet.get("filterViews", []))
-            if sheet.get("basicFilter"):
+            if "basicFilter" in sheet:
                 structures.append(("フィルタ", sheet["basicFilter"].get("range")))
             structures.extend(("保護範囲", obj.get("range")) for obj in sheet.get("protectedRanges", []))
             structures.extend(("バンディング", obj.get("range")) for obj in sheet.get("bandedRanges", []))
             structures.extend(("表", obj.get("range")) for obj in sheet.get("tables", []))
-            structures.extend(("行・列グループ", obj.get("range"))
-                              for key in ("rowGroups", "columnGroups") for obj in sheet.get(key, []))
+            # DimensionGroup.range is a DimensionRange, not a GridRange.
+            group_key, extent = ("rowGroups", height) if item["axis"] == "ROWS" else ("columnGroups", width)
+            for group in sheet.get(group_key, []):
+                span = group.get("range", {})
+                first, last = span.get("startIndex", 0), span.get("endIndex", extent)
+                check(span.get("dimension") == item["axis"] and span.get("sheetId", sheet_id) == sheet_id
+                      and integer(first, 0, extent) and integer(last, first + 1, extent),
+                      "行・列グループの影響範囲を判定できません．")
+                check(last <= start or end <= first, f"{number} 件目　削除範囲に行・列グループがあります．")
             structures.extend(("グラフ", _anchor_range(obj, sheet_id)) for obj in sheet.get("charts", []))
             structures.extend(("スライサー", _anchor_range(obj, sheet_id)) for obj in sheet.get("slicers", []))
             structures.extend(("図形・画像", _anchor_range(obj, sheet_id))
@@ -829,11 +928,9 @@ def validate_destructive_structure(meta, batch):
                     raise ReviewError(f"{number} 件目　{label}の影響範囲を判定できません．手動で確認してください．")
                 if _intersects(area, affected, sheet_id, (height, width)):
                     raise ReviewError(f"{number} 件目　削除範囲に{label}があります．構成を確認できる手動経路を使ってください．")
-        for named in meta.get("namedRanges", []):
-            area = named.get("range")
-            if isinstance(area, dict) and area.get("sheetId", 0) == sheet_id:
-                if whole_sheet or _intersects(area, affected, sheet_id, (height, width)):
-                    raise ReviewError(f"{number} 件目　削除範囲に名前付き範囲があります．先に構成を確認してください．")
+        for label, area in references.get(sheet_id, []):
+            if whole_sheet or _intersects(area, affected, sheet_id, (height, width)):
+                raise ReviewError(f"{number} 件目　削除範囲に{label}があります．先に構成を確認してください．")
 
 
 def changed_runs(update, previous, name, batch):

@@ -90,6 +90,13 @@ class CandidateViewTest(unittest.TestCase):
         with self.assertRaises(gas.ReviewError):
             change.export_candidate(self.model)
 
+    def test_non_lf_changes_are_not_swallowed_by_diff(self):
+        # JS treats U+2028 as a line break but form feed as whitespace.
+        model = gas.GasReviewVM("b" * 64, (0,), (("a.gs", b"return\f1;\n"),))
+        lines = tuple(model.lines({"a.gs": "return\u20281;\n".encode()}))
+        self.assertIn("-return\u20281;", lines)
+        self.assertIn("+return\f1;", lines)
+
     @unittest.skipIf(os.environ.get("SPSHEET_SKIP_GUI_TESTS"), "GUI disabled")
     def test_native_final_page(self):
         import tkinter as tk

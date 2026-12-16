@@ -8,6 +8,7 @@ import sys
 from spsheet_core import access, google, projects
 from spsheet_get import cell_args, cell_exports, gas, structure
 from spsheet_core import outcome
+from .grid_read import metadata_sheets, sheet_id
 from .publication import Publication
 
 KINDS = {
@@ -19,9 +20,9 @@ KINDS = {
 
 
 class Rejected(ValueError):
-    def __init__(self, message, reason="precheck"):
+    def __init__(self, message, reason="precheck", stage="prepare"):
         super().__init__(message)
-        self.reason = reason
+        self.reason, self.stage = reason, stage
 
 
 def parse(parser, argv):
@@ -400,16 +401,27 @@ def _sheet_ids(client, suggestion):
     from . import review_cells
     response = client.http_client.fetch_sheet_metadata(
         suggestion.spreadsheet_id, params={"fields": "spreadsheetId," + review_cells.SHEET_FIELDS})
-    if response.get("spreadsheetId") != suggestion.spreadsheet_id:
-        raise Rejected("見出しの取得元を確認できません．")
-    titles = {}
-    for sheet in response.get("sheets", []):
-        props = sheet.get("properties", {})
-        gid, title = props.get("sheetId"), props.get("title")
-        if title in titles or type(gid) is not int or gid < 0 or not isinstance(title, str):
-            raise Rejected("タブを識別できません．")
-        titles[title] = gid if props.get("sheetType") == "GRID" else None
+    try:
+        sheets = metadata_sheets(response, suggestion.spreadsheet_id)
+    except ValueError:
+        raise Rejected("見出しの取得元とタブを確認できません．", "observation_changed") from None
+    titles = {props["title"]: sheet_id(props) for sheet in sheets
+              if (props := sheet["properties"]).get("sheetType") == "GRID"}
     return [(titles.get(area.sheet), area) for area in suggestion.ranges]
+
+
+def _cell_counts(args, payload):
+    from .cell_selection import proposal_keys, split_cell
+
+    unselected = proposal_keys(args.ranges)
+    proposed_count = len(unselected)
+    # approved_payload supplies one entry per published coordinate. Keep only
+    # the bounded proposal in memory, not a second copy of the full selection.
+    for item in payload["cells"]:
+        unselected.discard((item["sheet"], *split_cell(item["cell"])))
+    return {"selected_count": len(payload["cells"]), "unselected_count": len(unselected),
+            "proposed_count": proposed_count}
+
 
 
 def _review_cells(suggestion, *, on_title=None):
@@ -423,6 +435,9 @@ def _review_cells(suggestion, *, on_title=None):
         root.wait_window(root)
         if app.release is not None:
             return {"ok": True, "release": app.release}
+        failure = getattr(app, "load_failure_reason", None)
+        if failure is not None and not app.saves:
+            raise Rejected("セルを読み込めなかったため，共有は行っていません．", failure, "review")
         return {"ok": False, "declined": True, "status": "保存のみ" if app.saves else "見送り"}
     finally:
         shell.destroy()
@@ -559,7 +574,7 @@ def _perform(store, kind, args, mode, before_publish, policy):
                                           sha256=hashlib.sha256(raw).hexdigest())
             except (OSError, ValueError) as exc:
                 raise Rejected("GAS共有記録と照合できません．再公開せず管理者に照合を依頼してください．",
-                               getattr(exc, "reason", "gas_release_mismatch")) from None
+                               getattr(exc, "reason", "gas_release_mismatch"), "revalidate") from None
             return {"ok": True, "release_handle": folder.name,
                     "status": f"GAS共有記録と一致しました　{folder.absolute().relative_to(args.project.absolute()).as_posix()}/"}
         # Detail about any spreadsheet the script touches follows that spreadsheet's own limit.
@@ -576,8 +591,11 @@ def _perform(store, kind, args, mode, before_publish, policy):
             policy = updated.snapshot
             return True
 
-        bundle = gas.review(args.project, sid, policy.ceiling if policy else "limited", pseudonyms,
-                            full_books, on_update_disclosure=update_gas_disclosure)
+        try:
+            bundle = gas.review(args.project, sid, policy.ceiling if policy else "limited", pseudonyms,
+                                full_books, on_update_disclosure=update_gas_disclosure)
+        except gas.ReviewFailed:
+            raise Rejected("GASの確認画面で処理を継続できませんでした．", "review_ui", "review") from None
         if bundle is None:
             return {"ok": False, "declined": True, "status": "見送り"}
         if policy:
@@ -586,8 +604,9 @@ def _perform(store, kind, args, mode, before_publish, policy):
         check()
         try:
             folder = publish_gas(store, args.project, bundle, pseudonyms, publisher=before_publish)
-        except gas.PublicationRejected:
-            raise Rejected("GASの公開前に停止しました．旧版と公開先を確認してください．") from None
+        except gas.PublicationRejected as exc:
+            raise Rejected("GASの公開前に停止しました．旧版と公開先を確認してください．",
+                           getattr(exc, "reason", "precheck"), "publish") from None
         withheld = len(bundle.results) - len(bundle.shared)
         return {"ok": True, "release_handle": folder.name, "status": (
             f"GASソースを共有しました　{folder.absolute().relative_to(args.project.absolute()).as_posix()}/　{len(bundle.shared)} ファイル"
@@ -596,7 +615,7 @@ def _perform(store, kind, args, mode, before_publish, policy):
     header_name = args.save_as.name if kind == "header" and args.save_as else None
     if header_name and not outcome.HEADER_NAME.fullmatch(header_name):
         raise Rejected("見出しの共有名を結果に表示できません．--save-as を省くか，見出しの正規名を指定してください．")
-    if kind == "header" and mode == "許可":
+    if kind == "header" and mode == "許可" and not args.groups:
         from . import review_cells
         client = google.reader()
         ranges = _sheet_ids(client, args)
@@ -625,8 +644,10 @@ def _perform(store, kind, args, mode, before_publish, policy):
                 raise Rejected("見出しの許可範囲が変更されました．")
             if not payload["cells"]:
                 raise Rejected("共有できる見出しがありません．")
+            counts = _cell_counts(args, payload)
             path = cell_exports.publish(args.project, payload, name=header_name, prefix="header", publisher=before_publish)
-            return {"ok": True, "status": f"見出し行 {len(payload['cells'])} セルを保存しました　shared/{path.name}"}
+            return {"ok": True, "status": f"見出し行 {len(payload['cells'])} セルを保存しました　shared/{path.name}",
+                    **counts}
 
     check()
     result = _review_cells(args, on_title=lambda t: store.set_book_title(sid, t))
@@ -635,11 +656,13 @@ def _perform(store, kind, args, mode, before_publish, policy):
         payload, name = result["release"]
         if payload["spreadsheet_id"] != sid or not payload["cells"]:
             raise Rejected("共有対象が依頼と一致しません．")
+        counts = _cell_counts(args, payload)
         try:
             path = cell_exports.publish(args.project, payload, name=name, prefix=kind, publisher=before_publish)
         except FileExistsError:
             raise Rejected("この名前は使用済みです．別のファイル名を指定してください．") from None
-        return {"ok": True, "status": f"共有済み　shared/{path.name}　{len(payload['cells'])} セル"}
+        return {"ok": True, "status": f"共有済み　shared/{path.name}　{len(payload['cells'])} セル",
+                **counts}
     return result
 
 
@@ -651,36 +674,41 @@ def execute(store, kind, args, *, report=print):
     attempt = store.create_attempt(sid or gas.STANDALONE, "read", request_ref=outcome.request_ref.get())
     publication = Publication(store, attempt, args.project, kind)
 
-    reason = None
+    reason = stage = None
     try:
         if mode == "禁止":
             result = {"ok": False, "status": "禁止"}
-            reason = "forbidden"
+            reason, stage = "forbidden", "admission"
         else:
             result = _perform(store, kind, args, mode, publication, policy)
         status = "取得" if result["ok"] else "索引未確定" if result.get("partial") else result["status"]
-    except Rejected as exc:
-        result = {"ok": False, "status": str(exc)}
-        status = "取得中止"
-        reason = exc.reason
     except Exception as exc:
-        access.record_error(exc)
-        if isinstance(exc, gas.PublicationUncertain):
-            report("公開状態不明です．共有先から読める可能性があります．再送せず照合してください．", file=sys.stderr)
-            return outcome.finish(outcome.Outcome("publication_unknown", attempt_id=attempt, backend=kind))
-        if publication.visible:
-            report("公開先に配置済みです．履歴と有効版を照合し，再送しないでください．", file=sys.stderr)
-            return outcome.finish(outcome.Outcome("published_unrecorded", attempt_id=attempt, backend=kind))
-        result = {"ok": False, "status": "取得できませんでした．接続と設定を確認してください．"}
-        status = "取得失敗"
-        reason = outcome.reason_for(exc)
+        explicitly_uncertain = isinstance(exc, gas.PublicationUncertain)
+        uncertain = publication.exposure_started or explicitly_uncertain
+        if uncertain or not isinstance(exc, Rejected):
+            stage = "publish" if uncertain else "execute"
+            access.record_error(exc, stage=stage, attempt_id=attempt)
+        if publication.visible or uncertain:
+            known = publication.visible and not explicitly_uncertain
+            verdict = "published_unrecorded" if known else "publication_unknown"
+            report("公開先に配置済みです．履歴と有効版を照合し，再送しないでください．" if known else
+                   "公開状態不明です．共有先から読める可能性があります．再送せず照合してください．", file=sys.stderr)
+            return outcome.finish(outcome.Outcome(verdict, attempt_id=attempt, backend=kind,
+                                                  reason=outcome.reason_for(exc),
+                                                  stage="history" if known else "publish"))
+        if isinstance(exc, Rejected):
+            result, status = {"ok": False, "status": str(exc)}, "取得中止"
+            reason, stage = exc.reason, exc.stage
+        else:
+            result, status = {"ok": False, "status": "取得できませんでした．接続と設定を確認してください．"}, "取得失敗"
+            reason = outcome.reason_for(exc)
     verdict = "verified" if kind == "gas" and args.verify else "artifact_released"
     if not result["ok"]:
         verdict = "published_unrecorded" if result.get("partial") else "declined" if result.get("declined") else "rejected"
     if verdict != "rejected":
         reason = None
     if reason is not None:
-        store.set_attempt_reason(attempt, reason)
+        store.set_attempt_reason(attempt, reason, stage=stage)
         result["status"] += f"　理由: {outcome.REASONS[reason]}"
     state = {"published_unrecorded": "HISTORY_PENDING", "artifact_released": "PUBLISHED",
              "verified": "NOOP", "rejected": "ABORTED_PRE_SEND", "declined": "DECLINED"}[verdict]
@@ -690,7 +718,9 @@ def execute(store, kind, args, *, report=print):
         store.log(sid or gas.STANDALONE, status,
                   "GAS共有記録の照合" if kind == "gas" and args.verify else access.READS[kind], attempt_id=attempt)
         publication.complete(state, outcome.RESULTS[verdict][1])
-    except sqlite3.Error:
+    except sqlite3.Error as exc:
+        access.record_error(exc, stage="history", attempt_id=attempt)
+        reason, stage = "history_db", "history"
         report("履歴を記録できませんでした．再依頼せず，保存結果を確認してください．", file=sys.stderr)
         verdict = "published_unrecorded" if verdict in ("artifact_released", "published_unrecorded") else "unknown"
     else:
@@ -700,16 +730,17 @@ def execute(store, kind, args, *, report=print):
                 result["status"] += "　今後の許可は未保存です．再送しないでください．"
         report(result["status"], file=sys.stdout if result["ok"] else sys.stderr)
     success = verdict in ("verified", "artifact_released")
+    counts = {k: result[k] for k in ("selected_count", "unselected_count", "proposed_count") if k in result}
     try:
         result_code = outcome.Outcome(verdict, grant_result=grant, attempt_id=attempt, backend=kind,
                                       public_artifact_ref=publication.ref if success else None,
                                       release_handle=result.get("release_handle") if success else None,
-                                      reason=reason if verdict == "rejected" else None)
+                                      reason=reason, stage=stage, **counts)
     except ValueError:
         if not publication.visible or verdict != "artifact_released":
             raise
         # The confirmed receipt remains authoritative if the handoff cannot be encoded.
-        result_code = outcome.Outcome(verdict, attempt_id=attempt, backend=kind)
+        result_code = outcome.Outcome(verdict, attempt_id=attempt, backend=kind, **counts)
         report("公開済みです．再送せず，履歴の公開証跡を確認してください．", file=sys.stderr)
     return outcome.finish(result_code)
 

@@ -504,6 +504,17 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
 
     def test_verification_uses_private_receipt_and_exact_file_set(self):
         import hashlib
+
+        def rejected(reason):
+            with redirect_stdout(io.StringIO()) as output:
+                code, store = self.request("--id", BOUND, "--verify", "--result-format=json",
+                                           review=AssertionError)
+            result = json.loads(output.getvalue())
+            self.assertEqual((code, result["status"], result["reason"]), (1, "rejected", reason))
+            self.assertNotIn("public_artifact_ref", result)
+            attempt_id = store.find_attempt(result["request_ref"])[0]
+            self.assertEqual(store.attempt_reason(attempt_id), reason)
+
         folder = gas.ensure_folder(self.project, BOUND, "売上")
         self.place(folder, {"lib/Code.gs": CODE})
         names = cell_exports.project_pseudonyms(self.project)
@@ -513,28 +524,82 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
         self.assertEqual(self.request("--id", BOUND, review=self.confirm())[0], 0)
         shared = gas.verify(self.project, BOUND, names)
         self.assertEqual(self.request("--id", BOUND, "--verify", review=AssertionError)[0], 0)
+        with cell_exports._registry() as db:
+            receipt = db.execute("SELECT path,digest FROM gas_releases").fetchone()
+            with db:
+                db.execute("DELETE FROM gas_releases")
+            rejected("gas_receipt_missing")
+            with db:
+                db.execute("INSERT INTO gas_releases VALUES (?,?)", (receipt[0], "0" * 64))
+            rejected("gas_release_mismatch")
+            with db:
+                db.execute("UPDATE gas_releases SET digest=?", (receipt[1],))
+        self.assertEqual(gas.verify(self.project, BOUND, names), shared)
         extra = shared / "extra.gs"
-        extra.write_bytes(b"extra")
-        with self.assertRaises(ValueError):
-            gas.verify(self.project, BOUND, names)
+        # Isolate the ACL gate from the file-set and digest checks regardless of umask.
+        extra.touch(mode=0o600)
+        if os.name != "nt":
+            extra.chmod(0o644)
+            rejected("gas_release_acl")
+            extra.chmod(0o600)
+        rejected("gas_release_mismatch")
         extra.unlink()
         source = shared / "lib/Code.gs"
-        source.unlink()
-        with self.assertRaises(ValueError):
-            gas.verify(self.project, BOUND, names)
+        moved = source.rename(self.folder / "saved.gs")
+        rejected("gas_release_mismatch")
+        moved.rename(source)
         source.write_bytes(b"changed")
-        with self.assertRaises(ValueError):
-            gas.verify(self.project, BOUND, names)
+        rejected("gas_release_mismatch")
         manifest = shared / "manifest.json"
         data = json.loads(manifest.read_bytes())
         data["files"][0]["sha256"] = hashlib.sha256(source.read_bytes()).hexdigest()
         manifest.write_text(json.dumps(data), encoding="utf-8")
-        code, store = self.request("--id", BOUND, "--verify")
-        self.assertNotEqual(code, 0)
-        # The stop reason is recorded for the person, not only "rejected".
-        self.assertEqual(store.db.execute("SELECT reason FROM attempt_reasons ORDER BY rowid DESC").fetchone(),
-                         ("gas_release_mismatch",))
+        rejected("gas_release_mismatch")
         self.assertEqual(source.read_bytes(), b"changed")
+
+    def test_failed_preview_and_failed_publication_are_not_declines(self):
+        folder = gas.ensure_folder(self.project, BOUND)
+        self.place(folder, {"Code.gs": CODE})
+        for stage, reason in (("review", "review_ui"), ("publish", "gas_release_acl")):
+            with (self.subTest(stage=stage), patch("spsheet_core.task_shell.TaskReviewShell"),
+                  patch.object(gas, "GasReview") as screen, patch.object(gas, "verify_release_acl", return_value=False),
+                  redirect_stdout(io.StringIO()) as output):
+                # A failed, closed preview has neither a usable bundle nor consent.
+                screen.return_value.result = screen.return_value.bundle = (
+                    gas.prepare(self.project, BOUND, "limited", cell_exports.project_pseudonyms(self.project))
+                    if stage == "publish" else None)
+                code = read.main(["request", "gas", "--project", self.project.name, "--id", BOUND,
+                                  "--result-format=json"])
+                result = json.loads(output.getvalue())
+                self.assertEqual((code, result["status"], result["effect"], result.get("stage"), result.get("reason")),
+                                 (1, "rejected", "none", stage, reason))
+                store = self.store()
+                self.assertIsNone(store.publication_receipt(store.find_attempt(result["request_ref"])[0]))
+        self.assertFalse(list((self.project / "sources").rglob("manifest.json")))
+
+    def test_publication_error_after_rename_preserves_unresolved_intent(self):
+        folder = gas.ensure_folder(self.project, BOUND)
+        self.place(folder, {"Code.gs": CODE})
+        rename = Path.rename
+
+        def fail_after_rename(source, target):
+            rename(source, target)
+            raise OSError(SLACK)
+
+        with patch.object(Path, "rename", fail_after_rename), redirect_stdout(io.StringIO()) as output:
+            code, store = self.request("--id", BOUND, "--result-format=json", review=self.confirm())
+        result = json.loads(output.getvalue())
+        self.assertEqual((code, result["status"], result["effect"], result["safe_next"]),
+                         (3, "publication_unknown", "possibly_visible", "ask_human_reconcile"))
+        self.assertNotIn("public_artifact_ref", result)
+        attempt = store.find_attempt(result["request_ref"])
+        self.assertEqual(attempt[6], "VISIBLE_UNCONFIRMED")
+        receipt = store.publication_receipt(attempt[0])
+        self.assertEqual(receipt[-1], "PENDING")
+        self.assertTrue((self.project / receipt[2] / "Code.gs").is_file())
+        self.assertNotIn(SLACK, output.getvalue() + self.err.getvalue() + (self.home / "errors.log").read_text())
+        with self.assertRaises(ValueError):
+            gas.verify(self.project, BOUND, cell_exports.project_pseudonyms(self.project))
 
     def test_manifest_lists_digests_and_a_failed_replace_keeps_the_previous_copy(self):
         import hashlib
@@ -660,8 +725,11 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
         self.place(folder, {"Code.gs": CODE})
         app.reload()
         self.assertNotIn(SLACK, app.preview.get("1.0", "end"))
-        with patch("tkinter.messagebox.askyesno", return_value=False):
+        with patch("tkinter.messagebox.askyesno", return_value=False) as confirm:
+            app.cancel()
             app.share()
+        self.assertEqual([call.kwargs["default"] for call in confirm.call_args_list], ["no", "no"])
+        self.assertTrue(root.winfo_exists())
         self.assertIsNone(app.result)
         # A failure inside the window is logged by type only and disables sharing.
         def widgets(window):

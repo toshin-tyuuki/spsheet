@@ -20,11 +20,11 @@ from . import compact
 from . import redact
 from .formula import analyze, bind, derive, uses_decimal_comma, workbook_catalog, workbook_names
 from .cell_selection import parse_range
-from .grid_read import GridReadSpec, validate_grid_response
+from .grid_read import GridReadSpec, metadata_sheets, sheet_id, validate_grid_response
 from .progress import Progress
 
 READONLY = google.READONLY
-META_FIELDS = "properties(title,locale),namedRanges(namedRangeId,name,range),sheets(tables(name),properties(sheetId,title,index,hidden,sheetType,gridProperties(rowCount,columnCount,frozenRowCount,frozenColumnCount)),conditionalFormats)"
+META_FIELDS = "spreadsheetId,properties(title,locale),namedRanges(namedRangeId,name,range),sheets(tables(name),properties(sheetId,title,index,hidden,sheetType,gridProperties(rowCount,columnCount,frozenRowCount,frozenColumnCount)),conditionalFormats)"
 GRID_FIELDS = "spreadsheetId,sheets(properties(sheetId,title,sheetType),data(startRow,startColumn,rowData(values(userEnteredValue(formulaValue),effectiveValue(errorValue(type)),dataValidation(condition(type,values(userEnteredValue,relativeDate)),strict,showCustomUi)))))"
 HEADER_FIELDS = "spreadsheetId,sheets(properties(sheetId,title,sheetType),data(startRow,startColumn,rowData(values(userEnteredValue(stringValue),effectiveValue(stringValue)))))"
 URL_ID = re.compile(r"(?<=/spreadsheets/d/)[a-zA-Z0-9_-]{20,}")
@@ -191,20 +191,22 @@ def formula_groups(sheet, rows, names=None, decimal_comma=False, *, catalog=None
 
 def inspect_one(client, spreadsheet_id, args, progress=None):
     meta = fetch(client, spreadsheet_id, META_FIELDS)
+    sheets = metadata_sheets(meta, spreadsheet_id)
+    meta = meta | {"sheets": sheets}
     include_help = args.include_setting_values and getattr(args, "disclosure", "full") == "full"
     projection = ("formula", "error", "data_validation") + (("inputMessage",) if include_help else ())
     names = workbook_names(meta)
     catalog = workbook_catalog(meta)
     decimal_comma = uses_decimal_comma(meta.get("properties", {}).get("locale", ""))
     if progress:
-        progress.begin([info["properties"].get("gridProperties", {}).get("rowCount", 1) for info in meta.get("sheets", [])])
+        progress.begin([info["properties"].get("gridProperties", {}).get("rowCount", 1) for info in sheets])
     result = {"spreadsheet_id": spreadsheet_id, "title": meta.get("properties", {}).get("title"),
               "named_ranges": meta.get("namedRanges", []), "sheets": []}
     if decimal_comma is not False:
         result["_decimal_comma"] = decimal_comma  # True, or None for an unknown locale; extract removes it
     imports = set()
     read_epoch = uuid4().hex
-    for number, info in enumerate(meta.get("sheets", [])):
+    for number, info in enumerate(sheets):
         props = info["properties"]
         sheet_type = props.get("sheetType")
         grid = props.get("gridProperties")
@@ -238,10 +240,6 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
             for key in ("rowCount", "columnCount")
         ):
             sheet["grid_extraction"] = "unavailable_grid_dimensions"
-            payloads = ()
-        elif (isinstance(props.get("sheetId"), bool) or not isinstance(props.get("sheetId"), int)
-              or not isinstance(title, str) or not title):
-            sheet["grid_extraction"] = "unavailable_grid_identity"
             payloads = ()
         else:
             sheet["grid_extraction"] = "complete"
@@ -294,12 +292,12 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
         result["headers"] = []
         for a1 in args.header:
             area = parse_range(a1)
-            matches = [info["properties"] for info in meta.get("sheets", [])
+            matches = [info["properties"] for info in sheets
                        if info.get("properties", {}).get("title") == area.sheet]
             if len(matches) != 1:
                 raise ValueError("見出し取得の対象タブを一意に確認できません")
             props = matches[0]
-            gid = props.get("sheetId")
+            gid = sheet_id(props)
             if (props.get("sheetType") != "GRID" or isinstance(gid, bool)
                     or not isinstance(gid, int) or gid < 0):
                 raise ValueError("見出し取得の対象タブIDを確認できません")

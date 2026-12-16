@@ -21,7 +21,7 @@ class NativeReview(unittest.TestCase):
         meta = metadata()
         meta["sheets"][0]["properties"]["gridProperties"]["rowCount"] = 10000
         old = [{"values": [{"userEnteredValue": {"numberValue": i}}]} for i in range(10000)]
-        http.fetch_sheet_metadata.side_effect = [meta, {"sheets": [{"properties": {"sheetId": 0, "title": "明細"},
+        http.fetch_sheet_metadata.side_effect = [meta, {"spreadsheetId": meta["spreadsheetId"], "sheets": [{"properties": {"sheetId": 0, "title": "明細", "sheetType": "GRID"},
                                                                     "data": [{"rowData": old}]}]}]
         proposal = plan(op("write", range="A1:A10000", values=[[f"新しい値 {n}"] for n in range(1, 10001)]))
         start = time.perf_counter()

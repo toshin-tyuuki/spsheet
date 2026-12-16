@@ -40,7 +40,7 @@ class TypedResults(unittest.TestCase):
         return data
 
     def test_manual_header_receipt_matches_both_wire_versions(self):
-        payload = {"spreadsheet_id": SID, "cells": [{"cell": "A1", "value": "private-canary"}]}
+        payload = {"spreadsheet_id": SID, "cells": [{"sheet": "Tab", "cell": "A1", "value": "private-canary"}]}
         args = ["--project", "demo", "--id", SID, "--suggest", "Tab!A1", "--result-format=json"]
         for version, schema in enumerate((outcome.SCHEMA, outcome.SCHEMA_V2), 1):
             ref = "R-" + str(version) * 32
@@ -59,6 +59,24 @@ class TypedResults(unittest.TestCase):
                 self.assertNotIn("public_artifact_ref", data)
             else:
                 self.assertEqual(data["public_artifact_ref"]["locator"], receipt[2])
+
+    def test_header_mask_suggestion_requires_review_even_when_header_is_allowed(self):
+        store = access.Store(self.root / "history.sqlite")
+        self.addCleanup(store.db.close)
+        store.update(SID, {"header": ("許可", 0)}, headers=[(0, 1, 1, 2)])
+        args = ["request", "header", "--project", "demo", "--id", SID,
+                "--suggest", "Tab!A1:B1", "--mask-group", "test", "Tab!A1", "--result-format=json"]
+        reviewed = {"ok": False, "declined": True, "status": "見送り"}
+        with patch.object(execution, "_review_cells", return_value=reviewed) as review, \
+                patch.object(execution.google, "reader") as reader:
+            self.assertEqual(cli.main(args), 1)
+        review.assert_called_once()
+        reader.assert_not_called()
+        self.result("declined")
+
+    def test_invalid_typed_cli_has_no_verbatim_argument_echo(self):
+        self.assertEqual(cli.main([*self.args, "--private-canary"]), 2)
+        self.result("invalid")
 
     def test_help_without_tk_or_receiver(self):
         script = """
@@ -119,6 +137,18 @@ else:
             self.assertEqual(cli.main(self.args), 3)
         self.assertEqual(self.result("published_unrecorded")["effect"], "published")
         self.assertEqual(store.db.execute("SELECT state FROM attempts").fetchone(), ("VISIBLE_UNCONFIRMED",))
+
+    def test_json_publication_attempt_with_unclear_link_result_stays_pending(self):
+        store = access.Store(self.root / "history.sqlite")
+        self.addCleanup(store.db.close)
+        store.update(SID, {"structure": ("許可", 0)})
+        with patch.object(execution.google, "reader", return_value=object()), \
+                patch.object(execution.structure, "extract", return_value=("{}", 0)), \
+                patch.object(execution.cell_exports.os, "link", side_effect=OSError("private-canary")):
+            self.assertEqual(cli.main(self.args), 3)
+        data = self.result("publication_unknown")
+        self.assertEqual((data["effect"], data["stage"]), ("possibly_visible", "publish"))
+        self.assertEqual(store.db.execute("SELECT state FROM publication_intents").fetchone(), ("PENDING",))
 
     def test_command_and_handle_are_bound_to_effect(self):
         ref = "R-" + "0" * 32
@@ -256,13 +286,14 @@ else:
                 server.listen() as (listener, key), \
                 ThreadPoolExecutor() as pool:
             listener.settimeout(3)
-            task = pool.submit(lambda: [server.serve_one(listener, key) for _ in range(3)])
+            task = pool.submit(lambda: [server.serve_one(listener, key) for _ in range(2)])
             self.assertEqual(cli.main(self.args), 0)
             task.result()
         self.assertEqual(self.result("artifact_released")["schema"], outcome.SCHEMA_V2, seen)
         self.assertEqual(json.loads(self.output.getvalue())["public_artifact_ref"]["locator"],
                          "data/structure-20261215-123456-123456.json")
-        self.assertIn({"capabilities": True, "schema": outcome.SCHEMA_V2}, seen)
+        self.assertEqual(seen[0], {"capabilities": True, "schema": outcome.SCHEMA_V3})
+        self.assertEqual(sum("payload" in item for item in seen), 1)
 
     def test_reason_survives_the_negotiated_loopback(self):
         def run(kind, args, report):
@@ -273,7 +304,7 @@ else:
                 server.listen() as (listener, key), \
                 ThreadPoolExecutor() as pool:
             listener.settimeout(3)
-            task = pool.submit(lambda: [server.serve_one(listener, key) for _ in range(3)])
+            task = pool.submit(lambda: [server.serve_one(listener, key) for _ in range(2)])
             self.assertEqual(cli.main(self.args), 1)
             task.result()
         result = self.result("rejected")
@@ -285,10 +316,11 @@ else:
                 patch.dict(receiver.os.environ, {"SPSHEET_RECEIVER": "1"}), \
                 patch.object(server, "dispatch", return_value=(1, "old")) as dispatch, \
                 server.listen() as (listener, key), ThreadPoolExecutor() as pool:
-            task = pool.submit(server.serve_one, listener, key)
+            task = pool.submit(lambda: [server.serve_one(listener, key) for _ in range(2)])
             self.assertEqual(cli.main(self.args), 1)
             task.result()
-            dispatch.assert_called_once_with({"capabilities": True})
+            self.assertEqual([call.args[0] for call in dispatch.call_args_list],
+                             [{"capabilities": True, "schema": outcome.SCHEMA_V3}, {"capabilities": True}])
         self.result("unsupported")
 
     def test_v1_peer_receives_legacy_shape_after_v2_negotiation_declines(self):
@@ -297,7 +329,7 @@ else:
 
         def v1_only(request):
             seen.append(request)
-            if type(request) is dict and request.get("schema") == outcome.SCHEMA_V2 and request.get("capabilities"):
+            if type(request) is dict and request.get("schema") in (outcome.SCHEMA_V2, outcome.SCHEMA_V3) and request.get("capabilities"):
                 return 1, "unsupported"
             return original(request)
 
@@ -314,13 +346,62 @@ else:
                 patch.object(execution, "execute", side_effect=lambda store, *a, **kw: run(*a, **kw)), \
                 server.listen() as (listener, key), ThreadPoolExecutor() as pool:
             listener.settimeout(3)
-            task = pool.submit(lambda: [server.serve_one(listener, key) for _ in range(3)])
+            task = pool.submit(lambda: [server.serve_one(listener, key) for _ in range(4)])
             self.assertEqual(cli.main(self.args), 0)
             task.result()
         result = self.result("artifact_released")
         self.assertEqual(result["schema"], outcome.SCHEMA)
         self.assertNotIn("public_artifact_ref", result)
-        self.assertEqual(seen[2]["schema"], outcome.SCHEMA)
+        self.assertEqual(seen[3]["schema"], outcome.SCHEMA)
+
+    def test_d1a5af8_v2_peer_still_receives_exactly_one_business_request(self):
+        original = server.dispatch
+        business = []
+
+        def peer(request):
+            if request.get("capabilities") and request.get("schema") == outcome.SCHEMA_V3:
+                return 1, "unsupported"
+            if "payload" in request:
+                business.append(request["schema"])
+            return original(request)
+
+        with patch.object(server, "dispatch", side_effect=peer), \
+                patch.object(receiver, "enabled", return_value=True), \
+                patch.dict(receiver.os.environ, {"SPSHEET_RECEIVER": "1"}), \
+                patch.object(execution, "execute", return_value=1), \
+                server.listen() as (listener, key), ThreadPoolExecutor() as pool:
+            listener.settimeout(3)
+            task = pool.submit(lambda: [server.serve_one(listener, key) for _ in range(4)])
+            self.assertEqual(cli.main(self.args), 1)
+            task.result()
+        self.assertEqual(business, [outcome.SCHEMA_V2])
+        self.result("rejected")
+
+    def test_legacy_retry_verdict_is_not_upgraded_without_new_evidence(self):
+        business = []
+
+        def legacy(_sock, _stream, _key, _nonce, raw, _timeout):
+            data = json.loads(raw)
+            if data == {"capabilities": True}:
+                return 0, outcome.SCHEMA
+            if data.get("capabilities"):
+                return ((0, outcome.SCHEMA_V2) if data["schema"] == outcome.SCHEMA_V2
+                        else (1, "unsupported"))
+            business.append(data)
+            result = outcome.Outcome("duplicate", reason="retry_available")
+            return 1, json.dumps(result.project("write", data["request_ref"], schema=outcome.SCHEMA_V2))
+
+        with patch.object(receiver, "enabled", return_value=True), \
+                patch.dict(receiver.os.environ, {"SPSHEET_RECEIVER": "1"}), \
+                patch.object(receiver, "_session", return_value=(1, b"")), \
+                patch.object(receiver.socket, "create_connection"), patch.object(receiver, "_authenticate"), \
+                patch.object(receiver, "_exchange", side_effect=legacy):
+            payload = {"write": {}, "review": True, "project": "demo"}
+            self.assertEqual(outcome.run_json("write", lambda: receiver.submit(payload)), 1)
+        data = self.result("duplicate")
+        self.assertEqual(len(business), 1)
+        self.assertEqual((data["schema"], data["history"], data["safe_next"]),
+                         (outcome.SCHEMA_V2, "unverified", "ask_human_reconcile"))
 
     def test_wrong_ref_unknown_status_and_lost_reply_never_resend(self):
         for bad in ("mismatch", "unrecognized", "disconnect"):
@@ -328,14 +409,12 @@ else:
                 self.output.seek(0)
                 self.output.truncate()
                 def exchange(sock, stream, key, nonce, raw, timeout):
-                    if json.loads(raw) == {"capabilities": True}:
-                        return 0, outcome.SCHEMA
-                    if json.loads(raw) == {"capabilities": True, "schema": outcome.SCHEMA_V2}:
-                        return 0, outcome.SCHEMA_V2
+                    if json.loads(raw) == {"capabilities": True, "schema": outcome.SCHEMA_V3}:
+                        return 0, outcome.SCHEMA_V3
                     if bad == "disconnect":
                         raise ConnectionError
                     data = outcome.Outcome("artifact_released").project(
-                        "read", json.loads(raw)["request_ref"], schema=outcome.SCHEMA_V2)
+                        "read", json.loads(raw)["request_ref"], schema=outcome.SCHEMA_V3)
                     data["request_ref" if bad == "mismatch" else "status"] = bad
                     return 0, json.dumps(data)
                 with patch.object(receiver, "enabled", return_value=True), \
@@ -344,7 +423,7 @@ else:
                         patch.object(receiver.socket, "create_connection"), patch.object(receiver, "_authenticate"), \
                         patch.object(receiver, "_exchange", side_effect=exchange) as call:
                     self.assertEqual(cli.main(self.args), 3)
-                    self.assertEqual(call.call_count, 3)
+                    self.assertEqual(call.call_count, 2)
                 self.result("unknown")
 
     def test_receiver_pre_execution_validation_returns_invalid_not_unknown(self):
@@ -363,7 +442,7 @@ else:
                         patch.dict(receiver.os.environ, {"SPSHEET_RECEIVER": "1"}), \
                         server.listen() as (listener, key), ThreadPoolExecutor() as pool:
                     listener.settimeout(3)
-                    task = pool.submit(lambda: [server.serve_one(listener, key) for _ in range(3)])
+                    task = pool.submit(lambda: [server.serve_one(listener, key) for _ in range(2)])
                     code = outcome.run_json("read" if "read" in payload else "write",
                                             lambda p=payload: receiver.submit(p))
                     task.result()
@@ -371,6 +450,22 @@ else:
                 data = self.result("invalid")
                 self.assertEqual(data["effect"], "none")
                 self.assertEqual(data["safe_next"], "ask_human_review")
+
+    def test_v3_stage_survives_one_business_request(self):
+        def run(*_args, **_kwargs):
+            return outcome.finish(outcome.Outcome("rejected", reason="protection", stage="admission"))
+        with patch.object(receiver, "enabled", return_value=True), \
+                patch.dict(receiver.os.environ, {"SPSHEET_RECEIVER": "1"}), \
+                patch.object(execution, "execute", side_effect=run) as operate, \
+                server.listen() as (listener, key), ThreadPoolExecutor() as pool:
+            listener.settimeout(3)
+            task = pool.submit(lambda: [server.serve_one(listener, key) for _ in range(2)])
+            self.assertEqual(cli.main(self.args), 1)
+            task.result()
+        operate.assert_called_once()
+        data = self.result("rejected")
+        self.assertEqual((data["schema"], data["stage"], data["reason"]),
+                         (outcome.SCHEMA_V3, "admission", "protection"))
 
     def test_gas_publication_uncertain_returns_publication_unknown(self):
         from spsheet_get import gas

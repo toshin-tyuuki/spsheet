@@ -1,0 +1,166 @@
+{
+  "revision": "20261209",
+  "query": {
+    "fields": "string",
+    "includeGridData": "boolean",
+    "ranges": "string",
+    "excludeTablesInBandedRanges": "boolean",
+    "commentsViewMode": [
+      "COMMENTS_VIEW_MODE_UNSPECIFIED",
+      "COMMENTS_VIEW_MODE_DEFAULT_FOR_CURRENT_ACCESS",
+      "COMMENTS_VIEW_MODE_OMITTED",
+      "COMMENTS_VIEW_MODE_INCLUDED"
+    ]
+  },
+  "properties": {
+    "Spreadsheet": {
+      "comments": "CommentThread",
+      "commentsViewMode": "string",
+      "dataSourceSchedules": "DataSourceRefreshSchedule",
+      "dataSources": "DataSource",
+      "developerMetadata": "DeveloperMetadata",
+      "namedRanges": "NamedRange",
+      "properties": "SpreadsheetProperties",
+      "sheets": "Sheet",
+      "spreadsheetId": "string",
+      "spreadsheetUrl": "string"
+    },
+    "SpreadsheetProperties": {
+      "autoRecalc": "string",
+      "defaultFormat": "CellFormat",
+      "importFunctionsExternalUrlAccessAllowed": "boolean",
+      "iterativeCalculationSettings": "IterativeCalculationSettings",
+      "locale": "string",
+      "spreadsheetTheme": "SpreadsheetTheme",
+      "timeZone": "string",
+      "title": "string"
+    },
+    "NamedRange": {
+      "name": "string",
+      "namedRangeId": "string",
+      "range": "GridRange"
+    },
+    "Sheet": {
+      "bandedRanges": "BandedRange",
+      "basicFilter": "BasicFilter",
+      "charts": "EmbeddedChart",
+      "columnGroups": "DimensionGroup",
+      "commentAnchors": "CommentAnchor",
+      "conditionalFormats": "ConditionalFormatRule",
+      "data": "GridData",
+      "developerMetadata": "DeveloperMetadata",
+      "drawings": "Drawing",
+      "embeddedImages": "EmbeddedImage",
+      "filterViews": "FilterView",
+      "merges": "GridRange",
+      "properties": "SheetProperties",
+      "protectedRanges": "ProtectedRange",
+      "rowGroups": "DimensionGroup",
+      "slicers": "Slicer",
+      "tables": "Table"
+    },
+    "SheetProperties": {
+      "dataSourceSheetProperties": "DataSourceSheetProperties",
+      "gridProperties": "GridProperties",
+      "hidden": "boolean",
+      "index": "integer",
+      "rightToLeft": "boolean",
+      "sheetId": "integer",
+      "sheetType": "string",
+      "tabColor": "Color",
+      "tabColorStyle": "ColorStyle",
+      "title": "string"
+    },
+    "GridProperties": {
+      "columnCount": "integer",
+      "columnGroupControlAfter": "boolean",
+      "frozenColumnCount": "integer",
+      "frozenRowCount": "integer",
+      "hideGridlines": "boolean",
+      "rowCount": "integer",
+      "rowGroupControlAfter": "boolean"
+    },
+    "GridData": {
+      "columnMetadata": "DimensionProperties",
+      "rowData": "RowData",
+      "rowMetadata": "DimensionProperties",
+      "startColumn": "integer",
+      "startRow": "integer"
+    },
+    "RowData": {
+      "values": "CellData"
+    },
+    "CellData": {
+      "chipRuns": "ChipRun",
+      "dataSourceFormula": "DataSourceFormula",
+      "dataSourceTable": "DataSourceTable",
+      "dataValidation": "DataValidationRule",
+      "effectiveFormat": "CellFormat",
+      "effectiveValue": "ExtendedValue",
+      "formattedValue": "string",
+      "hyperlink": "string",
+      "note": "string",
+      "pivotTable": "PivotTable",
+      "textFormatRuns": "TextFormatRun",
+      "userEnteredFormat": "CellFormat",
+      "userEnteredValue": "ExtendedValue"
+    },
+    "ExtendedValue": {
+      "boolValue": "boolean",
+      "errorValue": "ErrorValue",
+      "formulaValue": "string",
+      "numberValue": "number",
+      "stringValue": "string"
+    },
+    "ErrorValue": {
+      "message": "string",
+      "type": "string"
+    },
+    "DataValidationRule": {
+      "condition": "BooleanCondition",
+      "inputMessage": "string",
+      "showCustomUi": "boolean",
+      "strict": "boolean"
+    },
+    "BooleanCondition": {
+      "type": "string",
+      "values": "ConditionValue"
+    },
+    "ConditionValue": {
+      "relativeDate": "string",
+      "userEnteredValue": "string"
+    },
+    "Table": {
+      "columnProperties": "TableColumnProperties",
+      "name": "string",
+      "range": "GridRange",
+      "rowsProperties": "TableRowsProperties",
+      "tableId": "string"
+    },
+    "DimensionProperties": {
+      "dataSourceColumnReference": "DataSourceColumnReference",
+      "developerMetadata": "DeveloperMetadata",
+      "hiddenByFilter": "boolean",
+      "hiddenByUser": "boolean",
+      "pixelSize": "integer"
+    },
+    "DeveloperMetadata": {
+      "location": "DeveloperMetadataLocation",
+      "metadataId": "integer",
+      "metadataKey": "string",
+      "metadataValue": "string",
+      "visibility": "string"
+    },
+    "CommentAnchor": {
+      "anchorId": "string",
+      "range": "GridRange"
+    },
+    "GridRange": {
+      "endColumnIndex": "integer",
+      "endRowIndex": "integer",
+      "sheetId": "integer",
+      "startColumnIndex": "integer",
+      "startRowIndex": "integer"
+    }
+  }
+}

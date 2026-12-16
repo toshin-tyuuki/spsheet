@@ -19,7 +19,7 @@ PLAN = Plan(SID, 0, "明細", "B3:G", "部門別", "予算の確認",
 
 
 def metadata(comments_view_mode="COMMENTS_VIEW_MODE_OMITTED"):
-    return {"properties": {"title": "合成データ"}, "commentsViewMode": comments_view_mode,
+    return {"spreadsheetId": SID, "properties": {"title": "合成データ"}, "commentsViewMode": comments_view_mode,
             "sheets": [{"properties": {
         "sheetId": 0, "sheetType": "GRID", "title": "明細",
         "gridProperties": {"rowCount": 100, "columnCount": 7},
@@ -94,7 +94,7 @@ class WriteTest(unittest.TestCase):
         self.assertEqual([r["sourceColumnOffset"] for r in pivot["rows"]], [0, 2])
         self.assertEqual([v["sourceColumnOffset"] for v in pivot["values"]], [5, 1])
         self.assertEqual(self.http.fetch_sheet_metadata.call_count, 2)
-        self.assertNotIn("rowData", cli.FIELDS)
+        self.assertNotIn("rowData", self.http.fetch_sheet_metadata.call_args.kwargs["params"]["fields"])
 
     def test_pivot_id_collision_is_avoided_and_frozen_through_dispatch(self):
         from spsheet_write import approval
@@ -251,8 +251,8 @@ class WriteTest(unittest.TestCase):
                 {"op": "remove", "sheet": "明細", "axis": "COLUMNS", "start": 2, "count": 1},
             ])
             self.http.fetch_sheet_metadata.side_effect = lambda *a, **kw: (
-                {"commentsViewMode": "COMMENTS_VIEW_MODE_INCLUDED",
-                 "sheets": [{"properties": {"title": "明細", "sheetId": 0}, "data": [{"startColumn": 1}]}]}
+                {"spreadsheetId": SID, "commentsViewMode": "COMMENTS_VIEW_MODE_INCLUDED",
+                 "sheets": [{"properties": {"title": "明細", "sheetId": 0, "sheetType": "GRID"}, "data": [{"startColumn": 1}]}]}
                 if "ranges" in kw["params"] else metadata("COMMENTS_VIEW_MODE_INCLUDED"))
             with patch("tkinter.messagebox.askyesno", return_value=False) as confirm, patch.object(
                     cli, "choose_changes", return_value=[True]) as choose:

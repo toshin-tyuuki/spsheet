@@ -37,10 +37,34 @@ def labelled(names, code):
     return f"{names[code]}（{code}）" if code in names else code
 
 
-def attempt_state(state, effect):
+def attempt_state(state, effect, action=None):
     if state == "HISTORY_PENDING":
+        if effect == "exported":
+            return "候補出力済み・履歴未確定"
         return "未適用・履歴未確定" if effect == "none" else "処理済み・履歴未確定"
+    if action == "gas":
+        if state in ("ABORTED_PRE_SEND", "REJECTED_NOT_APPLIED"):
+            return "候補出力前に停止"
+        if state == "READY":
+            return "候補出力の準備済み"
+        if state == "DISPATCHING":
+            return "候補出力中・要照合"
+    if action == "read" and state == "NOOP":
+        return "照合済み"
     return ATTEMPT_STATES.get(state, "状態確認が必要")
+
+
+def attempt_counts(selected, unselected, *, detail=False):
+    if not selected and not unselected:
+        return ""
+    if not selected:
+        # The pre-approval reservation stores (0, N), not a decision to exclude N operations.
+        text = f"提案 {unselected}件・承認記録なし"
+    elif detail:
+        text = f"提案　{selected + unselected}件\n選択　{selected}件\n未選択　{unselected}件"
+    else:
+        text = f"{selected}選択・{unselected}未選択"
+    return text + ("\n" if detail else "")
 
 
 def attempt_notes(store, attempt_id):
@@ -51,7 +75,11 @@ def attempt_notes(store, attempt_id):
         lines += f"\n内容　{job[0]}"
     reason = store.attempt_reason(attempt_id)
     if reason:
-        lines += f"\n理由　{labelled(outcome.REASONS, reason)}"
+        stage = store.attempt_stage(attempt_id)
+        if stage in outcome.STAGES:
+            lines += f"\n段階　{labelled(outcome.STAGES, stage)}"
+        if reason in outcome.REASONS:
+            lines += f"\n理由　{labelled(outcome.REASONS, reason)}"
     return lines
 
 
@@ -517,8 +545,8 @@ def dashboard(store, *, auto_fetch=True):
         for idx, item in enumerate(rows):
             if item[0] == "attempt":
                 _, created, book, raw_state, action, attempt_id, request_ref, selected, unselected, effect, *_ = item
-                status_text = attempt_state(raw_state, effect)
-                count = f"{selected}選択・{unselected}未選択" if selected or unselected else ""
+                status_text = attempt_state(raw_state, effect, action)
+                count = attempt_counts(selected, unselected)
                 ops = ATTEMPT_ACTIONS.get(action, "操作")
                 if count:
                     ops += f"（{count}）"
@@ -533,8 +561,9 @@ def dashboard(store, *, auto_fetch=True):
                     "結果未確認": "結果未確認", "送信中・結果未確認": "結果未確認",
                     "適用済み・履歴未確定": "適用済み・履歴未確定", "索引未確定": "履歴未確定",
                     "見送り": "見送り", "禁止": "禁止", "適用前に停止": "適用前に停止",
-                    "送信拒否": "送信拒否", "候補出力前に拒否": "送信拒否",
-                    "候補出力前に停止": "適用前に停止", "取得失敗": "取得失敗", "取得中止": "取得中止",
+                    "送信拒否": "送信拒否", "候補出力前に拒否": "候補出力前に停止",
+                    "候補出力前に停止": "候補出力前に停止", "取得失敗": "取得失敗", "取得中止": "取得中止",
+                    "候補出力済み・履歴未確定": "候補出力済み・履歴未確定",
                 }.get(status_text, "状態確認が必要")
                 reference = digest[:12] + "…" if len(digest) > 16 else digest
                 ref_text = digest
@@ -682,10 +711,10 @@ def dashboard(store, *, auto_fetch=True):
             evidence = attempt_evidence(store, attempt_id, row[6])
             messagebox.showinfo(
                 "試行の詳細",
-                f"状態　{attempt_state(row[6], row[9])}（{row[6]}）\n照合番号　{row[1] or '未設定'}\n"
+                f"状態　{attempt_state(row[6], row[9], row[5])}（{row[6]}）\n照合番号　{row[1] or '未設定'}\n"
                 f"試行ID　{row[0]}\n操作　{labelled(ATTEMPT_ACTIONS, row[5])}"
                 f"{attempt_notes(store, attempt_id)}\n"
-                f"選択　{row[7]}件\n未選択　{row[8]}件\n"
+                f"{attempt_counts(row[7], row[8], detail=True)}"
                 f"処理結果　{labelled(EFFECTS, row[9]) if row[9] else '未確定'}"
                 + (f"\n照合結果　{labelled(RESOLUTIONS, row[10])}" if row[10] else "")
                 + ("\n\n送信は拒否されました．再送せず，履歴DBを確認してください．"
