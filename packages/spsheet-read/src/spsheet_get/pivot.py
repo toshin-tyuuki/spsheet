@@ -71,4 +71,14 @@ def record(item):
     if not isinstance(item, dict) or not isinstance(item.get("cell"), str) or not re.fullmatch(
             r"[A-Z]{1,3}[1-9][0-9]{0,7}", item["cell"]):
         raise ValueError("ピボットテーブルの位置が不正です")
+    if item.get("unsupported") is True:
+        return {"cell": item["cell"], "unsupported": True}
     return {"cell": item["cell"], **project(item)}
+
+
+def located(cell, raw):
+    """One unreadable pivot is marked in place instead of failing the whole workbook."""
+    try:
+        return {"cell": cell, **project(raw)}
+    except ValueError:
+        return {"cell": cell, "unsupported": True}

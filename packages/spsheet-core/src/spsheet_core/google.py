@@ -3,6 +3,7 @@ import os
 import json
 from pathlib import Path
 import random
+import socket
 import time
 
 import gspread
@@ -25,6 +26,38 @@ def sheet_id(props):
     # validated workbook / title / grid context use this value.
     value = props.get("sheetId", 0) if isinstance(props, dict) else None
     return value if type(value) is int and value >= 0 else None
+
+
+def grid_error_status(exc):
+    response = getattr(exc, "response", None)
+    status = getattr(response, "status_code", None)
+    if status is None:
+        status = getattr(getattr(exc, "resp", None), "status", None)
+    if status is None:
+        status = getattr(exc, "code", None)
+    return status
+
+
+def is_grid_timeout(exc):
+    pending = [exc]
+    seen = set()
+    while pending:
+        item = pending.pop()
+        if id(item) in seen:
+            continue
+        seen.add(id(item))
+        if isinstance(item, (TimeoutError, socket.timeout)) or any(
+            cls.__name__ in {"Timeout", "ReadTimeout", "ConnectTimeout"}
+            for cls in type(item).__mro__
+        ):
+            return True
+        pending.extend(cause for cause in (item.__cause__, item.__context__) if cause is not None)
+    return False
+
+
+def is_splittable_grid_error(exc):
+    """A read too large to finish in time: retry it as smaller requests."""
+    return grid_error_status(exc) in (503, 504) or is_grid_timeout(exc)
 
 
 def metadata_sheets(response, book_id):

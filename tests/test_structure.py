@@ -176,6 +176,28 @@ class StructureTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 pivot.project(malformed)
 
+    def test_malformed_pivot_is_marked_without_failing_the_book(self):
+        from spsheet_get import check, compact, redact
+        class BadPivotHTTP(FakeHTTP):
+            def fetch_sheet_metadata(self, spreadsheet_id, params):
+                data = super().fetch_sheet_metadata(spreadsheet_id, params)
+                if params["fields"] == s.GRID_FIELDS:
+                    data["sheets"][0]["data"][0]["rowData"][1]["values"].append({"pivotTable": {
+                        "source": {"sheetId": 0, "startRowIndex": 5, "endRowIndex": 2},
+                        "values": [{"summarizeFunction": "SUM", "name": "private-canary"}]}})
+                return data
+
+        args = argparse.Namespace(header=[], chunk_rows=None, include_setting_values=False)
+        book, _ = s.inspect_one(fake_client(BadPivotHTTP()), "abcdefghijklmnopqrstuv", args)
+        book.pop("_decimal_comma", None)
+        doc = compact.to_v2({"spreadsheets": [book]})
+        for output in (doc, redact.limited(doc)):
+            self.assertFalse(check.reasons_not_default(output))
+            sheet = output["spreadsheets"][0]["sheets"][0]
+            self.assertEqual(sheet["pivot_tables"], [{"cell": "C2", "unsupported": True}])
+            self.assertTrue(sheet["formulas"])
+            self.assertNotIn("private-canary", str(output))
+
     def test_pivot_projection(self):
         from spsheet_get import check, compact, redact, show
         class PivotHTTP(FakeHTTP):

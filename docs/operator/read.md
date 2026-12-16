@@ -9,7 +9,7 @@ uv run --locked --no-sync spsheet-read request structure SPREADSHEET_ID --projec
 - 位置引数にスプレッドシートIDを指定する．URLや `--id` は使えない．IDはURL `https://docs.google.com/spreadsheets/d/<ID>/edit` の `<ID>` の部分である．
 - 結果は案件の `data/structure-日時.json` に新規保存され，`public_artifact_ref.locator` に示される．
 - 直接書式（`cell_formats`）が不要なら `--no-formats` を付ける．必要な範囲だけなら `--format-range` を繰り返す（`sheet_id:42!A1:D50`，`'シート名'!A1:D50`，`sheet_id:42` やシート名だけも可）．両者は併用できない．
-- 開示レベルは管理画面の設定に従う．自動取得では自動既定（未設定なら限定）が使われ，確認画面では人が今回だけ詳細にもできる．取得中に設定が変わると保存前の照合で止まる．
+- 開示レベルは管理画面の設定に従う．自動取得では自動既定（未設定なら限定）が使われ，確認画面では人が今回だけ詳細にもできる．AIから確認を求める方法は[次節](#one-time-detail)を参照．取得中に設定が変わると保存前の照合で止まる．
 - 「見送り」「禁止」は人の判断である．別の手段で取得せず，必要なら理由を人に尋ねる．
 - 結果の扱いは[結果と次の行動](results.md)に従う．
 - `spsheet-read structure` と `review-cells` はGoogleに直接接続する人用のコマンドで，AIは実行しない．
@@ -25,13 +25,13 @@ uv run --locked --no-sync spsheet-read request structure SPREADSHEET_ID --projec
 uv run --locked --no-sync spsheet-read request structure SPREADSHEET_ID --project "案件名" --request-detail "月次合計の式が返品を除外しているか，条件の文字列を確かめるため" --result-format=json
 ```
 
-自動取得が許可されていても人の確認を待つ．禁止は優先される．詳細にすると全タブの数式内の文字列や名前なども渡る．取得成功時は保存したJSONの `disclosure`（`limited` または `full`）で今回の開示範囲を確認する．項目がない過去の結果は開示範囲を断定しない．人が限定を選んだらその範囲で調べ，見送り・禁止なら再依頼しない．継続設定の変更は不要である．
+自動取得が許可されていても人の確認を待つ．禁止は優先される．詳細にすると全タブのシート名や数式内の文字列なども渡る．取得成功時は保存したJSONの `disclosure`（`limited` または `full`）で今回の開示範囲を確認する．項目がない過去の結果は開示範囲を断定しない．人が限定を選んだらその範囲で調べ，見送り・禁止なら再依頼しない．継続設定の変更は不要である．
 
 ## ピボットテーブルを調べる
 
 各タブの [`pivot_tables`](../user/reference.md#pivots) を読む．`show` で絞る場合は `--section pivot_tables` を使う．空配列だけが取得済み0件を表す．項目がなければ `grid_extraction` を確認する．旧出力で有無を判断できない場合は，委任された範囲で再取得する．
 
-`UNSUPPORTED` は未対応の設定を表す．表示された設定だけで集計を再現できるとは限らない．フィルタの選択値や計算フィールドの式は詳細でも取得しない．この目的で詳細開示を求めない．集計結果を確認する場合は必要なセルだけを別途依頼する．
+`UNSUPPORTED` は未対応の設定を，`unsupported: true` は設定全体を解釈できなかったピボットを表す．表示された設定だけで集計を再現できるとは限らない．フィルタの選択値や計算フィールドの式は詳細でも取得しない．この目的で詳細開示を求めない．集計結果を確認する場合は必要なセルだけを別途依頼する．
 
 ## 読んでよい出力
 

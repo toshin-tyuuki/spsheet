@@ -32,6 +32,44 @@ def existing(number):
         ]}]}]}]}
 
 
+class RemovalObserveTest(unittest.TestCase):
+    def test_whole_book_pivot_scan_falls_back_to_one_read_per_tab(self):
+        from spsheet_write.changes import INCLUDED, REMOVAL_FIELDS, observe
+        pivot = {"pivotTable": {"source": {"sheetId": 0}}}
+        calls = []
+
+        def fetch(spreadsheet_id, params):
+            calls.append(params)
+            if params["fields"] == REMOVAL_FIELDS:
+                raise TimeoutError
+            if "ranges" in params:
+                self.assertEqual(params["ranges"], "'明細'")
+                return {"spreadsheetId": SID, "sheets": [{"properties": {"sheetId": 0, "title": "明細"},
+                        "data": [{"rowData": [{"values": [{}, pivot]}]}]}]}
+            self.assertNotIn("rowData", params["fields"])
+            return metadata(INCLUDED)
+
+        http = Mock()
+        http.fetch_sheet_metadata.side_effect = fetch
+        result = observe(http, SID, removing=True)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(result["sheets"][0]["data"][0]["rowData"][0]["values"][1], pivot)
+
+        def renamed(spreadsheet_id, params):
+            if params["fields"] == REMOVAL_FIELDS:
+                raise TimeoutError
+            if "ranges" in params:
+                return {"spreadsheetId": SID, "sheets": [{"properties": {"sheetId": 9, "title": "明細"}}]}
+            return metadata(INCLUDED)
+
+        http.fetch_sheet_metadata.side_effect = renamed
+        with self.assertRaises(ReviewError):
+            observe(http, SID, removing=True)
+        http.fetch_sheet_metadata.side_effect = ValueError("not a size failure")
+        with self.assertRaises(ValueError):
+            observe(http, SID, removing=True)
+
+
 class ChangesTest(unittest.TestCase):
     @staticmethod
     def pivot_metadata(source):

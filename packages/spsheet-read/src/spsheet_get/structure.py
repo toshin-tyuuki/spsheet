@@ -6,7 +6,6 @@ import argparse
 import json
 import math
 import re
-import socket
 import subprocess
 import sys
 from uuid import uuid4
@@ -15,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from spsheet_core import google, projects, ID, cell, column, column_number
+from spsheet_core.google import grid_error_status, is_grid_timeout, is_splittable_grid_error
 
 from . import compact
 from . import pivot, redact
@@ -126,37 +126,6 @@ def fetch(client, spreadsheet_id: str, fields: str, a1_range: str | None = None)
     if a1_range is not None:
         params["ranges"] = a1_range
     return client.http_client.fetch_sheet_metadata(spreadsheet_id, params=params)
-
-
-def grid_error_status(exc):
-    response = getattr(exc, "response", None)
-    status = getattr(response, "status_code", None)
-    if status is None:
-        status = getattr(getattr(exc, "resp", None), "status", None)
-    if status is None:
-        status = getattr(exc, "code", None)
-    return status
-
-
-def is_grid_timeout(exc):
-    pending = [exc]
-    seen = set()
-    while pending:
-        item = pending.pop()
-        if id(item) in seen:
-            continue
-        seen.add(id(item))
-        if isinstance(item, (TimeoutError, socket.timeout)) or any(
-            cls.__name__ in {"Timeout", "ReadTimeout", "ConnectTimeout"}
-            for cls in type(item).__mro__
-        ):
-            return True
-        pending.extend(cause for cause in (item.__cause__, item.__context__) if cause is not None)
-    return False
-
-
-def is_splittable_grid_error(exc):
-    return grid_error_status(exc) in (503, 504) or is_grid_timeout(exc)
 
 
 def parse_format_range(value: str) -> tuple[str | None, int | None, tuple[int, int, int, int] | None]:
@@ -415,7 +384,7 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
                         col_meta[start_c + offset] = item
             for y, x, data in grid_cells(sheet_payload):
                 if "pivotTable" in data:
-                    sheet["pivot_tables"].append({"cell": cell(y, x), **pivot.project(data["pivotTable"])})
+                    sheet["pivot_tables"].append(pivot.located(cell(y, x), data["pivotTable"]))
                 formula = data.get("userEnteredValue", {}).get("formulaValue")
                 if formula is not None:
                     rows.append((y, x, formula))

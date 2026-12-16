@@ -157,7 +157,7 @@ def _new_task_review_shell():
     return TaskReviewShell()
 
 
-def confirm_impacts(root, ticket):
+def confirm_impacts(root, ticket, spreadsheet_id):
     """Return only the exact ticket displayed in this one-time confirmation."""
     import tkinter as tk
     from tkinter import ttk
@@ -185,7 +185,7 @@ def confirm_impacts(root, ticket):
     back.pack(side="left")
     ttk.Button(footer, text="影響を承認して選択した変更を適用", style="Danger.TButton", command=accept).pack(side="right")
     body = ScrolledText(dialog, wrap="char", height=12)
-    body.insert("1.0", ticket.render_model[1].text + "\n\n" + "\n\n".join(ticket.impacts))
+    body.insert("1.0", f"対象ID　{spreadsheet_id}\n\n" + "\n\n".join(ticket.impacts))
     body.configure(state="disabled")
     body.pack(fill="both", expand=True, padx=12)
     dialog.bind("<Escape>", lambda _: dialog.destroy())
@@ -503,7 +503,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         chosen, reviewed = shown
         impact_ticket = None
         if reviewed.ticket.impacts:
-            impact_ticket = confirm_impacts(root, reviewed.ticket)
+            impact_ticket = confirm_impacts(root, reviewed.ticket, chosen.spreadsheet_id)
             if impact_ticket is not reviewed.ticket or current.reviewed is not reviewed or pending is not None:
                 return
         if session:

@@ -9,7 +9,7 @@ from typing import Any, NamedTuple
 from urllib.parse import quote_plus
 
 from spsheet_core import ID, cell, column_number
-from spsheet_core.google import metadata_sheets
+from spsheet_core.google import is_splittable_grid_error, metadata_sheets
 from . import formatting
 from .plan import LOCAL_TAB_CELLS, Pivot, ReviewError, check, integer, label
 
@@ -714,11 +714,11 @@ RANGE_QUERY_BYTES = 12_000
 _CATALOG = "spreadsheetId,properties(title),namedRanges(namedRangeId,name,range),"
 _TAB = "properties(sheetId,title,sheetType,gridProperties(rowCount,columnCount))"
 FIELDS = _CATALOG + f"sheets({_TAB})"
+_PIVOT_DATA = ",data(startRow,startColumn,rowData(values(pivotTable(source,dataSourceId))))"
 REMOVAL_FIELDS = (_CATALOG + "commentsViewMode,"
                   f"sheets({_TAB},merges,conditionalFormats,filterViews,protectedRanges,basicFilter,"
                   "charts,bandedRanges,tables,slicers,drawings,embeddedImages,commentAnchors,"
-                  "rowGroups,columnGroups,developerMetadata,"
-                  "data(startRow,startColumn,rowData(values(pivotTable(source,dataSourceId)))))")
+                  f"rowGroups,columnGroups,developerMetadata{_PIVOT_DATA})")
 _CELL_FIELDS = "userEnteredValue,effectiveValue,textFormatRuns,chipRuns,note,dataValidation,pivotTable,dataSourceTable"
 _DIMENSIONS = ("rowMetadata(developerMetadata(metadataId)),columnMetadata(developerMetadata(metadataId))")
 INCLUDED = "COMMENTS_VIEW_MODE_INCLUDED"
@@ -738,7 +738,12 @@ def observe(http, spreadsheet_id, *, removing=False, ranges=None, rules=False, c
         params = {"fields": fields, "ranges": ranges}
     if removing:
         params["commentsViewMode"] = INCLUDED
-    result = http.fetch_sheet_metadata(spreadsheet_id, params=params)
+    try:
+        result = http.fetch_sheet_metadata(spreadsheet_id, params=params)
+    except Exception as exc:
+        if not (removing and ranges is None and is_splittable_grid_error(exc)):
+            raise
+        result = _observe_by_tab(http, spreadsheet_id, params)
     try:
         sheets = metadata_sheets(result, spreadsheet_id)
     except ValueError:
@@ -753,6 +758,33 @@ def observe(http, spreadsheet_id, *, removing=False, ranges=None, rules=False, c
         # unique IDs/titles and positive grid evidence. Callers still bind ID + title.
         if ranges is not None or "sheetId" not in props:
             check(props.get("sheetType") == "GRID", "対象タブの種類を確認できません．", "target_changed")
+    return result | {"sheets": sheets}
+
+
+def _observe_by_tab(http, spreadsheet_id, params):
+    """Read the whole-book pivot scan one tab at a time after the single read was too large."""
+    # shortcut: a single tab too large to read in one request still stops; split it by rows if that occurs.
+    result = http.fetch_sheet_metadata(spreadsheet_id, params=params | {
+        "fields": params["fields"].replace(_PIVOT_DATA, "")})
+    try:
+        sheets = metadata_sheets(result, spreadsheet_id)
+    except ValueError:
+        raise ReviewError("対象ファイルとタブを確認できません．変更を適用しません．", reason="target_changed") from None
+    for sheet in sheets:
+        props = sheet["properties"]
+        if props.get("sheetType", "GRID") != "GRID":  # object sheets have no cells to hold a pivot
+            continue
+        part = http.fetch_sheet_metadata(spreadsheet_id, params={
+            "fields": "spreadsheetId,sheets(properties(sheetId,title)" + _PIVOT_DATA + ")",
+            "ranges": "'" + props["title"].replace("'", "''") + "'"})
+        try:
+            found = metadata_sheets(part, spreadsheet_id)
+        except ValueError:
+            found = []
+        check(len(found) == 1 and found[0]["properties"]["sheetId"] == props["sheetId"]
+              and found[0]["properties"]["title"] == props["title"],
+              "確認中にタブが変わりました．", "target_changed")
+        sheet["data"] = found[0].get("data", [])
     return result | {"sheets": sheets}
 
 
