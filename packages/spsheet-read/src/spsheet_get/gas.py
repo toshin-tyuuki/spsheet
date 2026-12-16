@@ -598,8 +598,10 @@ def publish(project, bundle, pseudonyms, *, publisher) -> Path:
             shutil.rmtree(staging, ignore_errors=True)
             if isinstance(exc, PublicationRejected):
                 raise
+            # A fence that stopped publication (a policy change) already knows why.
+            reason = getattr(exc, "reason", None)
             raise PublicationRejected("GAS公開世代を確定できませんでした．公開内容は切り替えていません．",
-                                      outcome.reason_for(exc)) from None
+                                      reason if reason in outcome.REASONS else outcome.reason_for(exc)) from None
         raise PublicationUncertain("GAS公開先から見える可能性がありますが，有効世代は確定していません．") from None
     return final
 

@@ -83,6 +83,7 @@ UNDETERMINED = {
     "unknown MCP call": "MCP呼び出し形式が不明",
     "invalid workdir": "作業フォルダ指定の形式不正",
     "invalid cwd": "作業フォルダ指定の形式不正",
+    "nested launchers": "起動用コマンドの入れ子が深すぎる",
 }
 
 # --- 1. Agent events -------------------------------------------------------------------------
@@ -463,7 +464,7 @@ SHELL_C_FLAG = re.compile(r"-[a-zA-Z]*c[a-zA-Z]*")
 def commands(command, depth=0, *, windows_ps=False):
     """Unwrap launchers without normalizing their payload as a path."""
     if depth > 4:
-        raise syntax.ParseError
+        raise ValueError("nested launchers")  # parsed fine: too deep to judge, not a syntax error
     words = list(command.words)
     i = 0
     while i < len(words):

@@ -17,6 +17,7 @@ The person sees the originals before and after, chooses the edits, and receives 
 Nothing here changes the originals or contacts Google.
 """
 from bisect import bisect_left, bisect_right
+from collections import Counter
 from dataclasses import dataclass, replace
 import difflib
 import hashlib
@@ -218,6 +219,16 @@ class GasReviewVM:
     manifest: str
     selection: tuple[int, ...]
     files: tuple[tuple[str, bytes], ...]
+
+    def lines(self, original, names=None):
+        """A diff of the exact candidate bytes against the originals, for the person only."""
+        for name, data in self.files:
+            if names is not None and name not in names:
+                continue
+            before = original.get(name, b"")
+            yield f"◆ {name}　{encoding_label(before)} → {encoding_label(data)}"
+            old, new = (_source_lines(raw.decode("utf-8-sig")) for raw in (before, data))
+            yield from list(difflib.unified_diff(old, new, lineterm="", n=2))[2:]  # without ---/+++
 
 
 def _source_lines(text):
@@ -609,6 +620,18 @@ def review(change, on_export, on_failure=None):
     details.tag_configure("note", foreground=ui.WARN_FG)
     # Configured last, so it wins over the diff colours of an unselected edit.
     details.tag_configure("excluded", foreground=ui.MUTED, background=ui.SUBTLE)
+    # Edits that meet in one file can combine into text no single edit shows (12 and 13 make 123).
+    merged = ttk.Frame(pane)
+    ttk.Label(merged, text="同じファイルの複数の変更を合成した候補（原本との差分）", style="Strong.TLabel").pack(anchor="w")
+    combined = tk.Text(merged, wrap="none", font="TkFixedFont", height=10, background=ui.SUBTLE,
+                       foreground=ui.INK, relief="flat", padx=10, pady=8, highlightthickness=1,
+                       highlightbackground=ui.LINE)
+    ui.scroll_when_needed(combined)
+    ui.scroll_when_needed(combined, "x")
+    combined.pack(fill="both", expand=True)
+    combined.tag_configure("heading", font=("TkDefaultFont", 10, "bold"), foreground=ui.BLUE)
+    combined.tag_configure("add", background=ui.OK_BG, foreground=ui.OK_FG)
+    combined.tag_configure("remove", background=ui.DANGER_BG, foreground=ui.DANGER_FG)
     body.add(pane, weight=1)
 
     selected = {}
@@ -650,6 +673,7 @@ def review(change, on_export, on_failure=None):
                 details.tag_add("excluded", start, end)
         apply_button.configure(state="disabled", text=f"この内容を候補に出力（{len(numbers)} 件）")
         change.composed = None
+        merged.pack_forget()
         if not numbers:
             status.set("候補に含める変更を選んでください．原本と共有済み内容は変更しません．")
             return
@@ -658,6 +682,16 @@ def review(change, on_export, on_failure=None):
         except ReviewError as exc:
             status.set(f"この選択では出力できません　{exc}")
             return
+        shared_files = {name for name, count in Counter(
+            edit.file for edit in change.edits if edit.number in numbers).items() if count > 1}
+        if shared_files:
+            combined.configure(state="normal")
+            combined.delete("1.0", "end")
+            for line in changed.lines(change.raw, shared_files):
+                combined.insert("end", line + "\n", "heading" if line.startswith("◆") else
+                                "add" if line.startswith("+") else "remove" if line.startswith("-") else ())
+            combined.configure(state="disabled")
+            merged.pack(side="bottom", fill="both", expand=True, pady=(8, 0), before=details)
         files = "，".join(f"{name}（{encoding_label(data)}）" for name, data in changed.files)
         status.set(f"選択 {len(numbers)} / {len(change.edits)} 件　{files}．"
                    "選択分すべてを非公開候補に出力します．原本と共有済み内容は変更しません．")

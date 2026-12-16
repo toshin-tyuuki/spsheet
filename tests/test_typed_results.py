@@ -142,6 +142,9 @@ else:
         result = outcome.Outcome("rejected", "secret-canary", reason="google_bad_request")
         projected = result.project("write", ref)
         self.assertEqual(projected["reason"], "google_bad_request")
+        # A semantic duplicate stops the send; the next step is reconciling history, not a new review.
+        stopped = outcome.Outcome("rejected", reason="already_submitted", stage="revalidate").project("write", ref)
+        self.assertEqual((stopped["safe_next"], stopped["history"]), ("ask_human_reconcile", "unverified"))
         self.assertNotIn("secret-canary", json.dumps(projected))
         with self.assertRaises(ValueError):
             outcome.Outcome("rejected", reason="free text")
@@ -285,6 +288,11 @@ else:
                     self.assertEqual(cli.main(self.args), 1)
                 self.assertEqual(seen, [{"capabilities": True}])
                 self.assertEqual(self.result("unsupported")["safe_next"], "update_receiver")
+                # Display text does not skip the check.
+                with self.loopback(1, peer=lambda request: answer) as seen:
+                    self.assertEqual(cli.main(self.args[:-1]), 1)
+                self.assertEqual(seen, [{"capabilities": True}])
+                self.assertIn("版が異なります", self.err.getvalue())
 
     def test_wrong_ref_unknown_status_and_lost_reply_never_resend(self):
         exchange = receiver._exchange
@@ -324,6 +332,21 @@ else:
                 self.assertEqual(seen[-1]["payload"], payload)
                 data = self.result("invalid")
                 self.assertEqual((data["effect"], data["safe_next"]), ("none", "ask_human_review"))
+
+    def test_gas_publication_stopped_by_a_policy_fence_keeps_its_reason(self):
+        from spsheet_get import gas
+        bundle = gas.Bundle(spreadsheet_id=None, title="standalone", folder=self.folder,
+                            disclosure="limited", label="standalone", results=[], skipped=[])
+
+        def revoked(*_args):
+            raise execution.Rejected("許可が変更されました．", "policy_changed")
+
+        gas.private_root(self.project).mkdir(parents=True, exist_ok=True)
+        with patch.object(gas, "verify_release_acl", return_value=True), \
+                self.assertRaises(gas.PublicationRejected) as stopped:
+            gas.publish(self.project, bundle, None, publisher=revoked)
+        self.assertEqual(stopped.exception.reason, "policy_changed")
+        self.assertEqual(list(Path("projects/demo/sources/standalone/releases").iterdir()), [])
 
     def test_gas_publication_uncertain_returns_publication_unknown(self):
         from spsheet_get import gas

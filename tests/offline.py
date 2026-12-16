@@ -7,7 +7,12 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from spsheet_core import access, projects, receiver
+from spsheet_core import access, outcome, projects, receiver
+
+
+def text_request(payload):
+    """A business request in this version's envelope, answered with display text."""
+    return {"schema": outcome.SCHEMA, "request_ref": "R-" + "0" * 32, "payload": payload, "text": True}
 
 
 class OfflineProject(unittest.TestCase):

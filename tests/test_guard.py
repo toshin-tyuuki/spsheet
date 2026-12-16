@@ -27,6 +27,13 @@ def sh(command):
     return claude("Bash", command=command)
 
 
+def nested_shells(depth, command="echo x"):
+    import shlex
+    for _ in range(depth):
+        command = "bash -c " + shlex.quote(command)
+    return command
+
+
 def ps(command):
     return claude("PowerShell", command=command)
 
@@ -811,6 +818,8 @@ class EventTest(HookCase):
             (claude("Read", file_path="d:docs") | {"cwd": "c:/work"}, "別ドライブの相対パス"),
             (ps("Get-Content -Path a -Path b"), "PowerShellパラメーターの重複"),
             (agy("edit_file", Target="a", Replacement="b"), "対象パスの欠落"),
+            # Parsed fine but nested too deep: not a syntax error, so no invitation to resend.
+            (sh(nested_shells(6)), "起動用コマンドの入れ子"),
         ):
             reason = inspect_event(event)
             self.assertIn("判定できなかった", reason)

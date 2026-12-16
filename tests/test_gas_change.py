@@ -7,7 +7,7 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
-from offline import OfflineProject
+from offline import OfflineProject, text_request
 from spsheet_core import access
 from spsheet_get import cell_exports, cli as read, gas as share
 from spsheet_write import cli as write, engine, gas
@@ -503,7 +503,8 @@ class GasChangeTest(OfflineProject):
         path = self.util_plan()
         proposal = write.load_plan(path)
         with patch.object(gas, "review", side_effect=lambda change, on_export, _on_failure=None: on_export(change.compose({1}), 1)):
-            code, message = server.dispatch({"write": asdict(proposal), "review": True, "project": self.project.name})
+            code, message = server.dispatch(text_request({"write": asdict(proposal), "review": True,
+                                                          "project": self.project.name}))
         self.assertEqual(code, 0, message)
         self.assertIn("候補", message)
         self.assertIn(b"return 1;", self.original("lib/Util.gs"))
@@ -595,8 +596,16 @@ class GasChangeTest(OfflineProject):
     def test_edits_meeting_at_one_point_keep_their_order(self):
         path = self.plan([{"file": "lib/Util.gs", "old": "1;", "new": "1; a();"},
                           {"file": "lib/Util.gs", "old": "\n}", "new": " b();\n}"}])
-        self.assertEqual(self.apply(path)[0], 0, self.out.getvalue())
+        code, seen = self.apply(path)
+        self.assertEqual(code, 0, self.out.getvalue())
         self.assertIn(b"return 1; a(); b();\n}", (self.candidates()[-1] / "lib/Util.gs").read_bytes())
+        # No single edit's diff shows the combined line; the person sees it from the candidate bytes.
+        change = seen["change"]
+        self.assertFalse(any("a(); b();" in line for edit in change.edits for line in change.preview(edit)))
+        lines = list(change.compose({1, 2}).lines(change.raw, {"lib/Util.gs"}))
+        self.assertIn("+  return 1; a(); b();", lines)
+        self.assertIn("-  return 1;", lines)
+        self.assertEqual(list(change.composed.lines(change.raw, {"Code.gs"})), [])
 
     def test_candidate_export_does_not_publish_or_rewrite_shared_sources(self):
         before = self.shared_text("lib/Util.gs")

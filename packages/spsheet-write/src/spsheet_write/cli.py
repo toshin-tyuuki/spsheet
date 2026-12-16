@@ -99,6 +99,57 @@ def review_page(lines, query="", page=0):
     return matches[start:start + 100], start, len(matches), pages, page
 
 
+class ReviewSelection:
+    """What the review screen may approve: the latest selection and only its own observation.
+
+    Has no Tk. The screen reports each selection and each finished read; a read started for an
+    older selection is never approvable, and a failed read keeps its fixed reason until the
+    selection changes.
+    """
+
+    def __init__(self, plan, groups, selected):
+        self.plan, self.groups = plan, groups
+        self.generation = 0
+        self._set(selected)
+
+    def _set(self, selected):
+        self.selected = tuple(selected)
+        self.reviewed = self.problem = self.reason = None
+        if self.groups and not any(self.selected):
+            self.chosen = None
+        elif all(self.selected):
+            self.chosen = self.plan
+        else:
+            self.chosen = selected_plan(self.plan, self.groups, list(self.selected))
+
+    def select(self, selected):
+        self.generation += 1
+        self._set(selected)
+        return self.generation
+
+    def observed(self, generation, reviewed=None, error=None):
+        """Record a finished read. False if a later selection replaced it."""
+        if generation != self.generation or self.chosen is None:
+            return False
+        if error is None:
+            self.reviewed = reviewed
+        elif isinstance(error, ReviewError):
+            self.problem, self.reason = str(error), error.reason
+        else:
+            self.reason = results.reason_for(error)
+            self.problem = results.REASONS[self.reason]
+        return True
+
+    def waiting(self):
+        return self.chosen is not None and self.reviewed is None and self.problem is None
+
+    def approvable(self):
+        """(plan, observation) the person sees, or None while nothing valid is on screen."""
+        if self.reviewed is None or self.problem is not None:
+            return None
+        return self.chosen, self.reviewed
+
+
 def review(plan, http=None, *, session=None, project=None):
     shell = _new_task_review_shell()
     if session is not None:
@@ -129,7 +180,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
 
     Only selected groups are read. A deletion the person leaves out is never observed, so its
     extra fields or permissions cannot block the rest. Each selection change reads again, and
-    the approval binds to the observation on screen.
+    the approval and the future-permission choices bind to the observation on screen.
     """
     import tkinter as tk
     from tkinter import ttk
@@ -143,34 +194,33 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
     picks = [tk.BooleanVar(root, value=on) for on in defaults]
     op_ids = getattr(plan, "_op_ids", range(len(plan.changes))) if groups else ()
     drafts = compile_changes(plan).lines if choosable else []
+    current = ReviewSelection(plan, groups, defaults)
 
     def selection():
         return tuple(var.get() for var in picks)
 
-    def chosen_plan(selected):
-        return plan if all(selected) else selected_plan(plan, groups, list(selected))
-
-    def observe(chosen):
-        if session and session.reviewed is not None and session.reviewed_plan is chosen:
-            return session.reviewed  # the observation that made auto-approval ineligible
-        return target(http, chosen)
-
-    state = {"plan": None, "reviewed": None, "problem": None}
-    if http is not None and any(selection()) or not groups:
-        state["plan"] = chosen_plan(selection())
-        if http is not None:
-            if session:
-                session.stage = "prepare"
-            state["reviewed"] = observe(state["plan"])
-            if session:
-                session.stage = "review"
+    if http is not None and current.chosen is not None:
+        chosen = current.chosen
+        if session:
+            session.stage = "prepare"
+        try:
+            if session and session.reviewed is not None and session.reviewed_plan is chosen:
+                current.observed(0, session.reviewed)  # the observation that made auto-approval ineligible
+            else:
+                current.observed(0, target(http, chosen))
+        except Exception as exc:
+            if not choosable:
+                raise  # nothing to deselect: stop as before, with the engine's reason
+            if not isinstance(exc, ReviewError):
+                access.record_error(exc)
+            current.observed(0, error=exc)  # the person can deselect what failed
+        if session:
+            session.stage = "review"
 
     frame, footer = shell.screen("変更内容の確認  |  spsheet", 1000 if choosable else 900, 700,
                                  min_width=720 if choosable else 660, min_height=480)
-    if session:
-        perm_host = ttk.Frame(frame)
-        perm_host.pack(side="bottom", fill="x")
-        session.options(perm_host, plan, state["reviewed"] or Reviewed("", None))
+    perm_host = ttk.Frame(frame)
+    perm_host.pack(side="bottom", fill="x")
 
     status = ttk.Label(frame, wraplength=820)
     status.pack(side="bottom", anchor="w", pady=(6, 8))
@@ -238,12 +288,22 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
     search.pack(side="left", padx=(6, 10))
     page_label = ttk.Label(pager, style="Status.TLabel")
     page_index = 0
-    debounce = observing = pending = None
-    generation = 0
+    debounce = reading = pending = None
+
+    def options():
+        """Future-permission choices for the plan and observation now on screen, never an older one."""
+        if not session:
+            return
+        for child in perm_host.winfo_children():
+            child.destroy()
+        session.collect = None
+        shown = current.approvable()
+        if shown:
+            session.options(perm_host, *shown)
 
     def rebuild():
         """Selected groups from their observation, the rest from the proposal alone."""
-        reviewed = state["reviewed"]
+        reviewed = current.reviewed
         review_lines.clear()
         if reviewed and reviewed.ticket:
             review_lines.append(ReviewRow(f"接続先　{reviewed.title}", "heading"))
@@ -253,7 +313,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
             review_lines.extend(ReviewRow(line) for line in plan.summary().splitlines())
         else:
             review_lines.append(ReviewRow(f"目的　{plan.purpose}", "heading"))
-        left_out = [i for group, on in zip(groups, selection()) if not on for i in group]
+        left_out = [i for group, on in zip(groups, current.selected) if not on for i in group]
         if left_out:
             review_lines.append(ReviewRow("未選択の変更（選択すると現在の値を取得して表示します）", "heading"))
             for i in left_out:
@@ -262,15 +322,15 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
                 review_lines.extend(ReviewRow(text, "excluded", operation, op_ids[i], "detail") for text in extra)
 
     def refresh():
-        reviewed = state["reviewed"]
+        reviewed = current.reviewed
         batch = reviewed.batch if reviewed else None
         ticket = reviewed.ticket if reviewed else None
-        ready = observing is None and pending is None and ticket is not None and state["problem"] is None
+        shown = current.approvable()
         if choosable:
-            count = sum(len(g) for g, on in zip(groups, selection()) if on)
+            count = sum(len(g) for g, on in zip(groups, current.selected) if on)
             summary.configure(text=f"選択 {count} / {len(plan.changes)} 操作")
         warn_banner.pack_forget()
-        if ticket and ticket.warnings and not state["problem"]:
+        if shown and ticket and ticket.warnings:
             risks = {
                 "deletion_or_clear": f"削除・消去 {len(batch.deletions)} 件",
                 "existing_value_overwrite": f"既存値の上書き {batch.overwrites} セル",
@@ -284,9 +344,9 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
             warn_banner.pack(fill="x", pady=(8, 0), after=warn_anchor)
         if pending is not None:
             return
-        if state["problem"]:
-            notice = "選択した変更を確認できません　" + state["problem"] + "　選択を見直してください．"
-        elif observing is not None:
+        if current.problem:
+            notice = "選択した変更を確認できません　" + current.problem + "　選択を見直してください．"
+        elif current.waiting():
             notice = "選択に合わせて現在の値を取得しています…"
         elif not isinstance(plan, ChangePlan):
             notice = ("新しいタブにピボットテーブルを作成します．既存タブは変更しません．\n"
@@ -309,7 +369,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
             if choosable and ticket is not None:
                 label += f"（{len(ticket.ordered_op_ids)} 操作）"
             create.configure(text=label, style="Danger.TButton" if removal else "Primary.TButton",
-                             state="normal" if ready and (batch is None or batch.requests) else "disabled")
+                             state="normal" if shown and (batch is None or batch.requests) else "disabled")
 
     def render_page():
         nonlocal page_index, debounce
@@ -362,39 +422,40 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
             var.set(mode == "all" or (mode == "safe" and not danger))
         changed()
 
-    def changed():
-        nonlocal observing, generation
-        generation += 1
-        state.update(plan=None, reviewed=None, problem=None)
-        selected = selection()
-        if any(selected):
-            state["plan"] = chosen_plan(selected)
-            observing = pool.submit(target, http, state["plan"])
-            root.after(50, observed, observing, generation)
-        else:
-            observing = None
+    def show():
+        options()
         rebuild()
         refresh()
         render_page()
 
-    def observed(future, number):
-        nonlocal observing
-        if number != generation:
-            return  # a later selection replaced this read
+    def changed():
+        current.select(selection())
+        if reading is None and current.chosen is not None:
+            read_latest()
+        show()
+
+    def read_latest():
+        # One read runs at a time. Selections made meanwhile collapse into the latest one,
+        # which starts when the running read ends; closing waits for at most that one read.
+        nonlocal reading
+        reading = pool.submit(target, http, current.chosen)
+        root.after(50, finished, reading, current.generation)
+
+    def finished(future, generation):
+        nonlocal reading
         if not future.done():
-            root.after(50, observed, future, number)
+            root.after(50, finished, future, generation)
             return
-        observing = None
+        reading = None
         try:
-            state["reviewed"] = future.result()
-        except ReviewError as exc:
-            state["problem"] = str(exc)
+            reviewed, error = future.result(), None
         except Exception as exc:
-            access.record_error(exc)
-            state["problem"] = results.REASONS[results.reason_for(exc)]
-        rebuild()
-        refresh()
-        render_page()
+            reviewed, error = None, exc
+            if not isinstance(exc, ReviewError):
+                access.record_error(exc)
+        if not current.observed(generation, reviewed, error) and current.waiting():
+            read_latest()
+        show()
 
     ttk.Checkbutton(pager, text="注意のみ", variable=issues_only, command=schedule_render).pack(side="left")
     query.trace_add("write", schedule_render)
@@ -406,8 +467,11 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
     page_label.pack(side="left", expand=True, anchor="w")
 
     def close_review():
-        reviewed = state["reviewed"]
-        if session and reviewed and reviewed.batch and not reviewed.batch.requests:
+        reviewed = current.reviewed
+        if session and current.problem:
+            # Closing on a selection that could not be read is a stop with its reason, not a decline.
+            session.error, session.reason, session.stage = current.problem, current.reason, "prepare"
+        elif session and reviewed and reviewed.batch and not reviewed.batch.requests:
             session.no_change = True
         shell.finish(result)
 
@@ -417,9 +481,10 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
 
     def submit():
         nonlocal pending, create
-        reviewed, chosen = state["reviewed"], state["plan"]
-        if pending is not None or observing is not None or reviewed is None or state["problem"]:
+        shown = current.approvable()
+        if pending is not None or reading is not None or shown is None:
             return
+        chosen, reviewed = shown
         if session:
             session.freeze()
         for widget in controls:
@@ -489,9 +554,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
     if http is not None:
         create = ttk.Button(footer, style="Primary.TButton", command=submit)
         create.pack(side="right")
-    rebuild()
-    refresh()
-    render_page()
+    show()
     shell._cancel = lambda: None if pending is not None else close_review()
     try:
         with ThreadPoolExecutor(max_workers=1) as pool:

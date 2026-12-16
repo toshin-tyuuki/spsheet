@@ -4,7 +4,7 @@ from tkinter import ttk
 from unittest.mock import Mock, patch
 
 from spsheet_auto import cli
-from spsheet_core import access, access_scopes, permissions, review_style
+from spsheet_core import access, access_scopes, outcome, permissions, review_style
 from tk_support import tk_root, widgets
 
 
@@ -40,6 +40,12 @@ class ManageTest(unittest.TestCase):
         self.assertIn("アクセス制限", text)
         self.assertIn("gas_release_acl", text)
         self.assertEqual(cli.attempt_notes(self.store, self.store.create_attempt("book", "read")), "")
+        # A code an older version wrote stays readable, but is never produced again.
+        old = self.store.create_attempt("book", "write", state="ABORTED_PRE_SEND")
+        with self.store.db:
+            self.store.db.execute("INSERT INTO attempt_reasons VALUES(?,?)", (old, "precheck"))
+        self.assertIn("旧版の記録", cli.attempt_notes(self.store, old))
+        self.assertNotIn("precheck", outcome.REASONS)
 
     def test_store_lists_books_from_history_and_rules(self):
         self.store.log("book-from-history", "取得", "構造")

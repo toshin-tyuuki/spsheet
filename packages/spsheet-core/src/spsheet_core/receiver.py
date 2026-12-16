@@ -110,17 +110,20 @@ def submit(request):
         return fail("not_sent")
     sent = False
     try:
-        raw = encode(request)
+        # Every business request travels in this version's envelope; text display only changes
+        # what comes back. A local reference ties the receiver's history to this request.
+        envelope = {"schema": outcome.SCHEMA, "request_ref": ref or "R-" + secrets.token_hex(16),
+                    "payload": request, **({} if ref else {"text": True})}
+        raw = encode(envelope)
         if len(raw) + 1 > LIMIT:
             raise ValueError
         port, key = _session()
-        if ref:
-            # A receiver from another version must refuse before the request is disclosed.
-            if _probe(port, key, {"capabilities": True}) != (0, outcome.SCHEMA):
-                return fail("unsupported")
-            raw = encode({"schema": outcome.SCHEMA, "request_ref": ref, "payload": request})
-            if len(raw) + 1 > LIMIT:
-                raise ValueError
+        # A receiver from another version must refuse before the request is disclosed.
+        if _probe(port, key, {"capabilities": True}) != (0, outcome.SCHEMA):
+            if not ref:
+                print("受信側の版が異なります．依頼は送っていません．送信側と受信側を同じ版で起動し直してください．",
+                      file=sys.stderr)
+            return fail("unsupported")
         with socket.create_connection((HOST, port), timeout=5) as sock, sock.makefile("rb") as stream:
             nonce = _authenticate(sock, stream, key)
             sent = True

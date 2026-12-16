@@ -78,8 +78,9 @@ def attempt_notes(store, attempt_id):
         stage = store.attempt_stage(attempt_id)
         if stage in outcome.STAGES:
             lines += f"\n段階　{labelled(outcome.STAGES, stage)}"
-        if reason in outcome.REASONS:
-            lines += f"\n理由　{labelled(outcome.REASONS, reason)}"
+        names = {**outcome.LEGACY_REASONS, **outcome.REASONS}
+        if reason in names:
+            lines += f"\n理由　{labelled(names, reason)}"
     return lines
 
 

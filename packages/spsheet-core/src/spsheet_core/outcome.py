@@ -64,6 +64,8 @@ REASONS = {
     "gas_candidate_acl": "非公開候補のアクセス制限を確認できません",
     "gas_publish_volume": "作業領域と公開先のボリュームが異なります",
 }
+# Display only: codes older versions wrote to the history DB. Never produced or sent.
+LEGACY_REASONS = {"precheck": "送信前の照合で対象・許可・内容の不一致を検出しました（旧版の記録）"}
 STAGES = {
     "admission": "受付", "history": "履歴の準備", "execute": "実行",
     "prepare": "対象の取得・準備", "review": "確認画面", "revalidate": "適用直前の再照合",
@@ -176,7 +178,8 @@ class Outcome(str):
                         and self.stage == "admission" and self.proposed_count and not self.selected_count)
         reconcile = (self.code == 3 or (self.status == "duplicate" and not retry_review)
                      or self.stage == "reconcile" or self.reason in {
-                         "gas_receipt_missing", "gas_history_unconfirmed", "gas_release_mismatch"})
+                         "already_submitted", "gas_receipt_missing", "gas_history_unconfirmed",
+                         "gas_release_mismatch"})
         action = "ask_human_reconcile" if reconcile else "none" if not self.code else "ask_human_review"
         if self.status == "unsupported":
             action = "update_receiver"

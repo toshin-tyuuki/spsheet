@@ -16,6 +16,7 @@ from spsheet_auto import cli as auto, server
 from spsheet_core import access, google, outcome, projects, receiver
 from spsheet_get import cli as read
 from spsheet_write import cli as write
+from offline import text_request
 from test_changes import ADD, plan
 from test_write import SID
 
@@ -84,10 +85,10 @@ class ReceiverTest(unittest.TestCase):
     def test_retry_is_never_forwarded(self):
         # The session key is readable by the sender, so a forwarded retry cannot prove a human asked.
         proposal = plan(ADD)
-        for retry in (True, False):
-            payload = {"write": asdict(proposal), "review": True, "project": None, "retry": retry}
-            with patch.object(server.cli, "execute_local") as execute:
-                self.assertEqual(server.dispatch(payload), (1, write.RETRY_ON_RECEIVER))
+        for payload in ({"write": asdict(proposal), "review": True, "project": None, "retry": True},
+                        text_request({"write": asdict(proposal), "review": True, "project": None, "retry": True})):
+            with patch.object(server.cli, "execute_local") as execute, self.assertRaises(ValueError):
+                server.dispatch(payload)
             execute.assert_not_called()
         proposal.save(Path("declined.json"))
         with patch.object(receiver, "submit") as submit, patch.object(write, "execute_local") as execute:
@@ -96,14 +97,18 @@ class ReceiverTest(unittest.TestCase):
         execute.assert_not_called()
         self.assertIn("受信側の端末", self.err.getvalue())
 
-    def test_other_schema_is_refused_before_execution(self):
+    def test_other_versions_are_refused_before_execution(self):
         ref = "R-" + "0" * 32
         payload = {"write": asdict(plan(ADD)), "review": True, "project": "demo"}
-        with patch.object(write, "execute_local") as execute:
-            for schema in ("spsheet.result/3", "spsheet.result/1"):
-                with self.subTest(schema=schema), self.assertRaises(ValueError):
-                    server.dispatch({"schema": schema, "request_ref": ref, "payload": payload})
+        old = [{"schema": schema, "request_ref": ref, "payload": payload}
+               for schema in ("spsheet.result/3", "spsheet.result/1")]
+        old += [payload, {"read": "structure", "args": [SID, "--project", "demo"]}]  # display-format senders
+        with patch.object(write, "execute_local") as execute, patch.object(server.execution, "execute") as read:
+            for request in old:
+                with self.subTest(request=request), self.assertRaises(ValueError):
+                    server.dispatch(request)
             execute.assert_not_called()
+            read.assert_not_called()
         duplicate = outcome.Outcome("duplicate", reason="retry_available", stage="admission", proposed_count=1)
         with patch.object(write, "execute_local", side_effect=lambda *a, **kw: outcome.finish(duplicate)):
             code, wire = server.dispatch({"schema": outcome.SCHEMA, "request_ref": ref, "payload": payload})
@@ -113,9 +118,14 @@ class ReceiverTest(unittest.TestCase):
 
     def test_disconnect_after_submission_is_unknown(self):
         from concurrent.futures import ThreadPoolExecutor
-        with server.listen() as (listener, key), patch.object(server, "dispatch", side_effect=RuntimeError):
+        def fail_after_probe(request):
+            if "capabilities" in request:
+                return 0, outcome.SCHEMA
+            raise RuntimeError
+
+        with server.listen() as (listener, key), patch.object(server, "dispatch", side_effect=fail_after_probe):
             with ThreadPoolExecutor() as pool:
-                job = pool.submit(server.serve_one, listener, key)
+                job = pool.submit(lambda: [server.serve_one(listener, key) for _ in range(2)])
                 self.assertEqual(write.send(plan(ADD)), 3)
                 with self.assertRaises(RuntimeError):
                     job.result()
@@ -155,7 +165,7 @@ engine.process = process
 with server.listen() as (listener, key):
     listener.settimeout(10)
     print('ready', flush=True)
-    for _ in range(5):
+    for _ in range(8):  # each business request is a capability probe plus the request
         server.serve_one(listener, key)
 """
         receiver_home = self.root / "receiver-home"

@@ -269,6 +269,39 @@ class ChangesTest(unittest.TestCase):
         requests = http.batch_update.call_args.args[1]["requests"]
         self.assertEqual([next(iter(r)) for r in requests], ["addSheet", "updateCells"])
 
+    def test_review_selection_approves_only_the_latest_read(self):
+        proposal = plan(ADD, op("delete"), op("write", "入力", range="A1", values=[["見出し"]]))
+        groups = cli.approval_groups(proposal)
+        current = cli.ReviewSelection(proposal, groups, cli.default_choices(proposal, groups))
+        self.assertEqual([item["op"] for item in current.chosen.changes], ["add", "write"])
+        self.assertTrue(current.waiting())
+        self.assertIsNone(current.approvable())  # nothing read yet
+        first = Mock(name="first read")
+        self.assertTrue(current.observed(0, first))
+        self.assertIs(current.approvable()[1], first)
+
+        stale = current.generation
+        latest = current.select([True, True])  # the person adds the deletion while a read runs
+        self.assertIsNone(current.approvable())  # the earlier observation never approves the new choice
+        self.assertFalse(current.observed(stale, Mock(name="late read for the old choice")))
+        self.assertIsNone(current.approvable())
+        self.assertIs(current.chosen, proposal)
+
+        error = ReviewError("1 件目　削除範囲に入力規則があります．", reason="manual_review_required")
+        self.assertTrue(current.observed(latest, error=error))
+        self.assertEqual((current.reason, current.approvable()), ("manual_review_required", None))
+        current.select([True, False])  # back to a readable choice: the old reason is gone
+        self.assertEqual((current.problem, current.reason), (None, None))
+        self.assertTrue(current.observed(current.generation, error=OSError("private")))
+        self.assertEqual(current.reason, "local_io")
+        self.assertNotIn("private", current.problem)
+
+        current.select([False, False])
+        self.assertIsNone(current.chosen)
+        self.assertFalse(current.waiting())
+        self.assertFalse(current.observed(current.generation, Mock()))
+        self.assertIsNone(current.approvable())
+
     def test_new_named_ranges_and_reference_groups(self):
         for name in ("A1", "R1C1", "123abc", "A B", "false", "TRUE_value", "x" * 251):
             with self.subTest(name=name), self.assertRaises(ReviewError):

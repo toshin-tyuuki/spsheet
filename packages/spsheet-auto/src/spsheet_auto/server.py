@@ -16,8 +16,15 @@ class _InvalidRequest(ValueError):
     """Validation error before any store, network, or filesystem side effect."""
 
 
+TEXT_UNKNOWN = "受信側で処理を確定できませんでした．再送せず，履歴と対象を確認してください．"
+
+
 def dispatch(request):
-    # Return only explicit command results. Never forward process output or tracebacks.
+    """Answer probes, and run a business request only inside an envelope of this version.
+
+    A request without the envelope comes from another version, so it is refused before any
+    store, network or filesystem access, whichever display format the sender asked for.
+    """
     if type(request) is not dict:
         raise ValueError
     keys = request.keys()
@@ -25,55 +32,51 @@ def dispatch(request):
         return 0, "受信側は応答しています．"
     if keys == {"capabilities"} and request["capabilities"] is True:
         return 0, outcome.SCHEMA
-    if keys == {"schema", "request_ref", "payload"}:
-        ref, payload = request["request_ref"], request["payload"]
-        if (request["schema"] != outcome.SCHEMA or type(payload) is not dict
-                or payload.keys() not in ({"read", "args"}, {"write", "review", "project"})):
-            raise ValueError
-        command = "read" if "read" in payload else "write"
-        outcome.Outcome("invalid").project(command, ref)  # Validate before executing.
-        with outcome.request_ref.set(ref), outcome.current.set(None):
-            try:
-                code, _ = dispatch(payload)
-                result = outcome.resolved(code)
-            except _InvalidRequest:
-                result = outcome.Outcome("invalid")
-            except Exception as exc:
-                # After validation an unexpected failure cannot prove no side effect.
-                access.record_error(exc, stage="execute")
-                result = outcome.Outcome("unknown", reason=outcome.reason_for(exc), stage="execute")
-        return result.code, receiver.encode(result.project(command, ref)).decode()
-    messages = []
-
-    def report(message, **kwargs):
-        messages.append(message)
-
-    if keys == {"read", "args"}:
-        kind = request["read"]
-        try:
-            _, args = execution.read_request(kind, request["args"])
-        except (ValueError, TypeError, RecursionError, KeyError, OSError) as exc:
-            raise _InvalidRequest from exc
-        code = access.run(lambda store: execution.execute(store, kind, args, report=report), report=report)
-    elif keys == {"write", "review", "project", "retry"}:
-        # The sender's session key is readable by the AI, so a forwarded flag cannot prove that a
-        # human asked. Re-examining a declined proposal is a human action on this side, like manage.
-        return 1, cli.RETRY_ON_RECEIVER
-    elif keys == {"write", "review", "project"}:
-        try:
-            project = request["project"]
-            if project is not None:
-                projects.project_name(project)
-            if type(request["review"]) is not bool:
-                raise ValueError
-            proposal = changes.plan_from_obj(request["write"])
-        except (ValueError, TypeError, RecursionError, KeyError, OSError) as exc:
-            raise _InvalidRequest from exc
-        code = cli.execute_local(proposal, require_review=request["review"],
-                                 project=project, report=report)
-    else:
+    if keys not in ({"schema", "request_ref", "payload"}, {"schema", "request_ref", "payload", "text"}):
         raise ValueError
-    return code, "\n".join(messages)
+    ref, payload, text = request["request_ref"], request["payload"], request.get("text", False)
+    if (request["schema"] != outcome.SCHEMA or text not in (True, False) or type(payload) is not dict
+            or payload.keys() not in ({"read", "args"}, {"write", "review", "project"})):
+        raise ValueError
+    command = "read" if "read" in payload else "write"
+    outcome.Outcome("invalid").project(command, ref)  # Validate before executing.
+    messages = []
+    with outcome.request_ref.set(ref), outcome.current.set(None):
+        try:
+            result = outcome.resolved(_execute(payload, messages.append))
+        except _InvalidRequest:
+            result = outcome.Outcome("invalid")
+            messages[:] = ["依頼の形式，案件名，保存先を確認してください．"]
+        except Exception as exc:
+            # After validation an unexpected failure cannot prove no side effect.
+            access.record_error(exc, stage="execute")
+            result = outcome.Outcome("unknown", reason=outcome.reason_for(exc), stage="execute")
+            messages[:] = [TEXT_UNKNOWN]
+    # Display text goes to a person's terminal only when asked; the AI's channel gets the projection.
+    return result.code, "\n".join(messages) if text else receiver.encode(result.project(command, ref)).decode()
+
+
+def _execute(payload, report):
+    def collect(message, **_kwargs):
+        report(message)
+
+    if "read" in payload:
+        kind = payload["read"]
+        try:
+            _, args = execution.read_request(kind, payload["args"])
+        except (ValueError, TypeError, RecursionError, KeyError, OSError) as exc:
+            raise _InvalidRequest from exc
+        return access.run(lambda store: execution.execute(store, kind, args, report=collect), report=collect)
+    try:
+        project = payload["project"]
+        if project is not None:
+            projects.project_name(project)
+        if type(payload["review"]) is not bool:
+            raise ValueError
+        proposal = changes.plan_from_obj(payload["write"])
+    except (ValueError, TypeError, RecursionError, KeyError, OSError) as exc:
+        raise _InvalidRequest from exc
+    return cli.execute_local(proposal, require_review=payload["review"], project=project, report=collect)
 
 
 def handle(sock, key):

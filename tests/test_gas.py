@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from offline import OfflineProject
+from offline import OfflineProject, text_request
 from spsheet_core import access, guard
 from spsheet_get import cell_exports, cli as read, execution, gas, gas_redact
 from spsheet_get.redact import Pseudonyms, limited
@@ -684,13 +684,12 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
         folder = gas.ensure_folder(self.project, BOUND, "売上")
         self.place(folder, {"Code.gs": CODE})
         with patch.object(gas, "review", side_effect=self.confirm()):
-            code, message = server.dispatch({"read": "gas", "args": ["--project", self.project.name, "--id", BOUND]})
+            code, message = server.dispatch(text_request({"read": "gas", "args": ["--project", self.project.name, "--id", BOUND]}))
         self.assertEqual(code, 0, message)
         self.assertIn("sources/spreadsheet-", message)
         for value in CANARIES + TEXT:
             self.assertNotIn(value, message)
-        with self.assertRaises(ValueError):
-            server.dispatch({"read": "gas", "args": ["--project", self.project.name]})
+        self.assertEqual(server.dispatch(text_request({"read": "gas", "args": ["--project", self.project.name]}))[0], 2)
 
     def test_window_shares_only_after_confirmation(self):
         import tkinter as tk
