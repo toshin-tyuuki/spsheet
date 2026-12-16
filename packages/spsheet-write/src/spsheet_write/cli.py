@@ -9,34 +9,16 @@ import sys
 from spsheet_core import access, google, outcome as results, projects
 from . import gas
 from .gas import GasPlan
-from .plan import FUNCTIONS, Plan
 from .approval import approve, issue, validate
-from .changes import (ChangePlan, ReviewError, ReviewRow, Reviewed, SendRejected, approval_groups, compile_changes,
-                      default_choices, destructive, load_plan, observe, selected_plan, snapshot)
+from .changes import (ChangePlan, ReviewError, ReviewRow, SendRejected, approval_groups, compile_changes,
+                      default_choices, destructive, load_plan, selected_plan, snapshot)
 
 UNSENT = "適用直前の照合または送信の準備に失敗しました．変更は送信していません．通信と履歴の保存先を確認してください．"
 
 
-def target(http, plan, *, allocations=None, allocation=None):
-    reviewed = _observe_target(http, plan, allocations)
-    return reviewed._replace(ticket=issue(plan, reviewed, allocation=allocation))
-
-
-def _observe_target(http, plan, allocations):
-    if isinstance(plan, ChangePlan):
-        return snapshot(http, plan, allocations=allocations)
-    meta = observe(http, plan.spreadsheet_id)
-    tabs = [sheet["properties"] for sheet in meta["sheets"]]
-    if any(tab["title"].casefold() == plan.title.casefold() for tab in tabs):
-        raise ReviewError("同名のタブがあります．既存タブは変更しません．", reason="target_changed")
-    source = next((tab for tab in tabs if tab.get("sheetId", 0) == plan.source_id), None)
-    if not source or source["title"] != plan.source or source.get("sheetType") != "GRID":
-        raise ReviewError("元タブのID・名前・種類が一致しません．構造を再取得してください．", reason="target_changed")
-    grid = source["gridProperties"]
-    _, top, right, bottom = plan.bounds
-    if (bottom or top + 1) > grid["rowCount"] or right > grid["columnCount"]:
-        raise ReviewError("元タブの大きさを超えています．参照範囲を確認してください．", reason="target_changed")
-    return Reviewed(meta["properties"]["title"], meta)
+def target(http, plan, *, allocations=None):
+    reviewed = snapshot(http, plan, allocations=allocations)
+    return reviewed._replace(ticket=issue(plan, reviewed))
 
 
 def send_batch(http, spreadsheet_id, body):
@@ -62,8 +44,7 @@ def apply_once(http, plan, reviewed, *, before_send=None, on_approval=None, appr
     if approved.ticket.payload == b'{"requests":[]}':
         return None
     # validate() rebuilds a ticket from this fresh observation exactly once.
-    fresh = _observe_target(http, plan, dict(approved.ticket.allocations))
-    gid = fresh.batch.gid if fresh.batch else approved.ticket.allocation
+    fresh = snapshot(http, plan, allocations=dict(approved.ticket.allocations))
     try:
         payload = validate(approved, plan, fresh)
     except ReviewError:
@@ -72,9 +53,9 @@ def apply_once(http, plan, reviewed, *, before_send=None, on_approval=None, appr
         raise ReviewError(results.REASONS["approval_mismatch"], reason="approval_mismatch") from None
     google.prepare_write(http, plan.spreadsheet_id)
     if before_send:
-        before_send(plan, reviewed)
+        before_send(plan, fresh._replace(ticket=approved.ticket))
     send_batch(http, plan.spreadsheet_id, payload)
-    return gid
+    return fresh.batch.gid
 
 
 def target_label(frame, plan, project):
@@ -187,7 +168,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
     from spsheet_core import review_style as ui
 
     root = shell.root
-    groups = approval_groups(plan) if isinstance(plan, ChangePlan) and http is not None else []
+    groups = approval_groups(plan) if http is not None else []
     defaults = default_choices(plan, groups)
     dangers = [not on for on in defaults]
     choosable = len(groups) > 1 or any(dangers)
@@ -306,7 +287,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         if reviewed and reviewed.ticket:
             review_lines.append(ReviewRow(f"接続先　{reviewed.title}", "heading"))
             model = reviewed.ticket.render_model
-            review_lines.extend((model[0], *model[2:]) if reviewed.batch else model)
+            review_lines.extend((model[0], *model[2:]))
         elif http is None:
             review_lines.extend(ReviewRow(line) for line in plan.summary().splitlines())
         else:
@@ -346,9 +327,6 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
             notice = "選択した変更を確認できません　" + current.problem + "　選択を見直してください．"
         elif current.waiting():
             notice = "選択に合わせて現在の値を取得しています…"
-        elif not isinstance(plan, ChangePlan):
-            notice = ("新しいタブにピボットテーブルを作成します．既存タブは変更しません．\n"
-                      "分類に使う列の値と集計結果は，このファイルの閲覧者にも表示されます．")
         elif http is None:
             notice = "提案のみを表示しています．変更前のセルは適用画面で確認できます．"
         elif ticket is None:
@@ -362,8 +340,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         close.configure(text="今回は見送る" if session and not no_change else "閉じる")
         if create is not None:
             removal = batch is not None and bool(batch.deletions)
-            label = "確認してタブを追加" if not isinstance(plan, ChangePlan) else (
-                "削除・消去を含めて適用" if removal else "確認して適用")
+            label = "削除・消去を含めて適用" if removal else "確認して適用"
             if choosable and ticket is not None:
                 label += f"（{len(ticket.ordered_op_ids)} 操作）"
             create.configure(text=label, style="Danger.TButton" if removal else "Primary.TButton",
@@ -632,8 +609,6 @@ def _plan_argparse_hint(error):
         ("--send", "--send と --send-for-review は同時に指定できません．"),
         ("--project", "--project の案件名を確認してください．"),
         ("--changes", "--changes に下書きJSONファイルを指定してください．"),
-        ("--source-id", "--source-id には元タブの数値ID（整数）を指定してください．"),
-        ("--metric", "--metric は 集計方法・列・表示名 の3項目で指定してください．"),
         ("unrecognized arguments", "plan で使えない引数が指定されています．--help で引数を確認してください．"),
     ):
         if token in error:
@@ -667,18 +642,8 @@ def _main(argv):
     delivery = plan.add_mutually_exclusive_group()
     delivery.add_argument("--send", action="store_true", help="許可設定に従って変更案を実行する")
     delivery.add_argument("--send-for-review", action="store_true", help="許可済みでも今回の確認を求めて実行する")
-    plan.description = "--changes またはピボットテーブルの全8項目のいずれかと，-o が必須です．GASの変更案には --project も必要です．"
-    plan.add_argument("--changes", help="汎用またはGASの変更案JSON．既存タブは sheet_id:番号 で固定範囲を指定可能．照合専用範囲は checks")
-    pivot = plan.add_argument_group("ピボットテーブルの簡易作成（全項目必須，--changes と併用不可）")
-    pivot.add_argument("--id", dest="spreadsheet_id", help="対象スプレッドシートのID")
-    pivot.add_argument("--source-id", type=int, help="元タブの数値ID")
-    pivot.add_argument("--source", help="元タブの名前")
-    pivot.add_argument("--range", dest="area", help="見出しを含む範囲（例 B1:F）")
-    pivot.add_argument("--title", help="追加するタブの名前")
-    pivot.add_argument("--purpose", help="作成目的")
-    pivot.add_argument("--group", dest="groups", action="append", help="分類する列（複数可）")
-    pivot.add_argument("--metric", dest="metrics", action="append", nargs=3,
-                      metavar=("集計方法", "列", "表示名"), help=" / ".join(FUNCTIONS))
+    plan.description = "--changes と -o が必須です．GASの変更案には --project も必要です．"
+    plan.add_argument("--changes", required=True, help="汎用またはGASの変更案JSON．既存タブは sheet_id:番号 で固定範囲を指定可能．照合専用範囲は checks")
     plan.add_argument("-o", "--output", required=True,
                       help="保存する提案ファイル名（既存ファイルは上書きしない）")
     commands.add_parser("review", help="提案だけをオフラインで確認").add_argument(
@@ -725,55 +690,33 @@ def _main(argv):
             try:
                 if project:
                     path = projects.json_path(project, "changes", path)
-                    if source:
-                        source = projects.json_path(project, "changes", source)
+                    source = projects.json_path(project, "changes", source)
                 else:
                     path = Path(path)
-                    if source:
-                        source = Path(source)
+                    source = Path(source)
             except ValueError as exc:
                 return plan_invalid(str(exc), "--project またはファイル名（--changes / -o）の指定を確認してください．")
-            if source:
-                if any(v is not None for v in args.values()):
-                    return plan_invalid("--changes とピボットテーブルの引数は併用できません．",
-                                        "--changes とピボットテーブルの引数は併用できません．")
+            try:
+                proposal = load_plan(source)
+            except FileNotFoundError:
+                return plan_invalid("提案ファイルを読み書きできません．",
+                                    "--changes で指定した下書きファイルが見つかりません．")
+            except ValueError as exc:
+                return plan_invalid(str(exc), _plan_draft_hint(exc))
+            if isinstance(proposal, GasPlan):
+                if not project:
+                    return plan_invalid("GASの変更案には --project が必要です．",
+                                        "GASの変更案には --project が必要です．")
                 try:
-                    proposal = load_plan(source)
-                except FileNotFoundError:
-                    return plan_invalid("提案ファイルを読み書きできません．",
-                                        "--changes で指定した下書きファイルが見つかりません．")
-                except ValueError as exc:
-                    return plan_invalid(str(exc), _plan_draft_hint(exc))
-                if isinstance(proposal, GasPlan):
-                    if not project:
-                        return plan_invalid("GASの変更案には --project が必要です．",
-                                            "GASの変更案には --project が必要です．")
-                    try:
-                        proposal = gas.with_base(project, proposal)
-                    except ReviewError as exc:
-                        if results.request_ref.get() is None:
-                            raise
-                        hint = ("受信方式でGAS変更案を作成するには，--verify で得た public_artifact_ref.sha256 "
-                                "を下書きの manifest に指定してください．"
-                                if exc.reason == "write_arguments_invalid" else None)
-                        return results.finish(results.Outcome("invalid", reason=exc.reason, stage="prepare",
-                                                              proposed_count=len(proposal.edits), hint=hint))
-                elif not isinstance(proposal, ChangePlan):
-                    return plan_invalid("changes または edits を含む変更案を指定してください．",
-                                        "--changes には changes または edits を含む下書きJSONを指定してください．")
-            else:
-                if any(v is None for v in args.values()):
-                    return plan_invalid("--changes またはピボットテーブルの全項目が必要です．",
-                                        "--changes またはピボットテーブルの全8項目（--id，--source-id，--source，"
-                                        "--range，--title，--purpose，--group，--metric）を指定してください．")
-                args["groups"] = tuple(args["groups"])
-                args["metrics"] = tuple(map(tuple, args["metrics"]))
-                try:
-                    proposal = Plan(**args)
-                except ValueError as exc:
-                    return plan_invalid(str(exc),
-                                        "ピボットテーブルの引数（--id，--source-id，--source，--range，"
-                                        "--title，--purpose，--group，--metric）を確認してください．")
+                    proposal = gas.with_base(project, proposal)
+                except ReviewError as exc:
+                    if results.request_ref.get() is None:
+                        raise
+                    hint = ("受信方式でGAS変更案を作成するには，--verify で得た public_artifact_ref.sha256 "
+                            "を下書きの manifest に指定してください．"
+                            if exc.reason == "write_arguments_invalid" else None)
+                    return results.finish(results.Outcome("invalid", reason=exc.reason, stage="prepare",
+                                                          proposed_count=len(proposal.edits), hint=hint))
             try:
                 proposal.save(path)
             except FileExistsError:
@@ -785,9 +728,7 @@ def _main(argv):
                 if results.request_ref.get() is not None:
                     return results.finish(results.Outcome("invalid", reason="local_io", stage="prepare"))
                 parser.error("提案ファイルを読み書きできません．")
-            if isinstance(proposal, Plan):
-                print(proposal.summary())
-            elif isinstance(proposal, GasPlan):
+            if isinstance(proposal, GasPlan):
                 names = "・".join(dict.fromkeys(edit["file"] for edit in proposal.edits))
                 print(f"GASの変更案 {len(proposal.edits)} 件（{names}）")
             else:

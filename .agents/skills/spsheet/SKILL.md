@@ -39,7 +39,7 @@ description: Analyze Google Sheets, maintain analysis notes, and prepare or subm
 ## 変更
 
 - 調査だけの依頼では変更案を作らない．値の開示とシートの変更は別の判断であり，人がセル値を共有しても書き込みの承認にはならない．
-- 編集やタブ作成は[変更案の作成・送信](../../../docs/operator/write.md)，GASの修正は[GASの変更案](../../../docs/operator/gas.md#gasの変更案を作る)に従う．既存の書式に合わせるときは構造の `cell_formats` を確かめ，値だけの更新で書式を上書きしない．
+- 編集やタブ作成は[変更案の作成・送信](../../../docs/operator/write.md)，GASの修正は[GASの変更案](../../../docs/operator/gas.md#gasの変更案を作る)に従う．変更案は `plan --changes` で作る．ピボットテーブルは `add` と `pivot` を組み合わせる．既存の書式に合わせるときは構造の `cell_formats` を確かめ，値だけの更新で書式を上書きしない．
 - 提案だけの依頼では送信しない．人の確認を経た適用を依頼されたら `--send-for-review`，自動適用まで明確に委任されたときだけ `--send` を付ける．GAS候補の出力は原本への適用ではない．
 
 ## 結果と完了待ち

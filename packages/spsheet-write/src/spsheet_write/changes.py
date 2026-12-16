@@ -11,7 +11,7 @@ from urllib.parse import quote_plus
 from spsheet_core import ID, cell, column_number
 from spsheet_core.google import metadata_sheets
 from . import formatting
-from .plan import LOCAL_TAB_CELLS, Plan, ReviewError, check, integer, label
+from .plan import LOCAL_TAB_CELLS, Pivot, ReviewError, check, integer, label
 
 
 class SendRejected(Exception):
@@ -106,6 +106,8 @@ class Batch:
     payload: bytes | None = None
 
 
+ID_OPERATIONS = {"write", "format", "validation", "conditional", "sort"}
+
 OPERATIONS = {
     "add": ("タブを追加", "rows cols"),
     "rename": ("タブ名を変更", "title"),
@@ -198,7 +200,7 @@ def compile_changes(plan, meta=None, *, allocations=None):
                 check(label(item["group"]), "承認グループ名を確認してください．")
             option_keys = formatting.check_item_keys(op, item, keys)
             if name in tabs and name.startswith("sheet_id:"):
-                check(op in ("write", "format", "validation", "conditional", "sort"),
+                check(op in ID_OPERATIONS,
                       "IDのみの参照は固定範囲の操作に使えます．")
             else:
                 title(name)
@@ -354,13 +356,12 @@ def compile_changes(plan, meta=None, *, allocations=None):
                 check(not append_only.setdefault(source, False), "追記は同じタブを参照する操作と分けてください．")
                 check(isinstance(item["groups"], list) and isinstance(item["metrics"], list)
                       and all(isinstance(m, list) for m in item["metrics"]))
-                pivot = Plan(plan.spreadsheet_id, ids[source], source, item["area"], name,
-                             plan.purpose, tuple(item["groups"]), tuple(map(tuple, item["metrics"])))
+                pivot = Pivot(ids[source], item["area"], item["groups"], item["metrics"])
                 _, top, right, bottom = pivot.bounds
                 check((bottom or top + 1) <= sizes[source][0] and right <= sizes[source][1])
                 check((gid, 0, 0) not in written)
                 written.add((gid, 0, 0))
-                request = pivot.batch(gid)["requests"][1]
+                request = pivot.request(gid)
             elif op == "chart":
                 check(":" not in item["anchor"])
                 anchor = area(gid, item["anchor"], sizes[name])
@@ -519,7 +520,7 @@ def plan_from_obj(obj):
         if "edits" in obj:
             from .gas import GasPlan
             return GasPlan(**obj)
-        return ChangePlan(**obj) if "changes" in obj else Plan.from_dict(obj)
+        return ChangePlan(**obj)
     except (TypeError, RecursionError):
         raise ReviewError("提案ファイルの形式を確認してください．", reason="request_invalid") from None
 
@@ -693,7 +694,7 @@ def review_rows(plan, batch, previous=None, removed=()):
 
 
 class Reviewed(NamedTuple):
-    """Snapshot of the spreadsheet at review time, for both ChangePlan and Plan."""
+    """Snapshot of the spreadsheet at review time."""
     title: str
     meta: Any
     previous: dict | None = None

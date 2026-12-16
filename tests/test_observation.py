@@ -35,6 +35,31 @@ class Observation(OfflineProject):
                                       "rowData": [{"values": [self.cells.get(a1, {})]}]})
         return result
 
+    def test_alias_and_checks_do_not_transfer_approval_or_repeat_an_unknown_send(self):
+        named = plan(op("write", range="B2", values=[[81]]))
+        by_id = ChangePlan(SID, "採点", {"sheet_id:0": 0},
+                           [op("write", "sheet_id:0", range="B2", values=[[81]])])
+        guarded = ChangePlan(SID, "採点", by_id.tabs, by_id.changes, [{"sheet": "sheet_id:0", "range": "A2"}])
+        reviewed = cli.target(self.http, by_id)
+        for changed in (named, guarded):
+            self.assertEqual(engine.fingerprint(by_id), engine.fingerprint(changed))
+            with self.assertRaises(ReviewError):
+                cli.apply_once(self.http, changed, reviewed)
+        self.http.batch_update.assert_not_called()
+        store = engine.Store(self.project / "synthetic.sqlite")
+        self.addCleanup(store.db.close)
+        def confirm(proposal, http, *, session, project):
+            session.applied(cli.apply_once(http, proposal, cli.target(http, proposal),
+                                           on_approval=session.on_approval, before_send=session.before_send))
+
+        self.enterContext(patch.object(cli, "review", confirm))
+        self.http.batch_update.side_effect = TimeoutError()
+        connect = lambda: self.http
+        self.assertEqual(engine.process(store, named, connect).status, "unknown")
+        self.assertEqual(engine.process(store, guarded, connect).status, "duplicate")
+        self.assertEqual(engine.process(store, by_id, connect, retry=True).status, "duplicate")
+        self.http.batch_update.assert_called_once()
+
     def test_id_only_shared_key_and_subset_bound_to_original(self):
         old = "private-canary"
         self.cells["A2"] = {"userEnteredValue": {"stringValue": old}}

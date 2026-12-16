@@ -1,10 +1,8 @@
-"""A proposal describes one pivot table. Never accept API request bodies."""
-import json
+"""Shared proposal validation and pivot request construction."""
 import re
-from dataclasses import asdict, dataclass, fields
-from pathlib import Path
+from dataclasses import dataclass, fields
 
-from spsheet_core import ID, column_number
+from spsheet_core import column_number
 
 FUNCTIONS = {
     "SUM": "合計", "AVERAGE": "平均", "COUNT": "数値の個数",
@@ -49,25 +47,13 @@ def proposal_fields(plan):
 
 
 @dataclass(frozen=True)
-class Plan:
-    spreadsheet_id: str
+class Pivot:
     source_id: int
-    source: str
     area: str
-    title: str
-    purpose: str
-    groups: tuple[str, ...]
-    metrics: tuple[tuple[str, str, str], ...]
+    groups: list
+    metrics: list
 
     def __post_init__(self):
-        if not isinstance(self.spreadsheet_id, str) or not ID.fullmatch(self.spreadsheet_id) or len(self.spreadsheet_id) > 200:
-            raise ValueError("スプレッドシートIDを確認してください．")
-        if type(self.source_id) is not int or not 0 <= self.source_id < 2**31:
-            raise ValueError("元タブのIDを確認してください．")
-        if not label(self.source) or not label(self.title) or re.search(r"[:\\/?*\[\]]", self.title):
-            raise ValueError("タブ名を確認してください．")
-        if self.title.casefold() == self.source.casefold() or not label(self.purpose, 300):
-            raise ValueError("新しいタブ名と作成目的を指定してください．")
         if not isinstance(self.area, str) or not RANGE.fullmatch(self.area):
             raise ValueError("範囲は見出しを含む B1:F500 または B1:F の形式で指定してください．")
         left, top, right, bottom = self.bounds
@@ -96,39 +82,7 @@ class Plan:
                 return column_number(col) - left - 1
         raise ValueError("分類と集計には範囲内の列記号を指定してください．")
 
-    def save(self, path: Path):
-        data = json.dumps(asdict(self), ensure_ascii=False, indent=2).encode("utf-8")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("xb") as f:
-            f.write(data)
-
-    @classmethod
-    def from_dict(cls, data):
-        try:
-            data = dict(data)
-            if (not isinstance(data["groups"], list) or not isinstance(data["metrics"], list)
-                    or not all(isinstance(m, list) for m in data["metrics"])):
-                raise TypeError
-            data["groups"] = tuple(data["groups"])
-            data["metrics"] = tuple(tuple(m) for m in data["metrics"])
-            return cls(**data)
-        except (KeyError, TypeError, RecursionError, json.JSONDecodeError, UnicodeError):
-            raise ValueError("提案ファイルの形式が不正です．") from None
-
-    def summary(self):
-        rows = [
-            f"追加するタブ　{self.title}",
-            f"目的　{self.purpose}",
-            f"対象ID　{self.spreadsheet_id}",
-            f"元タブ　{self.source}（ID {self.source_id}）",
-            f"参照範囲　{self.area}（{self.bounds[1]} 行目が見出し）",
-            "行の分類　" + " → ".join(f"{col} 列" for col in self.groups),
-            "", "集計項目",
-        ]
-        rows.extend(f"  {name}　{col} 列の{FUNCTIONS[op]}" for op, col, name in self.metrics)
-        return "\n".join(rows)
-
-    def batch(self, sheet_id):
+    def request(self, sheet_id):
         left, top, right, bottom = self.bounds
         source = dict(sheetId=self.source_id, startColumnIndex=left, endColumnIndex=right,
                       startRowIndex=top - 1)
@@ -142,10 +96,7 @@ class Plan:
                        for op, col, name in self.metrics],
             "valueLayout": "HORIZONTAL",
         }
-        return {"requests": [
-            {"addSheet": {"properties": {"sheetId": sheet_id, "title": self.title}}},
-            {"updateCells": {
-                "start": {"sheetId": sheet_id, "rowIndex": 0, "columnIndex": 0},
-                "rows": [{"values": [{"pivotTable": pivot}]}], "fields": "pivotTable",
-            }},
-        ]}
+        return {"updateCells": {
+            "start": {"sheetId": sheet_id, "rowIndex": 0, "columnIndex": 0},
+            "rows": [{"values": [{"pivotTable": pivot}]}], "fields": "pivotTable",
+        }}

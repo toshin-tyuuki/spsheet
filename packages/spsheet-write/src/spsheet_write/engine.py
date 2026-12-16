@@ -6,28 +6,82 @@ import secrets
 import sqlite3
 import time
 from decimal import Decimal, InvalidOperation
+from itertools import product
 
 from spsheet_core import access
 from spsheet_core import outcome
 from spsheet_write import cli
-from spsheet_write.changes import ChangePlan, OPERATIONS, ReviewError, SendRejected, destructive
+from spsheet_write.changes import ChangePlan, ID_OPERATIONS, OPERATIONS, ReviewError, SendRejected, destructive
 from .plan import proposal_fields
 
 
-def fingerprint(plan, *, legacy=False):
-    # Preserve the v4/v5 registry's ASCII JSON; approval also binds reference-only tabs.
-    data = proposal_fields(plan)
-    if isinstance(plan, ChangePlan) and not legacy:
-        data.pop("checks", None)
-        used = {item["sheet"] for item in data["changes"]}
-        used.update(item["source"] for item in data["changes"] if item["op"] == "pivot")
-        data["tabs"] = {name: gid for name, gid in plan.tabs.items() if name in used}
+def _digest(data):
+    # Released writers hashed ASCII JSON, including its default Unicode escapes.
     return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def classify(plan, managed):
+def _operation_fields(plan):
+    data = proposal_fields(plan)
+    data.pop("checks", None)
+    used = {item["sheet"] for item in data["changes"]}
+    used.update(item["source"] for item in data["changes"] if item["op"] == "pivot")
+    data["tabs"] = {name: gid for name, gid in plan.tabs.items() if name in used}
+    return data
+
+
+def _retarget(data, names):
+    changes = []
+    for item in data["changes"]:
+        item = dict(item, sheet=names.get(item["sheet"], item["sheet"]))
+        if item["op"] == "pivot":
+            item["source"] = names.get(item["source"], item["source"])
+        changes.append(item)
+    return dict(data, tabs={names.get(k, k): v for k, v in data["tabs"].items()}, changes=changes)
+
+
+def fingerprint(plan, *, legacy=False):
+    if legacy or not isinstance(plan, ChangePlan):
+        return _digest(proposal_fields(plan))
+    data = _operation_fields(plan)
+    return _digest(_retarget(data, {k: f"sheet_id:{v}" for k, v in data["tabs"].items()}))
+
+
+def _old_keys(plan, live, db, digest):
+    """Reconstruct pre-normalization keys, including mixed name/ID references."""
     if not isinstance(plan, ChangePlan):
-        return {"create"}, False
+        return
+    yield fingerprint(plan, legacy=True)
+    data = _operation_fields(plan)
+    choices = {}
+    for name, gid in data["tabs"].items():
+        alias = f"sheet_id:{gid}"
+        title = (live or {}).get(gid, name)
+        choices[name] = (title, alias) if title != alias and all(
+            op["op"] in ID_OPERATIONS
+            for op in data["changes"] if op["sheet"] == name) else (title,)
+    if sum(len(values) > 1 for values in choices.values()) > 10:
+        # Mixed spellings grow exponentially. Never sample keys if history could match.
+        if db.execute("""SELECT 1 FROM jobs WHERE book=? AND digest<>?
+                         UNION ALL SELECT 1 FROM reservations r
+                         LEFT JOIN reservation_owners o ON o.digest=r.digest
+                         LEFT JOIN attempts a ON a.attempt_id=o.owner_attempt
+                         WHERE r.digest<>? AND (a.book IS NULL OR (a.book=? AND a.selected_count=?))""",
+                      (plan.spreadsheet_id, digest, digest,
+                       plan.spreadsheet_id, len(plan.changes))).fetchone():
+            raise ReviewError("旧履歴のタブ指定を安全に照合できません．", reason="history_db")
+        return
+    for values in product(*choices.values()):
+        yield _digest(_retarget(data, dict(zip(choices, values))))
+    if len(data["changes"]) == 2:
+        add, pivot = data["changes"]
+        if add["op"] == "add" and pivot["op"] == "pivot":
+            gid = plan.tabs[pivot["source"]]
+            yield _digest(dict(spreadsheet_id=plan.spreadsheet_id, title=add["sheet"],
+                               source_id=gid, source=(live or {}).get(gid, pivot["source"]),
+                               **{k: pivot[k] for k in ("area", "groups", "metrics")}))
+
+
+def classify(plan, managed):
     required = set()
     manual = bool(plan.checks)
     for item in plan.changes:
@@ -70,7 +124,7 @@ class Store(access.Store):
                 return "禁止"
             if mode != "許可":
                 manual = True
-            if action == "append" and isinstance(plan, ChangePlan):
+            if action == "append":
                 gids = {plan.tabs[item["sheet"]] for item in plan.changes if item["op"] == "append" and item["sheet"] in plan.tabs}
                 if not gids or any(not self.allows_append(book, gid) for gid in gids):
                     manual = True
@@ -112,25 +166,25 @@ class Store(access.Store):
             return "applied", None if last == "rejected" else success
         return ("rejected", rejection) if rejection else ("none", None)
 
-    def _bind_legacy(self, legacy, digest):
-        # Preserve the old digest as evidence while pinning the matching canonical digest.
-        # The alias is only made when a caller presents the corresponding old form.
-        row = self.db.execute("SELECT book FROM jobs WHERE digest=?", (legacy,)).fetchone()
-        if row:
-            canonical_exists = self.db.execute(
-                "SELECT 1 FROM reservations WHERE digest=?", (digest,)
-            ).fetchone()
-            self.db.execute(
-                "INSERT OR IGNORE INTO legacy_job_aliases "
-                "(legacy_digest,canonical_digest,book,created,reservation_owned) VALUES(?,?,?,?,?)",
-                (legacy, digest, row[0], int(time.time()), 0 if canonical_exists else 1),
-            )
-            if not canonical_exists:
-                self.db.execute("INSERT OR IGNORE INTO reservations VALUES(?)", (digest,))
-            return True
-        return bool(self.db.execute(
-            "SELECT 1 FROM legacy_job_aliases WHERE canonical_digest=?", (digest,)
-        ).fetchone())
+    def _prior_keys(self, plan, digest, live=None):
+        prior = {key for key, in self.db.execute(
+            "SELECT legacy_digest FROM legacy_job_aliases WHERE canonical_digest=?", (digest,))}
+        for key in set(_old_keys(plan, live, self.db, digest)) - {digest}:
+            if self.db.execute("SELECT 1 FROM jobs WHERE digest=? UNION ALL "
+                               "SELECT 1 FROM reservations WHERE digest=? UNION ALL "
+                               "SELECT 1 FROM legacy_job_aliases WHERE canonical_digest=?",
+                               (key, key, key)).fetchone():
+                prior.add(key)
+        return prior - {digest}
+
+    def _bind_legacy(self, legacy, digest, book):
+        # A reservation without a job may be an applied subset. Keep it opaque.
+        owned = self.db.execute("INSERT OR IGNORE INTO reservations VALUES(?)", (digest,)).rowcount
+        self.db.execute(
+            "INSERT OR IGNORE INTO legacy_job_aliases "
+            "(legacy_digest,canonical_digest,book,created,reservation_owned) VALUES(?,?,?,?,?)",
+            (legacy, digest, book, int(time.time()), owned),
+        )
 
     def _reserve_job(self, plan, book, digest, proposal_ref, status):
         """Create the attempt, owned reservation and job inside the caller's transaction."""
@@ -149,20 +203,29 @@ class Store(access.Store):
 
     def claim(self, plan, book=None):
         digest = fingerprint(plan)
-        legacy = fingerprint(plan, legacy=True) if isinstance(plan, ChangePlan) else digest
         with self.db:
-            if self._bind_legacy(legacy, digest):
+            if not self.db.in_transaction:
+                self.db.execute("BEGIN IMMEDIATE")
+            prior = self._prior_keys(plan, digest)
+            if prior:
+                for key in prior:
+                    self._bind_legacy(key, digest, plan.spreadsheet_id)
                 return None
             if self._reserve_job(plan, book or plan.spreadsheet_id, digest, digest, "確認中"):
                 return digest
         return None
 
-    def _retry_history(self, digest, legacy):
+    def _retry_history(self, digest, prior):
         """Read-only decision shared by duplicate guidance and the locked human retry.
 
         The caller holds the execution lock. A previous review left unfinished
         by an interrupted process did not cross the dispatch boundary.
         """
+        if len(prior) > 1:
+            return None
+        legacy = next(iter(prior), digest)
+        if prior and not self.db.execute("SELECT 1 FROM jobs WHERE digest=?", (legacy,)).fetchone():
+            return None
         owner = self.db.execute(
             "SELECT owner_attempt FROM reservation_owners WHERE digest=?", (digest,)
         ).fetchone()
@@ -175,6 +238,11 @@ class Store(access.Store):
             "SELECT attempt_id,state,effect FROM attempts WHERE proposal_ref IN (?,?)",
             (digest, legacy),
         ).fetchall()
+        if prior:
+            old_owner = self.db.execute("SELECT owner_attempt FROM reservation_owners WHERE digest=?",
+                                        (legacy,)).fetchone()
+            if old_owner and not any(identifier == old_owner[0] for identifier, _, _ in attempts):
+                return None
         if owner and not any(identifier == owner[0] for identifier, _, _ in attempts):
             return None
         safe = {"PREPARED", "REVIEW", "READY", "REJECTED_NOT_APPLIED",
@@ -198,8 +266,8 @@ class Store(access.Store):
     def duplicate(self, plan, *, retry=False, new_append_after=None):
         """This request has no selection, no effect and no new attempt."""
         digest = fingerprint(plan)
-        legacy = fingerprint(plan, legacy=True) if isinstance(plan, ChangePlan) else digest
-        review = not retry and new_append_after is None and self._retry_history(digest, legacy) is not None
+        review = not retry and new_append_after is None and self._retry_history(
+            digest, self._prior_keys(plan, digest)) is not None
         if review and (key := append_semantic_key(plan)) is not None:
             # A numerically equivalent append may already have succeeded or be
             # unresolved even when this exact proposal failed before sending.
@@ -216,11 +284,12 @@ class Store(access.Store):
     def claim_retry(self, plan, book=None):
         """Create a human-confirmed attempt only after a known pre-send outcome."""
         digest = fingerprint(plan)
-        legacy = fingerprint(plan, legacy=True) if isinstance(plan, ChangePlan) else digest
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            self._bind_legacy(legacy, digest)
-            history = self._retry_history(digest, legacy)
+            prior = self._prior_keys(plan, digest)
+            for key in prior:
+                self._bind_legacy(key, digest, plan.spreadsheet_id)
+            history = self._retry_history(digest, prior)
             if history is None:
                 return None
             owner, opaque = history
@@ -303,7 +372,7 @@ class Store(access.Store):
             return False
 
     def start_send(self, digest, plan, *, attempt_id, automatic=False, retry_of=None,
-                   total_count=None, policy_snapshot=None, new_append_after=None):
+                   total_count=None, policy_snapshot=None, new_append_after=None, live=None):
         selected = fingerprint(plan)
         with self.db:
             # A manager can change grants during a review or a network read.
@@ -343,6 +412,15 @@ class Store(access.Store):
                     raise ReviewError("同一の追記または未確定の予約があります．履歴を照合してください．", reason="already_submitted")
             elif new_append_after is not None:
                 raise ReviewError("承認対象に追記がありません．", reason="approval_mismatch")
+            # Only the live catalog can recover old name-based keys from ID-only drafts.
+            prior = self._prior_keys(plan, selected, live)
+            if prior and new_append_after is None and not (
+                    retry_of == selected and self._retry_history(selected, prior) is not None):
+                # No dispatch writes yet. Keep the alias even when this review is refused.
+                for key in prior:
+                    self._bind_legacy(key, selected, plan.spreadsheet_id)
+                self.db.commit()
+                raise ReviewError("選択した変更は受付済みです．履歴を確認してください．", reason="already_submitted")
             reservation_digest = (digest if new_append_after is not None
                                   or (retry_of and selected == retry_of) else selected)
             if not self.reserve_owned(reservation_digest, attempt_id, proposal_ref, op_ids,
@@ -420,24 +498,22 @@ class Store(access.Store):
 def operations(plan):
     if isinstance(plan, ChangePlan):
         return ", ".join(dict.fromkeys(OPERATIONS[item["op"]][0] for item in plan.changes))
-    return "GASソースの変更" if hasattr(plan, "edits") else "ピボットテーブルを作成"
+    return "GASソースの変更"
 
 
 def operation_count(plan):
-    return len(plan.changes) if isinstance(plan, ChangePlan) else len(plan.edits) if hasattr(plan, "edits") else 1
+    return len(plan.changes) if isinstance(plan, ChangePlan) else len(plan.edits)
 
 
 def attempt_action(plan):
-    return "sheets_write" if isinstance(plan, ChangePlan) else "gas" if hasattr(plan, "edits") else "pivot_create"
+    return "sheets_write" if isinstance(plan, ChangePlan) else "gas"
 
 
 def selected_op_ids(plan):
     if isinstance(plan, ChangePlan):
         ids = getattr(plan, "_op_ids", tuple(range(len(plan.changes))))
         return tuple(str(value) for value in ids)
-    if hasattr(plan, "edits"):
-        return tuple(str(number) for number in range(1, len(plan.edits) + 1))
-    return ("0",)
+    return tuple(str(number) for number in range(1, len(plan.edits) + 1))
 
 
 def append_semantic_key(plan, *, legacy=False):
@@ -547,7 +623,7 @@ class Session:
         self.store.start_send(self.digest, plan, automatic=self.automatic,
                               retry_of=self.retry_of, attempt_id=self.attempt_id,
                               total_count=self.total, policy_snapshot=self.policy_snapshot,
-                              new_append_after=self.new_append_after)
+                              new_append_after=self.new_append_after, live=reviewed.batch.names)
         self.approved_count = count
         self.submitted = plan, reviewed
         self.stage = "dispatch"
@@ -558,10 +634,14 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
     if retry and new_append_after is not None:
         return outcome.Outcome("invalid", "再確認と追記の再入力は同時に指定できません．")
     require_review = require_review or retry or new_append_after is not None
-    if new_append_after is not None:
-        digest = store.claim_new_append(plan, new_append_after)
-    else:
-        digest = store.claim_retry(plan) if retry else store.claim(plan)
+    try:
+        if new_append_after is not None:
+            digest = store.claim_new_append(plan, new_append_after)
+        else:
+            digest = store.claim_retry(plan) if retry else store.claim(plan)
+    except ReviewError as exc:
+        return outcome.Outcome("rejected", str(exc), reason=exc.reason, stage="admission",
+                               backend="sheets", proposed_count=operation_count(plan))
     if not digest:
         return store.duplicate(plan, retry=retry, new_append_after=new_append_after)
     attempt_id = store.attempt_for(digest)
@@ -633,7 +713,7 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
         return unsent("declined", "見送り")
 
     try:
-        if isinstance(plan, ChangePlan) and any(
+        if any(
                 "artifact" in guard and guard["artifact"]["project"] != project for guard in plan.checks):
             raise ReviewError("照合元の案件が一致しません．", reason="request_invalid")
         session.policy_snapshot = store.snapshot_policy(plan.spreadsheet_id)
@@ -644,7 +724,7 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
         http = connect()
         if not store.transition_attempt(attempt_id, "PREPARED", "REVIEW"):
             raise ReviewError("試行状態を確認できません．", reason="history_db")
-        if (isinstance(plan, ChangePlan) and (decision != "許可" or require_review)
+        if ((decision != "許可" or require_review)
                 and (len(cli.approval_groups(plan)) > 1 or any(destructive(item) for item in plan.changes))):
             return show_manual_review(http)
         reviewed = cli.target(http, plan)
@@ -653,11 +733,11 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
                 store.set_book_title(plan.spreadsheet_id, reviewed.title)
             except sqlite3.Error:
                 pass
-        if reviewed.batch is not None and not reviewed.batch.requests:
+        if not reviewed.batch.requests:
             return unsent("no_change", "変更なし")
         if decision == "許可" and not require_review:
             batch = reviewed.batch
-            if not batch or not (batch.rich or batch.formulas or batch.overwrites):
+            if not (batch.rich or batch.formulas or batch.overwrites):
                 session.automatic = True
                 gid = cli.apply_once(http, plan, reviewed, before_send=session.before_send,
                                      on_approval=session.on_approval, approval_origin="policy")

@@ -97,6 +97,8 @@ def suggestion_from_args(parser: argparse.ArgumentParser, args: argparse.Namespa
         spreadsheet_id = extract_spreadsheet_id(args.spreadsheet_id)
         if spreadsheet_id is None:
             fail("--id: IDまたはURLの形式が正しくありません")
+    if args.save_as == "":
+        fail("--save-as に保存先を指定してください")
     verify = getattr(args, "verify", None)
     if verify is not None:
         if any((args.suggest, args.range_note, args.mask_group, args.save_as,

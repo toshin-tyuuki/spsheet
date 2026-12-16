@@ -143,7 +143,7 @@ class AutoTest(unittest.TestCase):
         self.http.batch_update.side_effect = self.rejection(403)
         outcome = self.process(PLAN)
         self.assertEqual((outcome.status, outcome.effect, outcome.reason), ("rejected", "none", "google_permission"))
-        self.assertEqual((outcome.stage, outcome.selected_count), ("dispatch", 1))
+        self.assertEqual((outcome.stage, outcome.selected_count), ("dispatch", 2))
         self.assertEqual(self.store.attempt_stage(outcome.attempt_id), "dispatch")
         self.assertIn("HTTP 403", outcome)
         self.assertNotIn("secret-canary", outcome + str(self.store.history()))
@@ -164,13 +164,13 @@ class AutoTest(unittest.TestCase):
         self.assertNotIn("secret-canary", str(first.project("write", "R-" + "0" * 32)))
         second = self.process(PLAN)
         self.assertEqual((second.status, second.reason, second.selected_count, second.unselected_count),
-                         ("duplicate", "retry_available", 0, 1))
+                         ("duplicate", "retry_available", 0, 2))
         ref = "R-" + "0" * 32
         self.assertEqual(self.store.attempt_stage(first.attempt_id), "prepare")
         for result in (first, second):
             public = result.project("write", ref)
             self.assertEqual((public["proposed_count"], public["selected_count"], public["unselected_count"]),
-                             (1, 0, 0))
+                             (2, 0, 0))
             self.assertEqual((public["history"], public["safe_next"], public["retryability"]),
                              ("not_asserted", "ask_human_review", "never_same_attempt"))
         self.http.batch_update.assert_not_called()
@@ -659,8 +659,8 @@ class AutoTest(unittest.TestCase):
                 self.http.batch_update.reset_mock()
                 result = self.process(proposal)
                 self.assertEqual((result.status, result.grant_result, result.selected_count, result.unselected_count),
-                                 (status, "failed", 1, omitted))
-                self.assertEqual(self.store.attempt(result.attempt_id)[6:9], ("APPLIED", 1, omitted))
+                                 (status, "failed", len(chosen.changes), omitted))
+                self.assertEqual(self.store.attempt(result.attempt_id)[6:9], ("APPLIED", len(chosen.changes), omitted))
                 self.assertEqual(self.store.history()[0][2], "確認して適用")
                 self.http.batch_update.assert_called_once()
                 error.assert_called_once()
@@ -700,7 +700,7 @@ class AutoTest(unittest.TestCase):
 
     def test_closed_result_view_after_dispatch_stays_unknown(self):
         def dispatched_then_closed(proposal, _http, *, session=None, project=None):
-            session.before_send(proposal, None)
+            session.before_send(proposal, cli.target(_http, proposal))
             return 1
 
         with patch.object(cli, "review", side_effect=dispatched_then_closed):
@@ -733,6 +733,89 @@ class AutoTest(unittest.TestCase):
             cli.main(["plan", "--changes", str(draft), "-o", str(saved), "--send", "--wait", "1"])
         run.assert_not_called()
         self.assertFalse(saved.exists())
+
+    def test_tab_identity_is_independent_of_approval(self):
+        named = plan(op("write", range="A1", values=[[7]]))
+        alias = ChangePlan(SID, "照合あり", {"sheet_id:0": 0},
+                           [dict(named.changes[0], sheet="sheet_id:0")],
+                           [{"sheet": "sheet_id:0", "range": "A2"}])
+        self.assertEqual(engine.fingerprint(named), engine.fingerprint(alias))
+        self.assertNotEqual(engine.fingerprint(named, legacy=True), engine.fingerprint(alias, legacy=True))
+        digest = self.store.claim(named)
+        self.store.record(digest, "見送り")
+        self.assertIsNone(self.store.claim(alias))
+        self.assertIsNotNone(self.store.claim_retry(alias))
+
+    def test_old_named_job_blocks_id_selection_and_retry(self):
+        named = plan(op("write", range="A1", values=[[7]]))
+        alias = ChangePlan(SID, "ID指定", {"sheet_id:0": 0}, [dict(named.changes[0], sheet="sheet_id:0")])
+        old = engine.fingerprint(named, legacy=True)
+        with self.store.db:
+            self.store.db.execute("INSERT INTO jobs VALUES(?,?,?,?,?)", (old, SID, 1, "自動適用", "入力"))
+        digest = self.store.claim(alias)
+        attempt = self.store.attempt_for(digest)
+        self.store.transition_attempt(attempt, "PREPARED", "REVIEW")
+        with self.assertRaisesRegex(ReviewError, "受付済み"):
+            self.store.start_send(digest, alias, attempt_id=attempt, live={0: "明細"})
+        self.assertEqual(self.store.attempt(attempt)[6], "REVIEW")
+        self.assertIsNone(self.store.claim_retry(alias))
+
+    def test_partial_alias_reservation_survives_unknown_and_reopen(self):
+        named = plan(op("write", range="A1", values=[[7]]))
+        alias = ChangePlan(SID, "ID指定", {"sheet_id:0": 0}, [dict(named.changes[0], sheet="sheet_id:0")])
+        original = plan(*named.changes, ADD)
+        chosen = selected_plan(original, approval_groups(original), [True, False])
+        digest = self.store.claim(original)
+        attempt = self.store.attempt_for(digest)
+        self.store.transition_attempt(attempt, "PREPARED", "REVIEW")
+        self.store.start_send(digest, chosen, attempt_id=attempt, total_count=2)
+        other = engine.Store(self.home / "history.sqlite")
+        self.addCleanup(other.db.close)
+        self.assertIsNone(other.claim(alias))
+        self.assertIsNone(other.claim_retry(alias))
+
+    def test_too_many_old_spellings_never_skip_opaque_reservations(self):
+        tabs = {f"表{i}": i for i in range(11)}
+        proposal = ChangePlan(SID, "照合", tabs, [op("write", k, range="A1", values=[[1]]) for k in tabs])
+        with self.store.db:
+            self.store.db.execute("INSERT INTO reservations VALUES(?)", ("a" * 64,))
+        result = self.process(proposal)
+        self.assertEqual((result.status, result.reason), ("rejected", "history_db"))
+        self.connect.assert_not_called()
+
+    def test_mixed_old_reservation_blocks_partial_approval(self):
+        old = ChangePlan(SID, "旧版", {"明細": 0, "sheet_id:8": 8}, [
+            op("write", range="A1", values=[[7]]), op("write", "sheet_id:8", range="A2", values=[[8]])])
+        original = ChangePlan(SID, "再提案", {"sheet_id:0": 0, "集計": 8}, [
+            dict(old.changes[0], sheet="sheet_id:0"), dict(old.changes[1], sheet="集計"), ADD])
+        chosen = selected_plan(original, approval_groups(original), [True, True, False])
+        key = engine.fingerprint(old, legacy=True)
+        with self.store.db:
+            self.store.db.execute("INSERT INTO reservations VALUES(?)", (key,))
+        digest = self.store.claim(original)
+        attempt = self.store.attempt_for(digest)
+        self.store.transition_attempt(attempt, "PREPARED", "REVIEW")
+        with self.assertRaisesRegex(ReviewError, "受付済み"):
+            self.store.start_send(digest, chosen, attempt_id=attempt, live={0: "明細", 8: "集計"})
+        self.assertIsNone(self.store.claim(chosen))
+        self.assertIsNone(self.store.claim_retry(chosen))
+        self.assertTrue(self.store.db.execute("SELECT 1 FROM reservations WHERE digest=?", (key,)).fetchone())
+
+    def test_legacy_pivot_digest_blocks_generic_creation(self):
+        import hashlib
+        old = dict(spreadsheet_id=SID, source_id=0, source="明細", area="B3:G", title="部門別",
+                   groups=["B", "D"], metrics=[["SUM", "G", "金額"], ["COUNTA", "C", "件数"]])
+        key = hashlib.sha256(json.dumps(old, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        with self.store.db:
+            self.store.db.execute("INSERT INTO jobs VALUES(?,?,?,?,?)", (key, SID, 1, "自動適用", "作成"))
+        by_id = ChangePlan(SID, "集計", {"sheet_id:0": 0},
+                           [PLAN.changes[0], dict(PLAN.changes[1], source="sheet_id:0")])
+        self.assertEqual(engine.fingerprint(by_id), engine.fingerprint(PLAN))
+        self.allow("create")
+        self.assertEqual(self.process(by_id).reason, "already_submitted")
+        self.http.batch_update.assert_not_called()
+        self.assertIsNone(self.store.claim(PLAN))
+        self.assertIsNone(self.store.claim_retry(PLAN))
 
     def test_old_history_still_blocks_replay(self):
         proposal = plan(ADD)  # Includes an unused tab, counted in the old digest.
@@ -774,7 +857,7 @@ class AutoTest(unittest.TestCase):
                 if clicks == "見送る":
                     button(root, "今回は見送る").invoke()
                 else:
-                    button(root, "確認してタブを追加").invoke()
+                    button(root, "確認して適用").invoke()
                     close_buttons = [w for w in widgets(root)
                                      if isinstance(w, ttk.Button) and w.cget("text") == "閉じる"]
                     # The request is still running until the worker result callback fires.
@@ -868,7 +951,7 @@ class AutoTest(unittest.TestCase):
         def choose(root):
             buttons = list(widgets(root))
             next(b for b in buttons if isinstance(b, ttk.Radiobutton) and b.cget("value") == "always").invoke()
-            next(b for b in buttons if isinstance(b, ttk.Button) and b.cget("text") == "確認してタブを追加").invoke()
+            next(b for b in buttons if isinstance(b, ttk.Button) and b.cget("text") == "確認して適用").invoke()
             def close():
                 button = next(b for b in buttons if isinstance(b, ttk.Button) and b.winfo_exists() and b.cget("text") == "閉じる")
                 if button.instate(["disabled"]):

@@ -340,8 +340,8 @@ class ArgumentTest(HookCase):
             (["request", "gas", "--project", "a", "--standalone"], []),
         ]:
             self.assertEqual(list(guard.operands("spsheet-read", args)), expected)
-        plan = ["plan", "--metric", "SUM", "score", "guard.py", "--metric", "COUNT", "id", "count", "-op.json"]
-        self.assertEqual(list(guard.operands("spsheet-write", plan)), [("p.json", True)])
+        plan = ["plan", "--changes", "draft.json", "-op.json"]
+        self.assertEqual(list(guard.operands("spsheet-write", plan)), [("draft.json", False), ("p.json", True)])
         self.check([(codex("spsheet-write", *plan), ALLOW, ALLOW),
                     (sh("spsheet-read show input.json --sheet guard.py"), ALLOW, ALLOW),
                     (sh("spsheet-read show input.json --sheet S --section errors --limit 2"), ALLOW, ALLOW),
@@ -352,12 +352,9 @@ class ArgumentTest(HookCase):
             for options in [["-o", "old", "--output=new"], ["--output", "old", "-onew"]]:
                 with self.subTest(name=name, options=options):
                     self.assertEqual(list(guard.cli_operands(name, prefix + options)), [("new", True)])
-        plan = guard.cli_parser(guard.CLI_ARGS["write plan"]).parse_args([
-            "--metric", "SUM", "score", "total", "--metric", "COUNT", "id", "count",
-            "--group", "first", "--group", "second", "--send"])
-        self.assertEqual(plan.metric, [["SUM", "score", "total"], ["COUNT", "id", "count"]])
-        self.assertEqual(plan.group, ["first", "second"])
-        self.assertTrue(plan.send)
+        import argparse
+        with self.assertRaises(argparse.ArgumentError):
+            guard.cli_parser(guard.CLI_ARGS["write plan"]).parse_args(["--metric", "SUM", "A", "total"])
         self.check([
             (sh("spsheet-write plan -o guard.py --output new.json"), ALLOW, ALLOW),
             (sh("spsheet-write plan --output new.json -o guard.py"), "フック", ALLOW),

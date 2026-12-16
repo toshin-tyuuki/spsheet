@@ -9,12 +9,18 @@ from unittest.mock import Mock, patch
 
 from spsheet_get import compact
 from spsheet_write import cli
-from spsheet_write.plan import Plan
 from spsheet_write.changes import ChangePlan
 
 SID = "abcdefghijklmnopqrstuv"
-PLAN = Plan(SID, 0, "明細", "B3:G", "部門別", "予算の確認",
-            ("B", "D"), (("SUM", "G", "金額"), ("COUNTA", "C", "件数")))
+PLAN = ChangePlan(SID, "予算の確認", {"明細": 0}, [
+    dict(op="add", sheet="部門別", rows=1000, cols=26),
+    dict(op="pivot", sheet="部門別", source="明細", area="B3:G", groups=["B", "D"],
+         metrics=[["SUM", "G", "金額"], ["COUNTA", "C", "件数"]]),
+])
+
+
+def pivot_plan(**change):
+    return replace(PLAN, changes=[PLAN.changes[0], {**PLAN.changes[1], **change}])
 
 
 def metadata(comments_view_mode="COMMENTS_VIEW_MODE_OMITTED"):
@@ -51,10 +57,9 @@ class WriteTest(unittest.TestCase):
     @patch("spsheet_core.google.writer")
     def test_plan_and_preview_are_offline(self, writer):
         with redirect_stdout(io.StringIO()):
-            cli.main(["plan", "--id", SID, "--source-id", "0", "--source", "明細",
-                      "--range", "B3:G", "--title", "部門別", "--purpose", "予算の確認",
-                      "--group", "B", "--group", "D", "--metric", "SUM", "G", "金額",
-                      "--metric", "COUNTA", "C", "件数", "-o", str(self.file)])
+            draft = self.file.with_name("draft.json")
+            PLAN.save(draft)
+            cli.main(["plan", "--changes", str(draft), "-o", str(self.file)])
         with patch.object(cli, "review") as review:
             cli.main(["review", str(self.file)])
             review.assert_called_once_with(PLAN, None, project=None)
@@ -62,12 +67,24 @@ class WriteTest(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             PLAN.save(self.file)
 
+    def test_retired_pivot_arguments_and_file_cannot_send(self):
+        with patch.object(cli, "send") as send, redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                cli.main(["plan", "--id", SID, "--source-id", "0", "--source", "明細",
+                          "--range", "B3:G", "--title", "部門別", "--purpose", "予算の確認",
+                          "--group", "B", "--metric", "SUM", "G", "金額", "-o", str(self.file), "--send"])
+            self.assertFalse(self.file.exists())
+            self.file.write_text(json.dumps(dict(spreadsheet_id=SID, source_id=0, source="明細",
+                area="B3:G", title="部門別", purpose="予算の確認", groups=["B"], metrics=[["SUM", "G", "金額"]])))
+            with self.assertRaises(cli.ReviewError):
+                cli.load_plan(self.file)
+            send.assert_not_called()
+
     def test_untrusted_proposal(self):
-        for change in (dict(groups=("A",)), dict(area="A5:B5"), dict(area="A1:ZZZ0"),
-                       dict(title="明細"), dict(source_id=True), dict(purpose="x\ny"),
-                       dict(metrics=(("FORMULA", "D", "集計"),)), dict(groups=("B", "B"))):
+        for change in (dict(groups=["A"]), dict(area="A5:B5"), dict(area="A1:ZZZ0"),
+                       dict(sheet="明細"), dict(metrics=[["FORMULA", "D", "集計"]]), dict(groups=["B", "B"])):
             with self.subTest(change=change), self.assertRaises(ValueError):
-                replace(PLAN, **change)
+                pivot_plan(**change)
         PLAN.save(self.file)
         data = json.loads(self.file.read_bytes())
         data["requests"] = []
@@ -83,7 +100,8 @@ class WriteTest(unittest.TestCase):
         sid, batch = self.http.batch_update.call_args.args
         self.assertEqual(sid, SID)
         add, update = batch["requests"]
-        self.assertEqual(add, {"addSheet": {"properties": {"sheetId": gid, "title": PLAN.title}}})
+        self.assertEqual(add, {"addSheet": {"properties": {"sheetId": gid, "title": "部門別",
+                         "gridProperties": {"rowCount": 1000, "columnCount": 26}}}})
         cells = update["updateCells"]
         self.assertEqual(cells["start"]["sheetId"], gid)
         self.assertEqual(cells["fields"], "pivotTable")
@@ -95,20 +113,17 @@ class WriteTest(unittest.TestCase):
         self.assertEqual(self.http.fetch_sheet_metadata.call_count, 2)
         self.assertNotIn("rowData", self.http.fetch_sheet_metadata.call_args.kwargs["params"]["fields"])
 
-    def test_pivot_id_collision_is_avoided_and_frozen_through_dispatch(self):
-        from spsheet_write import approval
-
+    def test_pivot_id_collision_is_rejected_and_allocation_frozen(self):
         meta = metadata()
         meta["sheets"].append({"properties": {"sheetId": 1, "sheetType": "GRID", "title": "既存",
                                                 "gridProperties": {"rowCount": 10, "columnCount": 3}}})
         # setUp installs a side_effect, which takes precedence over return_value in Mock.
         self.http.fetch_sheet_metadata.side_effect = None
         self.http.fetch_sheet_metadata.return_value = meta
-        with patch.object(approval.secrets, "randbelow", side_effect=[0, 1]) as allocate:
-            reviewed = cli.target(self.http, PLAN)
-            self.assertEqual(reviewed.ticket.allocation, 2)
-            cli.apply_once(self.http, PLAN, reviewed)
-        self.assertEqual(allocate.call_count, 2)
+        with self.assertRaises(cli.ReviewError):
+            cli.target(self.http, PLAN, allocations={"部門別": 1})
+        reviewed = cli.target(self.http, PLAN, allocations={"部門別": 2})
+        cli.apply_once(self.http, PLAN, reviewed)
         update = self.http.batch_update.call_args.args[1]["requests"][0]["addSheet"]
         self.assertEqual(update["properties"]["sheetId"], 2)
 
@@ -175,15 +190,15 @@ class WriteTest(unittest.TestCase):
         self.http.batch_update.assert_called_once()
 
     def test_bounded_source(self):
-        plan = replace(PLAN, area="B3:G100")
-        source = plan.batch(1)["requests"][1]["updateCells"]["rows"][0]["values"][0]["pivotTable"]["source"]
+        plan = pivot_plan(area="B3:G100")
+        source = cli.target(self.http, plan).batch.requests[1]["updateCells"]["rows"][0]["values"][0]["pivotTable"]["source"]
         self.assertEqual(source["endRowIndex"], 100)
         with self.assertRaises(cli.ReviewError):
-            cli.target(self.http, replace(PLAN, area="B3:G101"))
+            cli.target(self.http, pivot_plan(area="B3:G101"))
 
     def test_conflicts(self):
         reviewed = cli.target(self.http, PLAN)
-        for change in (dict(title="別名"), dict(sheetId=3), dict(title=PLAN.title),
+        for change in (dict(title="別名"), dict(sheetId=3), dict(title="部門別"),
                        dict(gridProperties=dict(rowCount=99, columnCount=7))):
             meta = metadata()
             meta["sheets"][0]["properties"].update(change)

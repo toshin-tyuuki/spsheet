@@ -101,12 +101,14 @@ class HandoffTest(OfflineProject):
                 code = cli.main(args + (["--save-as", name] if name else []))
                 result = json.loads(output.getvalue())
                 attempt = store.find_attempt(result["request_ref"])
-                receipt = store.publication_receipt(attempt[0])
                 if name == "manual.json":
-                    self.assertEqual(code, 1)
-                    self.assertIsNone(receipt)
+                    self.assertEqual(code, 2)
+                    self.assertEqual((result["reason"], result["stage"]), ("read_arguments_invalid", "prepare"))
+                    self.assertIn("--save-as", result["hint"])
+                    self.assertIsNone(attempt)
                     self.assertFalse((self.project / "shared" / name).exists())
                     continue
+                receipt = store.publication_receipt(attempt[0])
                 self.assertEqual(code, 0, result)
                 ref = result["public_artifact_ref"]
                 self.assertEqual((ref["scope"], ref["locator"]), ("header", receipt[2]))

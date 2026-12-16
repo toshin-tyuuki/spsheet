@@ -196,7 +196,7 @@ class SheetsContract(unittest.TestCase):
                     }]
                 ranged = (grid(1, 2) if expected_kinds == ["setDataValidation"] else
                           grid(1, 1) if expected_kinds == ["sortRange"] else grid())
-                reviewed = cli.target(self.transport(meta, ranged), proposal, allocation=99, allocations={"入力": 99})
+                reviewed = cli.target(self.transport(meta, ranged), proposal, allocations={"入力": 99, "部門別": 99})
                 payload = reviewed.ticket.payload
                 body = json.loads(payload)
                 self.assertEqual(body.keys(), {"requests"})

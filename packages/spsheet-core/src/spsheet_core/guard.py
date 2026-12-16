@@ -759,13 +759,12 @@ CLI_ARGS = {
     "read review-output": {"path": 1, "--limit": 1, "--all": 0},
     "read check": {"path": 1},
     "write plan": {"--project": 1, "--send": 0, "--send-for-review": 0, "--changes": 1, "--result-format": 1,
-                   "--id": 1, "--source-id": 1, "--source": 1, "--range": 1, "--title": 1,
-                   "--purpose": 1, "--group": 1, "--metric": 3, ("-o", "--output"): 1},
+                   ("-o", "--output"): 1},
     "write review": {"file": 1}, "write apply": {"file": "?"},
     "write retry": {"file": 1, "--new-append": 0, "--after-attempt": 1},
     "auto manage": {}, "auto start": {}, "auto check": {}, "auto check-receiver": {},
 }
-CLI_APPEND = {"--format-range", "--header", "--follow-id", "--suggest", "--range-note", "--mask-group", "--sheet", "--group", "--metric"}
+CLI_APPEND = {"--format-range", "--header", "--follow-id", "--suggest", "--range-note", "--mask-group", "--sheet"}
 CLI_INPUTS = {"path", "file", "changes", "reviewed_cells"}
 CLI_OUTPUTS = {"output", "save_as"}
 

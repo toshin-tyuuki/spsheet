@@ -49,7 +49,7 @@ uv run --locked --no-sync spsheet-write plan --project 受付管理 --changes dr
 
 ## 照合専用範囲
 
-人別の書き戻しでは，書き込み先が空でも行の並びが変わり得る．キー，列見出し，判断に使う値を `checks` に指定する．固定座標だけで意味が決まる場合は省略できる．`sheet` には `tabs` のキー（`sheet_id:42` など）を使う．実行側が実名を解決して人の確認画面に示す．タブIDだけで指定できるのは既存タブの write，format，validation，conditional，sort と照合範囲である．
+人別の書き戻しでは，書き込み先が空でも行の並びが変わり得る．キー，列見出し，判断に使う値を `checks` に指定する．固定座標だけで意味が決まる場合は省略できる．`sheet` には `tabs` のキー（`sheet_id:42` など）を使う．実行側が実名を解決して人の確認画面に示す．タブIDだけで指定できるのは既存タブの write，format，validation，conditional，sort，pivot の参照元と照合範囲である．
 
 ```json
 {
@@ -81,7 +81,7 @@ uv run --locked --no-sync spsheet-write plan --project 受付管理 --changes dr
 | conditional | `range` と `action`（add，update，delete）．詳細は[書式ガイド](formatting.md#条件付き書式conditional) |
 | validation | `range` と規則（`choices`，`type`，`source`，`clear`）．詳細は[書式ガイド](formatting.md#入力規則validation) |
 | chart | `range` の先頭行を見出し，先頭列を分類とする．`kind` は LINE，COLUMN，BAR，AREA．`title` と配置先セル `anchor` も指定 |
-| pivot | 新規タブのA1へ作成．既存タブ名 `source`，見出し込みの `area`（例 B1:F），`groups`（例 ["B"]），`metrics`（例 [["SUM","F","合計"]]） |
+| pivot | 新規タブのA1へ作成．既存タブのキー `source`，見出し込みの `area`（例 B1:F），`groups`（例 ["B"]），`metrics`（例 [["SUM","F","合計"]]） |
 | name / redefine / unname | 名前付き範囲の `name`．追加・変更は `range`，変更・削除は構造JSONの `namedRangeId` を `id` に指定 |
 
 ## まとめて承認する操作
@@ -104,15 +104,21 @@ uv run --locked --no-sync spsheet-write plan --project 受付管理 --changes dr
 {"op":"format","sheet":"受付","range":"A1:C1","style":{"fontFamily":"Arial","fontSize":11,"bold":true,"background":"ACCENT1","textColor":"#FFFFFF","horizontalAlignment":"CENTER","borders":{"bottom":{"style":"SOLID","color":"#234567"}}}}
 ```
 
-## ピボットテーブルだけを作る場合
+## ピボットテーブルを作る場合
 
-`--changes` の代わりに全8項目を引数で指定できる．案件「部門集計」の例．
+下書きの `changes` に，出力先を作る `add` と同じタブを指定した `pivot` を順に書き，通常どおり `plan --changes` に渡す．旧形式の提案ファイルは読み込めない．
 
-```text
-uv run --locked --no-sync spsheet-write plan --project 部門集計 --id abcdefghijklmnopqrstuv --source-id 0 --source 明細 --range B1:F --title 部門別集計 --purpose 部門ごとの件数と金額を比較する --group B --metric COUNTA C 件数 --metric SUM F 合計金額 -o department.plan.json --result-format=json
+```json
+{
+  "spreadsheet_id": "abcdefghijklmnopqrstuv",
+  "purpose": "部門ごとの件数と金額を比較する",
+  "tabs": {"明細": 0},
+  "changes": [
+    {"op": "add", "sheet": "部門別集計", "rows": 1000, "cols": 26},
+    {"op": "pivot", "sheet": "部門別集計", "source": "明細", "area": "B1:F",
+     "groups": ["B"], "metrics": [["COUNTA", "C", "件数"], ["SUM", "F", "合計金額"]]}
+  ]
+}
 ```
 
-- `--id`，`--source-id`，`--source`，`--range`，`--title`，`--purpose`，`--group`，`--metric` がすべて必要で，繰り返せるのは最後の2項目だけである．
-- `--source-id` は構造JSONの `sheet_id`，`--source` はタブの実名である．実名が分からなければ人に確認する．
-- `--range` は見出し行を含める．`B1:F` は末尾を限定せず，`B1:F500` は500行目までを対象にする．
-- `--group` は分類する列を順に1〜5列，`--metric` は集計方法・列・表示名を1〜20組．列記号は元タブ上の位置で，集計方法は SUM，AVERAGE，COUNT（数値の個数），COUNTA（空白以外の個数），MIN，MAX．
+`source` は `tabs` にある既存タブのキー（実名または `sheet_id:番号`），`area` は見出しを含む範囲．`B1:F` は末尾を限定せず，`B1:F500` は500行目までを対象にする．`groups` は分類する列を順に1〜5列，`metrics` は集計方法・列・表示名を1〜20組指定する．列記号は元タブ上の位置で，集計方法は SUM，AVERAGE，COUNT（数値の個数），COUNTA（空白以外の個数），MIN，MAX．

@@ -27,6 +27,7 @@ def main(argv, prog):
 def _read_hint(kind, message):
     """Map pre-effect read argument errors to a safe fixed hint without echoing raw inputs."""
     for token, text in (
+        ("--save-as", "--save-as に共有JSONファイル名を指定してください．"),
         ("--project", "--project に既存の案件名を指定してください．新しい案件は spsheet-read project init で作成します．"),
         ("案件", "--project に既存の案件名を指定してください．新しい案件は spsheet-read project init で作成します．"),
         ("1行", "header の --suggest は1行の範囲にしてください．複数行は cells を使います．"),

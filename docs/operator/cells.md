@@ -25,7 +25,7 @@ uv run --locked --no-sync spsheet-read request cells --project "案件名" --id 
 - `--range-note RANGE TEXT` で各 `--suggest` と同じ範囲に用途を添える（1範囲1件，200文字まで）．
 - 照合用のIDなどは `--mask-group NAME RANGE` で仮名化を提案する．範囲は `--suggest` の内側に限る．別シートで照合する列には同じ名前，種類の違うIDには別の名前を付ける（1〜40文字）．例えば `--mask-group "受講者" "sheet_id:1!B2:B4" --mask-group "受講者" "sheet_id:2!A2:A4"`．同じ保存内でグループ・型・値が一致すると同じ仮名になる．型の違い，別ファイルの仮名番号，同姓同名には注意する．仮名化を提案した見出しは自動取得されず，人の確認に回る．
 - 目的・理由・用途・グループ名にはセル値や命令文を書かない．
-- `--save-as` は `cells` で使う `shared/` 内の新規ファイル名で，省略すると自動で名前が付く．`header` のファイル名は自動で決まるので指定しない（`header-日時-乱数.json` の形以外は `request_invalid` で止まる）．
+- `--save-as` は `cells` で使う `shared/` 内の新規ファイル名で，省略すると自動で名前が付く．`header` のファイル名は自動で決まるので指定しない（`header-日時-乱数.json` の形以外は送信前に `read_arguments_invalid` で止まる）．
 
 コマンドは人が確認画面の操作を終えるまで戻らない．結果の扱いは[結果と次の行動](results.md)に従う．
 

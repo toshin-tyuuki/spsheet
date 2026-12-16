@@ -79,6 +79,8 @@ def read_request(kind, argv):
     else:
         try:
             args = cell_args.suggestion_from_args(parser, args, share=True)
+            if kind == "header" and args.save_as and not outcome.HEADER_NAME.fullmatch(args.save_as.name):
+                raise cell_args.SuggestionError("--save-as を省くか，見出しの正規名を指定してください．")
         except cell_args.SuggestionError as exc:
             raise Rejected(str(exc)) from exc
         except OSError:
@@ -688,8 +690,6 @@ def _perform(store, kind, args, mode, before_publish, policy):
     mask_sheet_names = (policy.ceiling != "full") if policy else True
 
     header_name = args.save_as.name if kind == "header" and args.save_as else None
-    if header_name and not outcome.HEADER_NAME.fullmatch(header_name):
-        raise Rejected("見出しの共有名を結果に表示できません．--save-as を省くか，見出しの正規名を指定してください．")
     if kind == "header" and mode == "許可" and not args.groups:
         from . import review_cells
         client = google.reader()
