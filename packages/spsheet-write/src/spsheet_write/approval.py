@@ -26,12 +26,18 @@ class ReviewTicket:
     warnings: tuple[str, ...]
     payload: bytes
     allocations: tuple[tuple[str, int], ...] = ()
+    impacts: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
 class Approved:
     ticket: ReviewTicket
     origin: str
+    impact_ticket: ReviewTicket | None = None
+
+    def __post_init__(self):
+        if self.ticket.impacts and (self.origin != "human" or self.impact_ticket is not self.ticket):
+            raise ReviewError("現在の削除対象と影響先への追加承認が必要です．", reason="manual_review_required")
 
 
 def issue(plan, reviewed):
@@ -57,6 +63,8 @@ def issue(plan, reviewed):
                for item in plan.changes]
     prerequisites = [plan.tabs, plan.checks]
     render = tuple(review_rows(plan, reviewed.batch, reviewed.previous, reviewed.removed))
+    impacts = tuple(f"{reviewed.batch.lines[number-1]}　→　{detail}" for number, detail in reviewed.impacts)
+    render += tuple(ReviewRow("削除の影響　" + text, "danger") for text in impacts)
     warnings = tuple(name for name, active in (
         ("deletion_or_clear", bool(reviewed.batch.deletions)),
         ("existing_value_overwrite", bool(reviewed.batch.overwrites)),
@@ -66,13 +74,13 @@ def issue(plan, reviewed):
     payload = reviewed.batch.payload
     ref = hashlib.sha256(canonical(proposal_fields(source))).hexdigest()
     return ReviewTicket(ref, proposed_count, selected, canonical(targets), canonical(prerequisites),
-                        observed, render, warnings, payload, allocations)
+                        observed, render, warnings, payload, allocations, impacts)
 
 
-def approve(ticket, origin="human"):
+def approve(ticket, origin="human", *, impact_ticket=None):
     if origin not in ("human", "policy"):
         raise ValueError("承認元を確認してください．")
-    return Approved(ticket, origin)
+    return Approved(ticket, origin, impact_ticket)
 
 
 def validate(approved, plan, reviewed):

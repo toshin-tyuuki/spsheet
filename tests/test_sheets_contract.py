@@ -277,13 +277,16 @@ class SheetsContract(unittest.TestCase):
                     paths = projection(query["fields"][0])
                     self.assertIn("spreadsheetId", paths)
                     self.assertNotIn("comments", paths)  # No comment threads or authors.
-                    self.assertEqual("sheets.data" in paths, bool(index))
+                    self.assertEqual("sheets.data" in paths, bool(index) or removing)
                     if removing:
                         self.assertIn(INCLUDED, DISCOVERY["query"]["commentsViewMode"])
                         self.assertEqual(query["commentsViewMode"], [INCLUDED])
                         self.assertTrue({"sheets.commentAnchors", "commentsViewMode"} <= paths)
                         if not index:
                             self.assertTrue({"sheets.drawings", "sheets.embeddedImages"} <= paths)
+                            self.assertEqual({p for p in paths if p.startswith("sheets.data.rowData.values.")},
+                                             {"sheets.data.rowData.values.pivotTable" + suffix
+                                              for suffix in ("", ".source", ".dataSourceId")})
                         else:
                             self.assertIn("sheets.data.rowMetadata.developerMetadata.metadataId", paths)
                     else:

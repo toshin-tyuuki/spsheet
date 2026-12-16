@@ -17,7 +17,7 @@ from pathlib import Path
 from spsheet_core import google, projects, ID, cell, column, column_number
 
 from . import compact
-from . import redact
+from . import pivot, redact
 from .formula import analyze, bind, derive, uses_decimal_comma, workbook_catalog, workbook_names
 from .cell_selection import CellRange, parse_range
 from .grid_read import GridReadSpec, grid_cells, metadata_sheets, validate_grid_response
@@ -58,14 +58,14 @@ GRID_FIELDS = (
     "spreadsheetId,sheets(properties(sheetId,title,sheetType),data(startRow,startColumn,"
     f"{_DIM_METADATA_PART},"
     "rowData(values("
-    f"userEnteredValue(formulaValue),effectiveValue(errorValue(type)),{_FORMAT_FIELDS_PART},"
+    f"userEnteredValue(formulaValue),effectiveValue(errorValue(type)),{pivot.FIELDS},{_FORMAT_FIELDS_PART},"
     "dataValidation(condition(type,values(userEnteredValue,relativeDate)),strict,showCustomUi)))))"
 )
 GRID_FIELDS_NO_FORMAT = (
     "spreadsheetId,sheets(properties(sheetId,title,sheetType),data(startRow,startColumn,"
     f"{_DIM_METADATA_PART},"
     "rowData(values("
-    "userEnteredValue(formulaValue),effectiveValue(errorValue(type)),"
+    f"userEnteredValue(formulaValue),effectiveValue(errorValue(type)),{pivot.FIELDS},"
     "dataValidation(condition(type,values(userEnteredValue,relativeDate)),strict,showCustomUi)))))"
 )
 FORMAT_FIELDS = (
@@ -297,7 +297,7 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
     scoped_formats = bool(raw_format_ranges)
     include_grid_formats = not no_formats and not scoped_formats
     projection = (
-        ("formula", "error", "data_validation")
+        ("formula", "error", "data_validation", "pivotTable")
         + (("userEnteredFormat",) if include_grid_formats else ())
         + (("inputMessage",) if include_help else ())
     )
@@ -394,6 +394,7 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
             payloads = ()
         else:
             sheet["grid_extraction"] = "complete"
+            sheet["pivot_tables"] = []
             if grid["rowCount"] and grid["columnCount"]:
                 spec = GridReadSpec(spreadsheet_id, props["sheetId"], title,
                                     (0, 0, grid["rowCount"], grid["columnCount"]),
@@ -413,6 +414,8 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
                     if isinstance(item, dict) and item:
                         col_meta[start_c + offset] = item
             for y, x, data in grid_cells(sheet_payload):
+                if "pivotTable" in data:
+                    sheet["pivot_tables"].append({"cell": cell(y, x), **pivot.project(data["pivotTable"])})
                 formula = data.get("userEnteredValue", {}).get("formulaValue")
                 if formula is not None:
                     rows.append((y, x, formula))
@@ -787,6 +790,8 @@ def extract(client, args, reviewed_cells=None, titles=None, *, reviewed_meta=Non
     document = compact.to_v2(mask_ids(result) if disclosure != "limited" and args.mask_ids else result)
     if disclosure == "limited":
         document = redact.limited(document, dialects, pseudonyms)
+    if hasattr(args, "disclosure"):
+        document["disclosure"] = disclosure
     return compact.dumps(document), len(result.get("failed_imports", []))
 
 

@@ -33,6 +33,101 @@ def existing(number):
 
 
 class ChangesTest(unittest.TestCase):
+    @staticmethod
+    def pivot_metadata(source):
+        meta = metadata("COMMENTS_VIEW_MODE_INCLUDED")
+        meta["sheets"].append({
+            "properties": {"sheetId": 7, "title": "集計", "sheetType": "GRID",
+                           "gridProperties": {"rowCount": 10, "columnCount": 5}},
+            "data": [{"startRow": 2, "startColumn": 1, "rowData": [
+                {"values": [{}, {"pivotTable": {"source": source}}]}]}],
+        })
+        return meta
+
+    def test_pivot_reference_intersections_and_unknown_sources(self):
+        from spsheet_write.changes import validate_destructive_structure
+        source = {"startRowIndex": 1, "endRowIndex": 3, "startColumnIndex": 2, "endColumnIndex": 4}
+        meta = self.pivot_metadata(source)
+        for axis, first in (("ROWS", 2), ("COLUMNS", 3)):
+            for start in (first - 1, first, first + 1, first + 2):
+                proposal = plan(op("remove", axis=axis, start=start, count=1))
+                impacts = []
+                validate_destructive_structure(meta, compile_changes(proposal, meta), impacts=impacts)
+                self.assertEqual(bool(impacts), first <= start < first + 2)
+                if impacts:
+                    self.assertIn('"集計"!C3', impacts[0][1])
+                    self.assertIn('"明細"!C2:D3', impacts[0][1])
+        for source in ({}, {"sheetId": 0, "startRowIndex": 1}, {"sheetId": 7}):
+            meta = self.pivot_metadata(source)
+            impacts = []
+            validate_destructive_structure(meta, compile_changes(plan(op("delete")), meta), impacts=impacts)
+            self.assertEqual(bool(impacts), source.get("sheetId") != 7)
+        for source in (None, {"sheetId": False}, {"sheetId": 99}, {"endRowIndex": 101},
+                       {"startColumnIndex": 2, "endColumnIndex": 2}):
+            http = Mock()
+            http.fetch_sheet_metadata.return_value = self.pivot_metadata(source)
+            with self.subTest(source=source), self.assertRaises(ReviewError) as stopped:
+                cli.target(http, plan(op("delete")))
+            self.assertEqual(stopped.exception.reason, "manual_review_required")
+            http.batch_update.assert_not_called()
+
+    def test_only_exact_human_impact_approval_can_send(self):
+        from dataclasses import replace
+        from test_sheets_contract import grid
+        proposal = plan(op("remove", axis="ROWS", start=2, count=1))
+        meta = self.pivot_metadata({"sheetId": 0})
+        meta["namedRanges"] = [{"name": "Sales", "range": {"sheetId": 0}}]
+        data = grid(1)
+        http = Mock()
+        http.fetch_sheet_metadata.side_effect = [meta, data, meta, data]
+        reviewed = cli.target(http, proposal)
+        ticket = reviewed.ticket
+        self.assertEqual(len(ticket.impacts), 2)
+        for origin, approval in (("human", None), ("policy", ticket), ("human", replace(ticket))):
+            with self.assertRaises(ReviewError) as stopped:
+                cli.apply_once(http, proposal, reviewed, approval_origin=origin, impact_ticket=approval)
+            self.assertEqual(stopped.exception.reason, "manual_review_required")
+        self.assertEqual(http.fetch_sheet_metadata.call_count, 2)
+        http.batch_update.assert_not_called()
+        cli.apply_once(http, proposal, reviewed, impact_ticket=ticket)
+        http.batch_update.assert_called_once_with(SID, json.loads(ticket.payload))
+
+    def test_pivot_added_moved_or_changed_before_send(self):
+        from test_sheets_contract import grid
+        proposal = plan(op("remove", axis="ROWS", start=2, count=1))
+        for initial, final in (({"startRowIndex": 2}, {}), ({}, {"startColumnIndex": 1}), ({}, {})):
+            first, second = self.pivot_metadata(initial), self.pivot_metadata(final)
+            if initial == final:
+                second["sheets"][1]["data"][0]["startRow"] += 1
+            http = Mock()
+            http.fetch_sheet_metadata.side_effect = [first, grid(1), second, grid(1)]
+            reviewed = cli.target(http, proposal)
+            before_send = Mock()
+            with self.assertRaises(ReviewError) as stopped:
+                cli.apply_once(http, proposal, reviewed, before_send=before_send,
+                               impact_ticket=reviewed.ticket if reviewed.ticket.impacts else None)
+            self.assertEqual(stopped.exception.reason, "observation_changed")
+            before_send.assert_not_called()
+            http.batch_update.assert_not_called()
+
+    def test_known_cell_and_comment_impacts_do_not_hide_unknowns(self):
+        from test_sheets_contract import grid
+        proposal = plan(op("remove", axis="ROWS", start=2, count=1))
+        meta = metadata("COMMENTS_VIEW_MODE_INCLUDED")
+        meta["sheets"][0]["commentAnchors"] = [{"range": {"startRowIndex": 1, "endRowIndex": 2}}]
+        data = grid(1)
+        tab = data["sheets"][0]
+        tab["commentAnchors"] = meta["sheets"][0]["commentAnchors"]
+        tab["data"][0]["rowData"] = [{"values": [{"dataValidation": {"condition": {"type": "BOOLEAN"}}}]}]
+        http = Mock()
+        http.fetch_sheet_metadata.side_effect = [meta, data, meta, data]
+        reviewed = cli.target(http, proposal)
+        self.assertEqual(len(reviewed.ticket.impacts), 2)
+        tab["commentAnchors"] = [{"range": {"startRowIndex": 1, "endRowIndex": 3}}]
+        with self.assertRaises(ReviewError):
+            cli.apply_once(http, proposal, reviewed, impact_ticket=reviewed.ticket)
+        http.batch_update.assert_not_called()
+
     def test_offline_pipeline(self):
         proposal = plan(ADD, op("write", "入力", range="A1", values=[["項目"]]))
         with tempfile.TemporaryDirectory() as folder, patch("spsheet_core.google.writer") as writer:

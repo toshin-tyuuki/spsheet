@@ -32,7 +32,7 @@ INLINE_DEPTH = 6  # containers at this nesting depth or deeper are written on on
 INLINE_WIDTH = 80  # shorter containers are written on one line at any depth
 
 LIST_SECTIONS = ("formulas", "dependencies", "dynamic_references", "formula_analysis_issues",
-                 "errors", "data_validations", "cell_formats", "conditional_formats", "setting_dependencies",
+                 "errors", "pivot_tables", "data_validations", "cell_formats", "conditional_formats", "setting_dependencies",
                  "merges", "protected_ranges", "filter_views", "tables", "row_groups", "column_groups")
 PROPERTY_KEYS = {"sheetId", "title", "index", "hidden", "sheetType", "gridProperties",
                  "rightToLeft", "tabColorStyle"}
@@ -335,7 +335,7 @@ def _sheet(sheet: dict, titles: dict) -> dict:
             if cleaned:
                 out[key] = cleaned
         elif key in LIST_SECTIONS and isinstance(value, list):
-            if not value:
+            if not value and key != "pivot_tables":
                 continue
             if key == "formulas":
                 out[key] = [{k: v for k, v in item.items() if k != "normalized"} if isinstance(item, dict) else item for item in value]

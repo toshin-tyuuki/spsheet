@@ -702,6 +702,7 @@ class Reviewed(NamedTuple):
     # (removal number, non-empty cells, SHA-256 of every non-empty cell) for each deleted range
     removed: tuple = ()
     ticket: Any = None
+    impacts: tuple = ()
 
 
 RANGE_CELLS = 50_000
@@ -716,7 +717,8 @@ FIELDS = _CATALOG + f"sheets({_TAB})"
 REMOVAL_FIELDS = (_CATALOG + "commentsViewMode,"
                   f"sheets({_TAB},merges,conditionalFormats,filterViews,protectedRanges,basicFilter,"
                   "charts,bandedRanges,tables,slicers,drawings,embeddedImages,commentAnchors,"
-                  "rowGroups,columnGroups,developerMetadata)")
+                  "rowGroups,columnGroups,developerMetadata,"
+                  "data(startRow,startColumn,rowData(values(pivotTable(source,dataSourceId)))))")
 _CELL_FIELDS = "userEnteredValue,effectiveValue,textFormatRuns,chipRuns,note,dataValidation,pivotTable,dataSourceTable"
 _DIMENSIONS = ("rowMetadata(developerMetadata(metadataId)),columnMetadata(developerMetadata(metadataId))")
 INCLUDED = "COMMENTS_VIEW_MODE_INCLUDED"
@@ -759,7 +761,8 @@ def snapshot(http, plan, *, allocations=None):
     meta = observe(http, plan.spreadsheet_id, removing=removing,
                    rules=any(i["op"] == "conditional" and i["sheet"] in plan.tabs for i in plan.changes))
     batch = compile_changes(plan, meta, allocations=allocations)
-    validate_destructive_structure(meta, batch)
+    impacts = []
+    validate_destructive_structure(meta, batch, impacts=impacts)
     previous = {}
     # (tab, A1, (first row, first column) as 0-based, cell count, removal number or None)
     ranges = []
@@ -832,11 +835,13 @@ def snapshot(http, plan, *, allocations=None):
             props = sheet["properties"]
             gid = by_title[props["title"]]
             check(props["sheetId"] == gid, "確認中にタブが変わりました．", "target_changed")
-            # A ranged GET returns only anchors in the requested ranges. A removal is
-            # exclusive on its tab, so even newly added anchors here must stop dispatch.
+            # A ranged GET may only repeat anchors from the reviewed catalog.
             if props["title"] in removed_tabs:
-                check(sheet.get("commentAnchors", []) == [],
-                      "削除範囲のコメントを確認してください．変更を適用しません．", "manual_review_required")
+                anchors = sheet.get("commentAnchors", [])
+                known = next(s for s in meta["sheets"] if s["properties"]["sheetId"] == gid)
+                check(isinstance(anchors, list) and all(a in known.get("commentAnchors", [])
+                                                       and a["range"].get("sheetId", gid) == gid for a in anchors),
+                      "削除範囲のコメントが変わりました．変更を適用しません．", "manual_review_required")
             owners = {pos: (number, size // width, width)
                       for name, _, pos, size, number, width in chunk if name == props["title"]}
             starts = [(b.get("startRow", 0), b.get("startColumn", 0)) for b in sheet.get("data", [])]
@@ -859,10 +864,18 @@ def snapshot(http, plan, *, allocations=None):
                         check(isinstance(value, dict), "対象セルの内容を確認できません．変更は適用しません．", "target_changed")
                         if not value:
                             continue
-                        if number is not None and any(key in value for key in ("pivotTable", "dataSourceTable")):
-                            raise ReviewError("削除範囲にピボットまたはデータソース表があります．構成を確認できる手動経路を使ってください．", reason="manual_review_required")
+                        if number is not None and "dataSourceTable" in value:
+                            raise ReviewError("データソース表の影響を確認できません．", reason="manual_review_required")
+                        if number is not None and "pivotTable" in value:
+                            source = _pivot_source(value["pivotTable"])
+                            check(source is not None, "外部ピボットの影響を確認できません．", "manual_review_required")
+                            _impact(impacts, number, f"ピボット本体 {cell(y+1, x+1)} を削除")
                         if number is not None and "dataValidation" in value:
-                            raise ReviewError("削除範囲に入力規則があります．構成を確認できる手動経路を使ってください．", reason="manual_review_required")
+                            rule = value["dataValidation"]
+                            condition = rule.get("condition") if isinstance(rule, dict) else None
+                            check(isinstance(condition, dict) and label(condition.get("type")),
+                                  "入力規則の種類を確認できません．", "manual_review_required")
+                            _impact(impacts, number, f"入力規則 {cell(y+1, x+1)}（{show(condition['type'])}）を削除")
                         if number is None:
                             previous[gid, y, x] = value
                             continue
@@ -877,32 +890,71 @@ def snapshot(http, plan, *, allocations=None):
     summary = tuple((number, count, hashlib.sha256("\n".join(
         f"{row},{col}:{value}" for (row, col), value in sorted(parts.items())).encode()).hexdigest())
         for number, (count, parts) in sorted(removed.items()))
-    return Reviewed(meta["properties"]["title"], meta, previous, batch, summary)
+    return Reviewed(meta["properties"]["title"], meta, previous, batch, summary, impacts=tuple(impacts))
 
 
-def _intersects(a, b, gid, size):
-    if not isinstance(a, dict):
+def _bounds(a, size):
+    if not isinstance(a, dict) or a.keys() - {"sheetId", "startRowIndex", "endRowIndex", "startColumnIndex", "endColumnIndex"}:
         raise ReviewError("構成物の影響範囲を判定できません．手動で確認してください．", reason="manual_review_required")
-    observed_gid = a.get("sheetId", gid)
-    if isinstance(observed_gid, bool) or not isinstance(observed_gid, int):
-        raise ReviewError("構成物の対象タブを判定できません．手動で確認してください．", reason="manual_review_required")
-    if observed_gid != gid:
-        return False
     top = a.get("startRowIndex", 0)
     left = a.get("startColumnIndex", 0)
     bottom = a.get("endRowIndex", size[0])
     right = a.get("endColumnIndex", size[1])
     if any(isinstance(value, bool) or not isinstance(value, int) or value < 0
-           for value in (top, left, bottom, right)) or bottom < top or right < left:
+           for value in (top, left, bottom, right)) or not (top < bottom <= size[0] and left < right <= size[1]):
         raise ReviewError("構成物の影響範囲を判定できません．手動で確認してください．", reason="manual_review_required")
-    return (top < b["endRowIndex"] and b["startRowIndex"] < bottom
-            and left < b["endColumnIndex"] and b["startColumnIndex"] < right)
+    return top, left, bottom, right
+
+
+def _impact(impacts, number, text):
+    # Without a review collector the caller cannot obtain additional consent.
+    if impacts is None:
+        raise ReviewError(f"{number} 件目　{text}には追加承認が必要です．", reason="manual_review_required")
+    check(len(impacts) < 2000, "影響先が多すぎます．削除範囲を分けてください．", "manual_review_required")
+    impacts.append((number, text))
+
+
+def _pivot_source(pivot):
+    error = "ピボットの参照元を確認できません．"
+    check(isinstance(pivot, dict), error, "manual_review_required")
+    if "dataSourceId" in pivot:
+        check("source" not in pivot and isinstance(pivot["dataSourceId"], str) and pivot["dataSourceId"],
+              error, "manual_review_required")
+        return None
+    source = pivot.get("source")
+    check(isinstance(source, dict) and integer(source.get("sheetId", 0), 0, 2**31-1),
+          error, "manual_review_required")
+    return source
+
+
+def _pivot_references(sheet):
+    error = "ピボットの配置を確認できません．"
+    props = sheet["properties"]
+    blocks = sheet.get("data", [])
+    check(isinstance(blocks, list), error, "manual_review_required")
+    for block in blocks:
+        check(isinstance(block, dict) and isinstance(block.get("rowData", []), list), error, "manual_review_required")
+        top, left = block.get("startRow", 0), block.get("startColumn", 0)
+        check(integer(top, 0) and integer(left, 0), error, "manual_review_required")
+        for y, row in enumerate(block.get("rowData", []), top):
+            check(isinstance(row, dict) and isinstance(row.get("values", []), list), error, "manual_review_required")
+            for x, entry in enumerate(row.get("values", []), left):
+                check(isinstance(entry, dict), error, "manual_review_required")
+                if "pivotTable" in entry:
+                    source = _pivot_source(entry["pivotTable"])
+                    if source is not None:
+                        grid = props.get("gridProperties", {})
+                        check(integer(grid.get("rowCount"), y + 1) and integer(grid.get("columnCount"), x + 1),
+                              error, "manual_review_required")
+                        yield f"ピボット {show(props['title'])}!{cell(y+1, x+1)} の参照範囲", source
 
 
 def _anchor_range(item, gid):
     anchor = item.get("position", {}).get("overlayPosition", {}).get("anchorCell")
     if not isinstance(anchor, dict):
         return None
+    check(integer(anchor.get("rowIndex", 0), 0) and integer(anchor.get("columnIndex", 0), 0),
+          "構成物の位置を判定できません．", "manual_review_required")
     return {"sheetId": anchor.get("sheetId", gid),
             "startRowIndex": anchor.get("rowIndex", 0), "endRowIndex": anchor.get("rowIndex", 0) + 1,
             "startColumnIndex": anchor.get("columnIndex", 0), "endColumnIndex": anchor.get("columnIndex", 0) + 1}
@@ -926,81 +978,77 @@ def _chart_sources(value):
 def _referenced_ranges(meta):
     """Object location and data source are independent, including across tabs."""
     for named in meta.get("namedRanges", []):
-        yield "名前付き範囲", named.get("range")
+        yield f"名前付き範囲 {show(named.get('name', ''))}", named.get("range")
     for sheet in meta["sheets"]:
-        for slicer in sheet.get("slicers", []):
-            yield "スライサーの参照範囲", slicer.get("spec", {}).get("dataRange")
-        for chart in sheet.get("charts", []):
+        yield from _pivot_references(sheet)
+        owner = show(sheet["properties"]["title"])
+        for i, slicer in enumerate(sheet.get("slicers", []), 1):
+            yield f"スライサー {owner} #{i} の参照範囲", slicer.get("spec", {}).get("dataRange")
+        for i, chart in enumerate(sheet.get("charts", []), 1):
             spec = chart.get("spec", {})
             sources = list(_chart_sources(spec))
             check(sources or "dataSourceChartProperties" in spec, "グラフの参照範囲を判定できません．", "manual_review_required")
             for source in sources:
-                yield "グラフの参照範囲", source
+                yield f"グラフ {owner} #{i} の参照範囲", source
 
 
-def validate_destructive_structure(meta, batch):
-    """Block cell removals that could discard or change unreviewed sheet structures."""
+def validate_destructive_structure(meta, batch, *, impacts=None):
+    """Only fully located impacts can be submitted for additional human approval."""
     if not batch.removals:
         return
     arrays = ("merges", "conditionalFormats", "filterViews", "protectedRanges", "charts",
               "bandedRanges", "tables", "slicers", "drawings", "embeddedImages",
               "commentAnchors", "rowGroups", "columnGroups", "developerMetadata")
     references = {}
-    for label, area in _referenced_ranges(meta):
-        check(isinstance(area, dict) and integer(area.get("sheetId", 0), 0, 2**31 - 1),
-              f"{label}の影響範囲を判定できません．手動で確認してください．", "manual_review_required")
-        references.setdefault(area.get("sheetId", 0), []).append((label, area))
+    for kind, area in _referenced_ranges(meta):
+        check(isinstance(area, dict) and integer(area.get("sheetId", 0), 0, 2**31 - 1)
+              and area.get("sheetId", 0) in batch.names,
+              "参照先のタブを判定できません．手動で確認してください．", "manual_review_required")
+        references.setdefault(area.get("sheetId", 0), []).append((kind, area))
     for number, name, (height, width), item in batch.removals:
         sheet = next((s for s in meta["sheets"] if s["properties"]["title"] == name), None)
         check(sheet is not None and all(isinstance(sheet.get(key, []), list) for key in arrays),
               "削除対象の構成を取得できませんでした．", "manual_review_required")
         sheet_id = sheet["properties"].get("sheetId", 0)
-        whole_sheet = item["op"] == "delete"
-        if whole_sheet:
-            if any(sheet.get(key) for key in arrays) or "basicFilter" in sheet:
-                raise ReviewError(f"{number} 件目　タブに書式・保護・グラフ等の構成物があります．内容を確認できる手動経路を使ってください．", reason="manual_review_required")
-        if item["op"] == "remove":
-            if sheet.get("developerMetadata"):
-                raise ReviewError(f"{number} 件目　削除対象タブの開発者メタデータがあります．影響を確認できる手動経路を使ってください．", reason="manual_review_required")
-            start, end = item["start"] - 1, item["start"] - 1 + item["count"]
-            affected = ({"sheetId": sheet_id, "startRowIndex": start, "endRowIndex": end,
-                         "startColumnIndex": 0, "endColumnIndex": width} if item["axis"] == "ROWS" else
-                        {"sheetId": sheet_id, "startRowIndex": 0, "endRowIndex": height,
-                         "startColumnIndex": start, "endColumnIndex": end})
-            structures = []
-            structures.extend(("結合範囲", r) for r in sheet.get("merges", []))
-            for rule in sheet.get("conditionalFormats", []):
-                check(rule.get("ranges"), "条件付き書式の影響範囲を判定できません．", "manual_review_required")
-                structures.extend(("条件付き書式", r) for r in rule["ranges"])
-            structures.extend(("フィルタ", obj.get("range")) for obj in sheet.get("filterViews", []))
-            if "basicFilter" in sheet:
-                structures.append(("フィルタ", sheet["basicFilter"].get("range")))
-            structures.extend(("保護範囲", obj.get("range")) for obj in sheet.get("protectedRanges", []))
-            structures.extend(("バンディング", obj.get("range")) for obj in sheet.get("bandedRanges", []))
-            structures.extend(("表", obj.get("range")) for obj in sheet.get("tables", []))
-            # DimensionGroup.range is a DimensionRange, not a GridRange.
-            group_key, extent = ("rowGroups", height) if item["axis"] == "ROWS" else ("columnGroups", width)
-            for group in sheet.get(group_key, []):
+        check(not sheet.get("developerMetadata"), "削除対象タブに開発者メタデータがあります．", "manual_review_required")
+        axis = item.get("axis")
+        start = item.get("start", 1) - 1
+        end = start + item.get("count", 0)
+        structures = [("結合範囲", r) for r in sheet.get("merges", [])]
+        for rule in sheet.get("conditionalFormats", []):
+            check(rule.get("ranges"), "条件付き書式の影響範囲を判定できません．", "manual_review_required")
+            structures.extend(("条件付き書式", r) for r in rule["ranges"])
+        for key, kind in (("filterViews", "フィルタ"), ("protectedRanges", "保護範囲"),
+                          ("bandedRanges", "バンディング"), ("tables", "表"), ("commentAnchors", "コメント")):
+            structures.extend((kind, obj.get("range")) for obj in sheet.get(key, []))
+        if "basicFilter" in sheet:
+            structures.append(("フィルタ", sheet["basicFilter"].get("range")))
+        for key, kind in (("charts", "グラフ"), ("slicers", "スライサー"),
+                          ("drawings", "図形"), ("embeddedImages", "画像")):
+            structures.extend((kind, _anchor_range(obj, sheet_id)) for obj in sheet.get(key, []))
+        for dim, key, extent, unit in (("ROWS", "rowGroups", height, "行"), ("COLUMNS", "columnGroups", width, "列")):
+            if axis and axis != dim:
+                continue
+            for group in sheet.get(key, []):
                 span = group.get("range", {})
                 first, last = span.get("startIndex", 0), span.get("endIndex", extent)
-                check(span.get("dimension") == item["axis"] and span.get("sheetId", sheet_id) == sheet_id
+                check(span.get("dimension") == dim and span.get("sheetId", sheet_id) == sheet_id
                       and integer(first, 0, extent) and integer(last, first + 1, extent),
                       "行・列グループの影響範囲を判定できません．", "manual_review_required")
-                check(last <= start or end <= first, f"{number} 件目　削除範囲に行・列グループがあります．", "manual_review_required")
-            structures.extend(("グラフ", _anchor_range(obj, sheet_id)) for obj in sheet.get("charts", []))
-            structures.extend(("スライサー", _anchor_range(obj, sheet_id)) for obj in sheet.get("slicers", []))
-            structures.extend(("図形・画像", _anchor_range(obj, sheet_id))
-                              for key in ("drawings", "embeddedImages")
-                              for obj in sheet.get(key, []))
-            structures.extend(("コメント", obj.get("range")) for obj in sheet.get("commentAnchors", []))
-            for label, area in structures:
-                if area is None:
-                    raise ReviewError(f"{number} 件目　{label}の影響範囲を判定できません．手動で確認してください．", reason="manual_review_required")
-                if _intersects(area, affected, sheet_id, (height, width)):
-                    raise ReviewError(f"{number} 件目　削除範囲に{label}があります．構成を確認できる手動経路を使ってください．", reason="manual_review_required")
-        for label, area in references.get(sheet_id, []):
-            if whole_sheet or _intersects(area, affected, sheet_id, (height, width)):
-                raise ReviewError(f"{number} 件目　削除範囲に{label}があります．先に構成を確認してください．", reason="manual_review_required")
+                if not axis or (first < end and start < last):
+                    _impact(impacts, number, f"{unit}グループ {first+1}～{last} {unit}目")
+        structures.extend(references.get(sheet_id, ()))
+        for kind, area in structures:
+            check(isinstance(area, dict) and integer(area.get("sheetId", sheet_id), 0, 2**31 - 1),
+                  "構成物の影響範囲を判定できません．", "manual_review_required")
+            if area.get("sheetId", sheet_id) != sheet_id:
+                continue
+            top, left, bottom, right = _bounds(area, (height, width))
+            if axis == "ROWS" and (bottom <= start or end <= top):
+                continue
+            if axis == "COLUMNS" and (right <= start or end <= left):
+                continue
+            _impact(impacts, number, f"{kind}　{show(name)}!{cell(top+1, left+1)}:{cell(bottom, right)}")
 
 
 def changed_runs(update, previous, name, batch):

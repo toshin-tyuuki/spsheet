@@ -550,6 +550,7 @@ class AllowedWorkTest(HookCase):
             claude("Write", file_path="projects/a/data/reviewed.json", content="{}"),
             claude("Edit", file_path="docs/developer/README.md", old_string="a", new_string="SPSHEET_GUARD_DEV=1"),
             sh('spsheet-read request structure x --project "a" --reviewed-cells "選択 (1).json"'),
+            sh('spsheet-read request structure x --project a --request-detail "比較文字列の確認"'),
             sh('spsheet-read request structure abcdefghijklmnopqrstuv --project "売上 集計"'),
             sh("spsheet-read request cells --project a --id x --suggest 'S'!A1:B2 --reason r"),
             sh("spsheet-write plan --changes d.json -o p.json --send --project a"),

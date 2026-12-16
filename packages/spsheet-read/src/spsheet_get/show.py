@@ -24,7 +24,7 @@ MAX_PAGE_SIZE = 100
 SECTIONS = {"formulas": "数式", "errors": "エラー", "formula_analysis_issues": "解析・参照の確認が必要な式",
             "cell_formats": "直接書式", "data_validations": "入力規則", "conditional_formats": "条件付き書式",
             "setting_dependencies": "規則内の式の依存", "merges": "結合セル",
-            "protected_ranges": "保護範囲", "filter_views": "フィルタ表示", "tables": "表",
+            "protected_ranges": "保護範囲", "filter_views": "フィルタ表示", "tables": "表", "pivot_tables": "ピボットテーブル",
             "row_groups": "行グループ", "column_groups": "列グループ"}
 
 
@@ -162,6 +162,12 @@ def render_sheet(sheet: dict, page: dict | None = None, searched: bool = False) 
         lines += ["", "## 基本フィルタ", compact.flat(sheet["basic_filter"])]
     if sheet.get("filter_views"):
         lines += ["", "## フィルタ表示", *[compact.flat(item) for item in sheet["filter_views"] if isinstance(item, dict)]]
+    if sheet.get("pivot_tables"):
+        lines += ["", "## ピボットテーブル", *map(compact.flat, sheet["pivot_tables"])]
+    elif not page and not isinstance(sheet.get("pivot_tables"), list):
+        lines.append("ピボットテーブル　未取得または旧形式")
+    elif not page:
+        lines.append("ピボットテーブル　0件")
     if sheet.get("tables"):
         lines += ["", "## 表", *[compact.flat(item) for item in sheet["tables"] if isinstance(item, dict)]]
     if sheet.get("row_groups"):
@@ -239,6 +245,8 @@ def _page_sheet(document: dict, sheet: dict, sheet_name: str, offset: int,
                 token["sheet"] != _option_digest(scope) or token["search"] != _option_digest(search)):
             raise ValueError("カーソル対象の文書・シート・検索条件が変わったか，表示する節が異なります")
         offset, limit = token["offset"], token["limit"]
+    if section == "pivot_tables" and not isinstance(sheet.get(section), list):
+        raise ValueError("ピボットテーブルは未取得または旧形式です．取得状況を確認してください")
     source = sheet.get(section) if isinstance(sheet.get(section), list) else []
     if search:
         needle = search.casefold()
@@ -349,11 +357,15 @@ def main(argv=None, prog=None) -> int:
     if not args.sheet:
         if args.json:
             summary = {key: spreadsheet.get(key) for key in ("title", "overview")}
+            if "disclosure" in document:
+                summary["disclosure"] = document["disclosure"]
             for key in ("spreadsheet_id", "named_ranges", "locale", "time_zone", "auto_recalc", "theme", "default_format"):
                 if key in spreadsheet:
                     summary[key] = spreadsheet[key]
             print(compact.dumps(summary, depth=4), end="")
         else:
+            if "disclosure" in document:
+                print("取得時の開示範囲　" + ("詳細" if document["disclosure"] == "full" else "限定"))
             print(render_overview(spreadsheet, document.get("extracted_at_utc"), document.get("unfollowed_import_ids", [])))
         return 0
     by_name = {sheet.get("name"): sheet for sheet in sheets if isinstance(sheet, dict)}

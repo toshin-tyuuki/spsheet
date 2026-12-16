@@ -105,6 +105,104 @@ def fake_client(http):
 
 
 class StructureTest(unittest.TestCase):
+    def test_disclosure_in_saved_structure_is_the_actual_choice(self):
+        from spsheet_get import check
+        args = s.build_parser().parse_args(["abcdefghijklmnopqrstuv"])
+        for level in ("limited", "full"):
+            args.disclosure = level
+            text, failed = s.extract(fake_client(FakeHTTP()), args)
+            doc = json.loads(text)
+            self.assertEqual(failed, 0)
+            self.assertEqual(doc["disclosure"], level)
+            self.assertFalse(check.reasons_not_default(doc))
+            self.assertTrue(check.reasons_not_default(dict(doc, disclosure="private-canary")))
+
+    def test_pivot_coverage_old_empty_and_unavailable(self):
+        from spsheet_get import compact, redact, show, check
+        args = argparse.Namespace(header=[], chunk_rows=None, include_setting_values=False)
+        book, _ = s.inspect_one(fake_client(FakeHTTP()), "abcdefghijklmnopqrstuv", args)
+        book.pop("_decimal_comma", None)
+        doc = compact.to_v2({"spreadsheets": [book]})
+        for output in (doc, redact.limited(doc)):
+            sheet = output["spreadsheets"][0]["sheets"][0]
+            self.assertEqual(sheet["pivot_tables"], [])
+            self.assertFalse(check.reasons_not_default(output))
+            def page(item):
+                return show._page_sheet(output, item, sheet["name"], 0, 10, None, None, "pivot_tables")[1]
+            self.assertEqual(page(sheet)["total"], 0)
+            old = dict(sheet)
+            del old["pivot_tables"]
+            for status in ("complete", "metadata_only_object"):
+                with self.assertRaisesRegex(ValueError, "未取得"):
+                    page(dict(old, grid_extraction=status))
+
+    def test_pivot_chunk_without_formats_and_future_enum(self):
+        from spsheet_get import compact, redact, check, pivot
+        class ChunkHTTP(GridHTTP):
+            def fetch_sheet_metadata(self, spreadsheet_id, params):
+                if params["fields"] == s.META_FIELDS:
+                    return super().fetch_sheet_metadata(spreadsheet_id, params)
+                if params["fields"] != s.GRID_FIELDS_NO_FORMAT:
+                    raise AssertionError(params)
+                data = super().fetch_sheet_metadata(spreadsheet_id, dict(params, fields=s.GRID_FIELDS))
+                block = data["sheets"][0]["data"][0]
+                if block["startRow"] == 2:
+                    block["rowData"][0]["values"].append({"pivotTable": {
+                        "rows": [{"groupRule": {"dateTimeRule": {"type": "YEAR_MONTH"}},
+                                  "valueBucket": {"valuesIndex": 0, "buckets": ["private"]}}],
+                        "columns": [{"groupRule": {"histogramRule": {"interval": 2.5, "start": 918273}}}],
+                        "filterSpecs": [{"filterCriteria": {"condition": {"type": "TEXT_EQ", "values": ["private"]}}}],
+                        "values": [{"summarizeFunction": "private"}]}})
+                return data
+
+        args = argparse.Namespace(header=[], chunk_rows=2, include_setting_values=False, no_formats=True)
+        book, _ = s.inspect_one(fake_client(ChunkHTTP(4)), "abcdefghijklmnopqrstuv", args)
+        book.pop("_decimal_comma", None)
+        doc = compact.to_v2({"spreadsheets": [book]})
+        for output in (doc, redact.limited(doc)):
+            self.assertFalse(check.reasons_not_default(output))
+            sheet = output["spreadsheets"][0]["sheets"][0]
+            item, = sheet["pivot_tables"]
+            self.assertEqual(item["cell"], "B3")
+            self.assertEqual(item["values"], [{"summarizeFunction": "UNSUPPORTED"}])
+            self.assertEqual(item["rows"][0]["valueBucket"], {"valuesIndex": 0})
+            for token in ("YEAR_MONTH", "2.5", "TEXT_EQ"):
+                self.assertIn(token, str(item))
+            self.assertNotIn("private", str(output))
+            self.assertNotIn("918273", str(output))
+            self.assertTrue(sheet["formulas"])
+        for malformed in ({"source": {"endRowIndex": 0}}, {"rows": [{"sourceColumnOffset": True}]},
+                          {"values": [{"summarizeFunction": {}}]}):
+            with self.assertRaises(ValueError):
+                pivot.project(malformed)
+
+    def test_pivot_projection(self):
+        from spsheet_get import check, compact, redact, show
+        class PivotHTTP(FakeHTTP):
+            def fetch_sheet_metadata(self, spreadsheet_id, params):
+                data = super().fetch_sheet_metadata(spreadsheet_id, params)
+                if params["fields"] == s.GRID_FIELDS:
+                    data["sheets"][0]["data"][0]["rowData"][1]["values"].append({"pivotTable": {
+                        "source": {"sheetId": 0}, "rows": [{"sourceColumnOffset": 0}],
+                        "values": [{"summarizeFunction": "SUM", "name": "private-canary"}],
+                        "filterSpecs": [{"columnOffsetIndex": 2, "filterCriteria": {"visibleValues": ["private-canary"]}}]}})
+                return data
+
+        args = argparse.Namespace(header=[], chunk_rows=None, include_setting_values=False)
+        book, _ = s.inspect_one(fake_client(PivotHTTP()), "abcdefghijklmnopqrstuv", args)
+        book.pop("_decimal_comma", None)  # extract removes the internal locale marker
+        doc = compact.to_v2({"spreadsheets": [book]})
+        self.assertNotIn("private-canary", str(doc))
+        for output in (doc, redact.limited(doc)):
+            sheet = output["spreadsheets"][0]["sheets"][0]
+            self.assertEqual(sheet["pivot_tables"][0]["cell"], "C2")
+            self.assertIn("SUM", show.render_sheet(sheet))
+            self.assertFalse(check.reasons_not_default(output))
+        self.assertIn("pivotTable(", s.GRID_FIELDS_NO_FORMAT)
+        doc["spreadsheets"][0]["sheets"][0]["pivot_tables"][0]["values"][0]["name"] = "private-canary"
+        self.assertTrue(check.reasons_not_default(doc))
+        self.assertNotIn("private-canary", str(redact.limited(doc)))
+
     def test_direct_formats_include_blanks_and_limit_custom_text(self):
         from spsheet_get import show, check, redact, compact
         fmt = {"textFormat": {"fontFamily": "Arial", "fontSize": 11, "bold": True},
@@ -199,6 +297,7 @@ class StructureTest(unittest.TestCase):
             args = argparse.Namespace(chunk_rows=None, include_setting_values=False, header=[])
             result, _ = s.inspect_one(fake_client(MetadataHTTP()), "abcdefghijklmnopqrstuv", args)
             self.assertEqual(result["sheets"][0]["grid_extraction"], expected)
+            self.assertNotIn("pivot_tables", result["sheets"][0])
 
     def test_grid_response_with_different_sheet_id_is_rejected(self):
         http = GridHTTP(2)

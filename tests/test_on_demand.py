@@ -96,6 +96,31 @@ class OnDemandTest(OfflineProject):
         self.assertEqual(update["rows"], [{"values": [{"userEnteredValue": {"stringValue": "private-canary"}}]}])
         self.assertEqual(update["fields"], "userEnteredValue")
 
+    def test_impact_approval_cannot_override_delete_prohibition(self):
+        from test_sheets_contract import grid
+        proposal = plan(op("remove", axis="ROWS", start=1, count=1))
+        proposal.save(Path("draft.json"))
+        meta = metadata("COMMENTS_VIEW_MODE_INCLUDED")
+        meta["namedRanges"] = [{"name": "private-canary", "range": {"sheetId": 0}}]
+        http = self.writer.return_value
+        http.fetch_sheet_metadata.side_effect = [meta, grid(), meta, grid()]
+
+        def review(chosen, client, *, session, project):
+            reviewed = write.target(client, chosen)
+            self.assertTrue(reviewed.ticket.impacts)
+            def after_approval(approved):
+                session.on_approval(approved)
+                self.store.update(SID, {"delete": ("禁止", 0)})
+            write.apply_once(client, chosen, reviewed, impact_ticket=reviewed.ticket,
+                             on_approval=after_approval, before_send=session.before_send)
+
+        with patch.object(write, "review", side_effect=review) as screen:
+            code = write.main(["plan", "--changes", "draft.json", "-o", "plan.json", "--send", "--result-format=json"])
+        screen.assert_called_once()
+        self.assertEqual(code, 1)
+        self.assertEqual(self.result("rejected", SID)["reason"], "forbidden")
+        http.batch_update.assert_not_called()
+
     def test_manual_replay_refused_after_remote_success_but_failed_record(self):
         self.store.update(SID, {"create": ("許可", 0)})
         plan(ADD).save(Path("draft.json"))
@@ -121,6 +146,78 @@ class OnDemandTest(OfflineProject):
         self.assertEqual(write.send(proposal), 1)
         self.writer.return_value.batch_update.assert_not_called()
         self.assertTrue(self.store.paused())
+
+    def test_detail_reason_required(self):
+        for reason in (" ", "a\nb", "a" * 201):
+            with self.subTest(reason=reason), self.assertRaises(execution.Rejected):
+                execution.read_request("structure", self.request[2:] + ["--request-detail", reason])
+
+    def test_detail_request_confirms_once_without_grant(self):
+        from spsheet_auto.cli import attempt_notes
+        self.store.update(SID, {"structure": ("許可", 0)})
+        request = self.request + ["--request-detail", "比較文字列の確認"]
+        decision = dict(disclosure="full", update_limit=None, grant=None)
+        with patch.object(execution, "_choose_structure_disclosure", return_value=decision) as choose, \
+                patch.object(execution.structure, "extract", return_value=("{}", 0)) as fetch:
+            self.assertEqual(read.main(request), 0)
+            self.assertEqual(choose.call_args.kwargs["detail_reason"], request[-1])
+            self.assertFalse(choose.call_args.kwargs["allow_manage"])
+            self.assertEqual(fetch.call_args.args[1].disclosure, "full")
+            attempt, encoded = self.store.db.execute("SELECT attempt_id,basis FROM publication_intents").fetchone()
+            basis = json.loads(encoded)
+            self.assertEqual(basis["disclosure"], "full")
+            self.assertTrue(basis["confirmed"])
+            self.assertTrue(basis["detail_requested"])
+            self.assertNotIn(request[-1], json.dumps(basis, ensure_ascii=False))
+            self.assertIn("詳細（人が確認", attempt_notes(self.store, attempt))
+            self.assertEqual(read.main(self.request), 0)
+            self.assertEqual(fetch.call_args.args[1].disclosure, "limited")
+            automatic, = self.store.db.execute("SELECT attempt_id FROM publication_intents WHERE attempt_id<>?",
+                                                (attempt,)).fetchone()
+            self.assertIn("限定（自動取得", attempt_notes(self.store, automatic))
+            choose.return_value = None
+            self.assertNotEqual(read.main(request), 0)
+            self.store.update(SID, {"structure": ("禁止", 0)})
+            self.assertNotEqual(read.main(request), 0)
+            self.assertEqual(choose.call_count, 2)
+            self.assertEqual(fetch.call_count, 2)
+
+    def test_detail_request_can_limit_full_auto_and_rechecks_revocation(self):
+        self.store.update(SID, {"structure": ("許可", 0)}, disclosure="full", auto_disclosure="full")
+        request = self.request + ["--request-detail", "比較条件の確認"]
+        decision = dict(disclosure="limited", update_limit=None, grant=None)
+        def revoke(*args, **kwargs):
+            self.store.update(SID, {"structure": ("禁止", 0)})
+            return dict(decision, disclosure="full")
+        with patch.object(execution, "_choose_structure_disclosure", return_value=decision) as choose, \
+                patch.object(execution.structure, "extract", return_value=("{}", 0)) as fetch:
+            self.assertEqual(read.main(request), 0)
+            self.assertEqual(fetch.call_args.args[1].disclosure, "limited")
+            self.assertEqual(self.store.snapshot_policy(SID).auto, "full")
+            choose.side_effect = revoke
+            self.assertNotEqual(read.main(request), 0)
+            fetch.assert_called_once()
+
+    def test_detail_request_stops_on_expiry_during_receiver_review(self):
+        from spsheet_auto import server
+        from spsheet_core import outcome
+
+        request = {"schema": outcome.SCHEMA, "request_ref": "R-" + "1" * 32,
+                   "payload": {"read": "structure", "args": self.request[2:] + ["--request-detail", "比較条件"]}}
+        with patch.object(access.time, "time", return_value=1000) as clock:
+            self.store.update(SID, {"structure": ("許可", 1010)})
+
+            def expire(*args, **kwargs):
+                self.assertEqual(kwargs["detail_reason"], "比較条件")
+                clock.return_value = 1010
+                return dict(disclosure="full", update_limit=None, grant=None)
+
+            with patch.object(execution, "_choose_structure_disclosure", side_effect=expire) as choose:
+                code, wire = server.dispatch(request)
+            choose.assert_called_once()
+            self.assertNotEqual(code, 0)
+            self.assertEqual(json.loads(wire)["reason"], "policy_changed")
+            self.reader.assert_not_called()
 
     def test_revoke_structure_while_confirming(self):
         def deny(*_, **__):

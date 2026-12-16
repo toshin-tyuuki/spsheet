@@ -35,10 +35,11 @@ def send_batch(http, spreadsheet_id, body):
         raise SendRejected(status) from None
 
 
-def apply_once(http, plan, reviewed, *, before_send=None, on_approval=None, approval_origin="human"):
+def apply_once(http, plan, reviewed, *, before_send=None, on_approval=None, approval_origin="human",
+               impact_ticket=None):
     if reviewed.ticket is None:
         raise ReviewError("承認対象の観測がありません．再レビューしてください．", reason="approval_mismatch")
-    approved = approve(reviewed.ticket, approval_origin)
+    approved = approve(reviewed.ticket, approval_origin, impact_ticket=impact_ticket)
     if on_approval:
         on_approval(approved)
     if approved.ticket.payload == b'{"requests":[]}':
@@ -154,6 +155,44 @@ def review(plan, http=None, *, session=None, project=None):
 def _new_task_review_shell():
     from spsheet_core.task_shell import TaskReviewShell
     return TaskReviewShell()
+
+
+def confirm_impacts(root, ticket):
+    """Return only the exact ticket displayed in this one-time confirmation."""
+    import tkinter as tk
+    from tkinter import ttk
+    from tkinter.scrolledtext import ScrolledText
+    from spsheet_core import review_style as ui
+
+    dialog = tk.Toplevel(root)
+    dialog.transient(root)
+    dialog.title("削除の影響を追加確認")
+    ui.fit_window(dialog, 760, 480, min_width=560, min_height=300)
+    accepted = None
+
+    def accept():
+        nonlocal accepted
+        accepted = ticket
+        dialog.destroy()
+
+    warning = ttk.Label(dialog, text=f"削除により次の構成物や参照範囲が変わるか，失われる可能性があります（{len(ticket.impacts)} 件）．",
+                        wraplength=680, style="DangerStrong.TLabel")
+    warning.pack(anchor="w", padx=12, pady=12)
+    ui.wrap_to(warning, dialog, 32)
+    footer = ttk.Frame(dialog)
+    footer.pack(side="bottom", fill="x", padx=12, pady=12)
+    back = ttk.Button(footer, text="変更内容に戻る", command=dialog.destroy)
+    back.pack(side="left")
+    ttk.Button(footer, text="影響を承認して選択した変更を適用", style="Danger.TButton", command=accept).pack(side="right")
+    body = ScrolledText(dialog, wrap="char", height=12)
+    body.insert("1.0", ticket.render_model[1].text + "\n\n" + "\n\n".join(ticket.impacts))
+    body.configure(state="disabled")
+    body.pack(fill="both", expand=True, padx=12)
+    dialog.bind("<Escape>", lambda _: dialog.destroy())
+    dialog.grab_set()
+    back.focus_set()
+    root.wait_window(dialog)
+    return accepted
 
 
 def review_details(plan, http=None, *, shell, session=None, project=None):
@@ -341,6 +380,8 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         if create is not None:
             removal = batch is not None and bool(batch.deletions)
             label = "削除・消去を含めて適用" if removal else "確認して適用"
+            if ticket and ticket.impacts:
+                label = "削除の影響を確認する"
             if choosable and ticket is not None:
                 label += f"（{len(ticket.ordered_op_ids)} 操作）"
             create.configure(text=label, style="Danger.TButton" if removal else "Primary.TButton",
@@ -460,6 +501,11 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         if pending is not None or reading is not None or shown is None:
             return
         chosen, reviewed = shown
+        impact_ticket = None
+        if reviewed.ticket.impacts:
+            impact_ticket = confirm_impacts(root, reviewed.ticket)
+            if impact_ticket is not reviewed.ticket or current.reviewed is not reviewed or pending is not None:
+                return
         if session:
             session.freeze()
         for widget in controls:
@@ -473,6 +519,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         # the executor can trigger cyclic collection while preparing the request.
         gc.collect()
         pending = pool.submit(apply_once, http, chosen, reviewed,
+                              impact_ticket=impact_ticket,
                               before_send=session.before_send if session else None,
                               on_approval=session.on_approval if session else None)
         root.after(50, finish)

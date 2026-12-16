@@ -6,7 +6,7 @@ import hashlib
 import hmac
 import re
 
-from . import formula
+from . import formula, pivot
 from .grid_read import GRID_EXTRACTION_STATES
 
 
@@ -354,6 +354,8 @@ def limited(document: dict, dialects=(), pseudonyms: Pseudonyms | None = None) -
             if not isinstance(sheet, dict):
                 continue
             safe = {"name": sheet_names.get(sheet.get("name")) or f"シート{i}"}
+            if "pivot_tables" in sheet:
+                safe["pivot_tables"] = [pivot.record(item) for item in sheet["pivot_tables"]]
             if "format_ranges" in sheet:
                 safe["format_ranges"] = [a for a in sheet["format_ranges"]
                                          if isinstance(a, str) and re.fullmatch(r"[A-Z]+[0-9]+:[A-Z]+[0-9]+", a)]

@@ -19,11 +19,19 @@ uv run --locked --no-sync spsheet-read request structure SPREADSHEET_ID --projec
 <a id="one-time-detail"></a>
 ## 今回だけ詳細を開示してもらう場合
 
-`request structure` には，詳細を指定したり，確認画面を強制したりする引数はない．「詳細で調べて」という依頼を，今後も確認なしで開示してよいという意味に解釈しない．
+限定で伏せられた情報が必要なら，対象と理由を説明し，次のように確認を依頼する．理由には個人情報やセル値を含めず，改行なしの200文字以内で書く．
 
-1. 対象ファイルと，伏せられた情報が判断に必要な理由を伝える．例えば「月次合計の式で，返品を除外しているか確かめるには，式中の比較文字列が必要です」．詳細にすると対象ファイルの全タブで，ほかの式の文字列やタブ名などもAIに渡ることを説明する．
-2. すでに確認画面が開いていれば，その画面で「詳細（今回のみ）」を案内する．自動取得が有効なら，人に[対象ファイルの取得許可を「確認」に戻す手順](../user/auto.md#one-time-detail)を案内し，設定を保存したとの返答を待ってから取得を依頼する．開示上限と自動取得時の既定レベルは引き上げる必要がない．
-3. 限定のままなら，確認できなかった点を明記し，分かる範囲で調査を続ける．「見送り」「禁止」の場合は再依頼しない．
+```text
+uv run --locked --no-sync spsheet-read request structure SPREADSHEET_ID --project "案件名" --request-detail "月次合計の式が返品を除外しているか，条件の文字列を確かめるため" --result-format=json
+```
+
+自動取得が許可されていても人の確認を待つ．禁止は優先される．詳細にすると全タブの数式内の文字列や名前なども渡る．取得成功時は保存したJSONの `disclosure`（`limited` または `full`）で今回の開示範囲を確認する．項目がない過去の結果は開示範囲を断定しない．人が限定を選んだらその範囲で調べ，見送り・禁止なら再依頼しない．継続設定の変更は不要である．
+
+## ピボットテーブルを調べる
+
+各タブの [`pivot_tables`](../user/reference.md#pivots) を読む．`show` で絞る場合は `--section pivot_tables` を使う．空配列だけが取得済み0件を表す．項目がなければ `grid_extraction` を確認する．旧出力で有無を判断できない場合は，委任された範囲で再取得する．
+
+`UNSUPPORTED` は未対応の設定を表す．表示された設定だけで集計を再現できるとは限らない．フィルタの選択値や計算フィールドの式は詳細でも取得しない．この目的で詳細開示を求めない．集計結果を確認する場合は必要なセルだけを別途依頼する．
 
 ## 読んでよい出力
 
@@ -47,7 +55,7 @@ uv run --locked --no-sync spsheet-read show projects/案件名/data/structure-�
 ```
 
 - 概要には各シートの `sheet_id`，大きさ，数式とエラーの数，参照先，名前付き範囲の `namedRangeId` が出る．`--sheet` には概要に出る名前（限定開示では仮名）を指定する．`sheet_id` は使えない．
-- `--section` は `formulas`（既定），`errors`，`formula_analysis_issues`，`cell_formats`，`data_validations`，`conditional_formats`，`setting_dependencies`，`merges`，`protected_ranges`，`filter_views`，`tables`，`row_groups`，`column_groups` から一つ選ぶ．`--section`，`--search`，`--offset`，`--limit`，`--cursor` には `--sheet` がちょうど1件必要である．
+- `--section` は `formulas`（既定），`errors`，`formula_analysis_issues`，`cell_formats`，`data_validations`，`conditional_formats`，`setting_dependencies`，`merges`，`protected_ranges`，`filter_views`，`tables`，`pivot_tables`，`row_groups`，`column_groups` から一つ選ぶ．`--section`，`--search`，`--offset`，`--limit`，`--cursor` には `--sheet` がちょうど1件必要である．
 - 次のページがあると `--cursor` が表示される．続きは同じ文書・シート・節・検索条件に `--cursor` を付け，`--offset`・`--limit` は外す．文書の内容が変わるとカーソルは無効になる．
 - `--json` でJSONとして出せる．`show` は共有履歴（`reviewed_cells` と来歴）を表示しない．
 

@@ -749,7 +749,7 @@ CLI_ARGS = {
     "read structure": _STRUCTURE, "read review-cells": _CELLS,
     "read request structure": {"spreadsheet_id": 1, "--project": 1, "--chunk-rows": 1,
                                "--mask-ids": 0, "--reviewed-cells": 1, "--result-format": 1,
-                               "--format-range": 1, "--no-formats": 0},
+                               "--format-range": 1, "--no-formats": 0, "--request-detail": 1},
     "read request header": {**_CELLS, "--verify": 1, "--result-format": 1},
     "read request cells": {**_CELLS, "--verify": 1, "--result-format": 1},
     "read request gas": {"--project": 1, "--id": 1, "--standalone": 0, "--verify": 0, "--result-format": 1},

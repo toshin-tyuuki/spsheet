@@ -13,6 +13,42 @@
     ]
   },
   "properties": {
+    "PivotTable": {
+      "dataSourceId": "string",
+      "source": "GridRange",
+      "rows": "PivotGroup",
+      "columns": "PivotGroup",
+      "values": "PivotValue",
+      "filterSpecs": "PivotFilterSpec",
+      "valueLayout": "string"
+    },
+    "PivotGroup": {
+      "valueBucket": "PivotGroupSortValueBucket",
+      "groupRule": "PivotGroupRule",
+      "groupLimit": "PivotGroupLimit",
+      "sourceColumnOffset": "integer",
+      "repeatHeadings": "boolean",
+      "showTotals": "boolean",
+      "sortOrder": "string"
+    },
+    "PivotValue": {
+      "sourceColumnOffset": "integer",
+      "summarizeFunction": "string",
+      "calculatedDisplayType": "string"
+    },
+    "PivotFilterSpec": {
+      "columnOffsetIndex": "integer",
+      "filterCriteria": "PivotFilterCriteria"
+    },
+    "PivotFilterCriteria": {
+      "condition": "BooleanCondition",
+      "visibleByDefault": "boolean"
+    },
+    "PivotGroupSortValueBucket": {"valuesIndex": "integer"},
+    "PivotGroupRule": {"dateTimeRule": "DateTimeRule", "histogramRule": "HistogramRule"},
+    "PivotGroupLimit": {"countLimit": "integer", "applyOrder": "integer"},
+    "DateTimeRule": {"type": "string"},
+    "HistogramRule": {"interval": "number"},
     "CellFormat": {
       "backgroundColor": "Color",
       "backgroundColorStyle": "ColorStyle",

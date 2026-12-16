@@ -14,7 +14,7 @@ from .grid_read import metadata_sheets, sheet_id
 from .publication import Publication
 
 KINDS = {
-    "structure": "構造・数式・直接書式を取得し，案件の data/ に保存．引数は ID（URL不可） [--reviewed-cells ファイル名] [--format-range 範囲 | --no-formats]",
+    "structure": "構造・数式・直接書式を取得し，案件の data/ に保存．引数は ID（URL不可） [--request-detail 理由] [--reviewed-cells ファイル名] [--format-range 範囲 | --no-formats]",
     "header": "許可範囲の見出し値を取得し，案件の shared/ に保存．引数は --id ID --suggest 範囲 [...]（照合は --verify ファイル名）",
     "cells": "人が共有を確定したセル値を shared/ に保存．引数は --id ID --suggest 範囲 [--reason 理由 ...]（照合は --verify ファイル名）",
     "gas": "人が配置したGASソースを隠蔽し，共有を確定した内容を sources/ に保存．引数は --id ID または --standalone．共有済みの照合は --verify を追加",
@@ -43,6 +43,7 @@ def request_parser(kind, prog="spsheet-read request"):
     prog = f"{prog} {kind}"
     if kind == "structure":
         parser = structure.build_parser(prog, delegated=True)
+        parser.add_argument("--request-detail", metavar="理由", help="今回だけ詳細開示の確認を求める（200文字以内）")
     elif kind == "gas":
         parser = gas_parser(prog)
     else:
@@ -59,8 +60,11 @@ def read_request(kind, argv):
     parser = request_parser(kind)
     args = parse(parser, argv)
     if kind == "structure":
+        reason = args.request_detail
+        if reason is not None and (not reason.strip() or len(reason) > 200 or not reason.isprintable()):
+            raise Rejected("詳細開示の理由は改行のない1～200文字で指定してください．")
         if args.header or args.follow_id or args.output or args.include_setting_values:
-            raise Rejected("構造の依頼には案件名，ID，--reviewed-cells，--chunk-rows，--mask-ids，--format-range，--no-formats だけを指定できます．")
+            raise Rejected("構造の依頼には案件名，ID，--reviewed-cells，--chunk-rows，--mask-ids，--format-range，--no-formats，--request-detail だけを指定できます．")
         if getattr(args, "no_formats", False) and getattr(args, "format_range", []):
             raise Rejected("--no-formats と --format-range は同時に指定できません．")
         for raw in getattr(args, "format_range", []):
@@ -171,7 +175,7 @@ def fetch_structure(args, *, check=None, on_title=None, before_publish=None):
 
 
 def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level=None, title="",
-                                 reviewed_cells=None, allow_manage=False, auto_fetch_title=True):
+                                 reviewed_cells=None, allow_manage=False, auto_fetch_title=True, detail_reason=None):
     """Confirm a structure read, separating this-run level, stored limit and auto-read default."""
     import tkinter as tk
     from tkinter import ttk
@@ -221,13 +225,16 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
         text=f"現在の管理設定　開示上限：{limit_label}　／　自動取得時の既定：{auto_label}",
         style="CardHint.TLabel", wraplength=540,
     ).pack(anchor="w", pady=(4, 0))
+    if detail_reason:
+        ttk.Label(card, text=f"AIが今回だけ詳細を求める理由（AIの記述）　{detail_reason}",
+                  wraplength=540).pack(anchor="w", pady=(4, 0))
     for label in card.winfo_children():
         ui.wrap_to(label, card, 28)
 
     # Disclosure level for THIS run (always allows choosing either limited or full)
     level_box = ttk.LabelFrame(frame, text="今回の取得でAIに渡す範囲（どちらもフォント・太字・背景色等を含む）", padding=(12, 8))
     level_box.pack(fill="x", pady=(0, 10))
-    choice = tk.StringVar(root, value="full" if maximum == "full" else "limited")
+    choice = tk.StringVar(root, value="full" if maximum == "full" and not detail_reason else "limited")
     ttk.Radiobutton(
         level_box,
         text="限定（今回のみ）　シート名，数式内の文字列，設定値を伏せる",
@@ -293,7 +300,8 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
             banner_label.configure(style="Warn.TLabel")
             banner_text.set(
                 "今回の取得だけ詳細にします．シート名・数式内の文字列・設定値もAIに渡ります．"
-                "通常のセル値は含みません．保存済みの上限と自動取得の設定は別です．"
+                + ("結合する共有済みセルの値とシート名も含みます．" if reviewed_cells else "通常のセル値は含みません．")
+                + "保存済みの上限と自動取得の設定は別です．"
             )
         else:
             banner.configure(style="Card.TFrame")
@@ -565,10 +573,12 @@ def _perform(store, kind, args, mode, before_publish, policy):
         auto_level = policy.auto
         deferred_grant = None
         deferred_auto = None
-        if mode == "確認":
+        detail_reason = getattr(args, "request_detail", None)
+        confirmed = mode == "確認" or detail_reason is not None
+        if confirmed:
             decision = _choose_structure_disclosure(
                 args.project.name, sid, maximum, auto_level=auto_level, title=store.book_title(sid),
-                reviewed_cells=args.reviewed_cells, allow_manage=True)
+                reviewed_cells=args.reviewed_cells, allow_manage=not detail_reason, detail_reason=detail_reason)
             if decision is None:
                 return {"ok": False, "declined": True, "status": "見送り"}
             args.disclosure = decision["disclosure"]
@@ -597,6 +607,8 @@ def _perform(store, kind, args, mode, before_publish, policy):
         else:
             args.disclosure = auto_level
             require_stored_full = True
+        before_publish.basis.update(disclosure=args.disclosure, confirmed=confirmed,
+                                    detail_requested=detail_reason is not None)
         # AI request arguments never control whether setting help text is included.
         args.include_setting_values = False
         check()

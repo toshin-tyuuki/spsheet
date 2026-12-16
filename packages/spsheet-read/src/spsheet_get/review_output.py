@@ -23,7 +23,7 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import compact
+from . import compact, pivot
 from . import formula as formula_tools
 
 MAX_FILE_BYTES = 200_000_000
@@ -50,7 +50,7 @@ KNOWN_SPREADSHEET = {"spreadsheet_id", "title", "overview", "named_ranges", "she
 KNOWN_SHEET = {
     "name", "sheet_id", "type", "hidden", "rows", "cols", "frozen_rows", "frozen_cols", "extra_properties",
     "right_to_left", "tab_color", "hide_gridlines",
-    "cell_formats", "conditional_formats", "data_validations", "dependencies", "dynamic_references",
+    "pivot_tables", "cell_formats", "conditional_formats", "data_validations", "dependencies", "dynamic_references",
     "formulas", "formula_analysis_issues", "errors", "setting_dependencies", "grid_extraction", "format_ranges",
     "merges", "protected_ranges", "basic_filter", "filter_views", "tables",
     "row_groups", "column_groups", "row_metadata", "column_metadata",
@@ -214,6 +214,8 @@ def collect(document) -> Report:
     if not version_known:
         report.note_unknown("format_version の値")
     for key in document:
+        if key == "disclosure" and document[key] in ("limited", "full"):
+            continue
         if key not in KNOWN_TOP:
             report.note_unknown(f"最上位の項目 {key}")
 
@@ -257,6 +259,12 @@ def collect(document) -> Report:
             for key in sheet:
                 if key not in KNOWN_SHEET:
                     report.note_unknown(f"シート内の項目 {key}")
+            for item in _list(report, sheet, "pivot_tables"):
+                try:
+                    if pivot.record(item) != item:
+                        report.note_unknown("ピボットテーブルの未知の項目")
+                except ValueError:
+                    report.note_unknown("ピボットテーブルの不正な設定")
             for section in LIST_SECTIONS:
                 _list(report, sheet, section)
             for section, allowed in KNOWN_ITEM_KEYS.items():

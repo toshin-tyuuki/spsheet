@@ -72,6 +72,17 @@ AIは `spsheet-read request` で取得を依頼する．人がこのコマンド
 
 どちらも通常セルの入力値と計算結果は取得しない．ただし，`--reviewed-cells` で共有済みのセルを取り込むと，その時点の値と共有されたシート名（仮名の場合もある）が出力に含まれる．ファイル名は案件の `shared/` 内のものを指定する．実行ユーザーの共有記録と照合し，一致した内容だけを取り込む．
 
+<a id="pivots"></a>
+### ピボットテーブル
+
+各タブの `pivot_tables` に集計表の左上セル（`cell`），元範囲（`source`），行・列（`rows`・`columns`），集計方法（`values`），フィルタの対象列（`filterSpecs`），値の配置（`valueLayout`）を記録する．元範囲はタブIDと0始まりの行・列番号で，終了位置を含まない．列のオフセットは元範囲の左端を0とする．
+
+例えば `rows` の `groupRule.dateTimeRule.type` が `YEAR_MONTH` なら年月別，`MONTH` なら年を区別せず月別にまとめる．数値の区間幅は `histogramRule.interval`，並べ替えに使う集計項目は `valueBucket.valuesIndex`（`values` の先頭が0），表示件数の制限は `groupLimit`，フィルタ条件の種類は `filterCriteria.condition.type` で確認できる．
+
+限定・詳細ともに，名前，外部データソースの列名，計算フィールドの式，条件値，区間の上下限，手動グループや並べ替えの個別の値，集計結果は含めない．設定が省略されていても，元の表にその設定がないとは限らない．未対応の列挙値は元の文字列を出さず `UNSUPPORTED` とする．
+
+`pivot_tables: []` は取得済みで0件を表す．項目がなければ旧形式またはグリッド未取得であり，有無を判断できない．その場合，`show --section pivot_tables` は未取得と表示し，終了コード2を返す．
+
 ## structure
 
 全シートの数式・構造を抽出する．Googleに接続するため，人が実行する．初回は[環境の準備](quickstart.md#setup)と[サービスアカウントの設定](service-account.md)を済ませる．スプレッドシートIDは，URL `https://docs.google.com/spreadsheets/d/<ID>/edit` の `/d/` と `/edit` の間の文字列である．
@@ -139,7 +150,7 @@ uv run --locked --no-sync spsheet-read show output/structure.json --sheet "シ�
 
 1つ目は `overview` を表にして示す．「参照未解決」「参照が曖昧」は参照先を確定できなかったセル数で，数式の構文エラーやシート上の計算エラーとは区別する．該当箇所は `--sheet 名簿 --section formula_analysis_issues --limit 20` で確認できる．2つ目は，指定したシートの数式（`範囲 ×件数  数式` の1行ずつ），参照先，エラー，入力規則，条件付き書式をテキストで示す．`--sheet` は繰り返し指定でき，`--json` でJSONとしても出せる（1シートは1つのオブジェクト，複数シートは配列）．
 
-`--section` で `formulas`（既定），`errors`，`formula_analysis_issues`，`cell_formats`，`data_validations`，`conditional_formats`，`setting_dependencies`，`merges`，`protected_ranges`，`filter_views`，`tables`，`row_groups`，`column_groups` から一つ選ぶと，その節だけをページ単位で表示する．`--sheet` は概要に出る名前で1件だけ指定する．例えば `--sheet 名簿 --section errors --limit 20` で先頭20件を確認する．続きには同じ節・検索条件と `--cursor` を指定し，`--offset` と `--limit` は外す．
+`--section` で `formulas`（既定），`errors`，`formula_analysis_issues`，`cell_formats`，`data_validations`，`conditional_formats`，`setting_dependencies`，`merges`，`protected_ranges`，`filter_views`，`tables`，`pivot_tables`，`row_groups`，`column_groups` から一つ選ぶと，その節だけをページ単位で表示する．`--sheet` は概要に出る名前で1件だけ指定する．例えば `--sheet 名簿 --section errors --limit 20` で先頭20件を確認する．続きには同じ節・検索条件と `--cursor` を指定し，`--offset` と `--limit` は外す．
 
 大量の数式グループは `--search` で式または範囲を絞り，`--offset` と `--limit` でページを指定する．`--limit` は最大100件．次のページがある場合は `--cursor` が表示され，続行時に同じ内容の文書，シート，検索条件を指定する．カーソルは文書の内容に結び付くため，元ファイルの内容が変わると続きは拒否される．ページや検索を指定しない場合は全件を表示する．`show` は共有履歴（`reviewed_cells` と来歴）を除外し，残りが既定出力の形式なら表示する．AIが見出しや共有セルを含むファイルを読む条件は[セル値の共有](../operator/cells.md#共有済みファイルを再び使う)にある．
 

@@ -71,6 +71,21 @@ def attempt_counts(selected, unselected, *, detail=False):
 def attempt_notes(store, attempt_id):
     """What a read attempt fetched and why an attempt stopped, as detail lines."""
     lines = ""
+    row = store.db.execute("SELECT basis FROM publication_intents WHERE attempt_id=? AND scope='structure'",
+                           (attempt_id,)).fetchone()
+    if row:
+        try:
+            basis = json.loads(row[0])
+        except (ValueError, TypeError):
+            basis = None
+        if isinstance(basis, dict) and basis.get("disclosure") in ("full", "limited") and type(basis.get("confirmed")) is bool:
+            level = "詳細" if basis["disclosure"] == "full" else "限定"
+            decision = "人が確認" if basis["confirmed"] else "自動取得"
+            if basis.get("detail_requested") is True:
+                decision += "・詳細開示の依頼あり"
+            lines += f"\n公開前の開示判断　{level}（{decision}）"
+        else:
+            lines += "\n公開前の開示判断　記録なし／判定不能"
     job = store.db.execute("SELECT operations FROM jobs WHERE digest=?", (attempt_id,)).fetchone()
     if job and job[0]:
         lines += f"\n内容　{job[0]}"
