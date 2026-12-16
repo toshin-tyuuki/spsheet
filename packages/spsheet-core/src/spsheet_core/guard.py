@@ -47,7 +47,20 @@ REASONS = {
     "source": "spsheet 本体のソースコードは，通常利用中に変更できません．参照には読み取り用のツールを使えます．",
     "direct": "Googleへの直接接続や許可・承認を扱うモジュールは，通常利用中に使えません．取得は spsheet-read request，変更案は spsheet-write plan を使ってください．",
 }
-HUMAN = "{} は人だけが実行できます（Googleへの直接接続か人の確認を伴う操作です）．--help でヘルプは表示できます．"
+HUMAN = "{} は人だけが実行できます．{} --help でヘルプは表示できます．"
+
+
+def human_reason(command):
+    tool = command.partition(" ")[0]
+    purpose = {
+        "spsheet-read": "直接取得・手動共有の入口です．AIの取得依頼には spsheet-read request を使います．",
+        "spsheet-get": "直接取得・手動共有の入口です．AIの取得依頼には spsheet-read request を使います．",
+        "spsheet-write": "変更の確認・適用・再確認を担当する入口です．AIの変更案は spsheet-write plan で作成します．",
+        "spsheet-auto": "管理画面や受信プロセスの起動は人が管理します．",
+        "clasp": "人のGoogleログインを使う操作です．",
+    }
+    return HUMAN.format(command, purpose[tool])
+
 UNDETERMINED = {
     "unsupported shell": "未対応のシェル",
     "unsupported cmd syntax": "cmdの複合構文",
@@ -1081,7 +1094,7 @@ def check_command(name, args, cwd, developing):
     if name.startswith("python -m ") and not developing and restricted(name.split()[-1]):
         return deny("direct")
     if command := human_command(name, args):
-        return deny(None, HUMAN.format(command))
+        return deny(None, human_reason(command))
     if name in ENV_COMMANDS | ENV_PATH_COMMANDS:
         for arg in (v for a in args for v in (a if isinstance(a, tuple) else (a,))):
             raw_var = arg.casefold()
