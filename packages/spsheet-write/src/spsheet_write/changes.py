@@ -569,7 +569,7 @@ def shared_observation(book, ref):
     try:
         _, digest, doc = verify_shared(projects.project(ref["project"]), ref["locator"].split("/")[1],
                                        book, kind=ref["scope"])
-        if digest == ref["sha256"] and not doc["legacy"]:
+        if digest == ref["sha256"]:
             return {(c["sheet_id"], c["cell"]): c for c in doc["cells"] if "sheet_id" in c}
     except (OSError, ValueError, KeyError, TypeError):
         pass
@@ -1158,7 +1158,7 @@ def destructive(item):
             or (item["op"] == "write" and any(None in row for row in item["values"])))
 
 
-def approval_groups(plan):
+def approval_groups(plan, *, _analysis_cache=None):
     """Keep a tab, explicit groups and direct dependencies together, in proposal order."""
     changes = plan.changes
     roots = list(range(len(changes)))
@@ -1190,6 +1190,7 @@ def approval_groups(plan):
         from spsheet_get.formula import analyze, normalized_name, roles
 
         refs = {}
+        analyses = {} if _analysis_cache is None else _analysis_cache
         for index, item in definitions:
             kind = "sheet" if item["op"] in ("add", "rename") else "name"
             name = item.get("title", item["sheet"]) if kind == "sheet" else item["name"]
@@ -1200,7 +1201,9 @@ def approval_groups(plan):
                 expressions.append(item["source"])
             expressions.extend(v["formula"] for row in item.get("values", []) for v in row if isinstance(v, dict))
             for expression in expressions:
-                analysis = analyze(expression, decimal_comma=None)
+                if expression not in analyses:
+                    analyses[expression] = analyze(expression, decimal_comma=None)
+                analysis = analyses[expression]
                 uncertain = bool(analysis.warnings)
                 for token, role, key in roles(analysis):
                     if role in ("function", "unknown") or token.upper() in ("INDIRECT", "OFFSET"):
@@ -1226,8 +1229,9 @@ def default_choices(plan, groups):
     return [not any(destructive(plan.changes[i]) for i in group) for group in groups]
 
 
-def selected_plan(plan, groups, selected):
-    check(groups == approval_groups(plan) and all(type(on) is bool for on in selected),
+def selected_plan(plan, groups, selected, *, _analysis_cache=None):
+    check(groups == approval_groups(plan, _analysis_cache=_analysis_cache)
+          and all(type(on) is bool for on in selected),
           "選択肢が元の提案と一致しません．")
     indices = {i for group, on in zip(groups, selected, strict=True) if on for i in group}
     changes = [item for i, item in enumerate(plan.changes) if i in indices]

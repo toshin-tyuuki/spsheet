@@ -67,8 +67,6 @@ REASONS = {
     "gas_candidate_acl": "非公開候補のアクセス制限を確認できません",
     "gas_publish_volume": "作業領域と公開先のボリュームが異なります",
 }
-# Display only: codes older versions wrote to the history DB. Never produced or sent.
-LEGACY_REASONS = {"precheck": "送信前の照合で対象・許可・内容の不一致を検出しました（旧版の記録）"}
 STAGES = {
     "admission": "受付", "history": "履歴の準備", "execute": "実行",
     "prepare": "対象の取得・準備", "review": "確認画面", "revalidate": "適用直前の再照合",
@@ -140,9 +138,8 @@ def validate_public_artifact_ref(public_artifact_ref):
         raise ValueError
 
 
-class Outcome(str):
-    """Keep v1 display compatibility while carrying an independent verdict."""
-    def __new__(cls, status, message="", *, selected_count=0, unselected_count=0,
+class Outcome:
+    def __init__(self, status, message="", *, selected_count=0, unselected_count=0,
                 grant_result="unchanged", attempt_id=None, backend=None, release_handle=None,
                 public_artifact_ref=None, reason=None, stage=None, proposed_count=None, denied_cells=None,
                 applied_ops=None, hint=None):
@@ -152,7 +149,7 @@ class Outcome(str):
             raise ValueError
         if proposed_count is not None and (type(proposed_count) is not int or proposed_count < 0):
             raise ValueError
-        self = super().__new__(cls, message)
+        self.message = message
         if denied_cells is not None:
             if (status not in ("artifact_released", "declined") or not isinstance(denied_cells, list)
                     or not 1 <= len(denied_cells) <= min(2400, unselected_count)
@@ -189,7 +186,6 @@ class Outcome(str):
             validate_public_artifact_ref(public_artifact_ref)
         self.public_artifact_ref = public_artifact_ref
         self.attempt_id, self.backend = attempt_id, backend
-        return self
 
     def project(self, command, ref):
         if not isinstance(ref, str) or not re.fullmatch("R-[0-9a-f]{32}", ref):

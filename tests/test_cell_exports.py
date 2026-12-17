@@ -12,7 +12,7 @@ class PublicationTest(OfflineProject):
     def setUp(self):
         super().setUp()
         self.client = self.enterContext(patch("spsheet_core.google.reader"))
-        self.payload = {"spreadsheet_id": SID, "cells": [
+        self.payload = {"format_version": 2, "spreadsheet_id": SID, "cells": [
             {"sheet": "Tab", "cell": "A1", "source": "input", "value_type": "string",
              "value": "synthetic-value", "display_value": "synthetic-value"}]}
         self.request = ["request", "cells", "--project", "demo", "--id", SID, "--suggest", "Tab!A1"]
@@ -22,7 +22,7 @@ class PublicationTest(OfflineProject):
         saved = cell_exports.save_private(self.payload)
         self.assertEqual(saved.parent, self.home / "private")
         self.assertEqual(list(self.project.rglob("*.json")), [])
-        self.assertEqual(structure.load_reviewed_cells(saved, SID), self.payload["cells"])
+        self.assertEqual(structure.load_reviewed_cells_document(saved, SID)["cells"], self.payload["cells"])
         self.assertFalse((self.project / "shared").exists())
         for folder in ["reviewed", "shared"]:
             (self.project / folder).mkdir(exist_ok=True)
@@ -56,7 +56,9 @@ class PublicationTest(OfflineProject):
             cell_exports.read_shared(target, SID)
 
     def test_merge_checks_receipt_before_google_connection(self):
-        path = cell_exports.publish(self.project, self.payload)
+        with patch.object(execution, "_review_cells", return_value=self.review):
+            self.assertEqual(cli.main(self.request), 0)
+        path = self.project / "shared/selection.json"
         _, args = execution.read_request("structure", [SID, "--project", "demo", "--reviewed-cells", path.name])
         with patch.object(structure, "extract", return_value=("{}", 0)) as extract:
             execution.fetch_structure(args)

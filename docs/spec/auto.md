@@ -18,7 +18,7 @@ unit: auto
 ## 1. プロセスの役割
 <!-- section: auto-entry -->
 
-spsheet の `spsheet-auto` は人が用途別に起動する．管理画面と受信プロセスはそれぞれ独立して起動・終了できる．〔コード: auto/cli.py:765，auto/server.py，tests/test_manage.py〕
+spsheet の `spsheet-auto` は人が用途別に起動する．管理画面と受信プロセスはそれぞれ独立して起動・終了できる．〔コード: auto/cli.py:740，auto/server.py，tests/test_manage.py〕
 
 | コマンド | 実行する処理 | 結果の読み方 |
 |---|---|---|
@@ -27,7 +27,7 @@ spsheet の `spsheet-auto` は人が用途別に起動する．管理画面と�
 | `check` | 作業場所，Python，パッケージ，Tk，保護状態を検査 | ローカル環境の検査．Googleの接続成功は判定しない |
 | `check-receiver` | 受信側への疎通を検査 | 業務依頼の適用結果は判定しない |
 
-〔コード: auto/cli.py:765，auto/diagnostics.py:11，core/receiver.py:72，auto/server.py〕
+〔コード: auto/cli.py:740，auto/diagnostics.py:11，core/receiver.py:72，auto/server.py〕
 
 ## 2. 転送プロトコル
 <!-- section: auto-wire -->
@@ -57,9 +57,9 @@ sequenceDiagram
     end
 ```
 
-- `listen` はループバックアドレスでOSが割り当てたポートを使う．受信プロセスの多重起動を防ぐロックを取得し，セッション情報を一時ファイルに書いてから既存の情報と置き換える．終了時には削除を試みる．このロックは個々の依頼で使う実行ロックとは別である．〔コード: auto/server.py，core/access.py:774〕
+- `listen` はループバックアドレスでOSが割り当てたポートを使う．受信プロセスの多重起動を防ぐロックを取得し，セッション情報を一時ファイルに書いてから既存の情報と置き換える．終了時には削除を試みる．このロックは個々の依頼で使う実行ロックとは別である．〔コード: auto/server.py，core/access.py:707〕
 - `encode` は無限大とNaNを拒否する．`receive` は改行を含めて4,000,000バイト以内の1行を読む．チャレンジと乱数は各32バイト．HMAC-SHA256の入力にはサーバー確認，依頼，結果を区別する接頭辞を使う．〔コード: core/receiver.py:23–70，auto/server.py:82〕
-- `dispatch` は疎通・版照会と業務依頼を分離する．読み取りは `execution.read_request`，書き込みは案件名・確認フラグの検査と `changes.plan_from_obj` を経由する．再確認と追記の再入力は転送経路に載せない．〔コード: auto/server.py:21–80，write/cli.py:609〕
+- `dispatch` は疎通・版照会と業務依頼を分離する．読み取りは `execution.read_request`，書き込みは案件名・確認フラグの検査と `changes.plan_from_obj` を経由する．再確認と追記の再入力は転送経路に載せない．〔コード: auto/server.py:21–80，write/cli.py:612〕
 
 ## 3. 結果と障害の切り分け
 <!-- section: auto-result -->
@@ -74,7 +74,7 @@ spsheet の受信側は，依頼ごとに照合番号と結果を管理し，人
 | 実行中の予期しない例外 | `unknown` と固定の理由を返す．例外メッセージの原文は応答に含めない |
 | 依頼の送信開始後の切断または応答不整合 | BR-021．管理画面の試行と対象を照合 |
 
-〔コード: core/receiver.py:101，auto/server.py:21，auto/cli.py:71,112〕
+〔コード: core/receiver.py:101，auto/server.py:21，auto/cli.py:71,111〕
 
 ## 4. 回帰テスト
 <!-- section: auto-tests -->

@@ -165,7 +165,7 @@ def render_sheet(sheet: dict, page: dict | None = None, searched: bool = False) 
     if sheet.get("pivot_tables"):
         lines += ["", "## ピボットテーブル", *map(compact.flat, sheet["pivot_tables"])]
     elif not page and not isinstance(sheet.get("pivot_tables"), list):
-        lines.append("ピボットテーブル　未取得または旧形式")
+        lines.append("ピボットテーブル　未取得")
     elif not page:
         lines.append("ピボットテーブル　0件")
     if sheet.get("tables"):
@@ -246,7 +246,7 @@ def _page_sheet(document: dict, sheet: dict, sheet_name: str, offset: int,
             raise ValueError("カーソル対象の文書・シート・検索条件が変わったか，表示する節が異なります")
         offset, limit = token["offset"], token["limit"]
     if section == "pivot_tables" and not isinstance(sheet.get(section), list):
-        raise ValueError("ピボットテーブルは未取得または旧形式です．取得状況を確認してください")
+        raise ValueError("ピボットテーブルは未取得です．取得状況を確認してください")
     source = sheet.get(section) if isinstance(sheet.get(section), list) else []
     if search:
         needle = search.casefold()
@@ -351,7 +351,6 @@ def main(argv=None, prog=None) -> int:
         parser.error(f"--limit は1から{MAX_PAGE_SIZE}までにしてください")
     if args.cursor and (args.offset is not None or args.limit is not None):
         parser.error("--cursor と --offset／--limit は同時に指定できません")
-    document = compact.to_v2(document)
     spreadsheet = document["spreadsheets"][0]
     sheets = spreadsheet.get("sheets") if isinstance(spreadsheet.get("sheets"), list) else []
     if not args.sheet:

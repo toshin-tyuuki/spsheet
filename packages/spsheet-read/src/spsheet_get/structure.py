@@ -491,11 +491,6 @@ def mask_ids(result, label=None):
     return replace(result)
 
 
-def load_reviewed_cells(path, spreadsheet_id: str):
-    """Load human-reviewed cell records without making any Sheets API calls."""
-    return load_reviewed_cells_document(path, spreadsheet_id)["cells"]
-
-
 def load_reviewed_cells_document(path, spreadsheet_id: str) -> dict:
     """Load human-reviewed cell document (records + provenance metadata) without API calls."""
     try:
@@ -503,10 +498,6 @@ def load_reviewed_cells_document(path, spreadsheet_id: str) -> dict:
     except OSError as exc:
         raise ValueError("reviewed-cells file is not valid UTF-8 JSON") from exc
     return parse_reviewed_cells_document(data, spreadsheet_id)
-
-
-def parse_reviewed_cells(data, spreadsheet_id):
-    return parse_reviewed_cells_document(data, spreadsheet_id)["cells"]
 
 
 def parse_reviewed_cells_document(data, spreadsheet_id) -> dict:
@@ -517,14 +508,9 @@ def parse_reviewed_cells_document(data, spreadsheet_id) -> dict:
     if not isinstance(document, dict):
         raise ValueError("reviewed-cells document has an invalid shape or spreadsheet ID")
     keys = set(document)
-    if keys == {"spreadsheet_id", "cells"}:
-        version = 1
-        observed_period = None
-        pseudonymized = None
-    elif (document.get("format_version") == 2
+    if (document.get("format_version") == 2
           and {"format_version", "spreadsheet_id", "cells"} <= keys
           <= {"format_version", "spreadsheet_id", "cells", "observed_period", "pseudonymized"}):
-        version = 2
         observed_period = document.get("observed_period")
         if observed_period is not None:
             if (not isinstance(observed_period, dict)
@@ -556,12 +542,8 @@ def parse_reviewed_cells_document(data, spreadsheet_id) -> dict:
     for item in document["cells"]:
         if not isinstance(item, dict):
             raise ValueError("reviewed-cells record has an invalid shape")
-        if version == 1:
-            if item.keys() != required:
-                raise ValueError("reviewed-cells record has an invalid shape")
-        else:
-            if not (required <= item.keys() <= (required | v2_optional)):
-                raise ValueError("reviewed-cells record has an invalid shape")
+        if not (required <= item.keys() <= (required | v2_optional)):
+            raise ValueError("reviewed-cells record has an invalid shape")
         sheet, address = item["sheet"], item["cell"]
         if not isinstance(sheet, str) or not sheet.strip() or not isinstance(address, str):
             raise ValueError("reviewed-cells record has an invalid sheet or cell")
@@ -610,9 +592,8 @@ def parse_reviewed_cells_document(data, spreadsheet_id) -> dict:
                 raise ValueError("reviewed-cells record has an invalid masking provenance")
         records.append(item)
     return {
-        "format_version": version,
+        "format_version": 2,
         "historical": True,
-        "legacy": version == 1,
         "observed_period": observed_period,
         "pseudonymized": pseudonymized,
         "cells": records,
@@ -684,7 +665,7 @@ def main(argv=None, prog=None):
     except ValueError as exc:  # the messages are fixed text: no file content or cell value
         parser.error(f"--reviewed-cells: {exc}")
     reviewed_cells = reviewed_doc["cells"] if reviewed_doc else None
-    reviewed_meta = ({k: reviewed_doc[k] for k in ("format_version", "historical", "legacy", "observed_period", "pseudonymized")
+    reviewed_meta = ({k: reviewed_doc[k] for k in ("format_version", "historical", "observed_period", "pseudonymized")
                       if reviewed_doc.get(k) is not None} if reviewed_doc else None)
     text, failed = extract(google.reader(), args, reviewed_cells, reviewed_meta=reviewed_meta)
     if failed:  # the exit code stays 0: the root was read and is saved
@@ -744,7 +725,7 @@ def extract(client, args, reviewed_cells=None, titles=None, *, reviewed_meta=Non
     result["unfollowed_import_ids"] = sorted(set(result["unfollowed_import_ids"]) - visited)
     if reviewed_cells is not None:
         result["reviewed_cells"] = reviewed_cells
-        result["reviewed_cells_meta"] = reviewed_meta or {"format_version": 1, "historical": True, "legacy": True}
+        result["reviewed_cells_meta"] = reviewed_meta
     disclosure = getattr(args, "disclosure", "full")
     pseudonyms = getattr(args, "pseudonyms", None)
     if disclosure != "limited" and pseudonyms:

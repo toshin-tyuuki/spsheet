@@ -18,18 +18,18 @@ unit: core
 ## 1. 呼び出しと排他
 <!-- section: core-execution -->
 
-spsheet の [access.run](../../packages/spsheet-core/src/spsheet_core/access.py) は，依頼の開始前に起きた失敗と，実行関数を呼び出した後の失敗を区別する．〔コード: core/access.py:787〕
+spsheet の [access.run](../../packages/spsheet-core/src/spsheet_core/access.py) は，依頼の開始前に起きた失敗と，実行関数を呼び出した後の失敗を区別する．〔コード: core/access.py:720〕
 
 1. 保護状態を検査し，実行側の保存領域を準備する．管理画面以外では `exclusive` で実行ロックを取得する．開始前の競合は `busy` であり，処理に入ってからの例外とは区別する．
 2. `runtime_database` が選ぶ履歴DBを `Store` で開く．書き込みでは派生クラスを注入する．コールバック終了時に接続を閉じる．
-3. 実行開始後に例外が出た場合，機械可読形式の結果がすでに確定していれば，その結果を保持する．確定できない場合は `unknown` を返す．依頼者に返す理由には例外メッセージの原文を含めない．〔コード: core/access.py:709,723,787，core/outcome.py〕
+3. 実行開始後に例外が出た場合，機械可読形式の結果がすでに確定していれば，その結果を保持する．確定できない場合は `unknown` を返す．依頼者に返す理由には例外メッセージの原文を含めない．〔コード: core/access.py:643,656,720，core/outcome.py〕
 
-管理画面は実行ロックを取得しないため，依頼の処理中でも人が許可設定を変更できる．[許可画面](../../packages/spsheet-core/src/spsheet_core/permissions.py)の編集と公開・送信を結ぶのが次の版管理である．〔コード: core/access.py:406,426，read/execution.py:555，write/engine.py:377〕
+管理画面は実行ロックを取得しないため，依頼の処理中でも人が許可設定を変更できる．[許可画面](../../packages/spsheet-core/src/spsheet_core/permissions.py)の編集と公開・送信を結ぶのが次の版管理である．〔コード: core/access.py:364,384，read/execution.py:555，write/engine.py:276〕
 
 ## 2. 設定の読み取りと更新
 <!-- section: core-policy -->
 
-spsheet はブック別の設定と全体設定の版を一緒に読み取り，その時点で有効な許可を判定する．BR-001～BR-003，BR-009，BR-017 に関係する．〔コード: core/access.py:61,406〕
+spsheet はブック別の設定と全体設定の版を一緒に読み取り，その時点で有効な許可を判定する．BR-001～BR-003，BR-009，BR-017 に関係する．〔コード: core/access.py:58,364〕
 
 | 要素 | 入力から出力への変換 | 変更時に維持する点 |
 |---|---|---|
@@ -38,12 +38,12 @@ spsheet はブック別の設定と全体設定の版を一緒に読み取り，
 | `access_scopes` | ブック情報・タブ情報と範囲指定 → ID，行，列境界 | 表示名と保存されたIDの対応を確認する |
 | `projects` | 案件名・パスの各要素・提案ファイルのパス → 検査済みのパス | 保存先を検査し，公開時に同じディレクトリを指すか再確認する |
 
-〔コード: core/access.py:406–461，core/access_scopes.py，core/projects.py，read/publication.py〕
+〔コード: core/access.py:364–419，core/access_scopes.py，core/projects.py，read/publication.py〕
 
 ## 3. 永続化と復旧
 <!-- section: core-ledger -->
 
-spsheet の `Store` は SQLite の `user_version` 0～5を受け付ける．開始時に `BEGIN IMMEDIATE` で移行を開始し，既存の版5にも予約・公開関連テーブルを補う．失敗時は接続を閉じて例外を返す．〔コード: core/access.py:118–151〕
+spsheet の `Store` は空のDBを `BEGIN IMMEDIATE` で初期化し，SQLite の `user_version` を6に設定する．既存DBは版6だけを受け付ける．失敗時は接続を閉じて例外を返す．〔コード: core/access.py:120–152〕
 
 | 記録 | 対応関係 | 復旧で区別する情報 |
 |---|---|---|
@@ -53,7 +53,7 @@ spsheet の `Store` は SQLite の `user_version` 0～5を受け付ける．開�
 | `gas_candidate_intents` | 試行，候補識別子，候補ダイジェスト，元世代 | 配置処理が中断した場合の照合材料 |
 | `attempt_reasons`，`attempt_stages` | 試行と理由・処理段階 | 画面の説明と機械可読形式の結果を結ぶ |
 
-〔コード: core/access.py:140,225,465,504,607，write/engine.py:106，read/publication.py〕
+〔コード: core/access.py:181,210,420,459,549，write/engine.py:70，read/publication.py〕
 
 ### 3.1 依頼者に返す情報
 
@@ -74,7 +74,7 @@ spsheet の [Google接続](../../packages/spsheet-core/src/spsheet_core/google.p
 
 | テスト | 変更後に確認する事象 |
 |---|---|
-| [test_access.py](../../tests/test_access.py) | 移行失敗のロールバック，処理開始後の例外分類 |
+| [test_access.py](../../tests/test_access.py) | 旧DBの保全と初期化失敗時のロールバック，処理開始後の例外分類 |
 | [test_policy_snapshot.py](../../tests/test_policy_snapshot.py) | 版と設定の同時取得，未編集の期限切れ設定の保持 |
 | [test_sheets_contract.py](../../tests/test_sheets_contract.py) | 応答不一致時の非成功，送信回数 |
 | [test_typed_results.py](../../tests/test_typed_results.py) | 公開結果と機械応答の整合 |

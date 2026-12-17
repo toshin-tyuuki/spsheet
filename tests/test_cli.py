@@ -81,7 +81,7 @@ class DispatchTest(unittest.TestCase):
     def test_review_output_is_reachable_through_the_entry_point(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "structure.json"
-            path.write_text(json.dumps({"spreadsheets": []}), encoding="utf-8")
+            path.write_text(json.dumps({"format_version": 2, "spreadsheets": []}), encoding="utf-8")
             code, out, _ = run_cli("review-output", str(path))
         self.assertEqual(code, 0)
         self.assertIn("見つからなかった", out)

@@ -208,11 +208,9 @@ def _where(sheet_title: str, ranges) -> str:
 def collect(document) -> Report:
     if not isinstance(document, dict) or not isinstance(document.get("spreadsheets"), list):
         raise ValueError("構造出力のJSONではない")
-    version_known = document.get("format_version", compact.FORMAT_VERSION) == compact.FORMAT_VERSION
-    document = compact.to_v2(document)  # an output written before format v2 is read through the same path
+    if document.get("format_version") != compact.FORMAT_VERSION:
+        raise ValueError("構造出力の形式に対応していません．format_version が 2 のファイルを指定してください．")
     report = Report(extracted_at=document.get("extracted_at_utc") if isinstance(document.get("extracted_at_utc"), str) else None)
-    if not version_known:
-        report.note_unknown("format_version の値")
     for key in document:
         if key == "disclosure" and document[key] in ("limited", "full"):
             continue

@@ -138,11 +138,6 @@ def _sheets_from_response(response: dict, spreadsheet_id: str) -> list[SheetInfo
     return sheets
 
 
-def fetch_sheets(client, spreadsheet_id: str) -> list[SheetInfo]:
-    """List sheets in tab order, with the grid size used to pick a first view."""
-    return fetch_book_sheets(client, spreadsheet_id)[1]
-
-
 def fetch_book_sheets(client, spreadsheet_id: str) -> tuple[str, list[SheetInfo]]:
     """Fetch spreadsheet title and sheet list in one lightweight metadata call."""
     response = client.http_client.fetch_sheet_metadata(

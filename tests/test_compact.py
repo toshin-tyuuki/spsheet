@@ -3,12 +3,12 @@ import json
 import unittest
 
 from spsheet_get import compact
-from test_review_output import real_structure_output
+from test_review_output import raw_structure_output
 
 
 class FormatTest(unittest.TestCase):
     def setUp(self):
-        self.raw = real_structure_output()
+        self.raw = raw_structure_output()
         self.v2 = compact.to_v2(copy.deepcopy(self.raw))
         self.sheet = self.v2["spreadsheets"][0]["sheets"][0]
 
@@ -119,7 +119,7 @@ class ErrorRangesTest(unittest.TestCase):
 
 class DumpsTest(unittest.TestCase):
     def test_output_is_valid_json_with_one_line_per_formula(self):
-        document = compact.to_v2(real_structure_output())
+        document = compact.to_v2(raw_structure_output())
         text = compact.dumps(document)
         self.assertEqual(json.loads(text), document)
         self.assertTrue(text.endswith("\n"))

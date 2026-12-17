@@ -40,11 +40,11 @@ class ManageTest(unittest.TestCase):
         self.assertIn("アクセス制限", text)
         self.assertIn("gas_release_acl", text)
         self.assertEqual(cli.attempt_notes(self.store, self.store.create_attempt("book", "read")), "")
-        # A code an older version wrote stays readable, but is never produced again.
+        # Unknown historical reason codes are omitted from the management display.
         old = self.store.create_attempt("book", "write", state="ABORTED_PRE_SEND")
         with self.store.db:
             self.store.db.execute("INSERT INTO attempt_reasons VALUES(?,?)", (old, "precheck"))
-        self.assertIn("旧版の記録", cli.attempt_notes(self.store, old))
+        self.assertNotIn("理由", cli.attempt_notes(self.store, old))
         self.assertNotIn("precheck", outcome.REASONS)
 
     def test_store_lists_books_from_history_and_rules(self):
@@ -213,14 +213,12 @@ class ManageTest(unittest.TestCase):
             table = next(w for w in widgets(root) if isinstance(w, ttk.Treeview)
                          and "reference" in w.cget("columns"))
             self.assertFalse(any(table.item(i, "values")[1] == "適用済み" for i in table.get_children()))
-            legacy_digest = "e" * 64
-            with self.store.db:
-                self.store.db.execute("INSERT INTO jobs VALUES(?,?,?,?,?)",
-                                      (legacy_digest, "synthetic-id", 2, "適用済み", "Sheets変更"))
+            applied_ref = "e" * 64
+            self.store.create_attempt("synthetic-id", "sheets_write", proposal_ref=applied_ref, state="APPLIED")
             self.enterContext(patch.object(root, "clipboard_clear"))
             copied = self.enterContext(patch.object(root, "clipboard_append"))
             hist_filter = next(w for w in widgets(root) if isinstance(w, ttk.Entry) and w.cget("width") == 28)
-            for reference, label in ((proposal_ref, "結果未確認"), (legacy_digest, "適用済み")):
+            for reference, label in ((proposal_ref, "結果未確認"), (applied_ref, "適用済み")):
                 hist_filter.insert(0, reference.upper())
                 root.update()
                 matches = table.get_children()

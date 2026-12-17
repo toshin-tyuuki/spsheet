@@ -103,9 +103,8 @@ def attempt_notes(store, attempt_id):
         stage = store.attempt_stage(attempt_id)
         if stage in outcome.STAGES:
             lines += f"\n段階　{labelled(outcome.STAGES, stage)}"
-        names = {**outcome.LEGACY_REASONS, **outcome.REASONS}
-        if reason in names:
-            lines += f"\n理由　{labelled(names, reason)}"
+        if reason in outcome.REASONS:
+            lines += f"\n理由　{labelled(outcome.REASONS, reason)}"
     return lines
 
 
@@ -305,7 +304,7 @@ def dashboard(store, *, auto_fetch=True):
     ), minwidth=80)
 
     state = {"selected_book": None, "switching_book": False, "editor": None, "summaries": []}
-    history_rows, history_cursors, row_actions = [], {}, {}
+    history_rows, row_actions = [], {}
     tabs_cache, fetching, failed = {}, set(), set()
     meta_queue = queue.Queue()
     poll_after = None
@@ -513,39 +512,23 @@ def dashboard(store, *, auto_fetch=True):
         titles = store.book_titles()
         hist_table.delete(*hist_table.get_children())
         row_actions.clear()
-        for created, typed, key, row in sorted(history_rows, reverse=True):
-            if typed:
-                attempt_id, request_ref, proposal, book, _, action, raw_state, selected, unselected, effect, _ = row
-                status_text = attempt_state(raw_state, effect, action)
-                count = attempt_counts(selected, unselected)
-                ops = ATTEMPT_ACTIONS.get(action, "操作")
-                if count:
-                    ops += f"（{count}）"
-                reference = _short_id(attempt_id) + (f"　{_short_id(request_ref)}" if request_ref else "")
-                ref_text = f"{attempt_id} {request_ref or ''} {proposal or ''}"
-                copy_refs = tuple(ref for ref in (request_ref, attempt_id, proposal) if ref)
-            else:
-                _, book, status_text, ops, digest = row
-                status_text = {
-                    "取得": "取得済み", "適用済み": "適用済み", "自動適用": "適用済み", "確認して適用": "適用済み",
-                    "変更なし": "変更なし", "候補出力済み": "候補出力済み",
-                    "結果未確認": "結果未確認", "送信中・結果未確認": "結果未確認",
-                    "適用済み・履歴未確定": "適用済み・履歴未確定", "索引未確定": "履歴未確定",
-                    "見送り": "見送り", "禁止": "禁止", "適用前に停止": "適用前に停止",
-                    "送信拒否": "送信拒否", "候補出力前に拒否": "候補出力前に停止",
-                    "候補出力前に停止": "候補出力前に停止", "取得失敗": "取得失敗", "取得中止": "取得中止",
-                    "候補出力済み・履歴未確定": "候補出力済み・履歴未確定",
-                }.get(status_text, "状態確認が必要")
-                reference = digest[:12] + "…" if len(digest) > 16 else digest
-                ref_text = digest
-                copy_refs = (digest,)
+        for row in history_rows:
+            attempt_id, request_ref, proposal, book, created, action, raw_state, selected, unselected, effect, _ = row
+            status_text = attempt_state(raw_state, effect, action)
+            count = attempt_counts(selected, unselected)
+            ops = ATTEMPT_ACTIONS.get(action, "操作")
+            if count:
+                ops += f"（{count}）"
+            reference = _short_id(attempt_id) + (f"　{_short_id(request_ref)}" if request_ref else "")
+            ref_text = f"{attempt_id} {request_ref or ''} {proposal or ''}"
+            copy_refs = tuple(ref for ref in (request_ref, attempt_id, proposal) if ref)
             title = titles.get(book, "")
             haystack = f"{status_text} {ops} {title} {book} {ref_text}".casefold()
             if query and query not in haystack:
                 continue
             stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(created))
             iid = hist_table.insert("", "end", values=(stamp, status_text, ops, reference, title or "—", book))
-            row_actions[iid] = (key if typed else None, copy_refs)
+            row_actions[iid] = (attempt_id, copy_refs)
         on_hist_select()
 
     def refresh_lists_only():
@@ -561,7 +544,6 @@ def dashboard(store, *, auto_fetch=True):
     def load_history_page(*, reset=False):
         if reset:
             history_rows.clear()
-            history_cursors.clear()
         category = {"取得・適用": "applied", "見送り・禁止・停止": "failure",
                     "未確認・失敗": "unresolved_or_failure"}.get(hist_status_filter.get())
         query = hist_filter.get().strip()
@@ -570,17 +552,10 @@ def dashboard(store, *, auto_fetch=True):
             normalized_ref if len(normalized_ref) == 64 and all(ch in "0123456789abcdef" for ch in normalized_ref)
             else None
         )
-        more = False
-        for typed, fetch, created_col, key_col in (
-            (False, store.history_page, 0, 4),
-            (True, store.attempt_history_page, 4, 0),
-        ):
-            rows = fetch(status_class=category, ref=ref, cursor=history_cursors.get(typed), limit=100)
-            for row in rows:
-                history_rows.append((row[created_col], typed, row[key_col], row))
-            if rows:
-                history_cursors[typed] = rows[-1][created_col], rows[-1][key_col]
-            more |= len(rows) == 100
+        cursor = (history_rows[-1][4], history_rows[-1][0]) if history_rows else None
+        rows = store.attempt_history_page(status_class=category, ref=ref, cursor=cursor, limit=100)
+        history_rows.extend(rows)
+        more = len(rows) == 100
         history_more.configure(state="normal" if more else "disabled")
         render_history()
 

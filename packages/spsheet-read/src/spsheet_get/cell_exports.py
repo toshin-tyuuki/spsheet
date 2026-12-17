@@ -1,5 +1,5 @@
 """Keep personal saves outside the workspace and attest each deliberate release."""
-from contextlib import closing, nullcontext
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -286,21 +286,14 @@ def verify_shared(project, name, book, *, kind="cells", store=None):
     raw = read_shared(path, book)
     digest = hashlib.sha256(raw).hexdigest()
     doc = structure.parse_reviewed_cells_document(raw, book)
-    history = access.runtime_database(access.home())
-    if doc["legacy"] and store is None and not history.exists():
-        return path, digest, doc
     try:
-        with (nullcontext(store.db) if store else closing(sqlite3.connect(
-                history.absolute().as_uri() + "?mode=ro", uri=True))) as db:
+        with access.read_history(store) as db:
             rows = db.execute(
                 "SELECT state, digest, scope FROM publication_intents WHERE project_id=? AND locator=?",
                 (gas_project_id(project), f"shared/{path.name}"),
             ).fetchall()
     except sqlite3.Error:
         raise ValueError("公開履歴を照合できません．") from None
-    # Releases recorded before publication intents have only the registry receipt.
-    if not rows and doc["legacy"]:
-        return path, digest, doc
     if (len(rows) != 1 or rows[0][:2] != ("CONFIRMED", digest)
             or rows[0][2] not in ((kind,) if kind else ("cells", "header"))):
         raise ValueError("履歴DBの公開証跡と一致しません．")

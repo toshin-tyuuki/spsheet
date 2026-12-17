@@ -32,11 +32,11 @@ class TypedResults(OfflineProject):
         args = ["request", "cells", "--project", "demo", "--id", SID, "--suggest", "Tab!A1:C1",
                 "--suggest", "Tab!B1", "--result-format=json"]
         blank = dict(sheet="Tab", cell="A1", source="blank", value_type="blank", value=None, display_value="")
-        payload = dict(spreadsheet_id=SID, cells=[blank])
-        self.assertEqual(execution.structure.parse_reviewed_cells(json.dumps(payload).encode(), SID), [blank])
+        payload = dict(format_version=2, spreadsheet_id=SID, cells=[blank])
+        self.assertEqual(execution.structure.parse_reviewed_cells_document(json.dumps(payload).encode(), SID)["cells"], [blank])
         for bad in (dict(blank, value=0), dict(blank, source="formula"), dict(blank, display_value="private-canary")):
             with self.assertRaises(ValueError):
-                execution.structure.parse_reviewed_cells(json.dumps(dict(payload, cells=[bad])).encode(), SID)
+                execution.structure.parse_reviewed_cells_document(json.dumps(dict(payload, cells=[bad])).encode(), SID)
         for publish in (True, False):
             review = {"ok": publish, "denied": {("Tab", 1, 2)}, "declined": not publish,
                       "status": "見送り", "release": (payload, None)}

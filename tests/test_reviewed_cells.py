@@ -26,7 +26,7 @@ def record(cell, source, value_type, value, display_value=""):
 class ReviewedCellsTest(unittest.TestCase):
     def write_document(self, directory, cells, spreadsheet_id=SPREADSHEET_ID):
         path = Path(directory) / "reviewed.json"
-        path.write_text(json.dumps({"spreadsheet_id": spreadsheet_id, "cells": cells}), encoding="utf-8")
+        path.write_text(json.dumps({"format_version": 2, "spreadsheet_id": spreadsheet_id, "cells": cells}), encoding="utf-8")
         return path
 
     def test_load_preserves_typed_values_and_metadata(self):
@@ -37,33 +37,33 @@ class ReviewedCellsTest(unittest.TestCase):
         ]
         with tempfile.TemporaryDirectory() as directory:
             path = self.write_document(directory, records)
-            self.assertEqual(s.load_reviewed_cells(path, SPREADSHEET_ID), records)
+            self.assertEqual(s.load_reviewed_cells_document(path, SPREADSHEET_ID)["cells"], records)
 
     def test_rejects_wrong_spreadsheet_id(self):
         with tempfile.TemporaryDirectory() as directory:
             path = self.write_document(directory, [], "zyxwvutsrqponmlkjihgfe")
             with self.assertRaisesRegex(ValueError, "spreadsheet ID"):
-                s.load_reviewed_cells(path, SPREADSHEET_ID)
+                s.load_reviewed_cells_document(path, SPREADSHEET_ID)
 
     def test_rejects_bad_cell_addresses_and_duplicates(self):
         for address in ("A0", "$A$1", "A1:B2", "AAAA1"):
             with self.subTest(address=address), tempfile.TemporaryDirectory() as directory:
                 path = self.write_document(directory, [record(address, "input", "string", "x")])
                 with self.assertRaisesRegex(ValueError, "A1 cell"):
-                    s.load_reviewed_cells(path, SPREADSHEET_ID)
+                    s.load_reviewed_cells_document(path, SPREADSHEET_ID)
         with tempfile.TemporaryDirectory() as directory:
             path = self.write_document(directory, [record("A1", "input", "string", "x")] * 2)
             with self.assertRaisesRegex(ValueError, "duplicate cells"):
-                s.load_reviewed_cells(path, SPREADSHEET_ID)
+                s.load_reviewed_cells_document(path, SPREADSHEET_ID)
 
     def test_rejects_mismatched_value_types_and_non_finite_json(self):
         with tempfile.TemporaryDirectory() as directory:
             path = self.write_document(directory, [record("A1", "input", "boolean", 1)])
             with self.assertRaisesRegex(ValueError, "declared type"):
-                s.load_reviewed_cells(path, SPREADSHEET_ID)
+                s.load_reviewed_cells_document(path, SPREADSHEET_ID)
             path.write_text('{"spreadsheet_id":"' + SPREADSHEET_ID + '","cells":[{"sheet":"S","cell":"A1","source":"input","value_type":"number","value":NaN,"display_value":"NaN"}]}', encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "valid UTF-8 JSON"):
-                s.load_reviewed_cells(path, SPREADSHEET_ID)
+                s.load_reviewed_cells_document(path, SPREADSHEET_ID)
 
     def test_a_bad_reviewed_cells_file_is_explained_and_exits_with_the_usage_code(self):
         with tempfile.TemporaryDirectory() as directory:

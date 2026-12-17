@@ -23,7 +23,7 @@ from spsheet_get.review_cells import (
     describe_error,
     extract_spreadsheet_id,
     fetch_candidates,
-    fetch_sheets,
+    fetch_book_sheets,
     follow_up_command,
     parse_range,
     typed_value,
@@ -174,14 +174,14 @@ class CellReviewTest(unittest.TestCase):
 
 
 class SheetListTest(unittest.TestCase):
-    def test_fetch_sheets_reads_grid_size_hidden_and_non_grid_sheets(self):
+    def test_fetch_book_sheets_reads_grid_size_hidden_and_non_grid_sheets(self):
         response = {"spreadsheetId": "sheet-id", "sheets": [
             {"properties": {"title": "名簿", "sheetType": "GRID", "gridProperties": {"rowCount": 1000, "columnCount": 26}}},
             {"properties": {"sheetId": 5, "title": "旧", "sheetType": "GRID", "hidden": True, "gridProperties": {"rowCount": 5, "columnCount": 3}}},
             {"properties": {"sheetId": 7, "title": "グラフ", "sheetType": "OBJECT"}},
         ]}
         client = SimpleNamespace(http_client=SimpleNamespace(fetch_sheet_metadata=mock.Mock(return_value=response)))
-        self.assertEqual(fetch_sheets(client, "sheet-id"), [
+        self.assertEqual(fetch_book_sheets(client, "sheet-id")[1], [
             SheetInfo("名簿", 1000, 26, False, True, 0),
             SheetInfo("旧", 5, 3, True, True, 5),
             SheetInfo("グラフ", 0, 0, False, False, 7),
@@ -190,7 +190,7 @@ class SheetListTest(unittest.TestCase):
         self.assertNotIn("data", params["fields"])
         self.assertIn("spreadsheetId", params["fields"])
         with self.assertRaises(ValueError):
-            fetch_sheets(client, "another-sheet")
+            fetch_book_sheets(client, "another-sheet")
 
 
 class PureHelperTest(unittest.TestCase):

@@ -6,7 +6,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
-from spsheet_get import formula
+from spsheet_get import compact, formula
 from spsheet_get import review_output as ro
 from spsheet_get import structure as s
 
@@ -59,12 +59,16 @@ class RichHTTP:
         raise AssertionError(fields)
 
 
-def real_structure_output():
+def raw_structure_output():
     client = type("Client", (), {"http_client": RichHTTP()})()
     args = argparse.Namespace(chunk_rows=None, include_setting_values=False, header=[])
     data, imports = s.inspect_one(client, SID, args)
     return {"extracted_at_utc": "2026-12-05T00:00:00+00:00", "spreadsheets": [data],
             "unfollowed_import_ids": sorted(imports)}
+
+
+def real_structure_output():
+    return compact.to_v2(raw_structure_output())
 
 
 class FormulaHelpersTest(unittest.TestCase):
@@ -154,10 +158,10 @@ class CollectTest(unittest.TestCase):
         self.assertEqual(set(ro.collect(document).entries["other"]), {"個人メモ"})
 
     def test_rule_formulas_contribute_their_string_literals(self):
-        document = real_structure_output()
+        document = raw_structure_output()
         document["spreadsheets"][0]["sheets"][1]["data_validations"].append(
             {"rule": {"condition": {"type": "CUSTOM_FORMULA", "values": [{"userEnteredValue": '=A1="サンプル次郎"'}]}}, "ranges": ["A1"]})
-        self.assertIn("サンプル次郎", ro.collect(document).entries["validation"])
+        self.assertIn("サンプル次郎", ro.collect(compact.to_v2(document)).entries["validation"])
 
     def test_a_value_of_the_wrong_type_is_reported_and_never_crashes(self):
         def broken(path, value):
@@ -182,12 +186,9 @@ class CollectTest(unittest.TestCase):
         nested["spreadsheets"][0]["sheets"][0]["setting_dependencies"] = [{"dependencies": {"sheets": 5, "imports": "x"}}]
         self.assertEqual(len(ro.collect(nested).unknown), 2)
 
-    def test_a_value_of_the_wrong_type_in_format_v1_is_reported_and_never_crashes(self):
-        for key in ("formulas", "errors", "dependencies", "dynamic_references", "formula_analysis_issues"):
-            document = real_structure_output()
-            document.pop("format_version", None)
-            document["spreadsheets"][0]["sheets"][0][key] = 5
-            with self.subTest(key=key):
+    def test_rejects_unversioned_and_unsupported_structure_output(self):
+        for document in (raw_structure_output(), dict(real_structure_output(), format_version=99)):
+            with self.assertRaises(ValueError):
                 ro.collect(document)
 
     def test_rejects_documents_that_are_not_structure_output(self):
@@ -226,7 +227,7 @@ class RenderTest(unittest.TestCase):
         self.assertIn("長い" * 200, ro.render(ro.collect(document), show_all=True))  # --all does not cut a value
 
     def test_empty_structure_says_nothing_was_found(self):
-        text = ro.render(ro.collect({"spreadsheets": []}))
+        text = ro.render(ro.collect({"format_version": 2, "spreadsheets": []}))
         self.assertIn("見つからなかった", text)
 
 

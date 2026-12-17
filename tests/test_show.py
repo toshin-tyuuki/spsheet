@@ -7,7 +7,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 from spsheet_get import compact, show
-from test_review_output import real_structure_output
+from test_review_output import raw_structure_output, real_structure_output
 
 
 def run_show(document, *argv, raw=None):
@@ -53,13 +53,13 @@ class ShowCommandTest(unittest.TestCase):
         self.assertNotIn("サンプル太郎", out)  # no formula text in the overview
 
     def test_overview_distinguishes_unresolved_ambiguous_and_invalid_formulas(self):
-        document = copy.deepcopy(self.document)
+        document = raw_structure_output()
         document["spreadsheets"][0]["sheets"][0]["formula_analysis_issues"] = [
             {"cell": "A1", "unparsed": False, "resolution": "Unresolved", "warnings": [], "classification": "parsed"},
             {"cell": "A2", "unparsed": False, "resolution": "Ambiguous", "warnings": [], "classification": "parsed"},
             {"cell": "A3", "unparsed": True, "resolution": "Unresolved", "warnings": ["invalid_formula"], "classification": "invalid"},
         ]
-        _, out, _ = run_show(document)
+        _, out, _ = run_show(compact.to_v2(document))
         self.assertIn("参照未解決 1セル", out)
         self.assertIn("参照が曖昧 1セル", out)
         self.assertIn("解析不能 1セル", out)
@@ -96,10 +96,10 @@ class ShowCommandTest(unittest.TestCase):
         self.assertIn("unavailable_grid_state", out)
 
     def test_errors_show_the_omission_summary(self):
-        document = copy.deepcopy(self.document)
+        document = raw_structure_output()
         ranges = [f"G{row}" for row in range(1, 120, 2)]
         document["spreadsheets"][0]["sheets"][1]["errors"] = [{"type": "N_A", "count": len(ranges), "ranges": ranges}]
-        _, out, _ = run_show(document, "--sheet", "評価_山田")
+        _, out, _ = run_show(compact.to_v2(document), "--sheet", "評価_山田")
         self.assertIn("N_A 60 セル", out)
         self.assertIn("省略", out)
         self.assertIn('"G": 60', out)

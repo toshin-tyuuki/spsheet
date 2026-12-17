@@ -33,7 +33,7 @@ uv run --locked --no-sync spsheet-read request cells --project "案件名" --id 
 
 成功すると `public_artifact_ref` が共有ファイルを示す．そのファイルは今回の結果としてそのまま読める．続きで再び使えるよう，案件メモに調査の目的と `scope`・`locator`・`sha256`・観測期間を記録する．「保存のみ」が選ばれた場合や見送られた場合，AIには値もファイルも返らない．提案範囲は確認してほしい位置を示すだけで，保存される範囲は人の選択で決まる．不足があっても，明示的な却下を尊重し，判断できない点を伝える．
 
-共有されたJSON（`format_version: 2`）は，過去の観測時点のスナップショットである．各セルに `sheet_id`，`source`（`input`，`formula`，`calculated`，`blank`），`value_type`，`value` が入り，全体に観測期間（`observed_period`）と仮名化の来歴（`pseudonymized`）が付く．仮名にしたセルには `masked`，`mask_group`，`original_value_type` が付く．限定開示の対象では `sheet` は案件の仮名（`シート_…`）で，実際のタブ名は出ない．`format_version` のない旧版のファイルは旧版履歴として扱い，変更案の照合（`checks.artifact`）には使えない．
+共有されたJSON（`format_version: 2`）は，過去の観測時点のスナップショットである．各セルに `sheet_id`，`source`（`input`，`formula`，`calculated`，`blank`），`value_type`，`value` が入り，全体に観測期間（`observed_period`）と仮名化の来歴（`pseudonymized`）が付く．仮名にしたセルには `masked`，`mask_group`，`original_value_type` が付く．限定開示の対象では `sheet` は案件の仮名（`シート_…`）で，実際のタブ名は出ない．`format_version` のない旧版のファイルは共有記録の照合や構造出力への取り込みに使えない．
 
 - 人が「空欄も追加」で共有した座標は `source=blank`，`value_type=blank`，`value=null` になる．数式が返す空文字列は文字列である．未計算の数式は空欄ではなく選択できないセルとして扱われる．自動取得の見出しには空欄を含めない．
 - 共有されなかったセルを空欄や却下とみなさない．人が明示した却下だけが[結果](results.md#件数と部分適用)の `denied_cells` に座標で返る．

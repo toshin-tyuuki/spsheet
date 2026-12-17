@@ -42,20 +42,16 @@ ATTEMPT_HISTORY = {
 }
 ATTEMPTS = ("SELECT attempt_id,request_ref,proposal_ref,book,created,action,state,"
             "selected_count,unselected_count,effect,resolution FROM attempts")
-LEGACY_HISTORY = {
-    "applied": ("取得", "自動適用", "確認して適用", "変更なし", "候補出力済み", "適用済み"),
-    "failure": ("見送り", "禁止", "適用前に停止", "送信拒否", "候補出力前に拒否",
-                "候補出力前に停止", "取得失敗", "取得中止"),
-    "unresolved": ("結果未確認", "送信中・結果未確認", "適用済み・履歴未確定", "索引未確定"),
-}
-
-
 def _effective_mode(action, mode, expires, paused, now):
     if mode == "禁止":
         return mode
     if mode != "許可" or action in ALWAYS_REVIEWED or paused or (expires and expires <= now):
         return "確認"
     return "許可"
+
+
+def _auto_disclosure(ceiling, preference):
+    return (preference or "limited") if ceiling == "full" else "limited"
 
 
 @dataclass(frozen=True)
@@ -114,6 +110,33 @@ def home():
     return Path.home() / ".spsheet-auto"
 
 
+HISTORY_VERSION = 6
+
+
+class UnsupportedHistory(sqlite3.DatabaseError):
+    pass
+
+
+def check_history(db, *, initialize=False):
+    version, = db.execute("PRAGMA user_version").fetchone()
+    if version == HISTORY_VERSION:
+        return True
+    if initialize and version == 0 and not db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
+        return False
+    raise UnsupportedHistory("履歴DBの形式に対応していません．DBを削除せず，更新手順を確認してください．")
+
+
+@contextmanager
+def read_history(store):
+    if store is not None:
+        yield store.db
+        return
+    uri = runtime_database(home()).absolute().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        check_history(db)
+        yield db
+
+
 class Store:
     def __init__(self, path):
         # The review window waits for its sender thread before reusing this connection.
@@ -121,33 +144,12 @@ class Store:
         try:
             with self.db:
                 self.db.execute("BEGIN IMMEDIATE")
-                version, = self.db.execute("PRAGMA user_version").fetchone()
-                if not 0 <= version <= 5:
-                    raise sqlite3.DatabaseError("unsupported history version")
-                steps = (self._migrate, self._migrate_disclosures, self._migrate_book_metadata,
-                         self._migrate_policy_and_attempts)
-                for migrate in steps[version:]:
-                    migrate()
-                # v5 and older v5 builds share these idempotent table upgrades.
-                self._ensure_v4_reservation_tables()
-                self._ensure_publication_table()
-                if version < 5:
-                    self.db.execute("PRAGMA user_version=5")
+                if not check_history(self.db, initialize=True):
+                    self._create_schema()
+                    self.db.execute(f"PRAGMA user_version={HISTORY_VERSION}")
         except BaseException:
             self.db.close()
             raise
-
-    def _ensure_publication_table(self):
-        self.db.execute("""CREATE TABLE IF NOT EXISTS publication_intents (
-            attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id), project_id TEXT NOT NULL,
-            project TEXT NOT NULL, scope TEXT NOT NULL, locator TEXT NOT NULL, digest TEXT NOT NULL,
-            basis TEXT NOT NULL, state TEXT NOT NULL)""")
-        # Older writers ignore this table; it only explains why an attempt stopped.
-        self.db.execute("""CREATE TABLE IF NOT EXISTS attempt_reasons (
-            attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id), reason TEXT NOT NULL)""")
-        # Do not add a column to attempt_reasons: older writers use INSERT ... VALUES(?,?).
-        self.db.execute("""CREATE TABLE IF NOT EXISTS attempt_stages (
-            attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id), stage TEXT NOT NULL)""")
 
     def set_attempt_reason(self, attempt_id, reason, stage=None):
         """Best effort: a missing explanation must never change the result."""
@@ -176,109 +178,68 @@ class Store:
             "SELECT project,scope,locator,digest,state FROM publication_intents WHERE attempt_id=?",
             (attempt_id,)).fetchone()
 
-    def _migrate(self):
-        # Keep all DDL and the one-time reset in the same transaction.
-        for table in (
-            "rules (book TEXT, action TEXT, mode TEXT, expires INTEGER, PRIMARY KEY(book, action))",
-            "managed (book TEXT, gid INTEGER, name TEXT, PRIMARY KEY(book, gid))",
-            "jobs (digest TEXT PRIMARY KEY, book TEXT, created INTEGER, status TEXT, operations TEXT)",
-            "reservations (digest TEXT PRIMARY KEY)",
-            "headers (book TEXT, gid INTEGER, row INTEGER, first_col INTEGER, last_col INTEGER,"
-            " PRIMARY KEY(book, gid, row, first_col, last_col))",
-            "appends (book TEXT, gid INTEGER, PRIMARY KEY(book, gid))",
-            "settings (name TEXT PRIMARY KEY, value INTEGER)",
+    def _create_schema(self):
+        for sql in (
+            """CREATE TABLE rules (
+                book TEXT, action TEXT, mode TEXT, expires INTEGER, PRIMARY KEY(book,action))""",
+            "CREATE TABLE managed (book TEXT,gid INTEGER,name TEXT,PRIMARY KEY(book,gid))",
+            """CREATE TABLE jobs (
+                digest TEXT PRIMARY KEY, book TEXT, created INTEGER, status TEXT, operations TEXT)""",
+            "CREATE TABLE reservations (digest TEXT PRIMARY KEY)",
+            """CREATE TABLE headers (
+                book TEXT, gid INTEGER, row INTEGER, first_col INTEGER, last_col INTEGER,
+                PRIMARY KEY(book,gid,row,first_col,last_col))""",
+            "CREATE TABLE appends (book TEXT,gid INTEGER,PRIMARY KEY(book,gid))",
+            "CREATE TABLE settings (name TEXT PRIMARY KEY,value INTEGER)",
+            """CREATE TABLE disclosures (
+                book TEXT PRIMARY KEY, level TEXT NOT NULL CHECK(level IN ('limited','full')))""",
+            """CREATE TABLE books (
+                book TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '',
+                updated INTEGER NOT NULL DEFAULT 0)""",
+            """CREATE TABLE disclosure_prefs (
+                book TEXT PRIMARY KEY, auto_level TEXT NOT NULL CHECK(auto_level IN ('limited','full')))""",
+            "CREATE TABLE policy_rev (book TEXT PRIMARY KEY,rev INTEGER NOT NULL)",
+            "CREATE TABLE policy_global (id INTEGER PRIMARY KEY CHECK(id=1),rev INTEGER NOT NULL)",
+            """CREATE TABLE attempts (
+                attempt_id TEXT PRIMARY KEY, request_ref TEXT, proposal_ref TEXT, book TEXT NOT NULL,
+                created INTEGER NOT NULL, action TEXT NOT NULL, state TEXT NOT NULL,
+                selected_count INTEGER NOT NULL DEFAULT 0, unselected_count INTEGER NOT NULL DEFAULT 0,
+                effect TEXT NOT NULL DEFAULT '', resolution TEXT NOT NULL DEFAULT '')""",
+            "CREATE INDEX attempts_book_created ON attempts(book,created DESC)",
+            """CREATE TABLE reservation_owners (
+                digest TEXT PRIMARY KEY, owner_attempt TEXT NOT NULL, proposal_ref TEXT NOT NULL,
+                selected_op_ids TEXT NOT NULL)""",
+            """CREATE TABLE append_reservations (
+                semantic_key TEXT PRIMARY KEY, owner_attempt TEXT NOT NULL, proposal_ref TEXT NOT NULL,
+                digest TEXT NOT NULL, selected_op_ids TEXT NOT NULL, book TEXT)""",
+            "CREATE INDEX attempts_proposal ON attempts(proposal_ref)",
+            "CREATE INDEX append_reservations_owner ON append_reservations(owner_attempt)",
+            """CREATE TABLE gas_candidate_intents (
+                attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id),
+                candidate_id TEXT NOT NULL UNIQUE, candidate_digest TEXT NOT NULL,
+                base_release_id TEXT NOT NULL,
+                state TEXT NOT NULL CHECK(state IN ('INTENT','EXPORTED','ABORTED')),
+                created INTEGER NOT NULL)""",
+            """CREATE TABLE append_attempts (
+                attempt_id TEXT NOT NULL REFERENCES attempts(attempt_id), book TEXT NOT NULL,
+                semantic_key TEXT NOT NULL, created INTEGER NOT NULL,
+                PRIMARY KEY(attempt_id,semantic_key))""",
+            "CREATE INDEX append_attempts_key_created ON append_attempts(book,semantic_key,created DESC,attempt_id DESC)",
+            """CREATE TABLE new_append_authorizations (
+                prior_attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id),
+                consumed_attempt_id TEXT NOT NULL UNIQUE REFERENCES attempts(attempt_id),
+                book TEXT NOT NULL, semantic_key TEXT NOT NULL, created INTEGER NOT NULL)""",
+            """CREATE TABLE publication_intents (
+                attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id), project_id TEXT NOT NULL,
+                project TEXT NOT NULL, scope TEXT NOT NULL, locator TEXT NOT NULL, digest TEXT NOT NULL,
+                basis TEXT NOT NULL, state TEXT NOT NULL)""",
+            """CREATE TABLE attempt_reasons (
+                attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id), reason TEXT NOT NULL)""",
+            """CREATE TABLE attempt_stages (
+                attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id), stage TEXT NOT NULL)""",
         ):
-            self.db.execute("CREATE TABLE IF NOT EXISTS " + table)
-        self.db.execute("UPDATE rules SET mode='確認', expires=0 WHERE mode='許可'")
-
-    def _migrate_disclosures(self):
-        self.db.execute(
-            "CREATE TABLE IF NOT EXISTS disclosures "
-            "(book TEXT PRIMARY KEY, level TEXT NOT NULL CHECK(level IN ('limited','full')))"
-        )
-
-    def _migrate_book_metadata(self):
-        self.db.execute(
-            "CREATE TABLE IF NOT EXISTS books "
-            "(book TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', updated INTEGER NOT NULL DEFAULT 0)"
-        )
-        self.db.execute(
-            "CREATE TABLE IF NOT EXISTS disclosure_prefs "
-            "(book TEXT PRIMARY KEY, auto_level TEXT NOT NULL CHECK(auto_level IN ('limited','full')))"
-        )
-
-    def _migrate_policy_and_attempts(self):
-        self.db.execute("CREATE TABLE policy_rev (book TEXT PRIMARY KEY, rev INTEGER NOT NULL)")
-        self.db.execute("""INSERT INTO policy_rev
-            SELECT book,0 FROM books UNION SELECT book,0 FROM rules UNION
-            SELECT book,0 FROM disclosures UNION SELECT book,0 FROM headers UNION SELECT book,0 FROM appends""")
-        self.db.execute("CREATE TABLE policy_global (id INTEGER PRIMARY KEY CHECK(id=1), rev INTEGER NOT NULL)")
+            self.db.execute(sql)
         self.db.execute("INSERT INTO policy_global VALUES(1,0)")
-        self.db.execute("""CREATE TABLE attempts (
-            attempt_id TEXT PRIMARY KEY, request_ref TEXT, proposal_ref TEXT, book TEXT NOT NULL,
-            created INTEGER NOT NULL, action TEXT NOT NULL, state TEXT NOT NULL,
-            selected_count INTEGER NOT NULL DEFAULT 0, unselected_count INTEGER NOT NULL DEFAULT 0,
-            effect TEXT NOT NULL DEFAULT '', resolution TEXT NOT NULL DEFAULT ''
-        )""")
-        self.db.execute("CREATE INDEX attempts_book_created ON attempts(book,created DESC)")
-
-    def _ensure_v4_reservation_tables(self):
-        # Preserve the legacy reservations row shape used by released writers.
-        self.db.execute("""CREATE TABLE IF NOT EXISTS reservation_owners (
-            digest TEXT PRIMARY KEY, owner_attempt TEXT NOT NULL, proposal_ref TEXT NOT NULL,
-            selected_op_ids TEXT NOT NULL
-        )""")
-        self.db.execute("""CREATE TABLE IF NOT EXISTS append_reservations (
-            semantic_key TEXT PRIMARY KEY, owner_attempt TEXT NOT NULL, proposal_ref TEXT NOT NULL,
-            digest TEXT NOT NULL, selected_op_ids TEXT NOT NULL
-        )""")
-        columns = {row[1] for row in self.db.execute("PRAGMA table_info(append_reservations)")}
-        if "book" not in columns:
-            self.db.execute("ALTER TABLE append_reservations ADD COLUMN book TEXT")
-            self.db.execute(
-                "UPDATE append_reservations SET book=(SELECT book FROM attempts WHERE attempt_id=owner_attempt)"
-            )
-        self.db.execute("CREATE INDEX IF NOT EXISTS attempts_proposal ON attempts(proposal_ref)")
-        self.db.execute("CREATE INDEX IF NOT EXISTS append_reservations_owner ON append_reservations(owner_attempt)")
-        self.db.execute("""CREATE TABLE IF NOT EXISTS legacy_job_aliases (
-            legacy_digest TEXT PRIMARY KEY, canonical_digest TEXT NOT NULL, book TEXT NOT NULL,
-            created INTEGER NOT NULL, reservation_owned INTEGER NOT NULL DEFAULT 1
-        )""")
-        alias_columns = {row[1] for row in self.db.execute("PRAGMA table_info(legacy_job_aliases)")}
-        if "reservation_owned" not in alias_columns:
-            self.db.execute("ALTER TABLE legacy_job_aliases ADD COLUMN reservation_owned INTEGER NOT NULL DEFAULT 0")
-        self.db.execute("""CREATE TABLE IF NOT EXISTS gas_candidate_intents (
-            attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id), candidate_id TEXT NOT NULL UNIQUE,
-            candidate_digest TEXT NOT NULL, base_release_id TEXT NOT NULL,
-            state TEXT NOT NULL CHECK(state IN ('INTENT','EXPORTED','ABORTED')), created INTEGER NOT NULL
-        )""")
-        self.db.execute("""CREATE TABLE IF NOT EXISTS append_attempts (
-            attempt_id TEXT NOT NULL REFERENCES attempts(attempt_id), book TEXT NOT NULL,
-            semantic_key TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(attempt_id,semantic_key)
-        )""")
-        self.db.execute("CREATE INDEX IF NOT EXISTS append_attempts_key_created "
-                        "ON append_attempts(book,semantic_key,created DESC,attempt_id DESC)")
-        self.db.execute("""CREATE TABLE IF NOT EXISTS new_append_authorizations (
-            prior_attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id),
-            consumed_attempt_id TEXT NOT NULL UNIQUE REFERENCES attempts(attempt_id),
-            book TEXT NOT NULL, semantic_key TEXT NOT NULL, created INTEGER NOT NULL
-        )""")
-        self.db.execute("INSERT OR IGNORE INTO settings VALUES('v4_write_guard',0)")
-        for table in ("rules", "headers", "appends", "disclosures", "disclosure_prefs"):
-            for action in ("INSERT", "UPDATE", "DELETE"):
-                self.db.execute(
-                    f"CREATE TRIGGER IF NOT EXISTS guard_v4_{table}_{action.lower()} BEFORE {action} ON {table} "
-                    "WHEN CAST(COALESCE((SELECT value FROM settings WHERE name='v4_write_guard'),0) AS INTEGER)<>1 "
-                    "BEGIN SELECT RAISE(ABORT,'policy update requires schema v4'); END"
-                )
-        self.db.execute("""CREATE TRIGGER IF NOT EXISTS guard_v4_paused_update BEFORE UPDATE ON settings
-            WHEN (OLD.name='paused' OR NEW.name='paused') AND
-                 CAST(COALESCE((SELECT value FROM settings WHERE name='v4_write_guard'),0) AS INTEGER)<>1
-            BEGIN SELECT RAISE(ABORT,'policy update requires schema v4'); END""")
-        self.db.execute("""CREATE TRIGGER IF NOT EXISTS guard_v4_paused_insert BEFORE INSERT ON settings
-            WHEN NEW.name='paused' AND
-                 CAST(COALESCE((SELECT value FROM settings WHERE name='v4_write_guard'),0) AS INTEGER)<>1
-            BEGIN SELECT RAISE(ABORT,'policy update requires schema v4'); END""")
 
     def disclosure(self, book):
         row = self.db.execute("SELECT level FROM disclosures WHERE book=?", (book,)).fetchone()
@@ -289,7 +250,7 @@ class Store:
         return row[0] if row else None
 
     def auto_disclosure(self, book):
-        return (self._auto_preference(book) or "limited") if self.disclosure(book) == "full" else "limited"
+        return _auto_disclosure(self.disclosure(book), self._auto_preference(book))
 
     def book_title(self, book):
         row = self.db.execute("SELECT title FROM books WHERE book=?", (book,)).fetchone()
@@ -321,12 +282,9 @@ class Store:
 
     @contextmanager
     def _policy_write(self):
-        # The guard change is in the same transaction: exceptions roll it back too.
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            self.db.execute("UPDATE settings SET value=1 WHERE name='v4_write_guard'")
             yield
-            self.db.execute("UPDATE settings SET value=0 WHERE name='v4_write_guard'")
 
     def set_paused(self, paused):
         with self._policy_write():
@@ -419,7 +377,7 @@ class Store:
     def _snapshot_policy(self, book, *, now=None, fields=None):
         now = int(time.time() if now is None else now)
         ceiling, preference, rules, headers, appends = fields or self._policy_fields(book)
-        auto = (preference or "limited") if ceiling == "full" else "limited"
+        auto = _auto_disclosure(ceiling, preference)
         return PolicySnapshot(book, self.policy_revision(book), self.global_revision(), now,
                               ceiling, auto, preference, self.paused(), rules, headers, appends)
 
@@ -458,9 +416,6 @@ class Store:
             headers=headers, append_ids=appends, disclosure=draft.get("__disclosure__"),
             auto_disclosure=draft.get("__auto_disclosure__"),
         )
-
-    def start_attempt_dispatch(self, attempt_id, expected_state="REVIEW"):
-        return self.transition_attempt(attempt_id, expected_state, "DISPATCHING")
 
     def create_attempt(self, book, action, *, request_ref=None, proposal_ref=None,
                        state="PREPARED", selected_count=0, unselected_count=0, in_transaction=False):
@@ -554,28 +509,15 @@ class Store:
             "FROM gas_candidate_intents WHERE attempt_id=?", (attempt_id,)).fetchone()
 
     def unresolved_attempts(self, *, book=None, ref=None, limit=50, before=None):
-        return self._history_page(True, "unresolved", book, ref, None, limit, before=before, proposal=False)
+        return self._history_page("unresolved", book, ref, None, limit, before=before, proposal=False)
 
     def attempt_history_page(self, *, status_class=None, book=None, ref=None, cursor=None, limit=100):
-        return self._history_page(True, status_class, book, ref, cursor, limit)
+        return self._history_page(status_class, book, ref, cursor, limit)
 
-    def history_page(self, *, status_class=None, book=None, ref=None, cursor=None, limit=100):
-        return self._history_page(False, status_class, book, ref, cursor, limit)
-
-    def _history_page(self, attempts, status_class, book, ref, cursor, limit, *, before=None, proposal=True):
+    def _history_page(self, status_class, book, ref, cursor, limit, *, before=None, proposal=True):
         clauses, params = [], []
-        if attempts:
-            sql, key, field, categories = ATTEMPTS, "attempt_id", "state", ATTEMPT_HISTORY
-            references = ("attempt_id", "request_ref", "proposal_ref") if proposal else ("attempt_id", "request_ref")
-        else:
-            sql = "SELECT created,book,status,operations,digest FROM jobs"
-            key, field, categories, references = "digest", "status", LEGACY_HISTORY, ("digest",)
-            # A legacy success must never mask its typed attempt, even across filters and pages.
-            clauses = [
-                "NOT EXISTS (SELECT 1 FROM attempts WHERE attempt_id=jobs.digest OR proposal_ref=jobs.digest)",
-                "NOT EXISTS (SELECT 1 FROM reservation_owners o JOIN attempts a ON a.attempt_id=o.owner_attempt "
-                "WHERE o.digest=jobs.digest)",
-            ]
+        sql = ATTEMPTS
+        references = ("attempt_id", "request_ref", "proposal_ref") if proposal else ("attempt_id", "request_ref")
         if book is not None:
             clauses.append("book=?")
             params.append(book)
@@ -583,40 +525,37 @@ class Store:
             clauses.append("(" + " OR ".join(name + "=?" for name in references) + ")")
             params.extend([ref] * len(references))
         if status_class == "unresolved_or_failure":
-            states = categories["unresolved"] + categories["failure"]
+            states = ATTEMPT_HISTORY["unresolved"] + ATTEMPT_HISTORY["failure"]
         else:
-            states = categories.get(status_class)
+            states = ATTEMPT_HISTORY.get(status_class)
         if states:
-            clauses.append(f"{field} IN (" + ",".join("?" for _ in states) + ")")
+            clauses.append("state IN (" + ",".join("?" for _ in states) + ")")
             params.extend(states)
         if before is not None:
             clauses.append("created<?")
             params.append(before)
         if cursor is not None:
-            clauses.append(f"(created,{key}) < (?,?)")
+            clauses.append("(created,attempt_id) < (?,?)")
             params.extend(cursor)
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
         params.append(min(max(int(limit), 1), 200))
-        return self.db.execute(sql + f" ORDER BY created DESC,{key} DESC LIMIT ?", params).fetchall()
+        return self.db.execute(sql + " ORDER BY created DESC,attempt_id DESC LIMIT ?", params).fetchall()
 
     def find_attempt(self, reference):
         return self.db.execute(ATTEMPTS + " WHERE attempt_id=? OR request_ref=? ORDER BY created DESC LIMIT 1",
                                (reference, reference)).fetchone()
 
     def reserve_owned(self, digest, owner_attempt, proposal_ref, selected_op_ids,
-                      append_key=None, *, book=None, legacy_append_key=None):
+                      append_key=None, *, book=None):
         """Claim digest and optional semantic append key; safe inside a caller transaction.
 
-        Legacy digest rows without ownership metadata remain opaque blockers and are never
-        adopted. A savepoint makes a conflicting append key leave no partial reservation.
+        A savepoint makes a conflicting append key leave no partial reservation.
         """
         if not all(isinstance(value, str) and value for value in (digest, owner_attempt, proposal_ref)):
             raise ValueError("予約参照を確認してください．")
         if append_key is not None and not re.fullmatch(r"append:v2:[0-9a-f]{64}", append_key):
             raise ValueError("追記予約キーを確認してください．")
-        if legacy_append_key is not None and not re.fullmatch(r"append:v1:[0-9a-f]{64}", legacy_append_key):
-            raise ValueError("旧追記予約キーを確認してください．")
         if isinstance(selected_op_ids, (str, bytes)):
             raise ValueError("選択操作IDを確認してください．")
         op_ids = tuple(selected_op_ids)
@@ -641,20 +580,17 @@ class Store:
                 self.db.execute("INSERT INTO reservations VALUES(?)", (digest,))
             self.db.execute("INSERT OR REPLACE INTO reservation_owners VALUES(?,?,?,?)",
                             (digest, owner_attempt, proposal_ref, encoded))
-            if legacy_append_key is not None or append_key is not None:
+            if append_key is not None:
                 prior = self.db.execute(
-                    "SELECT r.semantic_key,r.book,a.state,a.effect FROM append_reservations r "
-                    "LEFT JOIN attempts a ON a.attempt_id=r.owner_attempt "
-                    "WHERE r.semantic_key IN (?,?) AND r.owner_attempt<>?",
-                    (legacy_append_key, append_key, owner_attempt)).fetchall()
-                for key, prior_book, state, effect in prior:
-                    # Only v1 keys can legitimately collide across books.
-                    if key == legacy_append_key and prior_book is not None and prior_book != book:
-                        continue
-                    if (state is None or state in ATTEMPT_HISTORY["unresolved"]
+                    "SELECT r.book,a.state,a.effect FROM append_reservations r "
+                    "LEFT JOIN attempts a ON a.attempt_id=r.owner_attempt AND a.book=r.book "
+                    "WHERE r.semantic_key=? AND r.owner_attempt<>?",
+                    (append_key, owner_attempt)).fetchone()
+                if prior:
+                    prior_book, state, effect = prior
+                    if (prior_book != book or state is None or state in ATTEMPT_HISTORY["unresolved"]
                             or effect in ("unknown", "possibly_visible")):
                         return rollback()
-            if append_key is not None:
                 self.db.execute(
                     "INSERT OR REPLACE INTO append_reservations "
                     "(semantic_key,owner_attempt,proposal_ref,digest,selected_op_ids,book) VALUES(?,?,?,?,?,?)",
@@ -687,15 +623,13 @@ class Store:
     def headers(self, book):
         return set(self.db.execute("SELECT gid,row,first_col,last_col FROM headers WHERE book=?", (book,)))
 
-    def allows_header(self, book, gid, row, first_col, last_col):
+    @staticmethod
+    def allows_header(headers, gid, row, first_col, last_col):
         return any(g == gid and r == row and left <= first_col <= last_col <= right
-                   for g, r, left, right in self.headers(book))
+                   for g, r, left, right in headers)
 
     def append_ids(self, book):
         return {gid for gid, in self.db.execute("SELECT gid FROM appends WHERE book=?", (book,))}
-
-    def allows_append(self, book, gid):
-        return gid in self.append_ids(book)
 
     def log(self, book, status, operation, *, attempt_id=None):
         with self.db:
@@ -707,7 +641,6 @@ class Store:
 
 
 def runtime_database(folder):
-    """Keep one stable DB path; v4 guards reject writes by older code paths."""
     return folder / "history.sqlite"
 
 
@@ -824,5 +757,6 @@ def run(callback, *, store_class=Store, manage=False, report=print):
         report("処理を完了できません．結果を確認できないため，再実行せず履歴と対象を照合してください．",
                file=sys.stderr)
         return 1 if manage else verdict("unknown", reason=reason, stage=stage)
-    report("処理は開始していません．設定・履歴または保存先を確認してください．", file=sys.stderr)
+    report(str(exc) if isinstance(exc, UnsupportedHistory) else
+           "処理は開始していません．設定・履歴または保存先を確認してください．", file=sys.stderr)
     return verdict("rejected", reason=reason, stage=stage)

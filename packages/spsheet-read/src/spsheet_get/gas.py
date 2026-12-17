@@ -8,7 +8,6 @@ sources/ folder, under the spreadsheet's project label. Nothing here contacts Go
 from __future__ import annotations
 
 from collections import Counter
-from contextlib import closing, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import ctypes
@@ -533,8 +532,7 @@ def verified_contents(project, sid, pseudonyms, *, store=None, standalone=STANDA
     # must not initialize or migrate the ledger when checking that commit.
     locator = folder.absolute().relative_to(project.absolute()).as_posix()
     try:
-        history = access.runtime_database(access.home()).absolute().as_uri()
-        with (nullcontext(store.db) if store else closing(sqlite3.connect(history + "?mode=ro", uri=True))) as db:
+        with access.read_history(store) as db:
             receipts = db.execute(
                 "SELECT digest,state FROM publication_intents WHERE project_id=? AND scope='gas' AND locator=?",
                 (cell_exports.gas_project_id(project), locator)).fetchall()

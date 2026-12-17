@@ -805,7 +805,7 @@ def process(store, plan, project, *, retry=False):
     def on_export(changed, selected_count):
         nonlocal selected, stage
         if terminal is not None:
-            return str(terminal)
+            return terminal.message
         stage = "revalidate"
         candidate_id = secrets.token_hex(16)
         intent_started = exporting = placed = False
@@ -847,13 +847,13 @@ def process(store, plan, project, *, retry=False):
                 _candidate_effect(root, candidate_id, candidate_digest) if exporting else "none")
             if effect == "exported":
                 store.close_attempt(digest, attempt_id, "候補出力済み・履歴未確定", "HISTORY_PENDING")
-                return str(result("exported_unrecorded",
-                                  "候補は配置されましたが，照合または履歴の確認に失敗しました．再出力せず履歴を確認してください．",
-                                  reason, at="reconcile"))
+                return result("exported_unrecorded",
+                              "候補は配置されましたが，照合または履歴の確認に失敗しました．再出力せず履歴を確認してください．",
+                              reason, at="reconcile").message
             if effect == "unknown":
                 store.close_attempt(digest, attempt_id, "結果未確認", "UNKNOWN")
-                return str(result("unknown", "候補の配置状態を照合できません．再出力せず履歴を確認してください．",
-                                  reason, at="reconcile"))
+                return result("unknown", "候補の配置状態を照合できません．再出力せず履歴を確認してください．",
+                              reason, at="reconcile").message
             # A failed intent commit can leave a durable INTENT even before export.
             # Abort only after excluding placement; otherwise leave it unresolved.
             if intent_started:
@@ -870,7 +870,7 @@ def process(store, plan, project, *, retry=False):
             if terminal is None:
                 stopped("候補出力前に拒否" if isinstance(exc, ReviewError) else "候補出力前に停止", reason)
             # The executor's window may show more than the terminal message sent to the AI.
-            return str(terminal) + " " + outcome.REASONS[reason]
+            return terminal.message + " " + outcome.REASONS[reason]
         result("gas_candidate_exported", "非公開候補を出力しました．原本への取り込みと公開は別操作です．")
         # Shown and opened only in the executor's window: the path is private to this side.
         change.exported_folder = share.private_root(root) / "candidates" / candidate_id

@@ -147,7 +147,7 @@ def fetch_structure(args, *, check=None, on_title=None, before_publish=None):
             _, _, doc = cell_exports.verify_shared(args.project, args.reviewed_cells.name,
                                                    args.spreadsheet_id, kind=None)
             reviewed = doc["cells"]
-            reviewed_meta = {k: doc[k] for k in ("format_version", "historical", "legacy", "observed_period", "pseudonymized") if doc.get(k) is not None}
+            reviewed_meta = {k: doc[k] for k in ("format_version", "historical", "observed_period", "pseudonymized") if doc.get(k) is not None}
         except ValueError:
             raise Rejected("共有済みセルを照合できませんでした．", "cells_release_mismatch", "revalidate") from None
     # The same labels as the project's shared Apps Script sources.
@@ -711,9 +711,8 @@ def _perform(store, kind, args, mode, before_publish, policy):
             raise Rejected("共有したセルを公開記録と照合できません．再公開せず，管理者に照合を依頼してください．",
                            "cells_release_mismatch", "revalidate") from None
         label = "見出し共有記録" if kind == "header" else "セル共有記録"
-        legacy_note = "（旧版履歴）" if doc["legacy"] else ""
         return {"ok": True, "selected_count": len(doc["cells"]),
-                "status": f"{label}と一致しました　{locator}　{len(doc['cells'])} セル{legacy_note}"}
+                "status": f"{label}と一致しました　{locator}　{len(doc['cells'])} セル"}
 
     mask_sheet_names = (policy.ceiling != "full") if policy else True
 
@@ -723,18 +722,19 @@ def _perform(store, kind, args, mode, before_publish, policy):
         client = google.reader()
         ranges, grid_sheets = _sheet_ids(client, args)
 
-        def included(gid, area):
+        def included(gid, area, headers):
             return gid is not None and store.allows_header(
-                sid, gid, area.first_row, area.first_col, area.last_col)
+                headers, gid, area.first_row, area.first_col, area.last_col)
 
         check()
-        if all(included(gid, area) for gid, area in ranges):
+        headers = store.headers(sid)
+        if all(included(gid, area, headers) for gid, area in ranges):
             observed_from = datetime.now(timezone.utc).isoformat(timespec="seconds")
             candidates = []
             seen = set()
             for gid, area in ranges:
                 check()
-                if not included(gid, area):
+                if not included(gid, area, store.headers(sid)):
                     raise Rejected("見出しの許可範囲が変更されました．", "policy_changed")
                 for candidate in review_cells.fetch_candidates(client, sid, area, expected_gid=gid,
                                                                epoch=before_publish.attempt):
@@ -744,7 +744,8 @@ def _perform(store, kind, args, mode, before_publish, policy):
                         candidates.append(candidate)
             observed_to = datetime.now(timezone.utc).isoformat(timespec="seconds")
             check()
-            if not all(included(gid, area) for gid, area in ranges):
+            headers = store.headers(sid)
+            if not all(included(gid, area, headers) for gid, area in ranges):
                 raise Rejected("見出しの許可範囲が変更されました．", "policy_changed")
             sheet_ids_map = {title: gid for title, gid in grid_sheets}
             sheet_labels = None

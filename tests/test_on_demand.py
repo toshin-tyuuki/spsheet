@@ -428,8 +428,11 @@ class OnDemandTest(OfflineProject):
         fetch.side_effect = [metadata, ab, bc]
         output = (self.project / "shared")
         output.mkdir()
-        code = read.main(["request", "header", "--project", "demo", "--id", SID,
-                          "--suggest", "Tab!A1:B1", "--suggest", "Tab!B1:C1"])
+        with patch.object(access.Store, "headers", autospec=True, side_effect=access.Store.headers) as headers:
+            code = read.main(["request", "header", "--project", "demo", "--id", SID,
+                              "--suggest", "Tab!A1:B1", "--suggest", "Tab!B1:C1"])
+        # Policy snapshot, initial check, one per fetch, final check.
+        self.assertEqual(headers.call_count, 5)
         self.assertEqual(code, 0)
         saved, = output.iterdir()
         data = json.loads(saved.read_text(encoding="utf-8"))

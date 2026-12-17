@@ -199,7 +199,7 @@ class SheetsSyntaxTest(unittest.TestCase):
         source = ("=SUM(顧客表[氏名])+LET(秘密変数,1,秘密変数)+社内関数(A1)+A1.[担当者]+A1.属性名"
                   "+売上合計+'機密タブ'!A1+NORM.S.DIST(1,TRUE)+\"文字\"")
         secrets = {"顧客表", "氏名", "秘密変数", "社内関数", "担当者", "属性名", "売上合計", "機密タブ", "文字"}
-        report = review_output.collect({"spreadsheets": [{"sheets": [{"name": "S", "formulas": [{"formula": source}]}]}]})
+        report = review_output.collect({"format_version": 2, "spreadsheets": [{"sheets": [{"name": "S", "formulas": [{"formula": source}]}]}]})
         listed = {text for entries in report.entries.values() for text in entries}
         self.assertEqual(listed - {"S"}, secrets)
         self.assertEqual(set(report.entries["formula_label"]), {"氏名", "担当者", "属性名"})

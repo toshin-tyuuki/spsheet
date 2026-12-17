@@ -84,7 +84,6 @@ class CheckTest(unittest.TestCase):
             "named range has an extra key": edited(lambda d: d["spreadsheets"][0].__setitem__("named_ranges", [{"name": "n", "range": {}, "extra": "山田"}])),
             "named range is not an object": edited(lambda d: d["spreadsheets"][0].__setitem__("named_ranges", ["山田"])),
             "item section is a string": edited(lambda d: d["spreadsheets"][0]["sheets"][0].__setitem__("formulas", "山田")),
-            "unknown format version": edited(lambda d: d.__setitem__("format_version", 99)),
         }
         for name, document in cases.items():
             with self.subTest(name=name):

@@ -514,7 +514,7 @@ def limited(document: dict, dialects=(), pseudonyms: Pseudonyms | None = None) -
     if isinstance(result.get("reviewed_cells_meta"), dict):
         safe_result["reviewed_cells_meta"] = {
             k: result["reviewed_cells_meta"][k]
-            for k in ("format_version", "historical", "legacy", "observed_period", "pseudonymized")
+            for k in ("format_version", "historical", "observed_period", "pseudonymized")
             if k in result["reviewed_cells_meta"]
         }
     return safe_result

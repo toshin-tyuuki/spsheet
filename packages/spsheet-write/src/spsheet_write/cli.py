@@ -89,8 +89,9 @@ class ReviewSelection:
     selection changes.
     """
 
-    def __init__(self, plan, groups, selected):
+    def __init__(self, plan, groups, selected, analyses=None):
         self.plan, self.groups = plan, groups
+        self._analysis_cache = {} if analyses is None else analyses
         self.generation = 0
         self._set(selected)
 
@@ -102,7 +103,8 @@ class ReviewSelection:
         elif all(self.selected):
             self.chosen = self.plan
         else:
-            self.chosen = selected_plan(self.plan, self.groups, list(self.selected))
+            self.chosen = selected_plan(self.plan, self.groups, list(self.selected),
+                                        _analysis_cache=self._analysis_cache)
 
     def select(self, selected):
         self.generation += 1
@@ -207,14 +209,15 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
     from spsheet_core import review_style as ui
 
     root = shell.root
-    groups = approval_groups(plan) if http is not None else []
+    analyses = getattr(session, "formula_analyses", {})
+    groups = approval_groups(plan, _analysis_cache=analyses) if http is not None else []
     defaults = default_choices(plan, groups)
     dangers = [not on for on in defaults]
     choosable = len(groups) > 1 or any(dangers)
     picks = [tk.BooleanVar(root, value=on) for on in defaults]
     op_ids = getattr(plan, "_op_ids", range(len(plan.changes))) if groups else ()
     drafts = compile_changes(plan).lines if choosable else []
-    current = ReviewSelection(plan, groups, defaults)
+    current = ReviewSelection(plan, groups, defaults, analyses)
 
     def selection():
         return tuple(var.get() for var in picks)
@@ -630,7 +633,7 @@ def execute_local(proposal, *, require_review, project, report=print, retry=Fals
             outcome = engine.process(store, proposal, google.writer, require_review=require_review,
                                      project=project, retry=retry,
                                      new_append_after=new_append_after)
-        message = f"実行結果　{outcome}"
+        message = f"実行結果　{outcome.message}"
         if outcome.reason:
             message += f"　理由: {results.REASONS[outcome.reason]}"
         if outcome.unselected_count and outcome.effect in ("applied", "exported"):

@@ -473,6 +473,36 @@ class ChangesTest(unittest.TestCase):
         self.assertEqual(cli.approval_groups(proposal), [[0, 1]])
         self.assertEqual(cli.default_choices(proposal, [[0, 1]]), [False])  # a clear joins its group's opt-in
 
+    def test_grouping_reuses_formula_analysis_within_one_proposal(self):
+        from spsheet_get import formula
+
+        expression = "='入力'!B1"
+        proposal = plan(ADD,
+                       op("write", range="A1", values=[[{"formula": expression}]]),
+                       op("write", range="A2", values=[[{"formula": expression}]]))
+        with patch.object(formula, "analyze", wraps=formula.analyze) as analyze:
+            self.assertEqual(cli.approval_groups(proposal), [[0, 1, 2]])
+        analyze.assert_called_once_with(expression, decimal_comma=None)
+
+    def test_review_selection_reuses_formula_analysis_across_choices(self):
+        from spsheet_get import formula
+
+        expression = "='入力'!B1"
+        proposal = plan(ADD, op("write", range="A1", values=[[{"formula": expression}]]),
+                        op("write", group="独立", range="B1", values=[[1]]))
+        with patch.object(formula, "analyze", wraps=formula.analyze) as analyze:
+            analyses = {}
+            groups = cli.approval_groups(proposal, _analysis_cache=analyses)
+            self.assertEqual(groups, [[0, 1], [2]])
+            current = cli.ReviewSelection(proposal, groups, [True, True], analyses)
+            current.select([True, False])
+            current.select([False, True])
+            analyze.assert_called_once_with(expression, decimal_comma=None)
+            proposal.changes[1]["values"][0][0]["formula"] = "=1"
+            with self.assertRaises(ReviewError):
+                current.select([True, False])
+            self.assertEqual(analyze.call_count, 2)
+
     def test_append_cannot_mix_with_fixed_operations_in_either_order(self):
         append = op("append", values=[["追加"]])
         write = op("write", range="A1", values=[["固定"]])

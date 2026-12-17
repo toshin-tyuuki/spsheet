@@ -273,7 +273,7 @@ class ProvenanceVerifyAndSheetIdTest(OfflineProject):
         self.assertEqual(res["stage"], "revalidate")
         self.assertEqual(res["safe_next"], "ask_human_reconcile")
 
-    def test_legacy_v1_shared_cells_verify_and_merge_as_historical(self):
+    def test_legacy_v1_shared_cells_are_rejected(self):
         legacy_payload = {
             "spreadsheet_id": SID,
             "cells": [{"sheet": "旧シート", "cell": "A1", "source": "input",
@@ -282,13 +282,12 @@ class ProvenanceVerifyAndSheetIdTest(OfflineProject):
         path = cell_exports.publish(self.project, legacy_payload, name="legacy.json")
         code = cli.main(["request", "cells", "--project", "demo", "--id", SID,
                          "--verify", path.name, "--result-format=json"])
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 1)
         res = json.loads(self.out.getvalue().strip().splitlines()[-1])
-        self.assertEqual(res["status"], "verified")
-
-        doc = structure.parse_reviewed_cells_document(path.read_bytes(), SID)
-        self.assertTrue(doc["legacy"])
-        self.assertTrue(doc["historical"])
+        self.assertEqual(res["reason"], "cells_release_mismatch")
+        self.reader.assert_not_called()
+        with self.assertRaisesRegex(ValueError, "invalid shape"):
+            structure.parse_reviewed_cells_document(path.read_bytes(), SID)
 
     def test_limited_disclosure_sheet_id_header_and_cells_never_leak_real_sheet_name(self):
         secret_title = "極秘シート_人事給与"

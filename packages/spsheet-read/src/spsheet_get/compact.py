@@ -1,6 +1,6 @@
 """Output format v2: the same structure, written for an AI to read.
 
-``to_v2`` rewrites the extractor's raw result (v1) without dropping facts:
+``to_v2`` rewrites the extractor's raw result without dropping facts:
 
 - the comparison key ``normalized`` is left out (it is derived from ``formula``);
 - each spreadsheet gets an ``overview``: one line per sheet (size, formula and

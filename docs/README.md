@@ -34,5 +34,5 @@
 | [実行前フック](developer/hooks.md) | ハーネス別の設定と保護の範囲 |
 | [GAS設計](developer/gas.md) | 原本保護，隠蔽，仮名化，共有，候補出力 |
 | [数式解析](developer/formula.md) · [構文](developer/sheets-syntax.md) | 参照の解決と測定方法 |
-| [履歴DB](developer/integration-db.md) | 移行・復旧と重複防止 |
+| [履歴DB](developer/integration-db.md) | 更新・復旧と重複防止 |
 | [変更履歴](../CHANGELOG.md) | 利用者に影響する変更と移行方法 |
