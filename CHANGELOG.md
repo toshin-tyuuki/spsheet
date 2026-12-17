@@ -2,6 +2,8 @@
 
 ## 未リリース
 
+- v0.5.1の履歴DBをv5からv6に移す[手動移行スクリプト](docs/developer/integration-db.md#更新時の手順)を追加した．通常の起動時には移行しない．
+
 ## 0.6.0（2026-12-17）
 
 - [初回の調査手順](docs/user/quickstart.md)を更新した．`spsheet` から，取得・照合，構造の把握，分析，タブの設計・修正，GASの調査・修正の[各スキル](docs/user/agent-installation.md)を選べるようにした．
