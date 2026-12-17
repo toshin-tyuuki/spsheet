@@ -1,0 +1,48 @@
+id: spsheet
+name: spsheet システム仕様書
+purpose: 開発・リファクタリングのための仕様の体系化
+profile: system
+documents: [spec]
+output_dir: docs/spec
+
+scope:
+  include:
+    - packages
+    - tests
+    - benchmarks
+    - pyproject.toml
+    - uv.lock
+    - .python-version
+  exclude:
+    - docs/spec
+
+units:
+  - name: core
+    role: 共通基盤・権限・履歴・保護機構
+    include: [packages/spsheet-core]
+  - name: read
+    role: 読み取り・解析・情報開示
+    include: [packages/spsheet-read]
+  - name: write
+    role: 変更案の検査・承認・適用
+    include: [packages/spsheet-write]
+  - name: auto
+    role: 受信処理・管理画面
+    include: [packages/spsheet-auto]
+
+materials:
+  documents:
+    - README.md
+    - CHANGELOG.md
+    - AGENTS.md
+    - docs/developer
+    - docs/operator
+    - docs/user
+
+relations:
+  search_paths: ["."]
+
+external_systems:
+  - name: Google Sheets
+  - name: Google Apps Script
+  - name: AIエージェント
