@@ -2,6 +2,8 @@
 
 ## 未リリース
 
+## 0.6.0（2026-12-17）
+
 - [初回の調査手順](docs/user/quickstart.md)を更新した．`spsheet` から，取得・照合，構造の把握，分析，タブの設計・修正，GASの調査・修正の[各スキル](docs/user/agent-installation.md)を選べるようにした．
 
 - [履歴DBをv6に更新した](docs/developer/integration-db.md)．旧DBは変更せずに処理を停止する．新規DBに以前の禁止設定や送信予約は引き継がれない．旧DBを削除せず，更新前に設定と履歴を照合する．
