@@ -4,7 +4,7 @@ from unittest.mock import Mock, patch
 from offline import OfflineProject
 from spsheet_get import execution
 from spsheet_write import cli, engine
-from spsheet_write.changes import ChangePlan, ReviewError
+from spsheet_write.changes import ChangePlan, selected_plan, ReviewError
 from test_changes import op, plan
 from test_write import SID, metadata
 
@@ -83,7 +83,7 @@ class Observation(OfflineProject):
                               [{"sheet": "sheet_id:0", "range": "A2", "artifact": ref}])
         proposal.save(self.project / "changes/draft.json")
         store = self.history(engine.Store)
-        chosen = cli.selected_plan(proposal, cli.approval_groups(proposal), [False, True])
+        chosen = selected_plan(proposal, cli.approval_groups(proposal), [False, True])
         reviewed = cli.target(self.http, chosen)
         self.assertTrue(any(old in row.text for row in reviewed.ticket.render_model))
         self.cells["A2"] = {"userEnteredValue": {"stringValue": "別人"}}
@@ -95,7 +95,7 @@ class Observation(OfflineProject):
         self.cells["A2"] = {"userEnteredValue": {"stringValue": old}}
 
         def confirm(proposal, http, *, session, project):
-            selected = cli.selected_plan(proposal, cli.approval_groups(proposal), [False, True])
+            selected = selected_plan(proposal, cli.approval_groups(proposal), [False, True])
             session.applied(cli.apply_once(http, selected, cli.target(http, selected),
                                            on_approval=session.on_approval, before_send=session.before_send))
 

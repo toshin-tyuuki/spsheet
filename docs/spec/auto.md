@@ -59,7 +59,7 @@ sequenceDiagram
 
 - `listen` はループバックアドレスでOSが割り当てたポートを使う．受信プロセスの多重起動を防ぐロックを取得し，セッション情報を一時ファイルに書いてから既存の情報と置き換える．終了時には削除を試みる．このロックは個々の依頼で使う実行ロックとは別である．〔コード: auto/server.py，core/access.py:707〕
 - `encode` は無限大とNaNを拒否する．`receive` は改行を含めて4,000,000バイト以内の1行を読む．チャレンジと乱数は各32バイト．HMAC-SHA256の入力にはサーバー確認，依頼，結果を区別する接頭辞を使う．〔コード: core/receiver.py:23–70，auto/server.py:82〕
-- `dispatch` は疎通・版照会と業務依頼を分離する．読み取りは `execution.read_request`，書き込みは案件名・確認フラグの検査と `changes.plan_from_obj` を経由する．再確認と追記の再入力は転送経路に載せない．〔コード: auto/server.py:21–80，write/cli.py:612〕
+- `dispatch` は疎通・版照会と業務依頼を分離する．読み取りは `execution.read_request`，書き込みは案件名・確認フラグの検査と `changes.plan_from_obj` を経由する．再確認と追記の再入力は転送経路に載せない．〔コード: auto/server.py:21–80，write/cli.py:469〕
 
 ## 3. 結果と障害の切り分け
 <!-- section: auto-result -->

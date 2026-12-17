@@ -9,8 +9,8 @@ from decimal import Decimal, InvalidOperation
 
 from spsheet_core import access
 from spsheet_core import outcome
-from spsheet_write import cli
-from spsheet_write.changes import ChangePlan, OPERATIONS, ReviewError, SendRejected, destructive
+from . import sheet_review
+from .changes import ChangePlan, OPERATIONS, ReviewError, SendRejected, approval_groups, destructive
 from .plan import proposal_fields
 
 
@@ -577,11 +577,13 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
         return result("unknown", "結果未確認", reason, "dispatch")
 
     def show_manual_review(http, reviewed=None):
+        from .cli import review
+
         session.stage = "review"
         session.reviewed_plan = plan
         session.reviewed = reviewed  # Reuse the exact observation that made auto-approval ineligible.
         try:
-            cli.review(plan, http, session=session, project=project)
+            review(plan, http, session=session, project=project)
         finally:
             # Release Tk variables on their owning thread. Teardown is not a new verdict.
             session.collect = None
@@ -616,10 +618,10 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
         if not store.transition_attempt(attempt_id, "PREPARED", "REVIEW"):
             raise ReviewError("試行状態を確認できません．", reason="history_db")
         if decision != "許可" or require_review:
-            groups = cli.approval_groups(plan, _analysis_cache=session.formula_analyses)
+            groups = approval_groups(plan, _analysis_cache=session.formula_analyses)
             if len(groups) > 1 or any(destructive(item) for item in plan.changes):
                 return show_manual_review(http)
-        reviewed = cli.target(http, plan)
+        reviewed = sheet_review.target(http, plan)
         if reviewed.title:
             try:
                 store.set_book_title(plan.spreadsheet_id, reviewed.title)
@@ -631,8 +633,8 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
             batch = reviewed.batch
             if not (batch.rich or batch.formulas or batch.overwrites):
                 session.automatic = True
-                gid = cli.apply_once(http, plan, reviewed, before_send=session.before_send,
-                                     on_approval=session.on_approval, approval_origin="policy")
+                gid = sheet_review.apply_once(http, plan, reviewed, before_send=session.before_send,
+                                              on_approval=session.on_approval, approval_origin="policy")
                 session.applied(gid)
                 return applied()
         return show_manual_review(http, reviewed)

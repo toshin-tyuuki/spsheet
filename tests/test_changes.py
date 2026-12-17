@@ -6,8 +6,8 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from spsheet_write import cli
-from spsheet_write.changes import ChangePlan, ReviewError, compile_changes, describe, load_plan
+from spsheet_write import cli, sheet_review
+from spsheet_write.changes import ChangePlan, selected_plan, ReviewError, compile_changes, describe, load_plan
 from test_write import SID, metadata
 
 
@@ -415,13 +415,39 @@ class ChangesTest(unittest.TestCase):
         self.assertEqual(groups, [[0, 2], [1]])
         defaults = cli.default_choices(proposal, groups)
         self.assertEqual(defaults, [True, False])  # the deletion is opted into, never preselected
-        chosen = cli.selected_plan(proposal, groups, defaults)
+        chosen = selected_plan(proposal, groups, defaults)
         self.assertEqual([item["op"] for item in chosen.changes], ["add", "write"])
         self.assertEqual(chosen.tabs, proposal.tabs)
         cli.apply_once(http, chosen, cli.target(http, chosen))
         self.assertEqual(http.fetch_sheet_metadata.call_count, 2)
         requests = http.batch_update.call_args.args[1]["requests"]
         self.assertEqual([next(iter(r)) for r in requests], ["addSheet", "updateCells"])
+
+    def test_selected_diff_and_approval_share_the_current_observation(self):
+        proposal = plan(WRITE, ADD)
+        groups = cli.approval_groups(proposal)
+        current = sheet_review.ReviewSelection(proposal, groups, [True, False])
+        http = Mock()
+        http.fetch_sheet_metadata.side_effect = [metadata(), existing(12), metadata(), existing(13)]
+        first = sheet_review.target(http, current.chosen)
+        current.observed(current.generation, first)
+        rows = current.rows()
+        self.assertTrue(any("B2　12 →" in row.text for row in rows))
+        self.assertTrue(any(row.tag == "excluded" and row.op_id == 1 for row in rows))
+        self.assertIs(current.approvable()[1], first)
+
+        current.select([False, True])
+        self.assertIsNone(current.approvable())
+        self.assertFalse(any("B2　12 →" in row.text for row in current.rows()))
+        current.select([True, False])
+        self.assertFalse(current.observed(0, first))
+        latest = sheet_review.target(http, current.chosen)
+        current.observed(current.generation, latest)
+        chosen, shown = current.approvable()
+        self.assertIs(chosen, current.chosen)
+        self.assertIs(shown, latest)
+        self.assertTrue(any("B2　13 →" in row.text for row in current.rows()))
+        http.batch_update.assert_not_called()
 
     def test_review_selection_approves_only_the_latest_read(self):
         proposal = plan(ADD, op("delete"), op("write", "入力", range="A1", values=[["見出し"]]))
@@ -687,14 +713,14 @@ class ChangesTest(unittest.TestCase):
                         dict(ADD, group="作成"), op("write", "入力", group="入力", range="A2", values=[[3]]))
         groups = cli.approval_groups(proposal)
         self.assertEqual(groups, [[0], [1], [2, 3]])
-        selected = cli.selected_plan(proposal, groups, [False, True, False])
+        selected = selected_plan(proposal, groups, [False, True, False])
         self.assertEqual(selected.changes, [proposal.changes[1]])
         self.assertEqual(selected._op_ids, (1,))
         for invalid, choices in [([[0], [1], [2], [3]], [False, False, True, False]),
                                  ([[0], [1], [2, 2]], [True, False, False]),
                                  (groups, [False, 1, False])]:
             with self.assertRaises(ValueError):
-                cli.selected_plan(proposal, invalid, choices)
+                selected_plan(proposal, invalid, choices)
 
     def test_large_deletion_is_read_in_bands_and_every_cell_is_rechecked(self):
         import re

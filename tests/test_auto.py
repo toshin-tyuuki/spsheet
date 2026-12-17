@@ -8,10 +8,10 @@ import unittest
 from contextlib import redirect_stderr
 from unittest.mock import Mock, patch
 
-from spsheet_write import engine
+from spsheet_write import engine, sheet_review
 from spsheet_core import access
 from spsheet_write import cli
-from spsheet_write.changes import ChangePlan, ReviewError, approval_groups, selected_plan
+from spsheet_write.changes import ChangePlan, ReviewError, SendRejected, approval_groups, selected_plan
 from test_changes import ADD, op, plan, existing
 from test_write import PLAN, SID, metadata
 from tk_support import tk_root, widgets
@@ -222,7 +222,7 @@ class AutoTest(unittest.TestCase):
             # The window keeps the refusal and closes; it does not raise.
             try:
                 gid = self.send_selected(chosen, http, session)
-            except cli.SendRejected as exc:
+            except SendRejected as exc:
                 session.rejected = exc
                 return 1
             session.applied(gid)
@@ -747,6 +747,16 @@ class AutoTest(unittest.TestCase):
             self.assertEqual(review.call_args.kwargs["project"], "売上（12月）")
         self.http.batch_update.assert_not_called()
         self.assertEqual(self.store.decide(PLAN), "許可")
+
+    def test_completed_review_records_the_result_without_a_window(self):
+        from concurrent.futures import Future
+
+        future = Future()
+        future.set_result(17)
+        session = Mock(grant_result="unchanged")
+        code, _ = sheet_review.settle_review(future, session)
+        self.assertEqual(code, 0)
+        session.applied.assert_called_once_with(17)
 
     def test_review_window_outcomes_match_screen_result_and_history(self):
         # The result view auto-finishes; only an explicit decline is 見送り.

@@ -12,7 +12,7 @@ import requests
 
 from spsheet_core import access_scopes, google
 from spsheet_get import review_cells, structure
-from spsheet_write import cli
+from spsheet_write import cli, sheet_review
 from spsheet_write.changes import ChangePlan, ReviewError, SendRejected
 from test_changes import ADD, WRITE, op, plan
 from test_write import PLAN, SID, metadata
@@ -247,7 +247,7 @@ class SheetsContract(unittest.TestCase):
                 with self.subTest(reply=reply):
                     http = self.transport(post=(body, reply))
                     with self.assertRaises(error):
-                        cli.send_batch(http, SID, body)
+                        sheet_review.send_batch(http, SID, body)
                     http.session.send.assert_called_once()
                     http.auth.refresh.assert_not_called()
 

@@ -105,7 +105,7 @@ flowchart TD
     X --> O
 ```
 
-Sheets の変更では，送信直前に対象を再取得する．再取得から更新までの間に別の利用者が編集すると，変更が競合することがある．〔コード: write/cli.py:38，write/engine.py:510，core/google.py:112〕〔資料: docs/developer/README.md，保証と運用上の制約，2026-12-17〕
+Sheets の変更では，送信直前に対象を再取得する．再取得から更新までの間に別の利用者が編集すると，変更が競合することがある．〔コード: write/sheet_review.py:29，write/engine.py:510，core/google.py:112〕〔資料: docs/developer/README.md，保証と運用上の制約，2026-12-17〕
 
 ```mermaid
 sequenceDiagram
@@ -199,7 +199,7 @@ spsheet の機能を変更するときは，次の経路に沿って呼び出し
 | 開示設定 |〔コード: core/permissions.py → core/access.py → read/execution.py → read/publication.py〕| 画面を開いた後に許可を取り消すと公開が止まるか |
 | 数式の解釈 |〔コード: read/syntax.py → read/formula.py → read/structure.py，write/changes.py〕| 集約結果と変更グループの依存判定 |
 | 共有形式 |〔コード: read/cell_selection.py → read/cell_exports.py → write/changes.py〕| 形式の版，ブック，ハッシュ，照合用範囲 |
-| 変更案の操作追加 |〔コード: write/changes.py → write/engine.py → write/approval.py → core/google.py〕| 権限分類，承認単位，送信内容，応答検査 |
+| 変更案の操作追加 |〔コード: write/changes.py → write/engine.py → write/sheet_review.py → write/approval.py → core/google.py〕| 権限分類，承認単位，送信内容，応答検査 |
 | GASの世代形式 |〔コード: read/gas.py → read/cell_exports.py → write/gas.py〕| 公開世代と原本の対応，候補の配置結果 |
 
 ## 9. モジュール詳細
@@ -234,7 +234,7 @@ flowchart LR
 | 構造 | 確認時に開示水準を選ぶ．今回の結果と今後の許可保存は別に返す | BR-004，BR-009 |〔コード: read/execution.py〕|
 | セル | 候補範囲から取得し，選択結果を共有用に変換 | BR-005，BR-007 |〔コード: read/review_cells.py，read/cell_selection.py〕|
 | GAS | 共有時に伏字処理後の内容，変更時に編集結果を確認 | BR-008，BR-019 |〔コード: read/gas.py，write/gas.py〕|
-| Sheets変更 | 操作群を選択し，差分・警告・削除影響を確認 | BR-014，BR-016 |〔コード: write/cli.py，write/approval.py〕|
+| Sheets変更 | 操作群を選択した画面で差分と警告を確認し，必要な場合は削除の影響も確認 | BR-014，BR-016 |〔コード: write/cli.py，write/sheet_review.py，write/approval.py〕|
 | 管理 | ブック別設定，対象範囲，全体停止，試行詳細を扱う | BR-001，BR-003 |〔コード: auto/cli.py，core/permissions.py〕|
 
 ## 11. 業務ルールと権限
@@ -258,10 +258,10 @@ spsheet が依頼を受け付けてから結果を返すまでの判定条件を
 | BR-010 | 公開先 | 別案件への混入・上書きを防ぐ | 案件と親ディレクトリが同じ実体を指し，公開先が種別ごとの所定の位置にあり，同名のファイルやディレクトリがないことを確認 | 同名のファイルやディレクトリを残して停止 | 公開処理・コード |〔コード: read/publication.py:26〕|
 | BR-011 | 管理タブ | 作成済みタブの管理権限を別タブに流用しない | 対象ブック内のタブIDと名前の組が managed と一致 | 既存の通常編集なら edit に分類 | 実行部・履歴DB |〔コード: write/engine.py:48〕|
 | BR-012 | 追記範囲 | 自動追記は登録済みタブに限る | 既存タブへの追記先が1件以上あり，全タブのIDが許可リストに登録済み | 手動確認へ移る | 実行部・許可DB |〔コード: write/engine.py:92〕|
-| BR-013 | 自動適用 | 手動確認を要する変更を自動で送らない | 必要な操作が1件以上あり，すべて「許可」．`classify` の `manual` は偽で，確認の指定がなく，差分の `rich`，`formulas`，`overwrites` がすべて偽 | 禁止は停止，差分なしは送信省略，その他は確認 | 実行部・コードと許可DB |〔コード: write/engine.py:48,610〕|
+| BR-013 | 自動適用 | 手動確認を要する変更を自動で送らない | 必要な操作が1件以上あり，すべて「許可」．`classify` の `manual` は偽で，確認の指定がなく，差分の `rich`，`formulas`，`overwrites` がすべて偽 | 禁止は停止，差分なしは送信省略，その他は確認 | 実行部・コードと許可DB |〔コード: write/engine.py:48,612〕|
 | BR-014 | 削除の選択 | 削除・消去を含む組は人が選ぶ | `delete`，`remove`，`unname`，`action` が `delete`，`clear` が真，または `write` の値に `null` がある場合は初期選択から外す | 未選択の組は送信対象外．空選択は拒否 | 選択処理・コード |〔コード: write/changes.py:1155,1227〕|
 | BR-015 | 一括送信量 | 一度に扱う変更量を制限 | 生成した `requests` が2,000件以下で，リクエスト本文が2,000,000バイト以下 | 分割を促し停止 | 変換処理・コード |〔コード: write/changes.py:461〕|
-| BR-016 | 承認の一致 | 確認した変更だけを送る | 同じタブIDで現状を再取得し，元の変更案，操作の選択と順序，取得結果，表示内容，警告，削除の影響，送信データを含む承認チケット全体を照合 | 差異の種類を返し未送信で停止 | 実行部・コード |〔コード: write/approval.py:43,86，write/cli.py:38〕|
+| BR-016 | 承認の一致 | 確認した変更だけを送る | 同じタブIDで現状を再取得し，元の変更案，操作の選択と順序，取得結果，表示内容，警告，削除の影響，送信データを含む承認チケット全体を照合 | 差異の種類を返し未送信で停止 | 実行部・コード |〔コード: write/approval.py:43,86，write/sheet_review.py:29〕|
 | BR-017 | 重複防止 | 同じ変更・追記の二重送信を防ぐ | 元の変更案に禁止操作がないか，選択した操作の許可と予約，追記キーを送信前に確認．拒否後の再確認と直前の追記を指定した再入力では履歴も照合 | 既存予約・未確定・承認不一致で停止 | 実行部・履歴DB |〔コード: write/engine.py:276,303,410〕|
 | BR-018 | 送信結果 | 未適用を断定できる応答を限定 | `APIError` のHTTPステータスが400，401，403，404，429なら未適用．成功には2xx応答と，対象ブック・応答件数・各操作の応答内容の一致が必要 | 送信後にどちらも確認できなければ未確定．自動再送しない | 通信・実行部・コード |〔コード: core/google.py:101，write/engine.py:575〕|
 | BR-019 | GAS候補 | 確認した選択だけを非公開候補にする | 選択内容と件数，元の共有世代と現状を照合し，配置予定を記録．ブックに紐づく場合は変更が禁止されていないことも確認 | 不一致なら配置前に停止．配置不明なら照合 | 実行部・履歴DB |〔コード: write/gas.py:801〕|

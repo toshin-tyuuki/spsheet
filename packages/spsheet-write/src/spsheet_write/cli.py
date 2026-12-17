@@ -9,54 +9,8 @@ import sys
 from spsheet_core import access, google, outcome as results, projects
 from . import gas
 from .gas import GasPlan
-from .approval import approve, issue, validate
-from .changes import (ChangePlan, ReviewError, ReviewRow, SendRejected, approval_groups, compile_changes,
-                      default_choices, destructive, load_plan, selected_plan, snapshot)
-
-UNSENT = "適用直前の照合または送信の準備に失敗しました．変更は送信していません．通信と履歴の保存先を確認してください．"
-
-
-def target(http, plan, *, allocations=None):
-    reviewed = snapshot(http, plan, allocations=allocations)
-    return reviewed._replace(ticket=issue(plan, reviewed))
-
-
-def send_batch(http, spreadsheet_id, body):
-    try:
-        if isinstance(http, google.HTTPClient):
-            google.batch_update_bytes(http, spreadsheet_id, body)
-        else:
-            import json
-            http.batch_update(spreadsheet_id, json.loads(body))
-    except Exception as exc:
-        status = google.rejected_status(exc)
-        if status is None:
-            raise
-        raise SendRejected(status) from None
-
-
-def apply_once(http, plan, reviewed, *, before_send=None, on_approval=None, approval_origin="human",
-               impact_ticket=None):
-    if reviewed.ticket is None:
-        raise ReviewError("承認対象の取得結果がありません．変更案を再確認してください．", reason="approval_mismatch")
-    approved = approve(reviewed.ticket, approval_origin, impact_ticket=impact_ticket)
-    if on_approval:
-        on_approval(approved)
-    if approved.ticket.payload == b'{"requests":[]}':
-        return None
-    # validate() rebuilds a ticket from this fresh observation exactly once.
-    fresh = snapshot(http, plan, allocations=dict(approved.ticket.allocations))
-    try:
-        payload = validate(approved, plan, fresh)
-    except ReviewError:
-        raise
-    except ValueError:
-        raise ReviewError(results.REASONS["approval_mismatch"], reason="approval_mismatch") from None
-    google.prepare_write(http, plan.spreadsheet_id)
-    if before_send:
-        before_send(plan, fresh._replace(ticket=approved.ticket))
-    send_batch(http, plan.spreadsheet_id, payload)
-    return fresh.batch.gid
+from .changes import ChangePlan, ReviewError, ReviewRow, approval_groups, default_choices, destructive, load_plan
+from .sheet_review import ReviewSelection, apply_once, settle_review, target
 
 
 def target_label(frame, plan, project):
@@ -79,59 +33,6 @@ def review_page(lines, query="", page=0):
     page = min(max(page, 0), pages - 1)
     start = page * 100
     return matches[start:start + 100], start, len(matches), pages, page
-
-
-class ReviewSelection:
-    """What the review screen may approve: the latest selection and only its own observation.
-
-    Has no Tk. The screen reports each selection and each finished read; a read started for an
-    older selection is never approvable, and a failed read keeps its fixed reason until the
-    selection changes.
-    """
-
-    def __init__(self, plan, groups, selected, analyses=None):
-        self.plan, self.groups = plan, groups
-        self._analysis_cache = {} if analyses is None else analyses
-        self.generation = 0
-        self._set(selected)
-
-    def _set(self, selected):
-        self.selected = tuple(selected)
-        self.reviewed = self.problem = self.reason = None
-        if self.groups and not any(self.selected):
-            self.chosen = None
-        elif all(self.selected):
-            self.chosen = self.plan
-        else:
-            self.chosen = selected_plan(self.plan, self.groups, list(self.selected),
-                                        _analysis_cache=self._analysis_cache)
-
-    def select(self, selected):
-        self.generation += 1
-        self._set(selected)
-        return self.generation
-
-    def observed(self, generation, reviewed=None, error=None):
-        """Record a finished read. False if a later selection replaced it."""
-        if generation != self.generation or self.chosen is None:
-            return False
-        if error is None:
-            self.reviewed = reviewed
-        elif isinstance(error, ReviewError):
-            self.problem, self.reason = str(error), error.reason
-        else:
-            self.reason = results.reason_for(error)
-            self.problem = results.REASONS[self.reason]
-        return True
-
-    def waiting(self):
-        return self.chosen is not None and self.reviewed is None and self.problem is None
-
-    def approvable(self):
-        """(plan, observation) the person sees, or None while nothing valid is on screen."""
-        if self.reviewed is None or self.problem is not None:
-            return None
-        return self.chosen, self.reviewed
 
 
 def review(plan, http=None, *, session=None, project=None):
@@ -215,8 +116,6 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
     dangers = [not on for on in defaults]
     choosable = len(groups) > 1 or any(dangers)
     picks = [tk.BooleanVar(root, value=on) for on in defaults]
-    op_ids = getattr(plan, "_op_ids", range(len(plan.changes))) if groups else ()
-    drafts = compile_changes(plan).lines if choosable else []
     current = ReviewSelection(plan, groups, defaults, analyses)
 
     def selection():
@@ -283,7 +182,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
             caption = (caption[:31] + "…" if len(caption) > 32 else caption) + f"（{len(group)}）"
             # One hit target: the name toggles the group and shows its rows.
             box = ttk.Checkbutton(cards.inner, variable=var, text=("【削除・消去】" if danger else "") + caption,
-                                  command=lambda k=index: (changed(), jump(k)),
+                                  command=lambda k=index: changed(k),
                                   style="Danger.TCheckbutton" if danger else "TCheckbutton")
             box.pack(anchor="w", fill="x", pady=2)
             controls.append(box)
@@ -309,7 +208,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
     search.pack(side="left", padx=(6, 10))
     page_label = ttk.Label(pager, style="Status.TLabel")
     page_index = 0
-    debounce = reading = pending = None
+    debounce = reading = pending = focus_group = None
 
     def options():
         """Future-permission choices for the plan and observation now on screen, never an older one."""
@@ -321,26 +220,6 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         shown = current.approvable()
         if shown:
             session.options(perm_host, *shown)
-
-    def rebuild():
-        """Selected groups from their observation, the rest from the proposal alone."""
-        reviewed = current.reviewed
-        review_lines.clear()
-        if reviewed and reviewed.ticket:
-            review_lines.append(ReviewRow(f"接続先　{reviewed.title}", "heading"))
-            model = reviewed.ticket.render_model
-            review_lines.extend((model[0], *model[2:]))
-        elif http is None:
-            review_lines.extend(ReviewRow(line) for line in plan.summary().splitlines())
-        else:
-            review_lines.append(ReviewRow(f"目的　{plan.purpose}", "heading"))
-        left_out = [i for group, on in zip(groups, current.selected) if not on for i in group]
-        if left_out:
-            review_lines.append(ReviewRow("未選択の変更（選択すると現在の値を取得して表示します）", "heading"))
-            for i in left_out:
-                operation, *extra = drafts[i].split("\n")
-                review_lines.append(ReviewRow(operation, "excluded", operation, op_ids[i], "operation"))
-                review_lines.extend(ReviewRow(text, "excluded", operation, op_ids[i], "detail") for text in extra)
 
     def refresh():
         reviewed = current.reviewed
@@ -415,23 +294,23 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         following.configure(state="normal" if current_page + 1 < pages else "disabled")
 
     def schedule_render(*_args):
-        nonlocal debounce, page_index
+        nonlocal debounce, page_index, focus_group
+        focus_group = None
         if debounce is not None:
             root.after_cancel(debounce)
         page_index = 0
         debounce = root.after(180, render_page)
 
     def move_page(delta):
-        nonlocal page_index
+        nonlocal page_index, focus_group
+        focus_group = None
         page_index += delta
         render_page()
 
     def jump(index):
         nonlocal page_index
-        ids = {op_ids[i] for i in groups[index]}
+        ids = {current.op_ids[i] for i in groups[index]}
         position = next((n for n, row in enumerate(review_lines) if row.op_id in ids), 0)
-        query.set("")
-        issues_only.set(False)
         page_index = position // 100
         render_page()
         details.see(f"{position % 100 + 1}.0")
@@ -443,11 +322,20 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
 
     def show():
         options()
-        rebuild()
+        review_lines[:] = current.rows()
         refresh()
-        render_page()
+        if focus_group is not None and not current.waiting():
+            jump(focus_group)
+        else:
+            render_page()
 
-    def changed():
+    def changed(index=None):
+        nonlocal focus_group
+        if index is not None:
+            query.set("")
+            issues_only.set(False)
+        # Resolve the row after the selected group's fresh diff arrives.
+        focus_group = index
         current.select(selection())
         if reading is None and current.chosen is not None:
             read_latest()
@@ -531,39 +419,8 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         """Consume a worker result exactly once, before touching any result widgets."""
         nonlocal result, pending
         future, pending = pending, None
-        try:
-            gid = future.result()
-        except ReviewError as exc:
-            if session and not session.submitted:
-                session.error, session.reason = str(exc), exc.reason
-            return str(exc)
-        except SendRejected as exc:
-            if session:
-                session.rejected = exc
-            return str(exc)
-        except Exception as exc:
-            access.record_error(exc)
-            if session:
-                session.reason = results.reason_for(exc)
-                if not session.submitted:
-                    session.error = UNSENT
-                    return UNSENT
-            result = 3
-            return "適用結果を確認できません．再送せず対象ファイルと履歴を確認してください．"
-        result = 0
-        if session:
-            try:
-                session.applied(gid)
-            except Exception as exc:
-                access.record_error(exc)
-                session.reason = results.reason_for(exc)
-                result = 3
-                return "変更は適用済みです．履歴と許可の保存状態を確認してください．"
-            if session.grant_result == "conflict":
-                return "変更は適用済みです．許可の更新が競合しました．今回の変更を再送せず，管理画面で許可を確認してください．"
-            if session.grant_result == "failed":
-                return "変更は適用済みです．許可を保存できませんでした．今回の変更を再送せず，管理画面で許可を確認してください．"
-        return "変更を適用しました．シートを開いて結果を確認してください．"
+        result, message = settle_review(future, session)
+        return message
 
     def finish():
         if not pending.done():

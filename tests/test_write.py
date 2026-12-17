@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 from spsheet_get import compact
 from spsheet_write import cli
-from spsheet_write.changes import ChangePlan
+from spsheet_write.changes import ChangePlan, selected_plan
 
 SID = "abcdefghijklmnopqrstuv"
 PLAN = ChangePlan(SID, "予算の確認", {"明細": 0}, [
@@ -150,7 +150,7 @@ class WriteTest(unittest.TestCase):
                 self.http.fetch_sheet_metadata.return_value = meta
                 proposal = ChangePlan(SID, "名前付き範囲を整理する", {"明細": 0}, changes)
                 groups = approval_groups(proposal)
-                selected = cli.selected_plan(proposal, groups, [False, True, True][:len(groups)])
+                selected = selected_plan(proposal, groups, [False, True, True][:len(groups)])
                 reviewed = cli.target(self.http, selected)
                 operation_rows = [row for row in reviewed.ticket.render_model if row.role == "operation"]
                 detail_rows = [row for row in reviewed.ticket.render_model if row.text.startswith("    変更前")]
