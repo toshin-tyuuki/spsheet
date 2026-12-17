@@ -315,12 +315,12 @@ stateDiagram-v2
 ## 12. ビルド・デプロイ構成
 <!-- section: build-deploy -->
 
-spsheet はローカルの uv ワークスペースで動く．ルートのプロジェクトは read，write，auto に依存し，各パッケージを `uv_build>=0.13.10,<0.14.0` でビルドする．〔コード: pyproject.toml，packages/*/pyproject.toml〕
+spsheet はローカルの uv ワークスペースで動く．ルートのプロジェクトは read，write，auto に依存し，各パッケージを `uv_build>=0.13.17,<0.14.0` でビルドする．〔コード: pyproject.toml，packages/*/pyproject.toml〕
 
 | 層 | 宣言された技術・条件 | 出所 |
 |---|---|---|
 | 実行 | Python 3.14以上，SQLite，画面にはTkとデスクトップ |〔コード: pyproject.toml，core/access.py，auto/diagnostics.py〕|
-| 接続 | google-auth 2.63.5以上，gspread 6.2.1以上 |〔コード: packages/spsheet-core/pyproject.toml〕|
+| 接続 | google-auth 2.63.7以上，gspread 6.2.1以上 |〔コード: packages/spsheet-core/pyproject.toml〕|
 | 解析 | Lark 1.3.1以上，tree-sitter 0.27.0以上，tree-sitter-javascript 0.25.0以上 |〔コード: packages/spsheet-read/pyproject.toml〕|
 
 開発手順は `uv sync --locked`，`uv run --locked --no-sync python -m unittest discover -s tests -v`，`uv audit --locked`．履歴DBの更新では同じDBを使う処理を停止し，副ファイルと公開記録・候補も保全する．シートの更新後にDBだけを以前の状態に戻すと，適用済みの変更を検出できず，二重に送信するおそれがある．〔資料: [開発者ガイド](../developer/README.md)，[更新手順](../developer/integration-db.md)，2026-12-17〕
