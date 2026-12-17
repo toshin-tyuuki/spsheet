@@ -18,7 +18,7 @@ Codex，Claude Code，Antigravityなどでこのリポジトリを開き，普�
 
 ## セキュリティと権限管理
 
-例えば，AIに集計ミスの原因を調べてもらい，修正は自分で行う場合，Google側でサービスアカウントに「閲覧者」の権限だけを与えておけば，そのアカウントからシートを書き換えることはできない．一方，閲覧者でも明細は読めるため，AIに渡す情報はspsheet側で絞る．
+調査だけなら，サービスアカウントに「閲覧者」の権限を与える．閲覧者でも明細は読めるため，AIに渡す情報はspsheet側で絞る．
 
 | 仕組み | 制限する内容 |
 | --- | --- |
@@ -37,12 +37,6 @@ Codex，Claude Code，Antigravityなどでこのリポジトリを開き，普�
 | 入力できない理由 | 受付タブの担当者欄にどんな入力規則があるか調べて． |
 | 修正の影響 | 集計範囲を広げる変更案を作って．送信せず，変更前後の式を見せて． |
 
-調査だけなら，対象のURLと知りたいことを伝える．[数式や設定の開示範囲](docs/user/reference.md#disclosure)，[セル値の共有](docs/user/cells.md)，[変更案の適用](docs/user/write.md)はそれぞれ別に判断できる．
-
-## スクリプトも調べる場合
-
-Google Apps Script（GAS）を調べるときは，人が取得したソースから認証情報などを伏せ，内容を確認して共有する．GASの変更は非公開の候補ファイルに出力される．原本への取り込みと再共有は人が行う．
-
-[GASソースの共有と変更](docs/user/gas.md)
+[数式や設定の開示範囲](docs/user/reference.md#disclosure)，[セル値の共有](docs/user/cells.md)，[変更案の適用](docs/user/write.md)は個別に判断できる．[Google Apps Script（GAS）](docs/user/gas.md)は人が用意したソースを確認して共有する．修正案は非公開の候補ファイルに出力され，原本への取り込みと再共有は人が行う．
 
 [文書一覧](docs/README.md) · [開発者ガイド](docs/developer/README.md) · [変更履歴](CHANGELOG.md)

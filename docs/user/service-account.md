@@ -1,13 +1,17 @@
-# サービスアカウントでGoogle Sheetsに接続する
+# 共有先とサービスアカウントの鍵を管理する
 
-サービスアカウントは，spsheetがGoogle Sheetsへ接続するための専用アカウントである．人のGoogleログインとは別に扱われる．設定では，対象ファイルをサービスアカウントのメールアドレスに共有し，spsheetを実行するPCにJSON鍵を置く．鍵の内容を開いたり，AIへ渡したりする必要はない．
-
-組織がアカウントや鍵を管理している場合は，管理者の手順に従う．設定済みのアカウントへ対象を追加する場合は，[ファイルの共有](#share)へ進む．鍵をメールやチャットで送らない．
-
-[権限の選び方](#roles) → [APIの有効化](#api) → [アカウント作成](#create) → [共有](#share) → [鍵の配置](#key) → [接続確認](#check)
+<a id="api"></a>
+<a id="create"></a>
+<a id="key"></a>
+初めて接続するときは，クイックスタートで[Google Sheets APIの有効化とアカウント作成](quickstart.md#api)，[ファイルの共有](quickstart.md#share)，[鍵の配置](quickstart.md#key)を順に行う．設定済みのアカウントで別のファイルを調べるときは，そのファイルを共有すればよい．
 
 <a id="roles"></a>
-## 1．必要な権限を決める
+<a id="share"></a>
+## 調査するファイルを追加する
+
+1. [サービス アカウント](https://console.cloud.google.com/iam-admin/serviceaccounts)で利用中のプロジェクトを選び，対象アカウントのメールアドレスをコピーする．
+2. 対象スプレッドシートの「共有」に貼り付け，下表で用途に合う権限を選んで確定する．「一般的なアクセス」は変えない．
+3. 「共有」を開き直し，アドレスと権限を確かめる．参照先の別ファイルも直接調べるときは，そのファイルにも閲覧権限が必要になる．
 
 | 使い方 | 対象スプレッドシートの「共有」で指定する権限 |
 | --- | --- |
@@ -15,60 +19,12 @@
 | 上記に加えて変更案を適用する | 編集者 |
 | 読み取りと書き込みでアカウントを分ける | 読み取り用は閲覧者，書き込み用は変更を認めるファイルだけ編集者 |
 
-Google CloudプロジェクトはGoogle APIとサービスアカウントを管理する場所で，spsheetの案件とは別である．シートの数だけプロジェクトやアカウントを作る必要はない．ただし，同じサービスアカウントの鍵を使う人やプログラムは，そのアカウントに共有されたすべてのファイルへ接続できる．担当者や業務ごとに共有範囲を分ける場合は，サービスアカウントを分ける．
-
-Google側の共有はファイル単位で，特定のタブだけを閲覧者にする設定ではない．編集者は既存タブの変更・削除もできる．spsheetの限定開示や確認画面は，鍵自体の権限を制限しない．[Google Sheets APIの権限範囲](https://developers.google.com/workspace/sheets/api/scopes)
-
-<a id="api"></a>
-## 2．Google Sheets APIを有効にする
-
-1. [Google Cloud コンソール](https://console.cloud.google.com/)で，組織が利用を認めたプロジェクトを選ぶ．新規に用意する場合は，画面上部のプロジェクト選択から作成し，作成後にそのプロジェクトを選び直す．
-2. [Google Sheets API](https://console.cloud.google.com/apis/library/sheets.googleapis.com)を開き，選択中のプロジェクトを確認して「有効にする」を押す．「管理」が表示されていれば有効になっている．
-3. 以降も同じプロジェクトで作業する．有効化できない場合は管理者にプロジェクト名とAPI名を伝える．
-
-spsheetはIDで対象を開き，Sheets APIを使う．通常の利用にDrive API，Apps Script API，個人ログイン用のOAuthクライアントは不要である．[GoogleのAPI有効化手順](https://developers.google.com/workspace/guides/enable-apis)
-
-<a id="create"></a>
-## 3．サービスアカウントを作る
-
-1. 「IAMと管理」→ [サービス アカウント](https://console.cloud.google.com/iam-admin/serviceaccounts) →「サービス アカウントを作成」を開く．
-2. 名前に用途が分かるもの（例 `spsheet-reader`）を入力し，自動生成されたIDとメールアドレスを確認して「作成して続行」を押す．
-3. この用途だけなら，プロジェクトへのアクセス権と，ほかの利用者へのサービスアカウントのアクセス権は追加せずに完了する．**Cloudの「オーナー」「編集者」を付けても，シートを共有したことにはならない．**
-4. 一覧で作成したアカウントのメールアドレス（`名前@プロジェクトID.iam.gserviceaccount.com`）をコピーする．数字だけの一意のIDとは異なる．
-
-[Googleのサービスアカウント作成手順](https://cloud.google.com/iam/docs/service-accounts-create)
-
-<a id="share"></a>
-## 4．対象のファイルを共有する
-
-対象スプレッドシートの右上で「共有」を開く．コピーしたメールアドレスを追加し，手順1の権限を選んで確定する．共有画面を開き直し，アドレスと権限を確認する．「一般的なアクセス」を広げる必要はない．
-
-参照先の別ファイルも直接調査する場合は，そのファイルにも閲覧権限が必要になる．共有が組織の制限で拒否された場合は，管理者に相談する．
-
-<a id="key"></a>
-## 5．JSON鍵を発行して配置する
-
-**鍵ファイルを持つ人は，そのアカウントとして接続できる．** AIにファイルを渡さず，人が以下を操作する．
-
-1. Google Cloudのサービスアカウント一覧で対象のメールアドレスを開き，「キー」→「鍵を追加」→「新しい鍵を作成」→「JSON」→「作成」と進む．秘密鍵をダウンロードできるのは作成時だけである．
-2. Googleに接続するOSユーザーで，次のフォルダを開く．存在しなければ作成する．[受信方式](auto.md#受信プロセスを使う場合)では受信プロセスを起動するユーザーの領域に置く．
-3. ダウンロードしたファイルを移動し，名前を `service_account.json` にする．既存ファイルがある場合は他のツールも使っていないか確認し，無断で上書きしない．
-
-| OS | 保存先 |
-| --- | --- |
-| Windows | `%APPDATA%\gspread\service_account.json` |
-| macOS・Linux | `~/.config/gspread/service_account.json` |
-
-Windowsではエクスプローラーのアドレス欄に `%APPDATA%` を入力し，`gspread` フォルダを開く．フォルダがなければ作成する．ファイル名は `service_account.json` とし，拡張子が `.json.json` になっていないことを確認する．他の利用者が読めない場所に保管し，共有フォルダやリポジトリにコピーを置かない．
-
-鍵の作成が無効なら，組織ポリシーや作成権限を管理者に確認する．spsheetの現行実装はJSON鍵が必要であり，個人のGoogleログインでは代用できない．
-
-[Googleの鍵管理手順](https://cloud.google.com/iam/docs/keys-create-delete) · [gspreadの既定の保存先](https://docs.gspread.org/en/latest/oauth2.html#for-bots-using-service-account)
+権限はファイル内の全タブに及ぶ．編集者は既存タブも削除できる．同じサービスアカウントの鍵を使う人やプログラムは，そのアカウントに共有されたすべてのファイルに接続できる．担当者や業務ごとに閲覧範囲を分けるには，アカウントを分ける．spsheetでAIへの開示を「限定」にしても，鍵を使って読める範囲は変わらない．
 
 <a id="writer"></a>
 ## 読み取りと書き込みを分ける場合
 
-通常は読み取りと書き込みで同じサービスアカウントを使う．読み取りだけを許す利用者を分ける場合は，**別のサービスアカウント**を作る．同じアカウントで鍵を2本発行しても，Google側の共有権限は分かれない．
+書き込みを一部の利用者だけに認める場合は，書き込み用に別のサービスアカウントを作る．同じアカウントで鍵を2本発行しても，Google側の共有権限は分かれない．
 
 書き込み用の鍵は既定の鍵とは別の非公開フォルダに置く．人が実際の鍵ファイルの絶対パスに置き換え，AIまたは受信プロセスを起動する前に，起動するターミナルで設定する．
 
@@ -87,7 +43,11 @@ export SPSHEET_WRITE_KEY="$HOME/.config/gspread/spsheet-writer.json"
 未設定時は書き込みにも既定の鍵を使う．同じOSユーザーで動くプログラムから鍵を隔離したい場合は，[実行ユーザーを分ける](auto.md#実行ユーザーを分ける)．
 
 <a id="check"></a>
-## 接続を確認する
+## 接続できないとき
+
+通常はGoogle Sheets APIとサービスアカウントのJSON鍵を使う．Drive API，Apps Script API，個人ログイン用のOAuthクライアントは不要である．鍵を作成できない場合は管理者に作成権限と組織の制限を確認する．個人のGoogleログインでは代用できない．
+
+既定の鍵はWindowsでは `%APPDATA%\gspread\service_account.json`，macOS・Linuxでは `~/.config/gspread/service_account.json` に置く．受信方式では受信プロセスを起動するユーザーの保存先を確認する．
 
 `spsheet-auto check` はローカル環境だけを検査する．Googleへの接続は，機密情報を含まないテスト用のスプレッドシートを共有して確認する．
 
@@ -101,10 +61,15 @@ export SPSHEET_WRITE_KEY="$HOME/.config/gspread/spsheet-writer.json"
 | API無効・403・ファイルが見つからない | APIを有効にしたプロジェクト，対象ID，共有先のメールアドレス，組織の共有制限 |
 | 取得できるが適用できない | 書き込み用アカウントの編集権限，保護された範囲，spsheet側の禁止設定 |
 
-## 鍵の更新・利用終了・漏洩時
+## 鍵を更新・廃止するとき，漏洩が疑われるとき
 
 - **更新**　新しい鍵を作り，利用箇所を切り替え，受信プロセスなどを起動し直す．接続を確認して旧鍵を無効化し，他の利用箇所にも影響がないと確認してから旧鍵を削除する．
 - **利用終了**　不要になったファイルの共有を解除する．専用鍵が不要になったらGoogle Cloud側で無効化・削除し，端末のコピーも処分する．
 - **漏洩の疑い**　該当鍵を速やかに無効化し，管理者へ連絡する．共有範囲と利用記録を確認し，必要な鍵を再発行する．端末のファイルを消すだけでは，流出したコピーは無効にならない．
 
 [Googleの鍵のローテーション](https://cloud.google.com/iam/docs/key-rotation) · [鍵の管理に関する推奨事項](https://cloud.google.com/iam/docs/best-practices-for-managing-service-account-keys)
+
+
+## 公式資料
+
+[APIの有効化](https://developers.google.com/workspace/guides/enable-apis) · [サービスアカウントの作成](https://cloud.google.com/iam/docs/service-accounts-create) · [Google Sheets APIの権限範囲](https://developers.google.com/workspace/sheets/api/scopes) · [鍵の作成と削除](https://cloud.google.com/iam/docs/keys-create-delete) · [gspreadの鍵の保存先](https://docs.gspread.org/en/latest/oauth2.html#for-bots-using-service-account)

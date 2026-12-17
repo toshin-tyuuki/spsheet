@@ -1,18 +1,8 @@
 # 開発者ガイド
 
-spsheet は，Google スプレッドシートの構造を読み取り，変更案を確認して適用する Python の uv ワークスペースである．このガイドでは，コード，テスト，数式解析，履歴DBを保守する方法を説明する．利用者向けの手順は [操作ガイド](../user/quickstart.md)，AI向けスキルの役割はルートの [AGENTS.md](../../AGENTS.md) を参照する．
+spsheetは，Google スプレッドシートの調査と変更を扱うPythonのuvワークスペースである．開発では合成データとモックを使い，認証情報や実案件にアクセスしない．
 
-| 作業 | 参照先 |
-|---|---|
-| コードの変更，テスト，レビュー | [spsheet-dev](../../.agents/skills/spsheet-dev/SKILL.md) |
-| 案件の開始と再開 | [spsheet](../../.agents/skills/spsheet/SKILL.md) |
-| 実シートへの依頼 | [spsheet-access](../../.agents/skills/spsheet-access/SKILL.md) |
-| 構造の取得と把握 | [spsheet-structure](../../.agents/skills/spsheet-structure/SKILL.md) |
-| 数式や表の分析 | [spsheet-analysis](../../.agents/skills/spsheet-analysis/SKILL.md) |
-| 新しいシートの作成 | [spsheet-create](../../.agents/skills/spsheet-create/SKILL.md) |
-| GASの共有，処理の調査，修正案 | [spsheet-gas](../../.agents/skills/spsheet-gas/SKILL.md) |
-
-開発では合成データとモックを使い，認証情報や実案件にアクセスしない．
+AIに実装やテストを依頼するときは [spsheet-dev](../../.agents/skills/spsheet-dev/SKILL.md) を使う．実シートを扱う場合は，[通常利用の環境でAIを開き，依頼に合うスキルを選ぶ](../user/agent-installation.md)．
 
 ## 開発と検証
 

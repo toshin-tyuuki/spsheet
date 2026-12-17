@@ -6,10 +6,10 @@
 
 | 用途 | 資料 |
 | --- | --- |
-| Googleの認証・共有を設定する | [サービスアカウントの作成，鍵の管理，接続エラー](user/service-account.md) |
-| AI環境でspsheetを開く | [AIの起動，スキルの使い分け，実行前フックの確認](user/agent-installation.md) |
+| Googleへの接続を設定する | [初回の設定](user/quickstart.md#google) · [共有先の追加，鍵の管理，接続エラー](user/service-account.md) |
+| AIの起動や更新後の動作を確認する | [AIの起動，スキルの使い分け，実行前フックの確認](user/agent-installation.md) |
 | AIに何が見えるかを確認する | [数式とセル値の違い，限定と詳細の比較](user/reference.md#disclosure) |
-| 自分で取得・確認する | [数式や設定の取得](user/reference.md#structure) · [セルの選択](user/cells.md) · [共有前の確認](user/cells.md#check-file) |
+| 自分で取得・確認する | [数式や設定の取得](user/reference.md#structure) · [セルの選択](user/cells.md) · [共有前の確認](user/reference.md#review-output) |
 | GASを共有・変更する | [GASソースの共有と変更](user/gas.md) |
 | 変更案を確認・適用する | [変更案の確認と適用](user/write.md) |
 | 案件の保存先や出力を調べる | [読み取りリファレンス](user/reference.md) |
