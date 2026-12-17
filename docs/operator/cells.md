@@ -35,7 +35,7 @@ uv run --locked --no-sync spsheet-read request cells --project "案件名" --id 
 
 共有されたJSON（`format_version: 2`）は，過去の観測時点のスナップショットである．各セルに `sheet_id`，`source`（`input`，`formula`，`calculated`，`blank`），`value_type`，`value` が入り，全体に観測期間（`observed_period`）と仮名化の来歴（`pseudonymized`）が付く．仮名にしたセルには `masked`，`mask_group`，`original_value_type` が付く．限定開示の対象では `sheet` は案件の仮名（`シート_…`）で，実際のタブ名は出ない．`format_version` のない旧版のファイルは共有記録の照合や構造出力への取り込みに使えない．
 
-- 人が「空欄も追加」で共有した座標は `source=blank`，`value_type=blank`，`value=null` になる．数式が返す空文字列は文字列である．未計算の数式は空欄ではなく選択できないセルとして扱われる．自動取得の見出しには空欄を含めない．
+- 人が範囲を追加すると空欄も共有候補に入り，「空欄を除外」で取り除ける．共有された空欄は `source=blank`，`value_type=blank`，`value=null` になる．数式が返す空文字列は文字列である．未計算の数式は共有されない．自動取得の見出しには空欄を含めない．
 - 共有されなかったセルを空欄や却下とみなさない．人が明示した却下だけが[結果](results.md#件数と部分適用)の `denied_cells` に座標で返る．
 - 自動取得された見出しのファイル名は `shared/header-日時-乱数.json` で，登録範囲の値だけを含む．
 

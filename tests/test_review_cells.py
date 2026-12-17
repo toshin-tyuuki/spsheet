@@ -704,7 +704,7 @@ class CellInteractionTest(unittest.TestCase):
         app.grid.visible_range = lambda: None
         app.retry_button, app.retry_id = mock.Mock(), None
         for action, expected in (("range", []), ("sheet", []), ("all", []),
-                                 ("cancel", ["A1"]), ("complete", ["A1", "A21"])):
+                                 ("cancel", ["A1"]), ("complete", [f"A{i}" for i in range(1, 41)])):
             with self.subTest(action=action):
                 store.reset(SID, ["S"], epoch="epoch", sheet_ids={"S": 8})
                 store.update(initial, [number("S", "A1", 1)])
@@ -804,14 +804,21 @@ class CellInteractionTest(unittest.TestCase):
                 self.assertEqual(app.saves, [(SID, frozenset({("S", 1, 1), ("S", 2, 1)}))])
 
     def test_blank_only_selection_can_reach_share_confirmation(self):
-        self.app.include_blanks = mock.Mock()
-        self.app.include_blanks.get.return_value = True
         self.select_sample("C1")
         with mock.patch.object(self.app, "confirm_values", return_value="share"):
             self.app.save()
         self.assertEqual(self.app.release[0]["cells"][0]["value_type"], "blank")
         self.assertIsNone(self.app.release[0]["cells"][0]["value"])
         self.assertEqual(self.app.release[0]["cells"][0]["display_value"], "")
+
+    def test_exclude_blanks_only_in_target_and_undo(self):
+        self.select_sample("A1:C2")
+        self.assertEqual(self.app.store.count, 6)
+        self.app.range_text.set("A1:C1")
+        self.app.select_range_input(select=False, blanks_only=True)
+        self.assertEqual({c.cell for c in self.app.store.selected_candidates()}, {"A1", "A2", "B2", "C2"})
+        self.app.undo()
+        self.assertEqual(self.app.store.count, 6)
 
     def test_denial_cancel_and_subsequent_selection(self):
         app = self.app
@@ -1005,7 +1012,7 @@ class CellInteractionTest(unittest.TestCase):
         app.range_text.set("B1, B1:B2")
         app.select_range_input()
         self.assertIsNone(app._batch_job)
-        self.assertEqual(app.store.selected_keys(), frozenset({(("S", 1, 2), None)}))
+        self.assertEqual(app.store.selected_keys(), frozenset({(("S", 1, 2), None), (("S", 2, 2), None)}))
 
     def test_column_width_drag_boundaries_scroll_and_reset(self):
         grid = self.app.grid
@@ -1221,15 +1228,31 @@ class ScreenTest(unittest.TestCase):
         self.assertEqual(self.app.store.count, 8)
         self.assertFalse(self.app.store.is_selected(("名簿", 61, 2)))
 
+    def test_large_range_includes_blanks_across_reads_and_undoes_as_one(self):
+        self.sheets[0] = SheetInfo("名簿", 200, 26)
+        self.load()
+        self.app.range_text.set("A1:Z200")
+        self.app.select_range_input()
+        self.settle()
+        reads = [parse_range(p["ranges"], max_cells=None) for _, p in self.log if "ranges" in p]
+        self.assertGreater(len(reads), 1)
+        self.assertTrue(all(r.size <= rc.MAX_FETCH_CELLS for r in reads))
+        self.assertEqual(self.app.store.count, 5200)
+        self.assertTrue(self.app.store.is_selected(("名簿", 200, 26)))
+        self.app.undo()
+        self.assertEqual(self.app.store.count, 0)
+
     def test_select_whole_sheet_columns_rows_and_undo_redo(self):
         self.load()
-        # Switch to smaller sheet 評価 (30x5): row 1 has 5 headers, rows 2..30 have cols A,B = 29*2=58 => 63 selectable cells
+        # All 150 cells are selected, including 87 blanks.
         self.app.select_sheet(1)
         self.settle()
         self.app.grid._corner_click()
         self.assertEqual(self.app.store.count, 0)
         self.app.add_button.invoke()
         self.settle()
+        self.assertEqual(self.app.store.count, 150)
+        self.app.select_range_input(select=False, blanks_only=True)
         self.assertEqual(self.app.store.count, 63)
         self.app.remove_button.invoke()
         self.assertEqual(self.app.store.count, 0)

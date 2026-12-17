@@ -190,7 +190,6 @@ class CellSelectionAndGridFixesTest(unittest.TestCase):
         self.assertNotIn("空欄", app.detail_text.get())
 
         # Select blank C1, deselect, undo, redo in real Tk.
-        app.include_blanks.set(True)
         app.range_text.set("C1")
         app.select_range_input(select=True)
         self.assertTrue(app.store.is_selected(("S", 1, 3)))

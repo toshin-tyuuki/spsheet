@@ -19,7 +19,7 @@ import threading
 import tkinter as tk
 from dataclasses import replace
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, font, messagebox, ttk
 
 from spsheet_core import google, outcome, projects, review_style as ui
 from .cell_args import (MAX_REASON, MAX_SUGGESTIONS, Suggestion, build_parser,
@@ -674,8 +674,10 @@ class CellReview:
         self.save_button.pack(side="right")
         choices = ttk.Frame(outer)
         choices.pack(side="bottom", fill="x")
-        self.include_blanks = tk.BooleanVar(master=root)
-        ttk.Checkbutton(choices, text="空欄も追加", variable=self.include_blanks).pack(side="right")
+        ttk.Button(choices, text="空欄を除外",
+                   command=lambda: self.select_range_input(select=False, blanks_only=True)).pack(side="right")
+        ttk.Label(choices, text="範囲の追加には空欄も含みます．「空欄を除外」は橙枠の中だけに適用します．",
+                  style="Hint.TLabel").pack(side="left")
         if self.share and self.suggestion.ranges:
             ttk.Button(choices, text="却下を指定…", command=self.choose_denials).pack(side="right")
         ttk.Button(footer, text="全件除外", style="Plain.TButton", command=self.clear_all).pack(side="right", padx=(0, 6))
@@ -873,9 +875,30 @@ class CellReview:
     def _build_suggestions(self, parent) -> None:
         self.proposal = ttk.Frame(parent)
         self.proposal.pack(fill="x")
+        parent.bind("<Configure>", self._fit_description, add="+")
         self.refresh_suggestions()
 
+    def _fit_description(self, _event):
+        box = self.description_box
+        if box is None or box.winfo_width() <= 1:
+            return
+        # Keep the grid space available at minimum window height.
+        extra = max(0, self.root.winfo_height() - self.root.minsize()[1])
+        limit = 2 + extra // font.nametofont("TkDefaultFont", root=self.root).metrics("linespace")
+        lines = box.count("1.0", "end", "displaylines")[0]
+        height = min(lines, limit)
+        if box.cget("height") != height:
+            box.configure(height=height)
+        if self.reason_button is not None:
+            end = "3.0" if self.suggestion.purpose else "2.0"
+            if box.count("1.0", end, "displaylines")[0] > height:
+                self.reason_button.pack(side="left", padx=(0, 6))
+            else:
+                self.reason_button.pack_forget()
+
     def refresh_suggestions(self) -> None:
+        self.description_box = None
+        self.reason_button = None
         for child in self.proposal.winfo_children():
             child.destroy()
         s = self.active_suggestion()
@@ -916,16 +939,20 @@ class CellReview:
             ttk.Button(row, text="移動", width=5, command=go).pack(side="right", padx=(0, 4))
             choices.pack(side="left", fill="x", expand=True, padx=(0, 6))
             choices.bind("<<ComboboxSelected>>", go)
+            if s.reason:
+                self.reason_button = ttk.Button(row, text="理由の全文", style="Soft.TButton",
+                                                command=lambda: messagebox.showinfo("提案の理由", s.reason, parent=self.root))
 
         description = s.description()
         if description:
             desc_wrap = ttk.Frame(card, style="CardRow.TFrame")
             desc_wrap.pack(fill="x", pady=(5, 0))
-            box = tk.Text(desc_wrap, font="TkDefaultFont", height=min(2, description.count("\n") + 1),
+            box = self.description_box = tk.Text(desc_wrap, font="TkDefaultFont", height=1,
                           wrap="char", padx=6, pady=3, borderwidth=0, relief="flat", bg=ui.SUBTLE, fg=ui.INK)
             ui.scroll_when_needed(box)
             box.insert("1.0", description)
             box.configure(state="disabled")
+            box.bind("<Configure>", self._fit_description)
             box.pack(fill="x", expand=True)
 
     def update_proposal_counts(self):
@@ -974,18 +1001,11 @@ class CellReview:
         self._add_ranges(valid, suggestion.groups)
 
     def _add_ranges(self, areas, groups=()) -> None:
-        include = hasattr(self, "include_blanks") and self.include_blanks.get()
-        if include and sum(area.size for area in areas) > MAX_FETCH_CELLS:
-            self.status.set(f"空欄も追加する場合は一度に{MAX_FETCH_CELLS}セル以下を指定してください．")
-            return
-
         def finish():
             self._begin_undo()
-            if include:
-                for area in areas:
-                    self.store.include_loaded_blanks(area)
-            keys = {k for area in areas for k in self.store.selectable_keys_in(area)
-                    if include or self.store.get(*k).value_type != "blank"}
+            for area in areas:
+                self.store.include_loaded_blanks(area)
+            keys = {k for area in areas for k in self.store.selectable_keys_in(area)}
             added = self.store.set_selected(keys, True)
             if groups:
                 self.store.apply_groups({k: name for k, name in self.store.mask_targets(groups).items() if k in keys})
@@ -1237,7 +1257,7 @@ class CellReview:
             self.grid.move_to(first.first_row, first.first_col)
         self.grid.body.focus_set()
 
-    def select_range_input(self, *, select: bool = True) -> None:
+    def select_range_input(self, *, select: bool = True, blanks_only: bool = False) -> None:
         areas = self._parse_range_entry()
         if not areas:
             return
@@ -1247,10 +1267,13 @@ class CellReview:
             return
         self.cancel_batch_load(quiet=True)
         self._begin_undo()
-        removed = self.store.set_selected((k for area in areas for k in self.store.selected_keys_in(area)), False)
+        keys = (k for area in areas for k in self.store.selected_keys_in(area)
+                if not blanks_only or self.store.get(*k).value_type == "blank")
+        removed = self.store.set_selected(keys, False)
         self._commit_undo()
         self.refresh_selection()
-        self.status.set(f"{self.target_label}から {removed} 件除外しました．Ctrl+Z で元に戻せます．")
+        target = "操作対象の空欄を" if blanks_only else ""
+        self.status.set(f"{self.target_label}から{target} {removed} 件除外しました．Ctrl+Z で元に戻せます．")
 
     def clear_current_sheet(self) -> None:
         self.cancel_batch_load(quiet=True)
@@ -1631,7 +1654,7 @@ class CellReview:
                     return
             self.detail_text.set(f"{name} ｜ 未取得")
         elif candidate is None or (candidate.value_type == "blank" and candidate.source == "blank"):
-            state = "追加済み" if self.store.is_selected(self.detail_key) else "「空欄も追加」で選択可能"
+            state = "追加済み" if self.store.is_selected(self.detail_key) else "範囲の追加に含まれます"
             self.detail_text.set(f"{name} ｜ 空欄（{state}）")
         elif candidate.value_type == "uncalculated":
             self.detail_text.set(f"{name} ｜ 未計算の数式（選択できません）")

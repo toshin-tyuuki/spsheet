@@ -583,11 +583,11 @@ class SelectionStore:
 
     def include_loaded_blanks(self, area: CellRange) -> None:
         # Sheets omits trailing empty cells. Materialize only explicitly requested, loaded coordinates.
-        if area.size > MAX_FETCH_CELLS:
-            raise ValueError("空欄を含める範囲が大きすぎます")
-        for key in proposal_keys((area,)):
-            if key not in self._cells and self.is_loaded(*key):
-                self._cells[key] = Candidate(key[0], cell(*key[1:]), "blank", "blank", None, "")
+        for row in range(area.first_row, area.last_row + 1):
+            for col in range(area.first_col, area.last_col + 1):
+                key = area.sheet, row, col
+                if key not in self._cells and self.is_loaded(*key):
+                    self._cells[key] = Candidate(area.sheet, cell(row, col), "blank", "blank", None, "")
 
     def selectable_keys_in(self, area: CellRange) -> list[tuple[str, int, int]]:
         """Return loaded selectable keys inside `area` in row-major order."""
