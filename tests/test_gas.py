@@ -240,6 +240,32 @@ class RedactionTest(unittest.TestCase):
         self.assertTrue(unresolved[0]["target"].startswith("〈未解決シート_"))
         self.assertNotIn("売上明細", str(structure) + str(script.references))
 
+    def test_full_masks_unparsed_ranges_unless_the_target_book_allows_disclosure(self):
+        source = f"""function read(unknown) {{
+          const other = SpreadsheetApp.openById("{MASTER}");
+          other.getRange("Payroll-2026!B2");
+          other.getRange("'Payroll'!invalid");
+          other.getRangeList(["Payroll-2026!A1", `Payroll-2026!D2`]);
+          unknown.getRange("Private-2026!B2");
+          other.getRange("B2");
+        }}"""
+        names = Pseudonyms(b"k" * 32)
+        for allowed in ({BOUND}, {BOUND, MASTER}):
+            context = gas_redact.Context(names, "full", BOUND, allowed)
+            result = gas_redact.process({"Code.gs": source}, context)[0]
+            self.assertNotIn("Private-2026", result.text)
+            self.assertIn('other.getRange("B2")', result.text)
+            self.assertNotIn("Payroll", str(result.references))
+            refs = [r for r in result.references if r["api"] == "getRange"]
+            self.assertEqual([r["resolved"] for r in refs], [False, False, False])
+            self.assertEqual(sum(r["api"] == "getRangeList" and not r["resolved"] for r in result.references), 2)
+            if MASTER in allowed:
+                self.assertIn("Payroll-2026!B2", result.text)
+                self.assertIn("'Payroll'!invalid", result.text)
+            else:
+                self.assertNotIn("Payroll", result.text)
+                self.assertNotIn(MASTER, context.revealed)
+
     def test_range_sheet_prefix_preserves_quotes_and_rejects_unquoted_special_names(self):
         names = Pseudonyms(b"k" * 32)
         names.remember(BOUND, {"sheets": [

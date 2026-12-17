@@ -565,7 +565,9 @@ class Redactor:
             while outer.parent is not None and outer.parent.type == "array":
                 outer = outer.parent
             if outer.parent is not None and outer.parent.type == "arguments":
-                method, receiver, _ = call_parts(outer.parent.parent)
+                method, receiver, args = call_parts(outer.parent.parent)
+                if method == "getRangeList" and args and args[0] == outer:
+                    return [(method, receiver, 0)]
                 if method in ("setFormulas", "setFormulasR1C1", "setValues"):
                     return [(method, receiver, 0)]
             return []
@@ -650,17 +652,16 @@ class Redactor:
             return label
         if kind == "range":
             sheet, sep, coord = value.rpartition("!")
-            if A1.fullmatch(coord):
-                if not sep:
-                    return value
-                parsed = syntax.parse_sheet_prefix(sheet + "!")
-                if parsed is None:
-                    return None
-                title, quoted = parsed
-                label = self.sheet_label(book, title)
-                self.refer(node, method, book, label, matched=bool(book and self.names.resolve(book, "sheet", title)))
-                return value if self.context.reveals(book) else syntax.format_sheet_prefix(label, quoted) + coord
-            return None
+            if not sep:
+                return value if A1.fullmatch(coord) else None
+            parsed = syntax.parse_sheet_prefix(sheet + "!")
+            if parsed is None or not A1.fullmatch(coord):
+                self.refer(node, method, book, matched=False)
+                return self.free_text(value) if self.context.reveals(book) else self.hidden("text", value)
+            title, quoted = parsed
+            label = self.sheet_label(book, title)
+            self.refer(node, method, book, label, matched=bool(book and self.names.resolve(book, "sheet", title)))
+            return value if self.context.reveals(book) else syntax.format_sheet_prefix(label, quoted) + coord
         if kind == "formula":
             if self.context.reveals(book):
                 return self.free_text(value)
@@ -745,6 +746,7 @@ class Redactor:
     def template(self, node):
         statics = [unescape(text(c)) for c in node.children if c.type in ("string_fragment", "escape_sequence")]
         secret = contains_secret("\0".join(statics)) or self.sensitive_context(node)
+        static = not any(c.type == "template_substitution" for c in node.children)
         run = []
 
         def flush():
@@ -754,6 +756,9 @@ class Redactor:
             value = unescape(raw)
             if secret:
                 piece = self.secret()
+            elif static and "!" in value and any(
+                    index == 0 and FIRST_ARGUMENT.get(method) == "range" for method, _, index in self.roles(node)):
+                piece = self.string_value(node, value)
             elif self.limited:
                 piece = value if TEMPLATE_A1.fullmatch(value) else self.plain(value)
             else:
