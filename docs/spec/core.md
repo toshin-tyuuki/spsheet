@@ -18,18 +18,20 @@ unit: core
 ## 1. 呼び出しと排他
 <!-- section: core-execution -->
 
-spsheet の [access.run](../../packages/spsheet-core/src/spsheet_core/access.py) は，依頼の開始前に起きた失敗と，実行関数を呼び出した後の失敗を区別する．〔コード: core/access.py:720〕
+[access.run](../../packages/spsheet-core/src/spsheet_core/access.py) は，実行関数を呼び出す前の失敗と，呼び出した後の失敗を区別する．〔コード: core/access.py:720〕
 
-1. 保護状態を検査し，実行側の保存領域を準備する．管理画面以外では `exclusive` で実行ロックを取得する．開始前の競合は `busy` であり，処理に入ってからの例外とは区別する．
-2. `runtime_database` が選ぶ履歴DBを `Store` で開く．書き込みでは派生クラスを注入する．コールバック終了時に接続を閉じる．
+1. 保護状態を検査して実行側の保存領域を準備する．管理画面以外は `exclusive` で実行ロックを取得する．開始前にロックが競合した場合は `busy` を返す．実行開始後の例外とは区別する．
+2. `runtime_database` が指定する履歴DBを `Store` で開く．書き込みでは派生クラスを使う．処理の終了時にDB接続を閉じる．
 3. 実行開始後に例外が出た場合，機械可読形式の結果がすでに確定していれば，その結果を保持する．確定できない場合は `unknown` を返す．依頼者に返す理由には例外メッセージの原文を含めない．〔コード: core/access.py:643,656,720，core/outcome.py〕
 
-管理画面は実行ロックを取得しないため，依頼の処理中でも人が許可設定を変更できる．[許可画面](../../packages/spsheet-core/src/spsheet_core/permissions.py)の編集と公開・送信を結ぶのが次の版管理である．〔コード: core/access.py:364,384，read/execution.py:555，write/engine.py:276〕
+管理画面は実行ロックを取得しない．依頼の処理中でも許可設定を変更できるため，公開や送信の直前に設定の版を確認する．〔コード: core/access.py:364,384，read/execution.py:555，write/engine.py:276〕
+
+許可設定は[許可画面](../../packages/spsheet-core/src/spsheet_core/permissions.py)で編集する．
 
 ## 2. 設定の読み取りと更新
 <!-- section: core-policy -->
 
-spsheet はブック別の設定と全体設定の版を一緒に読み取り，その時点で有効な許可を判定する．BR-001～BR-003，BR-009，BR-017 に関係する．〔コード: core/access.py:58,364〕
+ブック別と全体の設定を同じ時点で読み取り，有効な許可を判定する．BR-001～BR-003，BR-009，BR-017 に関係する．〔コード: core/access.py:58,364〕
 
 | 要素 | 入力から出力への変換 | 変更時に維持する点 |
 |---|---|---|
@@ -43,11 +45,11 @@ spsheet はブック別の設定と全体設定の版を一緒に読み取り，
 ## 3. 永続化と復旧
 <!-- section: core-ledger -->
 
-spsheet の `Store` は空のDBを `BEGIN IMMEDIATE` で初期化し，SQLite の `user_version` を6に設定する．既存DBは版6だけを受け付ける．失敗時は接続を閉じて例外を返す．〔コード: core/access.py:120–152〕
+`Store` は空のDBを `BEGIN IMMEDIATE` で初期化し，SQLite の `user_version` を6に設定する．既存DBを開く場合は版6であることを確認する．形式が違う場合は変更せずに拒否し，初期化に失敗した場合は接続を閉じて例外を返す．〔コード: core/access.py:120–152〕
 
-| 記録 | 対応関係 | 復旧で区別する情報 |
+| 記録 | 対応関係 | 確認する記録 |
 |---|---|---|
-| `jobs`，`attempts` | 受付済みの変更と個々の試行．依頼，変更案，試行を別々のIDで識別 | 同一提案の再確認で新たな試行が生じる |
+| `jobs`，`attempts` | 受付済みの変更と個々の試行．依頼，変更案，試行の識別子 | 再確認のたびに新しい試行を作る |
 | `reservation_owners`，`append_reservations` | 選択した操作や追記内容を，予約した試行に紐づける | 一部だけ適用した場合は元の変更案と選択した操作の両方を確認する |
 | `publication_intents` | 案件識別子，種別，相対位置，ダイジェスト，判断根拠と状態 | 公開予定の記録と公開完了の記録を区別する |
 | `gas_candidate_intents` | 試行，候補識別子，候補ダイジェスト，元世代 | 配置処理が中断した場合の照合材料 |
@@ -57,7 +59,7 @@ spsheet の `Store` は空のDBを `BEGIN IMMEDIATE` で初期化し，SQLite �
 
 ### 3.1 依頼者に返す情報
 
-`Outcome.project` は内部の試行から公開用の項目を選ぶ．応答には依頼の照合番号 `request_ref` を含め，内部の試行IDは含めない．`phase=terminal` は応答の終了を表す．実際の反映状況は `effect`，履歴の確定状況は `history`，次に取るべき行動は `safe_next` で判断する．〔コード: core/outcome.py の Outcome.project〕
+`Outcome.project` は内部の試行記録から依頼者に返す項目を選ぶ．応答には依頼照合番号 `request_ref` を含める．内部の試行IDは返さない．`phase=terminal` は応答の終了を表す．変更や公開の結果は `effect`，履歴の確定状況は `history`，次の対応は `safe_next` で確認する．〔コード: core/outcome.py の Outcome.project〕
 
 | 状況 | 応答の例 | 解釈 |
 |---|---|---|
@@ -70,7 +72,7 @@ spsheet の `Store` は空のDBを `BEGIN IMMEDIATE` で初期化し，SQLite �
 ## 4. 接続と回帰テスト
 <!-- section: core-tests -->
 
-spsheet の [Google接続](../../packages/spsheet-core/src/spsheet_core/google.py)では，読み取り用の `RetryingReader` が 429・500・502 の API エラーを初回後最大5回再試行する．待機は指数増加に乱数を加え，上限64秒．グリッドの分割は [read](read.md) 側で別に行う．書き込み側は予約前に認証更新を済ませ，自動更新による再送とリダイレクトを抑止する．BR-018 を参照．〔コード: core/google.py:17,83,112,179,197〕
+[Google接続](../../packages/spsheet-core/src/spsheet_core/google.py)では，読み取り用の `RetryingReader` は，429・500・502 のAPIエラーを初回の後に最大5回再試行する．待機は指数増加に乱数を加え，上限64秒．グリッドの分割は [read](read.md) 側で別に行う．書き込み側は予約前に認証更新を済ませ，自動更新による再送とリダイレクトを抑止する．BR-018 を参照．〔コード: core/google.py:17,83,112,179,197〕
 
 | テスト | 変更後に確認する事象 |
 |---|---|

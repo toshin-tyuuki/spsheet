@@ -38,9 +38,10 @@
   "purpose": "受付内容と進捗を一覧で管理する",
   "tabs": {},
   "changes": [
-    {"op": "add", "sheet": "受付", "rows": 500, "cols": 5},
+    {"op": "add", "sheet": "受付", "rows": 500, "cols": 3},
     {"op": "write", "sheet": "受付", "range": "A1:C1", "values": [["受付日", "担当者", "進捗"]]},
-    {"op": "format", "sheet": "受付", "range": "A1:C1", "style": {"bold": true, "background": "#E8F1FF"}},
+    {"op": "format", "sheet": "受付", "range": "A1:C1", "style": {"bold": true, "background": "#203864", "textColor": "#FFFFFF"}},
+    {"op": "format", "sheet": "受付", "range": "A2:A500", "style": {"number": "DATE", "pattern": "yyyy/mm/dd"}},
     {"op": "validation", "sheet": "受付", "range": "C2:C500", "choices": ["未着手", "対応中", "完了"]}
   ]
 }

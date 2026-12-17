@@ -23,17 +23,17 @@ Google Sheetsの公開資料で意味を確認できない式は，推測で解�
 | long | 4 | 約9 KBの式 |
 | repetitive | 20,000 | 同一形の範囲式 |
 
-各プロファイルは5回測定し，中央値を比較する．例として通常入力は次のとおりである．
+各プロファイルは5回測定し，中央値を比較する．通常入力の実行例を示す．
 
 ```powershell
 uv run --locked --no-sync python benchmarks/formula_pipeline_benchmark.py --profile normal --count 20000 --repeats 5
 ```
 
-complex と malformed は --count 2000，long は --count 4，repetitive は --count 20000 を指定する．いずれも --repeats 5 を付ける．
+他のプロファイルでは `--profile complex --count 2000`，`--profile malformed --count 2000`，`--profile long --count 4`，`--profile repetitive --count 20000` を指定する．各プロファイルで `--repeats 5` を使う．
 
 出力には，グループ化と限定開示の時間，合計時間，式数，出力バイト数，tracemalloc が測定した単一実行のピーク割当を示す．ピーク割当はプロセス全体のRSSではない．通常プロファイルの構造抽出時間はモックAPIで測り，通信時間を含まない．入力件数や実行環境，条件が異なる結果は，絶対時間だけで比較しない．
 
-`benchmarks/` には性能と構文の評価に使う次の4本を置く（いずれも `--locked` を付けて，外部接続なしで実行できる）．
+`--locked --no-sync` を付けて実行すると，ロック済みの環境を使い，依存関係の同期を行わない．ベンチマークは外部サービスに接続しない．関連する評価スクリプトを示す．
 
 | スクリプト | 用途 |
 | --- | --- |
@@ -44,4 +44,4 @@ complex と malformed は --count 2000，long は --count 4，repetitive は --c
 
 ## 関数一覧の更新
 
-開示可能な組込み関数名は [functions.txt](../../packages/spsheet-read/src/spsheet_get/functions.txt) で管理する．更新時はGoogle公式の[関数一覧](https://support.google.com/docs/table/25273?hl=en)を確認し，tests/test_sheets_syntax.py の登録一覧テストを実行する．一覧にない名前は独自関数等と区別できないため，登録しない．組込み名の開示判定と静的参照を決められるかどうかは別に扱う．
+開示可能な組込み関数名は [functions.txt](../../packages/spsheet-read/src/spsheet_get/functions.txt) で管理する．更新時はGoogle公式の[関数一覧](https://support.google.com/docs/table/25273?hl=en)を確認し，[数式構文テスト](../../tests/test_sheets_syntax.py)を実行する．一覧にない名前は独自関数等と区別できないため，登録しない．組込み名の開示判定と静的参照を決められるかどうかは別に扱う．

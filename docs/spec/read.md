@@ -18,9 +18,9 @@ unit: read
 ## 1. 依頼と構造取得
 <!-- section: read-entry -->
 
-spsheet の読み取りパッケージの配布名は `spsheet-read`，Pythonのモジュール名は `spsheet_get` である．`spsheet-read` と `spsheet-get` の入口はそれぞれ `cli.read_main` と `cli.main`．`request._submit` は `execution.read_request` で引数を確認し，直接実行では解析済み引数，転送時は種別と元の引数列を渡す．〔コード: packages/spsheet-read/pyproject.toml，read/cli.py，read/request.py:50〕
+読み取りパッケージの配布名は `spsheet-read`，Pythonモジュール名は `spsheet_get` である．`spsheet-read` と `spsheet-get` の入口はそれぞれ `cli.read_main` と `cli.main`．`request._submit` は `execution.read_request` で引数を検査する．直接実行では解析済みの引数を渡し，受信プロセスへ転送するときは依頼種別と元の引数列を渡す．〔コード: packages/spsheet-read/pyproject.toml，read/cli.py，read/request.py:50〕
 
-[構造抽出](../../packages/spsheet-read/src/spsheet_get/structure.py)では，メタデータだけ取得できたタブと，グリッドの抽出を完了したタブを区別する．タブの種類，行数・列数，識別情報を取得できなかったときに，そのタブを空とみなすと，依存関係の欠落を検出できなくなる．〔コード: read/structure.py:257，read/grid_read.py:7〕
+[構造抽出](../../packages/spsheet-read/src/spsheet_get/structure.py)では，メタデータだけ取得できたタブと，グリッドの抽出を完了したタブを区別する．タブの種類，行数・列数，識別情報を取得できない場合，そのタブを空とみなすと依存関係の欠落を見逃す．〔コード: read/structure.py:257，read/grid_read.py:7〕
 
 - `GridReadSpec` はブック，タブIDと名前，半開区間の矩形，取得項目，観測単位を保持する．応答に対象ブックの GRID タブが一つ，データブロックが一つだけ含まれることを確認する．開始位置が指定と一致し，右端・下端を超えていなければ，末尾のセルが省略されていても受け付ける．〔コード: read/grid_read.py:15,40〕
 - `grid_payloads` は行数の指定があればその単位で分割し，指定がなければ全行を一括取得する．500行を超えるタブで分割対象のエラーが起きた場合は500行ずつ取得する．ただし HTTP 503 では分割前にもう一度一括取得を試し，再び分割対象のエラーが出た場合に限って分割する．〔コード: read/structure.py:181〕
@@ -29,7 +29,7 @@ spsheet の読み取りパッケージの配布名は `spsheet-read`，Pythonの
 ## 2. 数式の解析と集約
 <!-- section: read-formula -->
 
-spsheet は数式を実行せずに構文を解析し，参照先と依存関係を抽出する．〔コード: read/syntax.py，read/formula.py，read/structure.py:220〕
+spsheet は数式を実行せずに構文を解析し，参照先と依存関係を調べる．〔コード: read/syntax.py，read/formula.py，read/structure.py:220〕
 
 | 段階 | 入力 → 出力 | 注意点 |
 |---|---|---|
@@ -40,12 +40,12 @@ spsheet は数式を実行せずに構文を解析し，参照先と依存関係
 
 〔コード: read/formula.py:30,145,336,498，read/structure.py:220，read/syntax.py〕
 
-同じ列で1行ずつずれた相対参照は，正規形と参照情報が一致すれば一つのグループにまとまる．文字列中のタブ名や動的参照を静的な参照として扱うと，[write](write.md) のグループ判定にも影響する．〔コード: tests/test_formula.py，write/changes.py:1161〕
+同じ列で参照行が1行ずつずれる数式は，正規形と参照情報が一致すれば一つのグループにまとめる．文字列中のタブ名や動的参照を静的な参照として扱うと，[write](write.md) のグループ判定にも影響する．〔コード: tests/test_formula.py，write/changes.py:1161〕
 
 ## 3. 公開ファイルの生成と照合
 <!-- section: read-publication -->
 
-spsheet の公開物は種別により保存先と再利用方法が異なる．以下のパスは案件からの相対位置を示す．BR-004～BR-010 を参照する．〔コード: read/publication.py:26〕
+公開するデータは種別ごとに保存先と利用方法が異なる．以下のパスは案件フォルダからの相対位置である．BR-004～BR-010 を参照する．〔コード: read/publication.py:26〕
 
 | 種別 | 位置・形式 | 作成と利用 |
 |---|---|---|
@@ -62,7 +62,7 @@ spsheet の公開物は種別により保存先と再利用方法が異なる．
 3. `complete` で試行と公開記録を更新する．公開済みで記録に失敗した場合は `published_unrecorded`，公開されたか確認できない場合は `publication_unknown` を返すことがある．
 4. `verify_shared` は登録済みのファイルを読み，ブックと形式を検査し，案件・位置に対応する単一の確定記録と内容・種別を照合する．形式は `format_version: 2` に限る．〔コード: read/cell_exports.py:278〕
 
-構造の限定開示では既知の項目から出力を組み立て，予期しない項目は落とす．項目を追加するときは抽出側と限定開示側を別々に確認する．共有済みセルを取り込む際は観測期間などを引き継ぐため，構造の取得日時と値の観測日時が異なることがある．構造の公開後に仮名索引の保存が失敗すると部分成功になる．〔コード: read/redact.py の limited，read/execution.py:142〕
+構造を限定開示するときは，許可された項目だけで出力を組み立てる．項目を追加した場合は，抽出処理と限定開示処理の両方を確認する．共有済みセルを取り込む際は観測期間などを引き継ぐため，構造の取得日時と値の観測日時が異なることがある．構造の公開後に仮名索引の保存が失敗すると部分成功になる．〔コード: read/redact.py の limited，read/execution.py:142〕
 
 GASの世代記録と共通の試行記録は別である．非公開の作業領域でマニフェストとファイル集合，アクセス権を検証し，保管用の複製を作る．世代を `READY` として登録し，共通の公開処理でディレクトリ名を変更する．公開先を再検査し，原本と対応付けた記録を残してから有効世代を切り替える．名前変更後の例外では，旧世代が有効なままでも新しいファイルが見える可能性がある．〔コード: read/gas.py:593–636，read/cell_exports.py:147〕
 

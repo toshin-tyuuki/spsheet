@@ -1,6 +1,18 @@
 # 開発者ガイド
 
-spsheet は Python の uv ワークスペースである．開発では合成データとモックを使い，認証情報や実案件にはアクセスしない．
+spsheet は，Google スプレッドシートの構造を読み取り，変更案を確認して適用する Python の uv ワークスペースである．このガイドでは，コード，テスト，数式解析，履歴DBを保守する方法を説明する．利用者向けの手順は [操作ガイド](../user/quickstart.md)，AI向けスキルの役割はルートの [AGENTS.md](../../AGENTS.md) を参照する．
+
+| 作業 | 参照先 |
+|---|---|
+| コードの変更，テスト，レビュー | [spsheet-dev](../../.agents/skills/spsheet-dev/SKILL.md) |
+| 案件の開始と再開 | [spsheet](../../.agents/skills/spsheet/SKILL.md) |
+| 実シートへの依頼 | [spsheet-access](../../.agents/skills/spsheet-access/SKILL.md) |
+| 構造の取得と把握 | [spsheet-structure](../../.agents/skills/spsheet-structure/SKILL.md) |
+| 数式や表の分析 | [spsheet-analysis](../../.agents/skills/spsheet-analysis/SKILL.md) |
+| 新しいシートの作成 | [spsheet-create](../../.agents/skills/spsheet-create/SKILL.md) |
+| GASの共有，処理の調査，修正案 | [spsheet-gas](../../.agents/skills/spsheet-gas/SKILL.md) |
+
+開発では合成データとモックを使い，認証情報や実案件にアクセスしない．
 
 ## 開発と検証
 
@@ -35,7 +47,7 @@ uv run --locked --no-sync python tests/_manage_ui_probe.py
 
 ## 依存関係の保守
 
-Python 3.14以降を使う．直接使うライブラリは該当パッケージで宣言する．更新時は `uv lock --upgrade-package パッケージ名` で対象を絞り，`uv sync --locked`，全テスト，必要な性能測定を行う．`uv.lock` を管理し，移行に必要な変更を[変更履歴](../../CHANGELOG.md)に残す．
+Python 3.14以降を使う．直接使うライブラリは該当パッケージで宣言する．更新時は `uv lock --upgrade-package パッケージ名` で対象を絞り，`uv sync --locked`，全テスト，必要な性能測定を行う．`uv.lock` を更新し，利用者に影響する変更と更新手順を[変更履歴](../../CHANGELOG.md)に記す．
 
 ## パッケージ
 

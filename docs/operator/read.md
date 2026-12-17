@@ -14,7 +14,7 @@ uv run --locked --no-sync spsheet-read request structure SPREADSHEET_ID --projec
 - 結果の扱いは[結果と次の行動](results.md)に従う．
 - `spsheet-read structure` と `review-cells` はGoogleに直接接続する人用のコマンドで，AIは実行しない．
 
-参照先のスプレッドシート（`unfollowed_import_ids`）も調べる必要があれば，そのIDで別に `request structure` を依頼する．
+参照先のスプレッドシート（`unfollowed_import_ids`）も調べる場合は，対象として委任され，実際のIDが分かるファイルに限り，別に `request structure` を依頼する．
 
 <a id="one-time-detail"></a>
 ## 今回だけ詳細を開示してもらう場合

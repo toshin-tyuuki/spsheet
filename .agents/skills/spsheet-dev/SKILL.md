@@ -1,6 +1,6 @@
 ---
 name: spsheet-dev
-description: Develop, review, test or document the spsheet repository, its CLI, GUI, hooks and agent skills using synthetic data. Use spsheet for actual spreadsheet work.
+description: spsheet本体のCLI，確認画面，実行前フック，文書，スキルを開発・検証する．GASの共有処理と候補出力の保守も含む．実案件の調査には spsheet を使う．
 ---
 
 # spsheetの開発
@@ -11,7 +11,7 @@ description: Develop, review, test or document the spsheet repository, its CLI, 
 
 1. リポジトリのルートで `git status --short` を確認する．既存の変更や未追跡の資料を保つ．
 2. 対象の実装とテストを読む．実行AI向けのコマンド例は仕様の確認に使う．実際の調査依頼として実行しない．
-3. 本体の開発では実案件の `projects/` や `output/` を探索しない．テスト用の案件は一時フォルダ内で作る．実シートの調査も依頼された場合は，その作業に限り [spsheet](../spsheet/SKILL.md) に切り替える．
+3. 本体の開発では実案件の `projects/` や `output/` を探索しない．テスト用の案件は一時フォルダ内で作る．実シートの調査も依頼された場合は，人が通常利用の環境で開いたセッションで，調査だけを [spsheet](../spsheet/SKILL.md) に分ける．
 
 `packages/*/src/` とフック本体・設定の変更は，明示的な開発依頼があり，人が[開発用の環境](../../../docs/developer/README.md#開発用の環境)を用意した場合に限る．テストと文書は通常の環境でも変更できる．AI自身で開発用に切り替えない．
 
@@ -25,3 +25,9 @@ description: Develop, review, test or document the spsheet repository, its CLI, 
 - 変更した経路のテストを実行する．共通処理や複数パッケージにまたがる変更では全体テストも実行する．
 - 利用者向けの案内，実行AIの操作手順，開発資料のうち，変更の影響を受けるものを更新する．CLIの引数，出力形式，権限の境界，文書のリンクを照合する．
 - 変更内容と検証結果を報告し，合成データでの結果と実環境での確認を区別する．
+
+## スキルと案内を保守する
+
+- [共通手順](../spsheet/SKILL.md)は案件の開始・再開と手順の選択を扱う．[アクセス](../spsheet-access/SKILL.md)，[構造](../spsheet-structure/SKILL.md)，[分析](../spsheet-analysis/SKILL.md)，[設計と変更](../spsheet-create/SKILL.md)，[GAS](../spsheet-gas/SKILL.md)のうち，変更に関係する手順を確認する．本文は `.agents/skills/` に置き，`.claude/skills/` の同名スキルは説明と参照先を合わせる．
+- GASでは[共有と候補出力](../../../docs/developer/gas.md)を確認する．同じ案件の構造との仮名の対応，世代の照合，原本が変わった場合の拒否，部分選択，非公開候補と共有版の分離を合成ソースで確かめる．
+- 利用者向けの手順は人が操作する順に書き，画面の表示名，完了の目印，失敗時の対処を実装と照合する．例には架空のデータを使う．スキルの説明文，リンク，コマンド例を確認し，保存・送信・適用・候補出力を取り違えないか点検する．

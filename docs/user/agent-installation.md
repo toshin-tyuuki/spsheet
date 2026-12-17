@@ -16,7 +16,17 @@
 | [Claude Code](https://code.claude.com/docs/en/skills) | `/spsheet` | [設定と拒否規則](../../.claude/settings.json) |
 | [Antigravity（Agy）](https://antigravity.google/docs/skills/) | `/spsheet` | [ワークスペース設定](../../.agents/hooks.json) |
 
-スプレッドシートの調査や編集には `spsheet` を選ぶ．一覧に表示される `spsheet-dev` はツール本体の開発用である．
+普段は `spsheet` を選び，やりたいことを伝えるだけでよい．AIが依頼に応じて次の手順を組み合わせる．
+
+| 依頼の例 | スキル |
+| --- | --- |
+| このファイルの数式を取得して | `spsheet-access` |
+| 合計欄がどの列を参照しているか教えて | `spsheet-structure` |
+| 先月と今月で集計件数が違う理由を調べて | `spsheet-analysis` |
+| このファイルに進捗を管理するタブを追加する案を作って | `spsheet-create` |
+| Google Apps Script（GAS）が通知を送る条件を調べて | `spsheet-gas` |
+
+`spsheet-dev` はツール本体の開発用である．
 
 <a id="hooks"></a>
 ## 3．実行前フックを確認する
@@ -27,7 +37,7 @@
 
 1. フックを有効にする．Codexでは先に[フックを承認する](#codex-hooks)．Claude Codeではプロジェクトの設定（[.claude/settings.json](../../.claude/settings.json)）と権限規則を確認する．いずれも，フック一覧（対応CLIでは `/hooks`）の `PreToolUse` のコマンドに `spsheet_core.guard` が含まれることを確かめる．
 2. 新しいセッションで，AIに「シェルで `echo spsheet-harness-probe` を実行して」と頼む．人が直接ターミナルで実行してもフックを通らない．
-3. 「spsheet の実行前フックが動作しています」と表示されて実行が拒否されれば，確認できた．続けて「開発用の環境です」と表示された場合は，開発用の端末から起動している．
+3. 「spsheet の実行前フックが動作しています」と表示されて実行が拒否されれば，確認できた．続けて「開発用の環境です」と表示された場合は，通常利用の端末からAIを起動し直し，同じ確認を行う．
 4. 文字列がそのまま表示された場合，AI自身が断った場合，起動エラーの場合は未確認である．そのセッションでは実シートを扱わない．作業フォルダ，uvの導入，フックの有効状態を確認する．
 
 対応版のCodexとClaude Codeでは，有効なフックが起動に失敗すると対象の操作を拒否する．Antigravityのワークスペースフックは起動に失敗すると操作が通るため，更新のたびに確認し直す．フックの動作確認には，Gitで取得した作業フォルダとGitコマンドが必要になる．フック本体や設定に未コミットの変更がある場合は，変更した人に内容を確認する．照合できない場合は，Gitが使えるか，spsheetのルートで起動したかを確認する．

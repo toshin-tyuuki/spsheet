@@ -1,6 +1,8 @@
 # GASソースの取り込みと変更
 
-人が取得したGoogle Apps Script（GAS）を，認証情報と業務情報を伏せてAIに渡す．利用者の手順は[GASソースの共有と変更](../user/gas.md)，実行AIの手順は[GASソースの共有を依頼する](../operator/gas.md)．AIの変更案からは原本を変更せず非公開候補を作る．Apps Script APIによる取得・反映，OAuth，clasp，GASの実行は扱わない．
+Google Apps Script（GAS）の原本，共有版，変更候補は別々に管理する．人が用意した原本から認証情報と開示対象外の内容を伏せ，人が確認した版をAIに共有する．AIが作った変更案は，人が選んだ分だけ非公開の候補ファイルに出力する．この時点では原本も共有版も変わらない．
+
+[利用者の操作](../user/gas.md)と[AIの照合・分析手順](../../.agents/skills/spsheet-gas/SKILL.md)を参照する．Apps Script APIによる取得・反映，OAuth，clasp，GASの実行はspsheetの対象外である．
 
 ## 構成
 

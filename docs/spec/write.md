@@ -18,7 +18,7 @@ unit: write
 ## 1. 提案ファイルと実行経路
 <!-- section: write-input -->
 
-spsheet の [cli.main](../../packages/spsheet-write/src/spsheet_write/cli.py) は `plan` で提案を検査して保存し，送信を指定した場合だけ `send` に進む．`--send-for-review` を指定すると，自動適用を許可した操作も人が確認する．`review` は提案をオフラインで表示し，`apply` は確認付きで実行する．〔コード: write/cli.py:469,533〕
+[cli.main](../../packages/spsheet-write/src/spsheet_write/cli.py) は `plan` は提案を検査して保存する．送信を指定した場合は続けて `send` を実行する．`--send-for-review` を指定すると，自動適用を許可した操作も人が確認する．`review` は提案をオフラインで表示し，`apply` は確認付きで実行する．〔コード: write/cli.py:469,533〕
 
 | 型 | 構成 | 入力検査・保存 |
 |---|---|---|
@@ -30,13 +30,13 @@ spsheet の [cli.main](../../packages/spsheet-write/src/spsheet_write/cli.py) �
 ## 2. 承認対象の確定
 <!-- section: write-approval -->
 
-spsheet が Sheets に変更を送るとき，変更案の操作数と API リクエスト数は必ずしも一致しない．複数操作の一部を適用した場合も，依頼者には元案での番号を返す．BR-011～BR-016 を参照する．〔コード: write/engine.py:523，write/changes.py:1161〕
+spsheet が Sheets に変更を送るとき，一つの操作が複数のAPIリクエストになる場合がある．操作の一部だけを適用したときは，元の変更案にある番号で結果を返す．BR-011～BR-016 を参照する．〔コード: write/engine.py:523，write/changes.py:1161〕
 
-1. `engine.process` が受付と試行を確保し，照合元のデータが同じ案件に属することを確認する．`Store.decide` の入力は必要操作の集合と手動確認フラグである．照合条件を持つ案，既存タブの書式・入力規則・条件付き書式・並べ替え等は手動確認フラグを立てる．〔コード: write/engine.py:48,523,612〕
-2. `approval_groups` はタブ，指定されたグループ，名前付き範囲のID，ピボットテーブルの参照元，数式の依存関係を基に，一緒に承認する操作をまとめる．既存タブでグループを指定すると，同じタブというだけでは一律にまとめない．同じ変更案の確認中は式ごとに解析結果を保存し，選択を変えるたびに依存関係を照合する．動的参照や解析警告で依存先を特定できない場合は，その式を含む操作をタブや名前付き範囲の定義操作すべてとまとめる．`selected_plan` は元の操作順と識別子を保持する．〔コード: write/changes.py:1161–1243〕
-3. `snapshot` はメタデータを読み，操作を変換し，削除の影響を調べる．変更対象と照合専用範囲の現状を取得し，`omit_unchanged` で内容が変わらない部分を除く．`checks` で指定した範囲は照合のみに使う．〔コード: write/changes.py:791,1027,1119〕
+1. `engine.process` は依頼を受け付けて試行を作り，照合元データが同じ案件のものか確認する．`Store.decide` は必要な許可の種類と人の確認が必要かを判定する．照合条件を含む提案や，既存タブの書式・入力規則・条件付き書式・並べ替えは人の確認が必要になる．〔コード: write/engine.py:48,523,612〕
+2. `approval_groups` はタブ，指定グループ，名前付き範囲ID，ピボットテーブルの参照元，数式の依存関係を調べ，まとめて承認する操作を決める．既存タブでグループを指定すると，同じタブというだけでは一律にまとめない．同じ変更案の確認中は式ごとに解析結果を保存し，選択を変えるたびに依存関係を照合する．動的参照や解析警告で依存先を特定できない場合は，その式を含む操作をタブや名前付き範囲の定義操作すべてとまとめる．`selected_plan` は元の操作順と識別子を保つ．〔コード: write/changes.py:1161–1243〕
+3. `snapshot` はメタデータと変更対象・照合範囲の現在値を取得し，操作をAPI形式に変換する．削除の影響も調べ，`omit_unchanged` で変更のない部分を除く．`checks` で指定した範囲は照合し，変更しない．〔コード: write/changes.py:791,1027,1119〕
 4. [approval.issue](../../packages/spsheet-write/src/spsheet_write/approval.py) が `ReviewTicket` を作る．`Approved` は承認元と追加の影響確認を持つ．削除の影響を人が追加確認したときも，同じチケットを使う．〔コード: write/approval.py:17–85〕
-5. 変更を選ぶ画面で差分を確認できる．[ReviewSelection](../../packages/spsheet-write/src/spsheet_write/sheet_review.py) は，選択した操作の差分と承認対象に同じ取得結果を使う．選択を変えると直前の差分を取り消し，新しい取得が終わるまで適用を受け付けない．未選択の操作には変更案だけを表示する．〔コード: write/cli.py:323,389，write/sheet_review.py:85,101,107〕
+5. 変更を選ぶ画面で差分を確認できる．[ReviewSelection](../../packages/spsheet-write/src/spsheet_write/sheet_review.py) は，選択した操作の差分と承認対象に同じ取得結果を使う．選択を変えると直前の差分を取り消し，新しい差分を取得するまで適用できない．未選択の操作には変更案だけを表示する．〔コード: write/cli.py:323,389，write/sheet_review.py:85,101,107〕
 6. `apply_once` は空の送信内容なら終了する．最新の取得結果から作り直したチケットを `validate` に渡し，通過した場合に承認時のバイト列を受け取る．差異は `selection_changed`，`observation_changed`，`payload_mismatch`，`approval_mismatch` に分類する．〔コード: write/sheet_review.py:29，write/approval.py:86〕
 7. 送信結果は画面の更新前に一度だけ処理する．送信中に画面の処理が終了しても，送信の完了を待って結果を記録する．〔コード: write/cli.py:418，write/sheet_review.py:131〕
 
@@ -51,7 +51,7 @@ spsheet は変更案全体，今回選択した操作，追記する行の内容
 | 選択と試行 | 元の変更案の識別子，選択した操作のID，予約した試行 | 一部適用の `applied_ops` は元案の1始まりの番号 |
 | 追記 | ブック，タブID，行順，値の型と内容 | 数値の1と1.0は同じ数値として扱い，真偽値・文字列と区別 |
 
-`Session.before_send` が呼ぶ `Store.start_send` は，短い書き込みトランザクションの中で許可設定を再検査し，予約と `DISPATCHING` を確定する．その後に `send_batch` を呼ぶ．DBロックは外部シートをロックしない．〔コード: write/engine.py:276,510，write/sheet_review.py:15,29〕
+`Session.before_send` は `Store.start_send` を呼び，書き込みトランザクション内で許可を再検査して予約と `DISPATCHING` を記録する．その後に `send_batch` が変更を送信する．このDBロックはGoogle Sheets側の編集を止めない．〔コード: write/engine.py:276,510，write/sheet_review.py:15,29〕
 
 | 観測した事象 | 記録・判断 | 出所 |
 |---|---|---|
@@ -63,7 +63,7 @@ spsheet は変更案全体，今回選択した操作，追記する行の内容
 ## 4. GASと回帰テスト
 <!-- section: write-gas -->
 
-spsheet の `GasPlan` は1～200件の編集を受け取る．`file, old, new` は置換，`file, new` は追加である．CRLFをLFへ統一し，残った単独CRを拒否する．`gas.process` は最終選択から候補のダイジェストを計算し，候補IDを発行する．配置予定と配置完了は別々に記録する．BR-019 を参照する．〔コード: write/gas.py:77,501,762,801，core/access.py:459〕
+`GasPlan` は1～200件の編集を受け付ける．`file, old, new` は置換，`file, new` は追加である．CRLFをLFへ統一し，残った単独CRを拒否する．`gas.process` は最終選択から候補のダイジェストを計算し，候補IDを発行する．配置予定と配置完了は別々に記録する．BR-019 を参照する．〔コード: write/gas.py:77,501,762,801，core/access.py:459〕
 
 | 変更対象 | 回帰テストと照合点 |
 |---|---|

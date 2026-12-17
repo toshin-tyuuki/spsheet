@@ -2,12 +2,12 @@
 
 ## 利用を始める
 
-[クイックスタート](user/quickstart.md)で環境を準備し，AIに調査・共有・変更を依頼する手順を確認する．
+初めて使う場合は，[クイックスタート](user/quickstart.md)で月次合計の参照範囲を調べる．設定済みなら[案件名とURLをAIに伝える](user/quickstart.md#project)ところから始める．
 
 | 用途 | 資料 |
 | --- | --- |
 | Googleの認証・共有を設定する | [サービスアカウントの作成，鍵の管理，接続エラー](user/service-account.md) |
-| AI環境でspsheetを開く | [AIハーネスの導入と確認](user/agent-installation.md) |
+| AI環境でspsheetを開く | [AIの起動，スキルの使い分け，実行前フックの確認](user/agent-installation.md) |
 | AIに何が見えるかを確認する | [数式とセル値の違い，限定と詳細の比較](user/reference.md#disclosure) |
 | 自分で取得・確認する | [数式や設定の取得](user/reference.md#structure) · [セルの選択](user/cells.md) · [共有前の確認](user/cells.md#check-file) |
 | GASを共有・変更する | [GASソースの共有と変更](user/gas.md) |
@@ -29,6 +29,7 @@
 
 | 資料 | 内容 |
 | --- | --- |
+| [システム仕様](spec/SPEC.md) | 機能ごとの仕様と検証の根拠 |
 | [開発者ガイド](developer/README.md) | 開発環境，テスト，パッケージ構成，変更時の確認事項 |
 | [実行方式と許可判定](developer/on-demand.md) | 実行経路，許可・履歴，受信方式 |
 | [実行前フック](developer/hooks.md) | ハーネス別の設定と保護の範囲 |
