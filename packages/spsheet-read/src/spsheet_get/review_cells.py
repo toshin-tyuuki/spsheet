@@ -684,6 +684,9 @@ class CellReview:
         ttk.Button(footer, text="全件除外", style="Plain.TButton", command=self.clear_all).pack(side="right", padx=(0, 6))
         ttk.Button(footer, text="操作一覧 (F1)", style="Plain.TButton",
                    command=self.show_shortcuts).pack(side="right", padx=(0, 6))
+        if self.share:
+            ttk.Button(footer, text="今回は見送る…", style="Plain.TButton",
+                       command=self.on_close).pack(side="left", padx=(0, 10))
         ttk.Label(footer, textvariable=self.count_text, style="Strong.TLabel").pack(side="left")
 
         notices = ttk.Frame(outer)
@@ -2027,7 +2030,11 @@ class CellReview:
         dialog = tk.Toplevel(self.root)
         dialog.title("却下する提案セル")
         dialog.transient(self.root)
-        ttk.Label(dialog, text="選んだセルの位置だけをAIに通知します．セルの値は共有せず，今後の依頼も制限されません．").pack(padx=12, pady=8)
+        ttk.Label(dialog, wraplength=520, text=(
+            "選んだセルは「却下」として，値ではなく位置だけをAIに伝えます．"
+            "AIは同じ目的でこれらのセルを求め直しません．許可設定は変わりません．\n"
+            "却下せずに共有対象から外しただけのセルは，AIには件数しか伝わらず，"
+            "必要なら改めて依頼されることがあります．")).pack(padx=12, pady=8)
         box = tk.Listbox(dialog, selectmode="multiple", exportselection=False, height=14)
         ui.scroll_when_needed(box)
         box.pack(fill="both", expand=True, padx=12)
@@ -2060,7 +2067,8 @@ class CellReview:
         box.focus_set()
 
     def confirm_denials(self, keys):
-        return messagebox.askyesno("却下の通知", f"指定した提案セル {len(keys)} 件の却下をAIに通知しますか？",
+        return messagebox.askyesno("却下の通知", f"指定した提案セル {len(keys)} 件の却下をAIに通知しますか？\n"
+                                   "位置だけが伝わり，AIは同じ目的でこれらのセルを求め直しません．",
                                    parent=self.root, default="no")
 
     def confirm_release(self, payload: dict) -> None:
@@ -2111,7 +2119,18 @@ class CellReview:
             self.submit_timer = None
 
     def on_close(self) -> None:
-        if self.store.count and self.store.selected_keys() != self.saved_keys and not messagebox.askokcancel(
+        if self.share and getattr(self, "load_failure_reason", None) is None:
+            discard = f"選択中の {self.store.count} 件は破棄されます．\n" if self.store.count else ""
+            denial = ("一部のセルだけを断る場合は，閉じずに「却下を指定…」を使います．"
+                      if self.suggestion.ranges else "")
+            if not messagebox.askokcancel(
+                "今回は見送る",
+                "セルの値をAIに共有せずに終了します．AIには「見送り」とだけ伝わり，"
+                "AIはこの依頼を繰り返しません．許可設定は変わりません．\n" + discard + denial,
+                parent=self.root, default="cancel",
+            ):
+                return
+        elif self.store.count and self.store.selected_keys() != self.saved_keys and not messagebox.askokcancel(
             "閉じる前の確認", f"選択内容に未保存の変更があります（現在 {self.store.count} 件）．保存せずに閉じますか？", parent=self.root,
         ):
             return

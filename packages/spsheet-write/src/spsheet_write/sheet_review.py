@@ -63,6 +63,8 @@ class ReviewSelection:
         self._analysis_cache = {} if analyses is None else analyses
         self.op_ids = getattr(plan, "_op_ids", range(len(plan.changes))) if groups else ()
         self._drafts = None
+        self.names = {}  # live tab titles by ID, for display only
+        self.title = None  # spreadsheet title from the latest read, for display only
         self.generation = 0
         self._set(selected)
 
@@ -88,6 +90,12 @@ class ReviewSelection:
             return False
         if error is None:
             self.reviewed = reviewed
+            if isinstance(getattr(reviewed, "title", None), str):
+                self.title = reviewed.title
+            seen = getattr(getattr(reviewed, "batch", None), "names", None)
+            if isinstance(seen, dict) and seen.items() - self.names.items():
+                self.names.update(seen)
+                self._drafts = None
         elif isinstance(error, ReviewError):
             self.problem, self.reason = str(error), error.reason
         else:
@@ -104,6 +112,12 @@ class ReviewSelection:
             return None
         return self.chosen, self.reviewed
 
+    def tab_title(self, name):
+        """The live title for a `sheet_id:` key once a read has seen it; other names as given."""
+        if name.startswith("sheet_id:"):
+            return self.names.get(self.plan.tabs.get(name), name)
+        return name
+
     def rows(self):
         """Selected groups from their observation, the rest from the proposal alone."""
         reviewed = self.reviewed
@@ -119,7 +133,7 @@ class ReviewSelection:
         left_out = [i for group, on in zip(self.groups, self.selected) if not on for i in group]
         if left_out:
             if self._drafts is None:
-                self._drafts = compile_changes(self.plan).lines
+                self._drafts = compile_changes(self.plan, titles=self.names).lines
             lines.append(ReviewRow("未選択の変更（選択すると現在の値を取得して表示します）", "heading"))
             for i in left_out:
                 operation, *extra = self._drafts[i].split("\n")

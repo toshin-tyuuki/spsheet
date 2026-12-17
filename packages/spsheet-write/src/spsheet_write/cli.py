@@ -13,15 +13,23 @@ from .changes import ChangePlan, ReviewError, ReviewRow, approval_groups, defaul
 from .sheet_review import ReviewSelection, apply_once, settle_review, target
 
 
-def target_label(frame, plan, project):
+def target_text(plan, project, title=None, connected=True):
+    """Which spreadsheet the ID points at: a same-named tab in another book must be told apart."""
+    label = f"案件　{project}\n" if project else ""
+    name = (title if title is not None else "（現在の値を取得すると表示します）" if connected
+            else "（未接続のため表示できません）")
+    return label + f"スプレッドシート　{name}\n対象ID　{plan.spreadsheet_id}"
+
+
+def target_label(frame, plan, project, title=None, connected=True):
     from tkinter import ttk
     from spsheet_core import review_style as ui
 
-    label = f"案件　{project}\n" if project else ""
-    widget = ttk.Label(frame, text=label + f"対象ID　{plan.spreadsheet_id}", style="Strong.TLabel",
+    widget = ttk.Label(frame, text=target_text(plan, project, title, connected), style="Strong.TLabel",
                        wraplength=600)
     widget.pack(anchor="w", pady=(6, 0))
     ui.wrap_to(widget, frame)
+    return widget
 
 
 def review_page(lines, query="", page=0):
@@ -60,7 +68,7 @@ def _new_task_review_shell():
     return TaskReviewShell()
 
 
-def confirm_impacts(root, ticket, spreadsheet_id):
+def confirm_impacts(root, ticket, spreadsheet_id, title=""):
     """Return only the exact ticket displayed in this one-time confirmation."""
     import tkinter as tk
     from tkinter import ttk
@@ -88,7 +96,7 @@ def confirm_impacts(root, ticket, spreadsheet_id):
     back.pack(side="left")
     ttk.Button(footer, text="影響を承認して選択した変更を適用", style="Danger.TButton", command=accept).pack(side="right")
     body = ScrolledText(dialog, wrap="char", height=12)
-    body.insert("1.0", f"対象ID　{spreadsheet_id}\n\n" + "\n\n".join(ticket.impacts))
+    body.insert("1.0", f"スプレッドシート　{title}\n対象ID　{spreadsheet_id}\n\n" + "\n\n".join(ticket.impacts))
     body.configure(state="disabled")
     body.pack(fill="both", expand=True, padx=12)
     dialog.bind("<Escape>", lambda _: dialog.destroy())
@@ -106,7 +114,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
     the approval and the future-permission choices bind to the observation on screen.
     """
     import tkinter as tk
-    from tkinter import ttk
+    from tkinter import messagebox, ttk
     from spsheet_core import review_style as ui
 
     root = shell.root
@@ -150,7 +158,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
 
     ttk.Label(frame, text="変更内容を確認" if http is not None else "提案のプレビュー（未接続）",
               style="Title.TLabel").pack(anchor="w")
-    target_label(frame, plan, project)
+    book = target_label(frame, plan, project, current.title, connected=http is not None)
     if getattr(session, "legacy_append_review", False):
         warning = ttk.Label(frame, style="WarnStrong.TLabel", wraplength=820,
                             text="旧版で複数のタブに追記した可能性があります．履歴と各タブの末尾を照合し，重複がないか確認してください．")
@@ -165,7 +173,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
 
     body = ttk.Frame(frame)
     body.pack(side="top", fill="both", expand=True, pady=(10, 4))
-    controls = []
+    controls, boxes = [], []
     if choosable:
         picker = ttk.Frame(body)
         picker.pack(side="left", fill="y", padx=(0, 10))
@@ -181,16 +189,23 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         cards.canvas.configure(width=260)
         cards.pack(fill="both", expand=True)
         for index, (group, var, danger) in enumerate(zip(groups, picks, dangers)):
-            names = list(dict.fromkeys(plan.changes[i]["sheet"] for i in group))
-            labels = list(dict.fromkeys(plan.changes[i]["group"] for i in group if "group" in plan.changes[i]))
-            caption = "・".join(labels + names)
-            caption = (caption[:31] + "…" if len(caption) > 32 else caption) + f"（{len(group)}）"
             # One hit target: the name toggles the group and shows its rows.
-            box = ttk.Checkbutton(cards.inner, variable=var, text=("【削除・消去】" if danger else "") + caption,
-                                  command=lambda k=index: changed(k),
+            box = ttk.Checkbutton(cards.inner, variable=var, command=lambda k=index: changed(k),
                                   style="Danger.TCheckbutton" if danger else "TCheckbutton")
             box.pack(anchor="w", fill="x", pady=2)
             controls.append(box)
+            boxes.append((box, group, danger))
+
+    def captions():
+        """Group names with live tab titles, refreshed once any read has seen them."""
+        for box, group, danger in boxes:
+            names = list(dict.fromkeys(current.tab_title(plan.changes[i]["sheet"]) for i in group))
+            labels = list(dict.fromkeys(plan.changes[i]["group"] for i in group if "group" in plan.changes[i]))
+            caption = "・".join(labels + names)
+            caption = (caption[:31] + "…" if len(caption) > 32 else caption) + f"（{len(group)}）"
+            box.configure(text=("【削除・消去】" if danger else "") + caption)
+
+    captions()
     details = tk.Text(body, width=84, height=16, font="TkTextFont", wrap="none",
                       relief="flat", background=ui.SUBTLE, foreground=ui.INK,
                       padx=12, pady=10, spacing3=4,
@@ -327,6 +342,8 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
 
     def show():
         options()
+        captions()
+        book.configure(text=target_text(plan, project, current.title, http is not None))
         review_lines[:] = current.rows()
         refresh()
         if focus_group is not None and not current.waiting():
@@ -380,6 +397,15 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
 
     def close_review():
         reviewed = current.reviewed
+        if (session and str(close.cget("text")) == "今回は見送る" and not current.problem
+                and not messagebox.askokcancel(
+                    "今回は見送る",
+                    "変更を適用せずに終了します．AIには「見送り」とだけ伝わり，理由は伝わりません．\n"
+                    "AIが同じ案を送り直しても，確認画面は再び開きません．"
+                    "後で適用する場合は，spsheet-write retry で同じ案を再確認します．"
+                    + ("\n一部だけ適用しない場合は，閉じずに左の一覧で選択を外します．" if choosable else ""),
+                    parent=root, default="cancel")):
+            return
         if session and current.problem:
             # Closing on a selection that could not be read is a stop with its reason, not a decline.
             session.error, session.reason, session.stage = current.problem, current.reason, "prepare"
@@ -399,7 +425,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         chosen, reviewed = shown
         impact_ticket = None
         if reviewed.ticket.impacts:
-            impact_ticket = confirm_impacts(root, reviewed.ticket, chosen.spreadsheet_id)
+            impact_ticket = confirm_impacts(root, reviewed.ticket, chosen.spreadsheet_id, reviewed.title)
             if impact_ticket is not reviewed.ticket or current.reviewed is not reviewed or pending is not None:
                 return
         if session:

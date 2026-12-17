@@ -151,7 +151,7 @@ def describe_options(options):
                     if key not in ("axis", "start", "count"))
 
 
-def compile_changes(plan, meta=None, *, allocations=None):
+def compile_changes(plan, meta=None, *, allocations=None, titles=None):
     allocations = allocations or {}
     tabs, changes = plan.tabs, plan.changes
     check(isinstance(tabs, dict) and isinstance(changes, list) and 1 <= len(changes) <= 500)
@@ -174,6 +174,8 @@ def compile_changes(plan, meta=None, *, allocations=None):
     batch = Batch()
     if meta:
         batch.names = {p.get("sheetId", 0): p["title"] for p in live.values()}
+    elif titles:
+        batch.names = dict(titles)  # display only: titles seen by an earlier read
     check(isinstance(plan.checks, list) and len(plan.checks) <= 200)
     for guard in plan.checks:
         check(isinstance(guard, dict) and set(guard) in ({"sheet", "range"}, {"sheet", "range", "artifact"})
@@ -236,7 +238,7 @@ def compile_changes(plan, meta=None, *, allocations=None):
             if op == "validation" and item.get("clear"):
                 desc = "入力規則を解除"
             line = f"{number}．{desc}　{show(name)}"
-            if meta and name.startswith("sheet_id:"):
+            if name.startswith("sheet_id:") and gid in batch.names:
                 line += "　" + show(batch.names[gid])
             if "range" in item:
                 grid = area(gid, item["range"], sizes[name])

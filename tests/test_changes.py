@@ -449,6 +449,19 @@ class ChangesTest(unittest.TestCase):
         self.assertTrue(any("B2　13 →" in row.text for row in current.rows()))
         http.batch_update.assert_not_called()
 
+    def test_unselected_id_only_tab_shows_the_title_already_read(self):
+        proposal = ChangePlan(SID, "入力フォームの準備", {"sheet_id:0": 0},
+                              [op("write", "sheet_id:0", range="B2", values=[[1]]), ADD])
+        groups = cli.approval_groups(proposal)
+        current = sheet_review.ReviewSelection(proposal, groups, [False, True])
+        self.assertEqual(current.tab_title("sheet_id:0"), "sheet_id:0")  # nothing read yet
+        http = Mock()
+        http.fetch_sheet_metadata.side_effect = [metadata(), existing(12)]
+        current.observed(current.generation, sheet_review.target(http, current.chosen))
+        self.assertEqual(current.tab_title("sheet_id:0"), "明細")
+        excluded = [row.text for row in current.rows() if row.tag == "excluded"]
+        self.assertTrue(any('"明細"' in text for text in excluded), excluded)
+
     def test_review_selection_approves_only_the_latest_read(self):
         proposal = plan(ADD, op("delete"), op("write", "入力", range="A1", values=[["見出し"]]))
         groups = cli.approval_groups(proposal)
