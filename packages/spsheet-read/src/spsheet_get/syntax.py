@@ -47,9 +47,24 @@ class Analysis:
                 [(t.start_pos, t.end_pos) for t in self.range_name_endpoints])
 
 
+SHEET_PREFIX = re.compile(r"(?:'(?:[^']|''){1,100}'|[\w.]{1,100})!")
+
+
 def sheet_title(token):
     title = token[:-1]
     return title[1:-1].replace("''", "'") if title.startswith("'") else title
+
+
+def parse_sheet_prefix(token):
+    """Parse a valid '<sheet>!' prefix into (title, quoted), or return None."""
+    if not isinstance(token, str) or not SHEET_PREFIX.fullmatch(token):
+        return None
+    return sheet_title(token), token.startswith("'")
+
+
+def format_sheet_prefix(title, quoted=False):
+    """Format a sheet title as '<sheet>!', preserving single quotes when requested."""
+    return f"'{title.replace(chr(39), chr(39) * 2)}'!" if quoted else f"{title}!"
 
 
 def _inspect(root):

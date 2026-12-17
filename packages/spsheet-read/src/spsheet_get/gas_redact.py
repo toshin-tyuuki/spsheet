@@ -28,6 +28,7 @@ import re
 from urllib.parse import parse_qsl, urlsplit
 
 from spsheet_core import ID
+from . import syntax
 
 SECRET = "〈秘密〉"
 UNKNOWN = "〈不明〉"
@@ -648,14 +649,17 @@ class Redactor:
             self.refer(node, method, book, label, matched=bool(book and self.names.resolve(book, "named", value)))
             return label
         if kind == "range":
-            sheet, _, coord = value.rpartition("!")
+            sheet, sep, coord = value.rpartition("!")
             if A1.fullmatch(coord):
-                if not sheet:
+                if not sep:
                     return value
-                title = sheet[1:-1].replace("''", "'") if sheet[:1] == sheet[-1:] == "'" and len(sheet) > 1 else sheet
+                parsed = syntax.parse_sheet_prefix(sheet + "!")
+                if parsed is None:
+                    return None
+                title, quoted = parsed
                 label = self.sheet_label(book, title)
                 self.refer(node, method, book, label, matched=bool(book and self.names.resolve(book, "sheet", title)))
-                return value if self.context.reveals(book) else f"{label}!{coord}"
+                return value if self.context.reveals(book) else syntax.format_sheet_prefix(label, quoted) + coord
             return None
         if kind == "formula":
             if self.context.reveals(book):

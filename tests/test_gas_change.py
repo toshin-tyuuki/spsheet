@@ -561,6 +561,47 @@ class GasChangeTest(OfflineProject):
         ]
         self.assert_hidden_edits_refused(cases)
 
+    def test_range_edits_require_quotes_for_special_tab_names(self):
+        names = cell_exports.project_pseudonyms(self.project)
+        names.remember(BOUND, {"sheets": [
+            {"sheet_id": 10, "name": "2026-04"},
+            {"sheet_id": 11, "name": "重要!集計"},
+        ]})
+        cell_exports.save_index(self.project, names)
+        source = (
+            "function read() {\n"
+            "  const ss = SpreadsheetApp.getActiveSpreadsheet();\n"
+            "  const a = ss.getSheetByName('2026-04');\n"
+            "  const b = ss.getSheetByName('重要!集計');\n"
+            "  const v = ss.getRange(\"'2026-04'!B2\").getValue();\n"
+            "  return [a, b, v];\n"
+            "}\n"
+        )
+        self.place({"lib/Ranges.gs": source})
+        self.share()
+        month = names.sheet(BOUND, "2026-04")
+        important = names.sheet(BOUND, "重要!集計")
+        shared = self.shared_text("lib/Ranges.gs")
+        self.assertIn(f'ss.getRange("\'{month}\'!B2")', shared)
+        # Unquoted range references to tabs containing '-' or '!' must be refused.
+        self.assert_hidden_edits_refused([
+            {"file": "lib/Ranges.gs", "old": "  return [a, b, v];",
+             "new": f'  ss.getRange("{month}!B2:D10");\n  return [a, b, v];'},
+            {"file": "lib/Ranges.gs", "old": "  return [a, b, v];",
+             "new": f'  ss.getRange("{important}!B2:D10");\n  return [a, b, v];'},
+        ])
+        # Properly quoted range references are restored with quotes intact.
+        path = self.plan([{
+            "file": "lib/Ranges.gs",
+            "old": "  return [a, b, v];",
+            "new": f'  ss.getRange("\'{month}\'!B2:D10");\n  ss.getRange("\'{important}\'!C3:E5");\n  return [a, b, v];',
+        }])
+        self.assertEqual(self.apply(path)[0], 0, self.out.getvalue())
+        exported = (self.candidates()[-1] / "lib/Ranges.gs").read_text(encoding="utf-8")
+        self.assertIn('ss.getRange("\'2026-04\'!B2:D10");', exported)
+        self.assertIn('ss.getRange("\'重要!集計\'!C3:E5");', exported)
+        self.assert_no_leak()
+
     def test_values_that_cannot_be_restored_are_shown_to_the_person_not_answered_to_the_ai(self):
         team = self.label_of("TEAM")
         path = self.plan([

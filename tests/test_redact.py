@@ -170,5 +170,19 @@ class RedactStructureTest(unittest.TestCase):
         self.assertEqual(to_v2.call_count, 1)
         self.assertIsNotNone(names.resolve(sid, "sheet", "A"))
 
+    def test_ranges_reject_invalid_unquoted_sheet_prefixes(self):
+        from spsheet_get import redact, syntax
+
+        sheets = {"顧客's": "シート1", "2026-04": "シート2"}
+        self.assertEqual(syntax.parse_sheet_prefix("'顧客''s'!"), ("顧客's", True))
+        self.assertEqual(syntax.parse_sheet_prefix("集計表!"), ("集計表", False))
+        self.assertIsNone(syntax.parse_sheet_prefix("2026-04!"))
+        self.assertIsNone(syntax.parse_sheet_prefix("重要!集計!"))
+        self.assertEqual(syntax.format_sheet_prefix("シート1", True), "'シート1'!")
+        self.assertEqual(syntax.format_sheet_prefix("シート1", False), "シート1!")
+        self.assertEqual(redact._ranges("'顧客''s'!A1:A20", sheets), "シート1!A1:A20")
+        self.assertEqual(redact._ranges("'2026-04'!A1:A20", sheets), "シート2!A1:A20")
+        self.assertEqual(redact._ranges("2026-04!A1:A20", sheets), "range_ref")
+
 if __name__ == "__main__":
     unittest.main()

@@ -240,6 +240,36 @@ class RedactionTest(unittest.TestCase):
         self.assertTrue(unresolved[0]["target"].startswith("〈未解決シート_"))
         self.assertNotIn("売上明細", str(structure) + str(script.references))
 
+    def test_range_sheet_prefix_preserves_quotes_and_rejects_unquoted_special_names(self):
+        names = Pseudonyms(b"k" * 32)
+        names.remember(BOUND, {"sheets": [
+            {"sheet_id": 1, "name": "集計表"},
+            {"sheet_id": 2, "name": "2026-04"},
+            {"sheet_id": 3, "name": "重要!集計"},
+        ]})
+        source = (
+            "function read() {\n"
+            "  const ss = SpreadsheetApp.getActiveSpreadsheet();\n"
+            "  ss.getRange(\"'2026-04'!B2\");\n"
+            "  ss.getRange(\"'重要!集計'!C3\");\n"
+            "  ss.getRange('集計表!D4');\n"
+            "  ss.getRange('2026-04!E5');\n"
+            "  ss.getRange('重要!集計!F6');\n"
+            "  ss.getRange('!G7');\n"
+            "}\n"
+        )
+        result = gas_redact.process({"Code.gs": source}, gas_redact.Context(names, "limited", BOUND))[0]
+        summary = names.sheet(BOUND, "集計表")
+        month = names.sheet(BOUND, "2026-04")
+        important = names.sheet(BOUND, "重要!集計")
+        self.assertIn(f'ss.getRange("\'{month}\'!B2");', result.text)
+        self.assertIn(f'ss.getRange("\'{important}\'!C3");', result.text)
+        self.assertIn(f"ss.getRange('{summary}!D4');", result.text)
+        self.assertNotIn(f"{month}!E5", result.text)
+        self.assertNotIn(f"{important}!F6", result.text)
+        self.assertNotIn("!G7", result.text)
+        self.assertIn("〈文字列_", result.text)
+
 
 PROJECT_FILES = {
     "Config.gs": f"""const CONFIG = {{

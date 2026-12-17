@@ -6,7 +6,7 @@ import hashlib
 import hmac
 import re
 
-from . import formula, pivot
+from . import formula, pivot, syntax
 from .grid_read import GRID_EXTRACTION_STATES
 
 
@@ -135,7 +135,7 @@ def _formula(value, sheets, names, decimal_comma=False, aliases=None):
             replacement = '"〈伏せ字〉"'
         elif role == "sheet":
             title = sheets.get(key) or "sheet_ref"
-            replacement = f"'{title}'!" if token.startswith("'") else title + "!"
+            replacement = syntax.format_sheet_prefix(title, token.startswith("'"))
         elif role == "variable":
             replacement = variables.setdefault(key, f"変数{len(variables)+1}")
         elif role in _PREFIX:
@@ -150,14 +150,16 @@ def _formula(value, sheets, names, decimal_comma=False, aliases=None):
 
 def _ranges(value, sheets):
     if isinstance(value, str) and value.startswith("'") and value.endswith("'"):
-        return sheets.get(value[1:-1].replace("''", "'")) or "sheet_ref"
+        parsed = syntax.parse_sheet_prefix(value + "!")
+        return (sheets.get(parsed[0]) or "sheet_ref") if parsed is not None else "range_ref"
     if isinstance(value, str):
         coord = value.rsplit("!", 1)[-1]
         if re.fullmatch(r"[A-Z0-9]+(?::[A-Z0-9]+)?", coord):
             if coord == value:
                 return coord
-            title = formula.sheet_title(value[:-len(coord)])
-            return (sheets.get(title) or "sheet_ref") + "!" + coord
+            parsed = syntax.parse_sheet_prefix(value[:-len(coord)])
+            if parsed is not None:
+                return (sheets.get(parsed[0]) or "sheet_ref") + "!" + coord
     return "range_ref"
 
 
