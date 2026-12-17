@@ -38,7 +38,7 @@ def send_batch(http, spreadsheet_id, body):
 def apply_once(http, plan, reviewed, *, before_send=None, on_approval=None, approval_origin="human",
                impact_ticket=None):
     if reviewed.ticket is None:
-        raise ReviewError("承認対象の観測がありません．再レビューしてください．", reason="approval_mismatch")
+        raise ReviewError("承認対象の取得結果がありません．変更案を再確認してください．", reason="approval_mismatch")
     approved = approve(reviewed.ticket, approval_origin, impact_ticket=impact_ticket)
     if on_approval:
         on_approval(approved)
@@ -373,7 +373,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         elif not batch.requests:
             notice = "入力内容が現在の値と同じです．変更はありません．"
         else:
-            notice = "選択した変更をまとめて適用します．適用した内容は，このファイルを共有しているほかの人にも表示されます．"
+            notice = "選択した変更をまとめて適用します．適用した内容は，このスプレッドシートを共有しているほかの人にも表示されます．"
         status.configure(text=notice)
         no_change = batch is not None and not batch.requests
         close.configure(text="今回は見送る" if session and not no_change else "閉じる")
@@ -690,18 +690,18 @@ def _main(argv):
     delivery.add_argument("--send", action="store_true", help="許可設定に従って変更案を実行する")
     delivery.add_argument("--send-for-review", action="store_true", help="許可済みでも今回の確認を求めて実行する")
     plan.description = "--changes と -o が必須です．GASの変更案には --project も必要です．"
-    plan.add_argument("--changes", required=True, help="汎用またはGASの変更案JSON．既存タブは sheet_id:番号 で固定範囲を指定可能．照合専用範囲は checks")
+    plan.add_argument("--changes", required=True, help="Sheets または GAS の変更案を記述したJSONファイル．既存タブの固定範囲には sheet_id:番号 を使えます．checks には照合だけを行う範囲を指定します")
     plan.add_argument("-o", "--output", required=True,
                       help="保存する提案ファイル名（既存ファイルは上書きしない）")
     commands.add_parser("review", help="提案だけをオフラインで確認").add_argument(
         "file", type=Path, help="提案ファイル")
     commands.add_parser("apply", help="人が接続先と提案を確認して適用").add_argument(
         "file", type=Path, nargs="?", help="提案ファイル．省略時は画面で選ぶ")
-    retry_parser = commands.add_parser("retry", help="適用前停止の再確認，または人による追記の再入力")
+    retry_parser = commands.add_parser("retry", help="適用前に停止した変更の再確認，または人による追記の再入力")
     retry_parser.add_argument("file", type=Path, help="前回と同じ提案ファイル")
     retry_parser.add_argument("--new-append", action="store_true",
-                              help="--after-attempt と併用し，指定した適用済み追記と同じ内容を人が再入力する")
-    retry_parser.add_argument("--after-attempt", help="直前の適用済み追記の試行ID（--new-appendと併用）")
+                              help="--after-attempt と併用し，指定した試行で適用済みの追記と同じ内容を人が再入力する")
+    retry_parser.add_argument("--after-attempt", help="直前に適用した追記の試行IDを指定します（--new-append と併用）")
     plan_json = results.request_ref.get() is not None and argv[:1] == ["plan"]
     if plan_json:
         import contextlib

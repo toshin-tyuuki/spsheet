@@ -165,7 +165,7 @@ def fetch_structure(args, *, check=None, on_title=None, before_publish=None):
         cell_exports.save_index(args.project, args.pseudonyms)
     except Exception as exc:
         access.record_error(exc)
-        return {"ok": False, "partial": True, "status": "構造は保存済みですが索引は未確定です．再送せず照合してください．"}
+        return {"ok": False, "partial": True, "status": "構造は保存しましたが，仮名の索引を保存できたか確認できません．再送せず，保存結果と履歴を照合してください．"}
     title = titles.get(args.spreadsheet_id)
     if on_title and title:
         try:
@@ -708,7 +708,7 @@ def _perform(store, kind, args, mode, before_publish, policy):
             locator = f"shared/{path.name}"
             before_publish.ref = dict(project=args.project.name, scope=kind, locator=locator, sha256=digest)
         except (OSError, ValueError, sqlite3.Error):
-            raise Rejected("共有セルの公開証跡と照合できません．再公開せず管理者に照合を依頼してください．",
+            raise Rejected("共有したセルを公開記録と照合できません．再公開せず，管理者に照合を依頼してください．",
                            "cells_release_mismatch", "revalidate") from None
         label = "見出し共有記録" if kind == "header" else "セル共有記録"
         legacy_note = "（旧版履歴）" if doc["legacy"] else ""
@@ -813,8 +813,8 @@ def execute(store, kind, args, *, report=print):
         if publication.visible or uncertain:
             known = publication.visible and not explicitly_uncertain
             verdict = "published_unrecorded" if known else "publication_unknown"
-            report("公開先に配置済みです．履歴と有効版を照合し，再送しないでください．" if known else
-                   "公開状態不明です．共有先から読める可能性があります．再送せず照合してください．", file=sys.stderr)
+            report("ファイルは公開先に保存済みです．再送せず，公開先の内容と履歴を照合してください．" if known else
+                   "公開されたか確認できません．すでに共有先から読める可能性があります．再送せず，公開先と履歴を照合してください．", file=sys.stderr)
             return outcome.finish(outcome.Outcome(verdict, attempt_id=attempt, backend=kind,
                                                   reason=outcome.reason_for(exc),
                                                   stage="history" if known else "publish"))
@@ -865,7 +865,7 @@ def execute(store, kind, args, *, report=print):
             raise
         # The confirmed receipt remains authoritative if the handoff cannot be encoded.
         result_code = outcome.Outcome(verdict, attempt_id=attempt, backend=kind, **counts)
-        report("公開済みです．再送せず，履歴の公開証跡を確認してください．", file=sys.stderr)
+        report("公開済みです．再送せず，履歴で公開記録を確認してください．", file=sys.stderr)
     return outcome.finish(result_code)
 
 

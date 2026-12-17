@@ -7,7 +7,7 @@ from spsheet_core.permissions import permissions as edit_permissions
 
 
 def permission_options(frame, plan, reviewed, store):
-    panel = ttk.LabelFrame(frame, text="今後の許可（このファイルへの同種の変更）", padding=(12, 8))
+    panel = ttk.LabelFrame(frame, text="今後の許可（このスプレッドシートへの同種の変更）", padding=(12, 8))
     panel.pack(fill="x", pady=(0, 10))
     book = plan.spreadsheet_id
     actions, manual = store.required(plan)
@@ -19,7 +19,7 @@ def permission_options(frame, plan, reviewed, store):
             reviewed.batch is not None and (reviewed.batch.rich or reviewed.batch.overwrites or reviewed.batch.formulas)):
         action = next(iter(actions))
         ttk.Radiobutton(panel, variable=option, value="always",
-                        text=f"このファイル全体で「{ACTIONS[action]}」を常に許可する（無期限）").pack(anchor="w", pady=(3, 0))
+                        text=f"このスプレッドシート全体で「{ACTIONS[action]}」を常に許可する（無期限）").pack(anchor="w", pady=(3, 0))
 
     custom_row = ttk.Frame(panel)
     custom_row.pack(fill="x", pady=(3, 0))

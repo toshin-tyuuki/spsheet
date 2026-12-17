@@ -1520,7 +1520,7 @@ class CellReview:
         menu.add_separator()
         menu.add_command(label=f"{col_name} 列を操作対象にする", command=lambda: self.range_text.set(col_name))
         menu.add_command(label=f"{row} 行を操作対象にする", command=lambda: self.range_text.set(str(row)))
-        menu.add_command(label="全範囲を操作対象にする (Ctrl+A)", command=self.grid._corner_click)
+        menu.add_command(label="このシート全体を操作対象にする（Ctrl+A）", command=self.grid._corner_click)
         menu.add_separator()
         menu.add_command(label=f"{col_name} 列の{self.target_label}を仮名化", command=lambda: self._quick_mask(col_name))
         menu.add_command(label=f"{row} 行の{self.target_label}を仮名化", command=lambda: self._quick_mask(str(row)))
@@ -1548,7 +1548,7 @@ class CellReview:
             ("Space", "フォーカス中のセルを操作対象にする"),
             ("列 / 行見出しクリック", "列・行を操作対象にする（Shiftで複数）"),
             ("列見出し境界ドラッグ", "その列の幅だけを変更（ダブルクリックで戻す）"),
-            ("左上「全範囲」 / Ctrl+A", "現在のシート全体を操作対象にする"),
+            ("左上「全範囲」／Ctrl+A", "現在のシート全体を操作対象にする"),
             ("Insert / Delete", "操作対象を追加／除外（表にフォーカス時）"),
             ("Ctrl+Shift+A / Alt+A", "全提案を追加（仮名化提案も適用）"),
             ("範囲入力 + Enter", "先頭へ移動．Shift+Enter は追加"),
@@ -1871,7 +1871,7 @@ class CellReview:
         dialog = tk.Toplevel(self.root)
         dialog.title("却下する提案セル")
         dialog.transient(self.root)
-        ttk.Label(dialog, text="選んだ座標だけをAIに通知します．値は送らず，今後の依頼も制限しません．").pack(padx=12, pady=8)
+        ttk.Label(dialog, text="選んだセルの位置だけをAIに通知します．セルの値は共有せず，今後の依頼も制限されません．").pack(padx=12, pady=8)
         box = tk.Listbox(dialog, selectmode="multiple", exportselection=False, height=14)
         ui.scroll_when_needed(box)
         box.pack(fill="both", expand=True, padx=12)

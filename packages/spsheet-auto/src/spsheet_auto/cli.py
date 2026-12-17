@@ -11,9 +11,9 @@ from spsheet_core import access, extract_id, outcome
 
 
 RECOVERY = {
-    "DISPATCHING": "処理中の可能性があります．再送せず，実行側の終了と対象の状態を確認してください．",
+    "DISPATCHING": "処理が続いている可能性があります．再送せず，実行側で処理が終わったかを確認し，対象の状態を調べてください．",
     "UNKNOWN": "再送せず，照合番号で依頼を特定し，対象の変更履歴を確認してください．",
-    "HISTORY_PENDING": "外部の処理は成功しました．再実行せず，保存先と履歴DBの状態を確認してください．",
+    "HISTORY_PENDING": "処理は完了しましたが，履歴は未確定です．再実行せず，保存先と履歴DBの状態を確認してください．",
     "VISIBLE_UNCONFIRMED": "すでに公開された可能性があります．再公開せず，公開先のファイルと共有記録を照合してください．",
 }
 # Display names for recorded codes. The code itself stays visible where people reconcile records.
@@ -64,7 +64,7 @@ def attempt_counts(selected, unselected, *, detail=False):
     elif detail:
         text = f"提案　{selected + unselected}件\n選択　{selected}件\n未選択　{unselected}件"
     else:
-        text = f"{selected}選択・{unselected}未選択"
+        text = f"選択{selected}件・未選択{unselected}件"
     return text + ("\n" if detail else "")
 
 
@@ -335,7 +335,7 @@ def dashboard(store, *, auto_fetch=True):
                         pass
                 updated = True
                 if state["selected_book"] == book:
-                    meta_status.set(f"読み込み済み：{len(tabs)} 個のタブ")
+                    meta_status.set(f"{len(tabs)}個のタブを読み込みました．")
                     fetch_meta_button.configure(state="normal")
                     if state["editor"] is not None:
                         state["editor"].update_cached_tabs(tabs, title=title)
@@ -352,7 +352,7 @@ def dashboard(store, *, auto_fetch=True):
             return
         if not force and book in tabs_cache:
             if state["selected_book"] == book:
-                meta_status.set(f"読み込み済み：{len(tabs_cache[book])} 個のタブ")
+                meta_status.set(f"{len(tabs_cache[book])}個のタブを読み込みました．")
                 fetch_meta_button.configure(state="normal")
             return
         if not force and book in failed:
@@ -460,7 +460,7 @@ def dashboard(store, *, auto_fetch=True):
         def on_tabs(loaded):
             tabs_cache[book] = list(loaded)
             if state["selected_book"] == book:
-                meta_status.set(f"読み込み済み：{len(loaded)} 個のタブ")
+                meta_status.set(f"{len(loaded)}個のタブを読み込みました．")
 
         editor = permissions.PermissionEditor(
             editor_host, book, {}, store=store, cached_tabs=tabs,
@@ -472,7 +472,7 @@ def dashboard(store, *, auto_fetch=True):
         state["editor"] = editor
         fetch_meta_button.configure(state="normal")
         if tabs is not None:
-            meta_status.set(f"読み込み済み：{len(tabs)} 個のタブ")
+            meta_status.set(f"{len(tabs)}個のタブを読み込みました．")
         elif auto_fetch:
             fetch_metadata(book)
         else:

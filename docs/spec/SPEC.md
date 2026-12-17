@@ -26,34 +26,34 @@ relations_search:
 
 # spsheet システム仕様書
 
-> v0.5.1 の開発・リファクタリング用．個々の変更は「ファイル相関表」から該当する分冊へ進み，関連するルールと回帰テストを確認する．〔ヒアリング〕〔コード: pyproject.toml〕
+> v0.5.1 の開発・リファクタリング用．改修時は「ファイル相関表」で影響範囲を調べ，該当する分冊で関連ルールと回帰テストを確認する．〔ヒアリング〕〔コード: pyproject.toml〕
 
 ## 1. 要約
 <!-- section: summary -->
 
 spsheet は，実行AIと人が Google Sheets の調査と変更を分担するローカルツールである．〔ヒアリング〕
-読み取りでは開示対象を絞ってファイルを公開する．変更では提案と実際に送る内容を照合し，結果を記録する．〔コード: read/execution.py，write/cli.py〕
-Google Apps Script（GAS）は人が配置したソースを扱い，変更結果は非公開の候補として渡す．〔コード: read/gas.py，write/gas.py〕
-改修時には，外部への効果，ローカル履歴の確定，依頼者への応答を別々に追う．〔コード: core/outcome.py，read/publication.py，write/engine.py〕
+読み取り時は開示する情報を絞り，案件内にファイルを公開する．書き込み時は承認した内容と送信内容を照合し，結果を記録する．〔コード: read/execution.py，write/cli.py〕
+Google Apps Script（GAS）では，人が配置したソースを読み込み，変更後のファイルを非公開の候補として人に渡す．〔コード: read/gas.py，write/gas.py〕
+シートの更新やファイルの公開に成功しても，履歴の保存や依頼者への応答が失敗することがある．〔コード: core/outcome.py，read/publication.py，write/engine.py〕
 
 ## 2. 目的・用途
 <!-- section: purpose -->
 
-spsheet の利用者は個人開発者と実行AIであり，機密情報を含み得る業務データを扱う．人が開示と適用を判断し，結果が不明な場合は人が照合する．本書はこの責任分担を保ちながら内部構成を変更するために用いる．〔ヒアリング〕
+spsheet では，個人開発者が実行AIに業務データの調査や変更案の作成を依頼する．データに機密情報が含まれる場合があるため，人が開示範囲と変更の可否を決める．結果が不明なときは，人が履歴と対象の状態を照合する．〔ヒアリング〕
 
-操作例は[利用者向け資料](../user/quickstart.md)，依頼の制約は[実行AI向け資料](../operator/read.md)，移行は[開発者向け資料](../developer/integration-db.md)を参照する．本書は静的解析に基づき，個別案件の設定値や稼働状況を示さない．〔資料: docs/README.md，docs/developer/README.md，2026-12-17〕
+操作例は[利用者向け資料](../user/quickstart.md)，依頼の制約は[実行AI向け資料](../operator/read.md)，移行は[開発者向け資料](../developer/integration-db.md)を参照する．〔資料: docs/README.md，docs/developer/README.md，2026-12-17〕
 
 ## 3. 動作概要
 <!-- section: overview-5w1h -->
 
-spsheet は依頼ごとに処理を開始する．受信プロセスの待受けと個別依頼の実行は別である．〔コード: auto/server.py，read/request.py，write/cli.py〕
+spsheet は依頼をコマンド内で直接実行するか，人が起動した受信プロセスに転送する．〔コード: auto/server.py，read/request.py，write/cli.py〕
 
-| 誰が・いつ | 入口 | 実行場所・処理 | 得られるもの | 出所 |
+| 操作と担当 | コマンド | 実行場所・処理 | 得られるもの | 出所 |
 |---|---|---|---|---|
-| AIまたは人が調査時 | `spsheet-read request` | 直接または受信側で構造・見出し・セル・GASを処理 | 公開結果または照合結果 |〔コード: read/execution.py〕|
-| AIまたは人が提案時 | `spsheet-write plan` | ローカルで検査・保存．送信指定時は実行経路へ進む | 提案ファイルと処理結果 |〔コード: write/cli.py〕|
-| 人が確認時 | `review`，`apply`，`retry` | 提案のみの確認，接続しての適用，再確認を区別 | 差分・適用結果または候補 |〔コード: write/cli.py〕|
-| 人が管理時 | `spsheet-auto manage` | 実行側で許可と試行を管理 | 設定変更・履歴照合 |〔コード: auto/cli.py〕|
+| 調査（実行AI・人） | `spsheet-read request` | 直接または受信側で構造・見出し・セル・GASを処理 | 公開結果または照合結果 |〔コード: read/execution.py〕|
+| 変更案の作成（実行AI・人） | `spsheet-write plan` | 変更案を検査して保存し，送信の指定があれば実行する | 提案ファイルと処理結果 |〔コード: write/cli.py〕|
+| 確認・適用（人） | `review`，`apply`，`retry` | 変更案をオフラインで確認する，適用する，または再確認する | 差分・適用結果または候補 |〔コード: write/cli.py〕|
+| 許可・履歴の管理（人） | `spsheet-auto manage` | 実行側で許可を設定し，試行ごとの履歴を調べる | 設定変更・履歴照合 |〔コード: auto/cli.py〕|
 
 ## 4. 構成と処理の図解
 <!-- section: architecture -->
@@ -74,13 +74,13 @@ flowchart LR
     W --> G[/"GAS変更候補"/]
 ```
 
-次の図は，依頼を処理する側と人が判断する箇所を示す．確認の要否は操作ごとに異なる．〔コード: read/execution.py，write/engine.py，auto/server.py〕
+実行側が操作ごとに許可を判定し，必要に応じて人に確認を求める．〔コード: read/execution.py，write/engine.py，auto/server.py〕
 
 ```mermaid
 flowchart TD
     subgraph U["依頼者"]
         I["依頼を作成"] --> P["引数・提案を検査"]
-        O["結果と効果を確認"]
+        O["処理結果と反映状況を確認"]
     end
     subgraph E["実行側"]
         V{"許可判定"} -->|禁止| X["停止"]
@@ -98,14 +98,14 @@ flowchart TD
         F["共有先・Sheets・候補先"]
     end
     P -->|直接または転送| V
-    T -->|意図を記録| L
+    T -->|実行予定を記録| L
     T -->|処理| F
     F -->|結果| L
     L --> O
     X --> O
 ```
 
-次の図は Sheets の変更を例に，再観測と送信の順序を示す．観測から更新までの外部編集は完全には排除できない．〔コード: write/cli.py:38，write/engine.py:619，core/google.py:112〕〔資料: docs/developer/README.md，保証と運用上の制約，2026-12-17〕
+Sheets の変更では，送信直前に対象を再取得する．再取得から更新までの間に別の利用者が編集すると，変更が競合することがある．〔コード: write/cli.py:38，write/engine.py:619，core/google.py:112〕〔資料: docs/developer/README.md，保証と運用上の制約，2026-12-17〕
 
 ```mermaid
 sequenceDiagram
@@ -113,11 +113,11 @@ sequenceDiagram
     participant H as 人または許可判定
     participant D as 履歴DB
     participant S as Google Sheets
-    W->>S: 実行側で認証し対象を観測
+    W->>S: 実行側で認証し変更対象を取得
     S-->>W: メタデータと現状
     W->>H: 選択対象と差分
     H-->>W: 承認
-    W->>S: 同じ割当で再観測
+    W->>S: 同じタブIDを使って再取得
     S-->>W: 最新の状態
     alt 承認内容と一致し予約に成功
         W->>D: 選択を予約し送信開始を記録
@@ -139,20 +139,20 @@ sequenceDiagram
 ## 5. ファイル・コンポーネント一覧
 <!-- section: files -->
 
-spsheet の出所表記では次のリンク先を起点に `core/`，`read/`，`write/`，`auto/` と略記する．テスト名は [tests/](../../tests/) 起点とする．〔コード: packages/*/pyproject.toml〕
+spsheet のコードを参照する際は，次の表の単位名を実装ディレクトリの略称として使う．例えば `read/cli.py` は `spsheet_get/cli.py` を指す．テストのパスは [tests/](../../tests/) からの相対パスで示す．〔コード: packages/*/pyproject.toml〕
 
 | 単位 | 実装ディレクトリ | 主な責務 |
 |---|---|---|
-| core | [spsheet_core](../../packages/spsheet-core/src/spsheet_core/) | 接続，案件，排他，許可・履歴，結果，受信クライアント |
+| core | [spsheet_core](../../packages/spsheet-core/src/spsheet_core/) | Googleへの接続，案件管理，排他制御，許可判定，履歴と結果の記録，依頼の転送 |
 | read | [spsheet_get](../../packages/spsheet-read/src/spsheet_get/) | 取得，構文解析，開示，公開，表示・検査 |
-| write | [spsheet_write](../../packages/spsheet-write/src/spsheet_write/) | 提案，観測，承認，予約，適用，候補作成 |
+| write | [spsheet_write](../../packages/spsheet-write/src/spsheet_write/) | 変更案の検査，現状の取得，承認，重複防止，変更の適用，GAS候補の作成 |
 | auto | [spsheet_auto](../../packages/spsheet-auto/src/spsheet_auto/) | 待受け，管理画面，診断 |
 | 共通 | [benchmarks](../../benchmarks/)，[tests](../../tests/) | 数式・構造の性能測定，合成データ・モックによる契約検査 |
 
 ## 6. サブシステム間インターフェース
 <!-- section: interfaces -->
 
-spsheet の直接実行と受信実行は，読み取り・書き込みそれぞれの実行関数に合流する．〔コード: auto/server.py，read/execution.py，write/cli.py〕
+spsheet は直接実行と受信方式で同じ関数を使う．読み取りは `execute`，書き込みは `execute_local` が処理する．〔コード: auto/server.py，read/execution.py，write/cli.py〕
 
 | 連携元 → 先 | 受け渡し | 変更時の照合先・出所 |
 |---|---|---|
@@ -162,14 +162,14 @@ spsheet の直接実行と受信実行は，読み取り・書き込みそれぞ
 | write → read | 数式の名前解決，共有セルの証跡，GAS世代・仮名の照合 |〔コード: write/changes.py，write/gas.py〕|
 | 各実行部 → core | `PolicySnapshot`，試行ID，`Outcome`．書き込み用 `Store` が共通 `Store` を拡張 |〔コード: core/access.py，core/outcome.py，write/engine.py〕|
 
-機械向け結果は `spsheet.result/6`．終了コードだけでは効果を判断できない．例えば `no_change` と `applied` はともに 0，`unknown` と `applied_unrecorded` はともに 3 である．1 は拒否・見送り等，2 は入力不正，4 は処理中を示す．〔コード: core/outcome.py:10〕
+機械可読形式 `spsheet.result/6` では，終了コードに加えて `status` と `effect` を確認する．例えば `no_change` と `applied` はともに 0，`unknown` と `applied_unrecorded` はともに 3 である．1 は拒否・見送り等，2 は入力不正，4 は別の依頼を処理中で今回の依頼を開始できなかったことを示す．〔コード: core/outcome.py:10〕
 
 ## 7. 外部との参照関係
 <!-- section: relations -->
 
-spsheet の調査範囲は同一リポジトリの追跡対象である．コマンド名と利用手順を照合した．下位スコープはない．実案件，フックの設定，別リポジトリ，稼働中の呼び出し元は調査外とした．〔資料: Git管理ファイル一覧，AGENTS.md，docs/operator，2026-12-17〕
+spsheet の利用元は，同じリポジトリでGitが管理する文書とコードから，コマンド名と利用手順を手掛かりに調べた．下位スコープはない．実案件，フックの設定，別リポジトリ，稼働中の呼び出し元は調査範囲外である．〔資料: Git管理ファイル一覧，AGENTS.md，docs/operator，2026-12-17〕
 
-次の図は外部の利用主体とデータの受け渡しを示す．矢印は依頼またはデータの流れである．〔コード: core/google.py，read/gas.py，write/gas.py〕〔ヒアリング〕
+矢印は人，実行AI，外部サービスの間で依頼やデータが流れる向きを示す．〔コード: core/google.py，read/gas.py，write/gas.py〕〔ヒアリング〕
 
 ```mermaid
 flowchart LR
@@ -191,12 +191,12 @@ flowchart LR
 ## 8. ファイル相関表
 <!-- section: file-correlation -->
 
-spsheet の改修で，一つのファイルの変更が離れた利用箇所に及ぶ代表例を示す．各行の出所は変更箇所と利用先の組である．
+spsheet の機能を変更するときは，次の経路に沿って呼び出し元と出力の利用先を確認する．
 
 | 変更箇所 | 影響を追う経路 | 確認する契約 |
 |---|---|---|
-| 結果の項目 |〔コード: core/outcome.py → auto/server.py → core/receiver.py〕| 投影後の項目，終了コード，依頼参照の一致 |
-| 開示設定 |〔コード: core/permissions.py → core/access.py → read/execution.py → read/publication.py〕| 画面表示後の変更が公開に間に合うか |
+| 結果の項目 |〔コード: core/outcome.py → auto/server.py → core/receiver.py〕| 公開用の項目，終了コード，照合番号が送受信側で一致するか |
+| 開示設定 |〔コード: core/permissions.py → core/access.py → read/execution.py → read/publication.py〕| 画面を開いた後に許可を取り消すと公開が止まるか |
 | 数式の解釈 |〔コード: read/syntax.py → read/formula.py → read/structure.py，write/changes.py〕| 集約結果と変更グループの依存判定 |
 | 共有形式 |〔コード: read/cell_selection.py → read/cell_exports.py → write/changes.py〕| 旧形式，ブック，ハッシュ，照合用範囲 |
 | 変更案の操作追加 |〔コード: write/changes.py → write/engine.py → write/approval.py → core/google.py〕| 権限分類，承認単位，送信内容，応答検査 |
@@ -205,7 +205,7 @@ spsheet の改修で，一つのファイルの変更が離れた利用箇所に
 ## 9. モジュール詳細
 <!-- section: module-detail -->
 
-spsheet の詳細は，入力，処理順序，出力，異常時の挙動，回帰テストを単位別に整理した．〔コード: packages/*/pyproject.toml〕
+spsheet の各分冊では，入力から出力までの処理，異常時の挙動，回帰テストを確認できる．〔コード: packages/*/pyproject.toml〕
 
 - [core — 許可，履歴，接続，結果](core.md)
 - [read — 数式解析，開示，公開証跡](read.md)
@@ -215,7 +215,7 @@ spsheet の詳細は，入力，処理順序，出力，異常時の挙動，回
 ## 10. 画面仕様
 <!-- section: screens -->
 
-spsheet の確認画面は処理の種類に応じて開く．下図は人が操作する主な画面と分岐を示す．〔コード: read/execution.py，write/cli.py，write/gas.py，auto/cli.py〕
+spsheet が人に確認を求める画面は，依頼の種類と許可設定によって変わる．〔コード: read/execution.py，write/cli.py，write/gas.py，auto/cli.py〕
 
 ```mermaid
 flowchart LR
@@ -240,37 +240,37 @@ flowchart LR
 ## 11. 業務ルールと権限
 <!-- section: business-rules -->
 
-spsheet の判断条件を以下に集約する．独立した要件リストはない．判定と定義の列には実行箇所と設定元を示す．〔ヒアリング〕
+spsheet が依頼を受け付けてから結果を返すまでの判定条件を示す．「判定と定義」には，判定する箇所と条件の設定元を記す．〔ヒアリング〕
 
 ### 11.1 業務ルール一覧
 
 | ID | 対象 | 条件 | 実装上の判定 | 条件外・失敗時 | 判定と定義 | 出所 |
 |---|---|---|---|---|---|---|
-| BR-001 | 禁止の優先 | 操作に禁止指定があれば他の条件に優先 | mode が禁止，または必要操作に禁止を含む | 処理を拒否 | 実行部・許可DB |〔コード: core/access.py:53，write/engine.py:118〕|
-| BR-002 | 常時確認 | 任意セル，GAS共有，既存編集，削除，GAS変更を自動許可しない | ALWAYS_REVIEWED に含まれる | 禁止以外は人に確認 | 実行部・コード |〔コード: core/access.py:30〕|
-| BR-003 | 許可の有効期間 | 自動処理は停止中・期限到達時に無効 | paused または expires ≠ 0 かつ expires ≤ 現在のUnix秒．1・7・30日を各日86400秒で換算，0は無期限 | 確認へ戻す．未設定も確認 | 実行部・許可DB |〔コード: core/access.py:53，core/permissions.py:16〕|
-| BR-004 | 構造の詳細依頼 | 詳細を求めるときは理由を付け，人が今回の開示を決める | request_detail は空白だけでない印字可能な1～200文字．指定時は自動許可でも確認 | 入力不正は拒否，見送り時は取得しない | 引数検査・画面・コード |〔コード: read/execution.py:61,588〕|
-| BR-005 | 見出し | 各範囲は1行．自動取得は許可範囲内に限る | 許可かつグループなし，各範囲のタブID・行が一致し両端列を単一登録区間が含む | 複数行は拒否，範囲外は確認へ．途中の失効は停止 | 実行部・許可DB |〔コード: read/execution.py:110,721，core/access.py:690〕|
-| BR-006 | セルの提案量 | 候補を小さく区切る | 通常の suggest は最大12件，各200セル以下，理由は連続空白を1文字にまとめ前後の空白を除いて600文字以下 | 引数エラー | 引数検査・コード |〔コード: read/cell_args.py:113，read/cell_selection.py:151〕|
-| BR-007 | セルの開示 | 人が選んだセルだけを共有する | 手動確認の選択から approved_payload を構成 | 非選択値は掲載せず，見送り時は共有しない | 画面・出力処理・コード |〔コード: read/cell_selection.py:255，read/execution.py:760〕|
-| BR-008 | GASの対象 | 紐付きと独立型を区別する | id または standalone の一方を1回．確認後もIDまたは独立名を照合．独立型の詳細選択は今回限り | 指定不正・不一致で停止 | 引数検査・画面・実行部・コード |〔コード: read/execution.py:75,115,679〕|
-| BR-009 | 公開時の権限 | 確認後の権限変更を見落とさない | 公開直前にブック・全体の版と実効許可を再確認．独立型は全体版，GASの詳細参照先も検査 | 公開を中止 | 実行部・許可DB |〔コード: read/execution.py:555，read/publication.py:60〕|
-| BR-010 | 公開先 | 別案件への混入・上書きを防ぐ | 案件・親の同一性，種別別の相対位置，未存在を検査 | 衝突時は既存物を維持し停止 | 公開処理・コード |〔コード: read/publication.py:26〕|
+| BR-001 | 禁止の優先 | 禁止の指定を他の条件より優先する | `mode` が「禁止」，または必要な操作の一つでも「禁止」 | 処理を拒否 | 実行部・許可DB |〔コード: core/access.py:53，write/engine.py:118〕|
+| BR-002 | 常時確認 | 任意セル，GAS共有，既存編集，削除，GAS変更を自動で許可しない | ALWAYS_REVIEWED に含まれる | 禁止以外は人に確認 | 実行部・コード |〔コード: core/access.py:30〕|
+| BR-003 | 許可の有効期間 | 一時停止中または期限に達した場合は人に確認する | `paused` が真，または `expires` が0以外で現在のUNIX時刻（秒）以下．1日・7日・30日は1日を86,400秒として換算．0は無期限 | 確認へ戻す．未設定も確認 | 実行部・許可DB |〔コード: core/access.py:53，core/permissions.py:16〕|
+| BR-004 | 構造の詳細依頼 | 詳細を求めるときは理由を付け，人が今回の開示を決める | `--request-detail` は印字可能な1～200文字で，空白だけの指定は不可．指定時は自動許可でも確認 | 入力不正は拒否，見送り時は取得しない | 引数検査・画面・コード |〔コード: read/execution.py:61,588〕|
+| BR-005 | 見出し | 各範囲は1行．自動取得は許可範囲内に限る | 「許可」で仮名化グループの指定がなく，各範囲が同じタブID・行の一つの登録区間に収まる | 複数行は拒否，範囲外は確認へ．途中の失効は停止 | 実行部・許可DB |〔コード: read/execution.py:110,721，core/access.py:690〕|
+| BR-006 | セル範囲の提案 | 候補を小さく区切る | `--suggest` は最大12件，1件あたり200セル以下．理由は連続する空白を一つにまとめ，前後の空白を除いて600文字以下 | 引数エラー | 引数検査・コード |〔コード: read/cell_args.py:113，read/cell_selection.py:151〕|
+| BR-007 | セルの開示 | 人が選んだセルだけを共有する | `approved_payload` が選択済みの共有可能なセルを抽出 | 選択しなかったセルの値は含めない．見送り時は共有しない | 画面・出力処理・コード |〔コード: read/cell_selection.py:255，read/execution.py:760〕|
+| BR-008 | GASの対象 | スプレッドシートに紐づくGASと独立型を区別する | `--id` と `--standalone` のどちらかを1回指定．確認後にIDまたは独立型の識別名を照合．独立型の詳細開示は今回限り | 指定不正・不一致で停止 | 引数検査・画面・実行部・コード |〔コード: read/execution.py:75,115,679〕|
+| BR-009 | 公開時の権限 | 確認後の権限変更を見落とさない | 公開直前にブック別・全体の設定の版と現在の許可を確認．独立型では全体の版を確認．GASで詳細を開示する参照先も検査 | 公開を中止 | 実行部・許可DB |〔コード: read/execution.py:555，read/publication.py:60〕|
+| BR-010 | 公開先 | 別案件への混入・上書きを防ぐ | 案件と親ディレクトリが同じ実体を指し，公開先が種別ごとの所定の位置にあり，同名のファイルやディレクトリがないことを確認 | 同名のファイルやディレクトリを残して停止 | 公開処理・コード |〔コード: read/publication.py:26〕|
 | BR-011 | 管理タブ | 作成済みタブの管理権限を別タブに流用しない | 対象ブック内のタブIDと名前の組が managed と一致 | 既存の通常編集なら edit に分類 | 実行部・履歴DB |〔コード: write/engine.py:84〕|
-| BR-012 | 追記範囲 | 自動追記は登録済みタブに限る | 既存タブへの追記先ID集合が空でなく全件許可 | 手動確認へ移る | 実行部・許可DB |〔コード: write/engine.py:128〕|
-| BR-013 | 自動適用 | 手動確認を要する変更を自動で送らない | 必要操作があり全て許可，classify の manual が偽，確認強制なし，差分に rich・formulas・overwrites なし | 禁止は停止，差分なしは送信省略，その他は確認 | 実行部・コードと許可DB |〔コード: write/engine.py:84,714〕|
-| BR-014 | 削除の選択 | 削除・消去を含む組は人が選ぶ | delete，remove，unname，削除指定，clear，null を含む write のいずれかで初期選択を外す | 未選択の組は送信対象外．空選択は拒否 | 選択処理・コード |〔コード: write/changes.py:1155,1224〕|
-| BR-015 | 一括送信量 | 一度に扱う変更量を制限 | 生成後の requests が2000件以下，本文が2000000バイト以下 | 分割を促し停止 | 変換処理・コード |〔コード: write/changes.py:461〕|
-| BR-016 | 承認の一致 | 確認した変更だけを送る | 同一割当で再観測し，元提案，選択順，観測，表示，警告，影響，送信バイト列を含むチケット全体が一致 | 差異の種類を返し未送信で停止 | 実行部・コード |〔コード: write/approval.py:43,86，write/cli.py:38〕|
-| BR-017 | 重複防止 | 同じ変更・追記の二重送信を防ぐ | 送信前に元案の禁止，選択案の許可，選択の予約と追記キーを検査．拒否済み再確認と直前の適用済み追記を指定した再入力は別途照合 | 既存予約・未確定・承認不一致で停止 | 実行部・履歴DB |〔コード: write/engine.py:377,402,519〕|
-| BR-018 | 送信結果 | 未適用を断定できる応答を限定 | APIError のHTTP応答が400，401，403，404，429なら明示拒否．成功には2xxと対象・応答列の一致が必要 | 送信後にどちらも確認できなければ未確定．自動再送しない | 通信・実行部・コード |〔コード: core/google.py:101，write/engine.py:684〕|
-| BR-019 | GAS候補 | 確認した選択だけを非公開候補にする | 選択対象・件数，紐付きの変更禁止，元の世代・現状を再照合し配置意図を記録 | 不一致なら配置前に停止．配置不明なら照合 | 実行部・履歴DB |〔コード: write/gas.py:801〕|
-| BR-020 | 実行方式 | 送信端末から直接接続へ切り替えない | SPSHEET_RECEIVER 未設定なら直接，設定時は文字列1のみ転送．受信側の版を事前確認 | 無効値・非互換・接続失敗で実行依頼を送らない | 転送部・環境設定 |〔コード: core/receiver.py:18,101，core/google.py:185〕|
-| BR-021 | 受信結果 | 受信側で処理した可能性があれば人が照合 | 交換開始後に切断，または機械応答の再投影・終了コード照合が失敗 | unknown として再送を止める | 転送部・コードと運用 |〔コード: core/receiver.py:101〕|
+| BR-012 | 追記範囲 | 自動追記は登録済みタブに限る | 既存タブへの追記先が1件以上あり，全タブのIDが許可リストに登録済み | 手動確認へ移る | 実行部・許可DB |〔コード: write/engine.py:128〕|
+| BR-013 | 自動適用 | 手動確認を要する変更を自動で送らない | 必要な操作が1件以上あり，すべて「許可」．`classify` の `manual` は偽で，確認の指定がなく，差分の `rich`，`formulas`，`overwrites` がすべて偽 | 禁止は停止，差分なしは送信省略，その他は確認 | 実行部・コードと許可DB |〔コード: write/engine.py:84,714〕|
+| BR-014 | 削除の選択 | 削除・消去を含む組は人が選ぶ | `delete`，`remove`，`unname`，`action` が `delete`，`clear` が真，または `write` の値に `null` がある場合は初期選択から外す | 未選択の組は送信対象外．空選択は拒否 | 選択処理・コード |〔コード: write/changes.py:1155,1224〕|
+| BR-015 | 一括送信量 | 一度に扱う変更量を制限 | 生成した `requests` が2,000件以下で，リクエスト本文が2,000,000バイト以下 | 分割を促し停止 | 変換処理・コード |〔コード: write/changes.py:461〕|
+| BR-016 | 承認の一致 | 確認した変更だけを送る | 同じタブIDで現状を再取得し，元の変更案，操作の選択と順序，取得結果，表示内容，警告，削除の影響，送信データを含む承認チケット全体を照合 | 差異の種類を返し未送信で停止 | 実行部・コード |〔コード: write/approval.py:43,86，write/cli.py:38〕|
+| BR-017 | 重複防止 | 同じ変更・追記の二重送信を防ぐ | 元の変更案に禁止操作がないか，選択した操作の許可と予約，追記キーを送信前に確認．拒否後の再確認と直前の追記を指定した再入力では履歴も照合 | 既存予約・未確定・承認不一致で停止 | 実行部・履歴DB |〔コード: write/engine.py:377,402,519〕|
+| BR-018 | 送信結果 | 未適用を断定できる応答を限定 | `APIError` のHTTPステータスが400，401，403，404，429なら未適用．成功には2xx応答と，対象ブック・応答件数・各操作の応答内容の一致が必要 | 送信後にどちらも確認できなければ未確定．自動再送しない | 通信・実行部・コード |〔コード: core/google.py:101，write/engine.py:684〕|
+| BR-019 | GAS候補 | 確認した選択だけを非公開候補にする | 選択内容と件数，元の共有世代と現状を照合し，配置予定を記録．ブックに紐づく場合は変更が禁止されていないことも確認 | 不一致なら配置前に停止．配置不明なら照合 | 実行部・履歴DB |〔コード: write/gas.py:801〕|
+| BR-020 | 実行方式 | 送信端末から直接接続へ切り替えない | `SPSHEET_RECEIVER` が未設定なら直接実行．値が `1` のときだけ，受信側の対応スキーマを確認して転送 | 無効値・非互換・接続失敗で実行依頼を送らない | 転送部・環境設定 |〔コード: core/receiver.py:18,101，core/google.py:185〕|
+| BR-021 | 受信結果 | 受信側で処理した可能性があれば人が照合 | 依頼の送信開始後に切断した場合や，受信した結果を公開形式に戻すと元の応答と異なる場合，終了コードが一致しない場合 | `unknown` を返し，再送しない | 転送部・コードと運用 |〔コード: core/receiver.py:101〕|
 
-BR-004 の開示判断では，保存済み上限が限定のまま人が今回だけ詳細を選んだ場合と，上限を詳細に更新した場合を区別する．後者や既存の詳細設定に依存する場合は公開時にも詳細上限を要求する．今後の自動許可・自動開示の保存は取得と履歴確定の後に行う．〔コード: read/execution.py:595–638,836–855〕
+BR-004 では，開示上限を「限定」に保ったまま，今回だけ「詳細」を選べる．保存した上限に基づいて詳細を開示する場合は，公開時にも上限が「詳細」であることを確認する．次回以降の自動許可と自動開示の設定は，取得と履歴の記録が済んでから保存する．〔コード: read/execution.py:595–638,836–855〕
 
-BR-016 で削除影響がある場合，承認元が人で，追加確認したチケットが今回と同一のオブジェクトであることも要求する．不一致では追加承認を求める．〔コード: write/approval.py:33〕
+BR-016 で削除が他の要素に影響する場合は，人が追加承認したチケットと送信に使うチケットが同一のオブジェクトかどうかも検査する．異なる場合は追加承認を求める．〔コード: write/approval.py:33〕
 
 ### 11.2 権限マトリクス
 
@@ -286,36 +286,36 @@ BR-016 で削除影響がある場合，承認元が人で，追加確認した�
 
 ### 11.3 状態遷移
 
-図は試行の主要経路である．処理中断で最後の記録が残ることがあり，応答の状態名とは一対一に対応しない．〔コード: core/access.py，read/publication.py，read/execution.py，write/engine.py，write/gas.py〕
+処理が中断すると，履歴には中断直前の状態が残ることがある．図に示す試行の状態と，依頼者に返す `status` は一対一には対応しない．〔コード: core/access.py，read/publication.py，read/execution.py，write/engine.py，write/gas.py〕
 
 ```mermaid
 stateDiagram-v2
     [*] --> PREPARED
-    PREPARED --> VISIBLE_UNCONFIRMED : 公開意図
+    PREPARED --> VISIBLE_UNCONFIRMED : 公開予定を記録
     VISIBLE_UNCONFIRMED --> PUBLISHED : 記録完了
     VISIBLE_UNCONFIRMED --> HISTORY_PENDING : 部分成功
     PREPARED --> NOOP : 共有照合
     PREPARED --> REVIEW : 変更の確認開始
     REVIEW --> READY : GAS候補の選択
-    READY --> DISPATCHING : 配置意図
+    READY --> DISPATCHING : 候補の配置予定を記録
     REVIEW --> DISPATCHING : Sheets送信予約
     DISPATCHING --> APPLIED : 更新確認
     DISPATCHING --> REJECTED_NOT_APPLIED : 明示拒否
     DISPATCHING --> EXPORTED : 候補配置
     DISPATCHING --> UNKNOWN : 結果不明
-    DISPATCHING --> HISTORY_PENDING : 効果判明後に記録失敗
+    DISPATCHING --> HISTORY_PENDING : 結果判明後に履歴の記録に失敗
     REVIEW --> DECLINED : 見送り
     PREPARED --> ABORTED_PRE_SEND : 事前停止
 ```
 
 - `PREPARED`，`REVIEW`，`READY` は処理途中．`NOOP`，`DECLINED`，`ABORTED_PRE_SEND` はその試行での処理終了を表す．〔コード: core/access.py，write/engine.py〕
-- `DISPATCHING`，`VISIBLE_UNCONFIRMED`，`UNKNOWN`，`HISTORY_PENDING` が残れば，試行IDで対象・公開証跡・外部状態を照合する．`HISTORY_PENDING` は `effect` も読む．〔コード: core/access.py:35，write/engine.py:482〕〔ヒアリング〕
-- `APPLIED`，`EXPORTED`，`PUBLISHED` は効果別の成功である．`REJECTED_NOT_APPLIED` の再確認は BR-017，BR-018 に従う．〔コード: core/access.py，write/engine.py〕
+- `DISPATCHING`，`VISIBLE_UNCONFIRMED`，`UNKNOWN`，`HISTORY_PENDING` が残れば，試行IDで依頼を特定し，公開記録やシートの現状と照合する．`HISTORY_PENDING` の場合は `effect` も確認する．〔コード: core/access.py:35，write/engine.py:482〕〔ヒアリング〕
+- `APPLIED`，`EXPORTED`，`PUBLISHED` は，それぞれシートへの適用，候補の出力，ファイルの公開が完了したことを表す．`REJECTED_NOT_APPLIED` の再確認は BR-017，BR-018 に従う．〔コード: core/access.py，write/engine.py〕
 
 ## 12. ビルド・デプロイ構成
 <!-- section: build-deploy -->
 
-spsheet はローカルの uv ワークスペースで動く．ルートは read，write，auto を依存に持ち，各パッケージを `uv_build>=0.13.10,<0.14.0` でビルドする．〔コード: pyproject.toml，packages/*/pyproject.toml〕
+spsheet はローカルの uv ワークスペースで動く．ルートのプロジェクトは read，write，auto に依存し，各パッケージを `uv_build>=0.13.10,<0.14.0` でビルドする．〔コード: pyproject.toml，packages/*/pyproject.toml〕
 
 | 層 | 宣言された技術・条件 | 出所 |
 |---|---|---|
@@ -323,37 +323,37 @@ spsheet はローカルの uv ワークスペースで動く．ルートは read
 | 接続 | google-auth 2.63.5以上，gspread 6.2.1以上 |〔コード: packages/spsheet-core/pyproject.toml〕|
 | 解析 | Lark 1.3.1以上，tree-sitter 0.27.0以上，tree-sitter-javascript 0.25.0以上 |〔コード: packages/spsheet-read/pyproject.toml〕|
 
-開発手順は `uv sync --locked`，`uv run --locked --no-sync python -m unittest discover -s tests -v`，`uv audit --locked`．履歴DBの移行では同じDBを使う処理を停止し，副ファイルと公開記録・候補も保全する．外部反映後にDBだけを巻き戻すと重複判定を失うおそれがある．〔資料: [開発者ガイド](../developer/README.md)，[移行手順](../developer/integration-db.md)，2026-12-17〕
+開発手順は `uv sync --locked`，`uv run --locked --no-sync python -m unittest discover -s tests -v`，`uv audit --locked`．履歴DBの移行では同じDBを使う処理を停止し，副ファイルと公開記録・候補も保全する．シートの更新後にDBだけを以前の状態に戻すと，適用済みの変更を検出できず，二重に送信するおそれがある．〔資料: [開発者ガイド](../developer/README.md)，[移行手順](../developer/integration-db.md)，2026-12-17〕
 
 ## 13. 設定・環境変数
 <!-- section: config -->
 
-spsheet の実行場所と接続設定は人が管理する．秘密値は記載しない．〔資料: AGENTS.md，2026-12-17〕
+spsheet の実行場所と接続設定は人が管理する．〔資料: AGENTS.md，2026-12-17〕
 
-| キー | 用途・設定上の注意 | 機密性 | 出所 |
+| キー | 用途・設定上の注意 | 設定の種類 | 出所 |
 |---|---|---|---|
 | `SPSHEET_RECEIVER` | BR-020 の方式選択 | 方式指定 |〔コード: core/receiver.py〕|
-| `SPSHEET_WRITE_KEY` | 書込用の認証ファイル指定．指定時は絶対パス必須 | 認証先情報 |〔コード: core/google.py:197〕|
+| `SPSHEET_WRITE_KEY` | 書き込み用の認証ファイルを指定する場合は絶対パスを使う | 認証先情報 |〔コード: core/google.py:197〕|
 | `SPSHEET_GUARD_DEV` | 開発専用端末の区別 | 保護設定 |〔資料: docs/developer/README.md，2026-12-17〕|
 | `SPSHEET_CAPTURE_TK` | 合成画面の撮影用 | テスト設定 |〔資料: docs/developer/README.md，2026-12-17〕|
 
 ## 14. 要確認・課題一覧
 <!-- section: issues -->
 
-spsheet の静的解析で保証できない環境依存事項を示す．不具合の発生を示すものではない．〔資料: docs/developer/README.md，保証と運用上の制約，2026-12-17〕
+spsheet の導入先で確認する項目と，確認済みの範囲を示す．〔資料: docs/developer/README.md，保証と運用上の制約，2026-12-17〕
 
 | ID | 種別 | 該当する節 | 内容 | 確認先 |
 |---|---|---|---|---|
 | Q-001 | 要確認 | 外部との参照関係 | 【要確認】別OSユーザーで受信する構成で，公開先と非公開領域のアクセス権が意図どおりか | 導入環境の管理者 |
 | Q-002 | 解決 | 業務ルールと権限 | （解決: 2026-12-17）使用中のAI環境で実行前フックの起動を確認済み．〔ヒアリング〕 | 導入担当者・[導入手順](../user/agent-installation.md) |
-| Q-003 | 要確認 | サブシステム間インターフェース | 【要確認】実シートでの受入試験とライブラリで応答の整合性を担保しているとの認識がある．〔ヒアリング〕受入試験で確認した操作が，現行の操作別応答検査のどこまでをカバーするかは未照合． | 保守担当者・受入試験の対象操作と対象版 |
+| Q-003 | 要確認 | サブシステム間インターフェース | 【要確認】開発者は，実シートでの受入試験とライブラリが応答の整合性を保証すると考えている．〔ヒアリング〕現行の応答検査のうち，どの操作をどの版で試験したかを照合する． | 保守担当者・受入試験の対象操作と対象版 |
 
 Q-003 の確認範囲を判断する際は，通信と応答の判定を分ける．Sheets の一括更新では，spsheet が HTTP セッションから直接応答を受け，対象ブック，応答件数，操作ごとの内容を検査する．例えばタブ追加では指定したタブIDとの一致，セル更新では空の応答オブジェクトを要求する．[オフライン契約試験](../../tests/test_sheets_contract.py)は Sheets API の Discovery 定義から抽出した資料と模擬応答を使う．〔コード: core/google.py:112–177，tests/test_sheets_contract.py:119–253〕
 
 ## 15. 変更履歴
 <!-- section: changelog -->
 
-spsheet の仕様書の改訂を記録する．製品の変更履歴は [CHANGELOG](../../CHANGELOG.md) を参照する．
+spsheet 本体の変更履歴は [CHANGELOG](../../CHANGELOG.md) を参照する．
 
 | 日付 | 変更票 | 変更内容 | 作成者 |
 |---|---|---|---|
