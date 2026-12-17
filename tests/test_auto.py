@@ -375,9 +375,68 @@ class AutoTest(unittest.TestCase):
             self.assertEqual(self.store.decide(proposal), "許可")
         load_append_ids.assert_called_once_with(SID)
 
+    def multi_append(self, value=1):
+        self.store.update(SID, {"append": ("許可", 0)}, append_ids={0, 1})
+        meta = metadata()
+        meta["sheets"].append({"properties": dict(meta["sheets"][0]["properties"], sheetId=1, title="集計")})
+        self.http.fetch_sheet_metadata.return_value = meta
+        return ChangePlan(SID, "追記", {"明細": 0, "集計": 1},
+                          [op("append", "集計", values=[[2]]), op("append", values=[[value]])])
+
+    def test_append_keys_preserve_row_order_without_enumerating_tab_orders(self):
+        tabs = {f"T{i}": i for i in range(12)}
+        items = [op("append", name, values=[[gid]]) for name, gid in tabs.items()]
+        last = op("append", "T0", values=[[99]])
+        ordered = engine.append_keys(ChangePlan(SID, "追記", tabs, [*items, last]))
+        reverse = engine.append_keys(ChangePlan(SID, "追記", tabs, [*reversed(items), last]))
+        changed = engine.append_keys(ChangePlan(SID, "追記", tabs, [last, *items]))
+        self.assertEqual(ordered[0], reverse[0])
+        self.assertNotEqual(ordered[0], changed[0])
+        self.assertLessEqual(len(reverse), 3)
+
+    def test_append_tab_order_does_not_bypass_reservation(self):
+        for value, error, status in [(1, None, "applied"), (3, TimeoutError(), "unknown")]:
+            proposal = self.multi_append(value)
+            self.http.batch_update.side_effect = error
+            self.assertEqual(self.process(proposal).status, status)
+            proposal.changes.reverse()
+            self.assertEqual(self.process(proposal).status, "rejected")
+        self.assertEqual(self.http.batch_update.call_count, 2)
+
+    def test_legacy_append_requires_review_only_for_possible_multi_tab_history(self):
+        proposal = self.multi_append()
+        self.assertEqual(self.process(plan(op("append", values=[[5]]))).status, "applied")
+
+        def mark_legacy():
+            with self.store.db:
+                self.store.db.execute("UPDATE append_attempts SET semantic_key=replace(semantic_key,'v3:', 'v2:')")
+
+        mark_legacy()
+        self.assertEqual(self.process(plan(op("append", values=[[5.0]]))).status, "rejected")
+        first = self.process(proposal)
+        self.assertEqual(first.status, "applied")
+        mark_legacy()
+        with patch.object(cli, "review", side_effect=self.confirm_all) as review:
+            self.assertEqual(self.process(self.multi_append(3)).status, "applied")
+            self.assertTrue(review.call_args.kwargs["session"].legacy_append_review)
+            review.assert_called_once()
+        with self.store.db:
+            self.store.db.execute("UPDATE attempts SET state='UNKNOWN',effect='' WHERE attempt_id=?",
+                                  (first.attempt_id,))
+        self.connect.reset_mock()
+        self.assertEqual(self.process(self.multi_append(4), require_review=True).status, "rejected")
+        self.connect.assert_not_called()
+        self.assertEqual(self.process(plan(op("append", values=[[6]]))).status, "applied")
+        other = ChangePlan("b"*24, "追記", proposal.tabs, proposal.changes)
+        self.assertFalse(self.store.legacy_append_review(other))
+        with self.store.db:
+            self.store.db.execute("UPDATE attempts SET state='REJECTED_NOT_APPLIED',effect='none' WHERE attempt_id=?",
+                                  (first.attempt_id,))
+        self.assertFalse(self.store.legacy_append_review(proposal))
+
     def test_append_semantic_key_normalizes_finite_numbers_and_keeps_value_types(self):
         def key(*values):
-            return engine.append_semantic_key(plan(op("append", values=[[v] for v in values])))
+            return engine.append_keys(plan(op("append", values=[[v] for v in values])))[0]
 
         self.assertEqual(key(1), key(1.0))
         self.assertEqual(key(-0.0), key(0))
@@ -430,7 +489,7 @@ class AutoTest(unittest.TestCase):
         self.http.batch_update.side_effect = self.rejection(400)
         rejected = self.accepting(deliberate_repeat, new_append_after=applied.attempt_id)
         self.assertEqual(rejected.status, "rejected")
-        key = engine.append_semantic_key(deliberate_repeat)
+        key = engine.append_keys(deliberate_repeat)[0]
         self.assertEqual(self.store.append_history(SID, key), ("applied", None))
         before = self.http.batch_update.call_count
         for proposal, expected in ((deliberate_repeat, "rejected"), (original, "duplicate")):
@@ -473,7 +532,7 @@ class AutoTest(unittest.TestCase):
         self.store.db.execute(
             "INSERT INTO append_reservations "
             "(semantic_key,owner_attempt,proposal_ref,digest,selected_op_ids,book) VALUES(?,?,?,?,?,?)",
-            (engine.append_semantic_key(ambiguous), unknown, "f" * 64, "e" * 64,
+            (engine.append_keys(ambiguous)[0], unknown, "f" * 64, "e" * 64,
              '["0"]', SID),
         )
         self.assertEqual(self.process(ambiguous).status, "rejected")

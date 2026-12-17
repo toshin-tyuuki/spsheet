@@ -620,6 +620,16 @@ def observed_rows(plan, batch, previous):
             yield number, f"    [{index}] {show(rule)}"
 
 
+def removal_bounds(size, item):
+    """One-based inclusive bounds for both the snapshot and its preview."""
+    height, width = size
+    if item["op"] == "delete":
+        return 1, 1, height, width
+    start = item["start"]
+    end = start + item["count"] - 1
+    return (start, 1, end, width) if item["axis"] == "ROWS" else (1, start, height, end)
+
+
 def review_rows(plan, batch, previous=None, removed=()):
     yield ReviewRow(f"目的　{plan.purpose}", "heading")
     yield ReviewRow(f"対象ID　{plan.spreadsheet_id}", "heading")
@@ -663,14 +673,17 @@ def review_rows(plan, batch, previous=None, removed=()):
     counts = {number: count for number, count, _ in removed}
     if batch.removals:
         yield ReviewRow("通常書式や他のセル・ファイルからの参照は未確認です．削除すると書式や参照先が失われる場合があります．", "danger")
-    for number, name, _, _ in batch.removals:
+    for number, name, size, item in batch.removals:
         gid = plan.tabs[name]
+        top, left, bottom, right = removal_bounds(size, item)
         notes = []
         for (sheet_id, y, x), data in sorted(previous.items()):
-            if sheet_id == gid and len(notes) < SHOWN_REMOVED:
+            if sheet_id == gid and top <= y+1 <= bottom and left <= x+1 <= right:
                 value = display_observation(data)
                 note = "　メモ " + show(data["note"]) if "note" in data else ""
                 notes.append(f"    {cell(y+1, x+1)}　{value}{note}")
+                if len(notes) == SHOWN_REMOVED:
+                    break
         omitted = counts.get(number, len(notes)) - len(notes)
         if omitted:
             notes.append(f"    ほか {omitted} セル")
@@ -814,16 +827,8 @@ def snapshot(http, plan, *, allocations=None):
     for _, name, grid, item in batch.observations:
         bands(name, grid["startRowIndex"] + 1, grid["startColumnIndex"] + 1,
               grid["endRowIndex"], grid["endColumnIndex"], None, item["range"])
-    for number, name, (height, width), item in batch.removals:
-        top, left, bottom, right = 1, 1, height, width
-        if item["op"] == "remove":
-            start = item["start"]
-            end = start + item["count"] - 1
-            if item["axis"] == "ROWS":
-                top, bottom = start, end
-            else:
-                left, right = start, end
-        bands(name, top, left, bottom, right, number)
+    for number, name, size, item in batch.removals:
+        bands(name, *removal_bounds(size, item), number)
     removed = {number: [0, {}] for number, *_ in batch.removals}
     dimensions = {number: (("rowMetadata", "columnMetadata") if item["op"] == "delete" else
                            ("rowMetadata",) if item["axis"] == "ROWS" else ("columnMetadata",))

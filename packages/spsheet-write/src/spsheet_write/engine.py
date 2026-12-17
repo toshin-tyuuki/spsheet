@@ -94,21 +94,44 @@ class Store(access.Store):
                     manual = True
         return "確認" if manual or not actions else "許可"
 
-    def append_history(self, book, key):
+    def legacy_append_review(self, plan):
+        gids = {plan.tabs[item["sheet"]] for item in plan.changes if item["op"] == "append"}
+        if len(gids) < 2:
+            return False
+        # v2 stores no tab list. Only a single selected operation rules out multiple tabs.
+        rows = self.db.execute("""
+            SELECT DISTINCT t.state,t.effect FROM (
+                SELECT attempt_id FROM append_attempts WHERE book=?1 AND semantic_key GLOB 'append:v2:*'
+                UNION ALL
+                SELECT owner_attempt FROM append_reservations WHERE book=?1 AND semantic_key GLOB 'append:v2:*'
+            ) a LEFT JOIN attempts t ON t.attempt_id=a.attempt_id AND t.book=?1
+            WHERE t.selected_count IS NOT 1
+        """, (plan.spreadsheet_id,))
+        review = False
+        for state, effect in rows:
+            if (state, effect) == ("APPLIED", "applied"):
+                review = True
+            elif state != "REJECTED_NOT_APPLIED" or effect not in ("none", ""):
+                raise ReviewError("旧版の追記結果が未確認です．履歴と各タブの末尾を照合してください．",
+                                  reason="already_submitted")
+        return review
+
+    def append_history(self, book, *keys):
+        slots = ",".join("?" for _ in keys)
         prior = self.db.execute(
             "SELECT a.state,a.effect,r.owner_attempt,r.book,a.book FROM append_reservations r "
-            "LEFT JOIN attempts a ON a.attempt_id=r.owner_attempt WHERE r.semantic_key=?", (key,),
-        ).fetchone()
-        if prior and prior[3:] != (book, book):
+            f"LEFT JOIN attempts a ON a.attempt_id=r.owner_attempt WHERE r.semantic_key IN ({slots})", keys,
+        ).fetchall()
+        if any(row[3:] != (book, book) for row in prior):
             return "unknown", None
         success = rejection = None
         last = None
         attempts = self.db.execute(
             "SELECT t.state,t.effect,a.attempt_id FROM append_attempts a "
             "LEFT JOIN attempts t ON t.attempt_id=a.attempt_id AND t.book=a.book "
-            "WHERE a.book=? AND a.semantic_key=? ORDER BY a.rowid", (book, key),
+            f"WHERE a.book=? AND a.semantic_key IN ({slots}) ORDER BY a.rowid", (book, *keys),
         )
-        for rows in ([prior[:3]] if prior else [], attempts):
+        for rows in ([row[:3] for row in prior], attempts):
             for state, effect, owner in rows:
                 if (state, effect) == ("APPLIED", "applied"):
                     success, last = owner, "applied"
@@ -178,10 +201,10 @@ class Store(access.Store):
         """This request has no selection, no effect and no new attempt."""
         digest = fingerprint(plan)
         review = not retry and new_append_after is None and self._retry_history(digest)
-        if review and (key := append_semantic_key(plan)) is not None:
+        if review and (keys := append_keys(plan)):
             # A numerically equivalent append may already have succeeded or be
             # unresolved even when this exact proposal failed before sending.
-            history, _ = self.append_history(plan.spreadsheet_id, key)
+            history, _ = self.append_history(plan.spreadsheet_id, *keys)
             review = history in ("none", "rejected")
         message = ("指定した適用済み追記を確認できないか，すでに使用済みです"
                    if new_append_after is not None else
@@ -219,14 +242,15 @@ class Store(access.Store):
         book = book or plan.spreadsheet_id
         if book != plan.spreadsheet_id:
             return None
-        semantic_key = append_semantic_key(plan)
-        if semantic_key is None:
+        keys = append_keys(plan)
+        if not keys:
             return None
         digest = "newappend-" + secrets.token_hex(24)
         proposal_ref = fingerprint(plan)
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            history, latest = self.append_history(book, semantic_key)
+            self.legacy_append_review(plan)  # Stop before consuming authorization if unresolved.
+            history, latest = self.append_history(book, *keys)
             if history != "applied" or not latest or latest != prior_attempt_id:
                 return None
             if self.db.execute("SELECT 1 FROM new_append_authorizations WHERE prior_attempt_id=?",
@@ -236,7 +260,7 @@ class Store(access.Store):
             if not attempt_id:
                 return None
             self.db.execute("INSERT INTO new_append_authorizations VALUES(?,?,?,?,?)",
-                            (prior_attempt_id, attempt_id, book, semantic_key, int(time.time())))
+                            (prior_attempt_id, attempt_id, book, keys[0], int(time.time())))
         return digest
 
     def record(self, digest, status):
@@ -296,11 +320,14 @@ class Store(access.Store):
             proposal_ref = fingerprint(original)
             op_ids = selected_op_ids(plan)
             try:
-                append_key = append_semantic_key(plan)
+                keys = append_keys(plan)
             except (ValueError, OverflowError):
                 raise ReviewError("追記値の重複照合に失敗したため適用を中止しました．", reason="request_invalid") from None
+            append_key = keys[0] if keys else None
             if append_key is not None:
-                history, owner = self.append_history(plan.spreadsheet_id, append_key)
+                if self.legacy_append_review(plan) and automatic:
+                    raise ReviewError("旧版の追記履歴を確認してください．", reason="already_submitted")
+                history, owner = self.append_history(plan.spreadsheet_id, *keys)
                 if new_append_after is not None:
                     authorization = self.db.execute(
                         "SELECT 1 FROM new_append_authorizations WHERE prior_attempt_id=? "
@@ -407,10 +434,10 @@ def selected_op_ids(plan):
     return tuple(str(number) for number in range(1, len(plan.edits) + 1))
 
 
-def append_semantic_key(plan):
-    """Return a typed, ordered key for append effects, independent of unrelated proposal fields."""
+def append_keys(plan):
+    """Write the first key. Also recognize v2 in submitted and canonical order."""
     if not isinstance(plan, ChangePlan):
-        return None
+        return ()
     rows = []
     for item in plan.changes:
         if item["op"] != "append":
@@ -436,10 +463,17 @@ def append_semantic_key(plan):
                     raise ValueError("追記値を予約キーへ変換できません．")
             rows.append([gid, normalized])
     if not rows:
-        return None
-    rows.insert(0, ["book", plan.spreadsheet_id])
-    body = json.dumps(rows, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
-    return "append:v2:" + hashlib.sha256(body).hexdigest()
+        return ()
+
+    def digest(items):
+        body = json.dumps([["book", plan.spreadsheet_id], *items], ensure_ascii=False,
+                          separators=(",", ":"), allow_nan=False).encode("utf-8")
+        return hashlib.sha256(body).hexdigest()
+
+    ordered = sorted(rows, key=lambda row: row[0])  # Stable within each tab.
+    canonical = digest(ordered)
+    keys = ("append:v3:" + canonical, "append:v2:" + canonical)
+    return keys if ordered == rows else (*keys, "append:v2:" + digest(rows))
 
 
 class Session:
@@ -613,6 +647,8 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
         decision = store.decide(plan)
         if decision == "禁止":
             return unsent("rejected", "禁止", "forbidden")
+        session.legacy_append_review = store.legacy_append_review(plan)
+        require_review = require_review or session.legacy_append_review
         session.stage = "prepare"
         http = connect()
         if not store.transition_attempt(attempt_id, "PREPARED", "REVIEW"):

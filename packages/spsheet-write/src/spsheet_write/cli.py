@@ -151,6 +151,11 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
     ttk.Label(frame, text="変更内容を確認" if http is not None else "提案のプレビュー（未接続）",
               style="Title.TLabel").pack(anchor="w")
     target_label(frame, plan, project)
+    if getattr(session, "legacy_append_review", False):
+        warning = ttk.Label(frame, style="WarnStrong.TLabel", wraplength=820,
+                            text="旧版で複数のタブに追記した可能性があります．履歴と各タブの末尾を照合し，重複がないか確認してください．")
+        warning.pack(anchor="w")
+        ui.wrap_to(warning, frame)
     warn_banner = ttk.Frame(frame, padding=(10, 6))
     warning_label = ttk.Label(warn_banner, wraplength=820)
     warning_label.pack(anchor="w")

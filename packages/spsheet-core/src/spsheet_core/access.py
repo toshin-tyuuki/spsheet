@@ -554,7 +554,7 @@ class Store:
         """
         if not all(isinstance(value, str) and value for value in (digest, owner_attempt, proposal_ref)):
             raise ValueError("予約参照を確認してください．")
-        if append_key is not None and not re.fullmatch(r"append:v2:[0-9a-f]{64}", append_key):
+        if append_key is not None and not re.fullmatch(r"append:v[23]:[0-9a-f]{64}", append_key):
             raise ValueError("追記予約キーを確認してください．")
         if isinstance(selected_op_ids, (str, bytes)):
             raise ValueError("選択操作IDを確認してください．")

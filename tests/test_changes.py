@@ -763,6 +763,14 @@ class ChangesTest(unittest.TestCase):
             cli.apply_once(http, proposal, reviewed)
         http.batch_update.assert_called_once()
 
+        for axis, start, expected in [("ROWS", 100, [f"{c}100" for c in "ABCDEFG"]),
+                                      ("COLUMNS", 7, [f"G{i}" for i in range(1, 101)])]:
+            proposal = ChangePlan(SID, "削除", {"明細": 0}, [op("remove", axis=axis, start=start, count=1)],
+                                  [{"sheet": "明細", "range": "A1:F40"}])
+            reviewed = cli.target(http, proposal)
+            rows = changes.review_rows(proposal, reviewed.batch, reviewed.previous, reviewed.removed)
+            self.assertEqual([r.text.split()[0] for r in rows if r.role == "detail"], expected)
+
     def test_missing_block_stops_deletion(self):
         proposal = plan(op("remove", axis="ROWS", start=2, count=1))
         http = Mock()
