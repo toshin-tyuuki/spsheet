@@ -28,6 +28,8 @@ MAX_COL_W = 420
 class GridView(ttk.Frame):
     """Only the viewport is drawn. Gestures change the target, never the sharing set."""
 
+    _gesture_text = None
+
     def __init__(self, master, get_cell, is_loaded, is_selected, group_for, on_focus, on_target,
                  on_view=None, *, on_context_menu=None):
         super().__init__(master)
@@ -51,6 +53,7 @@ class GridView(ttk.Frame):
         self.aliases = {}
         self._last_view: tuple[str, int, int, int, int] | None = None
         self.targets: tuple[CellRange, ...] = ()
+        self.matches = set()
         self.focus_pos: tuple[int, int] | None = None
         self.hover_pos: tuple[int, int] | None = None
         self.anchor: tuple[int, int] | None = None
@@ -85,6 +88,7 @@ class GridView(ttk.Frame):
         self.cols.bind("<Double-Button-1>", self._column_double_click)
         self.rows.bind("<Button-1>", self._row_click)
         self.body.bind("<Button-1>", self._press)
+        self.body.bind("<Escape>", self._clear_target)
         self.body.bind("<B1-Motion>", self._motion)
         self.body.bind("<ButtonRelease-1>", self._release)
         self.body.bind("<Motion>", self._hover)
@@ -294,6 +298,9 @@ class GridView(ttk.Frame):
                     text = f"{alias} {text}" if alias else "✓ " + text
                     anchor, tx = "w", x + pad
                 self.body.create_rectangle(x, y, right, y + self.cell_h, fill=fill, outline=BORDER, tags="cell")
+                if (title, row, col) in self.matches:
+                    self.body.create_rectangle(x + 4, y + 4, right - 4, y + self.cell_h - 4,
+                                               fill="#fff1a8", outline="#967100", tags="cell")
                 if text:
                     self.body.create_text(tx, y + self.cell_h / 2, text=self._fit(text, right - x - 2 * pad),
                                           anchor=anchor, fill=fg, font=self.font, tags="cell")
@@ -387,11 +394,15 @@ class GridView(ttk.Frame):
 
     def _header_click(self, event, axis, index, limit, label):
         if self.sheet and 1 <= index <= limit:
-            if not (getattr(event, "state", 0) & 1 and self._header_anchor and self._header_anchor[0] == axis):
+            self.body.focus_set()
+            extend = getattr(event, "state", 0) & 1 and self._header_anchor and self._header_anchor[0] == axis
+            if not extend:
                 self._header_anchor = axis, index
+                self._header_base = self.targets if getattr(event, "state", 0) & 4 else ()
             self._shift_anchor = None
             start, end = sorted((self._header_anchor[1], index))
-            self.on_target(label(start) if start == end else f"{label(start)}:{label(end)}")
+            text = label(start) if start == end else f"{label(start)}:{label(end)}"
+            self._combine(self._header_base, text)
         return "break"
 
     def _column_click(self, event) -> str:
@@ -427,30 +438,68 @@ class GridView(ttk.Frame):
         self.on_context_menu(event, pos[0], pos[1])
         return "break"
 
-    def _target(self, first, last):
+    def set_targets(self, text, areas):
+        if text != self._gesture_text:
+            self._shift_anchor = self._header_anchor = self.anchor = None
+            self._gesture_text = None
+        self.targets = tuple(areas)
+        self._schedule()
+
+    def _clear_target(self, _event):
+        self._shift_anchor = self._header_anchor = self.anchor = None
+        self.on_target("")
+        return "break"
+
+    def _combine(self, base, text, toggle=None):
+        parts = []
+        for area in base:
+            if area.sheet != self.sheet.title:
+                parts.append(area.a1)
+            elif toggle and area.contains((area.sheet, *toggle)):
+                # Remove one cell without enumerating a whole row or column.
+                row, col = toggle
+                a, b, c, d = area.first_row, area.first_col, area.last_row, area.last_col
+                for top, left, bottom, right in ((a, b, row-1, d), (row+1, b, c, d),
+                                                 (row, b, row, col-1), (row, col+1, row, d)):
+                    if top <= bottom and left <= right:
+                        parts.append(CellRange(area.sheet, top, left, bottom, right).cells_a1)
+                text = ""
+            else:
+                parts.append(area.cells_a1 if area.size > 1 else cell(area.first_row, area.first_col))
+        if text:
+            parts.append(text)
+        self._gesture_text = ", ".join(parts)
+        self.on_target(self._gesture_text)
+
+    def _target(self, first, last, base=(), toggle=False):
         self._header_anchor = None
         r1, r2 = sorted((first[0], last[0]))
         c1, c2 = sorted((first[1], last[1]))
-        self.on_target(cell(*first) if first == last else f"{cell(r1, c1)}:{cell(r2, c2)}")
+        self._combine(base, cell(*first) if first == last else f"{cell(r1, c1)}:{cell(r2, c2)}",
+                      first if toggle else None)
 
     def _press(self, event) -> None:
         self.body.focus_set()
         pos = self._pos(event)
         if pos is None:
             return
+        ctrl = getattr(event, "state", 0) & 4
         if getattr(event, "state", 0) & 1 and self.focus_pos:
+            if not self._shift_anchor:
+                self._drag_base = ()
             self.anchor = self._shift_anchor or self.focus_pos
         else:
             self.anchor = pos
+            self._drag_base = self.targets if ctrl else ()
         self._shift_anchor = self.anchor
         self._set_focus(pos)
-        self._target(self.anchor, pos)
+        self._target(self.anchor, pos, self._drag_base, ctrl and self.anchor == pos)
 
     def _motion(self, event) -> None:
         pos = self._pos(event)
         if pos is not None and self.anchor is not None and pos != self.focus_pos:
             self._set_focus(pos)
-            self._target(self.anchor, pos)
+            self._target(self.anchor, pos, self._drag_base)
 
     def _release(self, _event) -> None:
         self.anchor = None
@@ -482,9 +531,11 @@ class GridView(ttk.Frame):
             return "break"
         row = min(max(self.focus_pos[0] + d_row, 1), self.n_rows)
         col = min(max(self.focus_pos[1] + d_col, 1), self.n_cols)
+        if not extend or not self._shift_anchor:
+            self._drag_base = ()
         self._shift_anchor = (self._shift_anchor or self.focus_pos) if extend else (row, col)
         self._set_focus((row, col))
-        self._target(self._shift_anchor, (row, col))
+        self._target(self._shift_anchor, (row, col), self._drag_base)
         self._see(row, col)
         return "break"
 

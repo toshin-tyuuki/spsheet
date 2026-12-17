@@ -719,6 +719,27 @@ class SelectionStore:
     def selected_originals(self) -> list[Candidate]:
         return [self._selected[key] for key in self._ordered(self._selected)]
 
+    def search_selected(self, query, mode, *, sheet=None, areas=None):
+        """Search the original, maskable values without extending the selection."""
+        if not query:
+            return []
+        if mode == "正規表現":
+            matches = re.compile(query).search
+        elif mode == "完全一致":
+            matches = query.__eq__
+        else:
+            def matches(value):
+                return query in value
+        found = []
+        for key, item in self._selected.items():
+            if item.value_type not in ("string", "number") or (sheet is not None and key[0] != sheet):
+                continue
+            if areas is not None and not any(area.contains(key) for area in areas):
+                continue
+            if matches(str(item.value)):
+                found.append(key)
+        return self._ordered(found)
+
     def aliases(self) -> dict:
         """Assign once per type/value/group in sheet order. Never use a literal in the export."""
         if not self._masked:

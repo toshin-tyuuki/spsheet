@@ -319,6 +319,23 @@ class SelectionStoreTest(unittest.TestCase):
         self.assertEqual(rc.proposal_issues(store, [parse_range("'名簿'!B1")]), [])
         self.assertEqual(rc.proposal_issues(store, []), [])
 
+    def test_search_masks_only_matching_selected_originals(self):
+        store = SelectionStore()
+        store.reset(SID, ["S", "T"])
+        values = ["team123456", "N0123456", "担当：N0123456", "N0123456", "N9999999"]
+        store.update(CellRange("S", 1, 1, 5, 1), [string("S", f"A{i}", v) for i, v in enumerate(values, 1)])
+        store.update(CellRange("T", 1, 1, 1, 1), [string("T", "A1", "N0765432")])
+        store.set_selected([("S", i, 1) for i in range(1, 5)] + [("T", 1, 1)], True)
+        hits = store.search_selected("^N[0-9]{7}$", "正規表現")
+        self.assertEqual(hits, [("S", 2, 1), ("S", 4, 1), ("T", 1, 1)])
+        store.apply_groups(dict.fromkeys(hits, "ID"))
+        self.assertEqual(store.search_selected("N0123456", "完全一致"), hits[:2])
+        self.assertEqual(store.search_selected("N", "部分一致", sheet="T"), hits[-1:])
+        self.assertEqual(store.search_selected("N", "部分一致", areas=[CellRange("S", 3, 1, 3, 1)]),
+                         [("S", 3, 1)])
+        shared = [c.value for c in store.selected_candidates()]
+        self.assertEqual(shared, ["team123456", "〈仮名1〉", "担当：N0123456", "〈仮名1〉", "〈仮名2〉"])
+
     def test_bulk_mask_is_retroactive_typed_and_reversible(self):
         store = self.make()
         num, name = ("評価", 1, 1), ("名簿", 2, 2)
@@ -1320,6 +1337,37 @@ class ScreenTest(unittest.TestCase):
         self.app.on_id_submit()
         self.assertIn("形式", self.app.status.get())
         self.assertEqual(self.log, [])
+
+    def test_ctrl_drag_and_toggle_change_only_operation_targets(self):
+        self.load()
+        grid = self.app.grid
+        grid._press(self.at(1, 1))
+        event = self.at(2, 2)
+        event.state = 4
+        grid._press(event)
+        grid._motion(self.at(4, 4))
+        grid._release(event)
+        self.assertEqual(self.app.range_text.get(), "A1, B2:D4")
+        middle = self.at(3, 3)
+        middle.state = 4
+        grid._press(middle)
+        grid._release(middle)
+        keys = rc.proposal_keys(grid.targets)
+        self.assertEqual(len(keys), 9)
+        self.assertNotIn(("名簿", 3, 3), keys)
+        grid._column_click(event)
+        grid._row_click(middle)
+        self.assertTrue(any(a.contains(("名簿", 90, 2)) for a in grid.targets))
+        self.assertTrue(any(a.contains(("名簿", 3, 20)) for a in grid.targets))
+        self.app.range_text.set("E5")
+        shift = self.at(4, 4)
+        shift.state = 1
+        grid._press(shift)
+        self.assertEqual(self.app.range_text.get(), "C3:D4")
+        grid._release(shift)
+        grid._clear_target(None)
+        self.assertFalse(grid.targets)
+        self.assertEqual(self.app.store.count, 0)
 
     def test_grid_and_header_gestures_do_not_decide_what_is_shared(self):
         self.load()

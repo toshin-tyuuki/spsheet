@@ -674,12 +674,13 @@ class CellReview:
         self.save_button.pack(side="right")
         choices = ttk.Frame(outer)
         choices.pack(side="bottom", fill="x")
+        ttk.Button(choices, text="検索 (Ctrl+F)", command=self.search_cells).pack(side="left", padx=(0, 6))
         ttk.Button(choices, text="空欄を除外",
                    command=lambda: self.select_range_input(select=False, blanks_only=True)).pack(side="right")
-        ttk.Label(choices, text="範囲の追加には空欄も含みます．「空欄を除外」は橙枠の中だけに適用します．",
-                  style="Hint.TLabel").pack(side="left")
         if self.share and self.suggestion.ranges:
             ttk.Button(choices, text="却下を指定…", command=self.choose_denials).pack(side="right")
+        ttk.Label(choices, text="追加は空欄を含みます．空欄の除外は橙枠内のみです．",
+                  style="Hint.TLabel").pack(side="left")
         ttk.Button(footer, text="全件除外", style="Plain.TButton", command=self.clear_all).pack(side="right", padx=(0, 6))
         ttk.Button(footer, text="操作一覧 (F1)", style="Plain.TButton",
                    command=self.show_shortcuts).pack(side="right", padx=(0, 6))
@@ -793,6 +794,8 @@ class CellReview:
         root.bind("<Alt-a>", self._on_approve_shortcut)
         root.bind("<Alt-A>", self._on_approve_shortcut)
         root.bind("<Control-Return>", self._on_confirm_shortcut)
+        root.bind("<Control-f>", self.search_cells)
+        root.bind("<Control-F>", self.search_cells)
         root.bind("<F1>", lambda _e: self.show_shortcuts() or "break")
         root.protocol("WM_DELETE_WINDOW", self.on_close)
 
@@ -1231,8 +1234,7 @@ class CellReview:
     # --- range input, sheet / column / row selection ---------------------
     def _target_changed(self, *_args) -> None:
         """The outline is a projection of the entry, never a second operation target."""
-        self.grid.targets = tuple(self._parse_range_entry(quiet=True))
-        self.grid._schedule()
+        self.grid.set_targets(self.range_text.get(), self._parse_range_entry(quiet=True))
 
     def _parse_range_entry(self, *, quiet=False) -> list[CellRange]:
         try:
@@ -1265,10 +1267,13 @@ class CellReview:
         if select:
             self._add_ranges(areas)
             return
-        self.cancel_batch_load(quiet=True)
-        self._begin_undo()
         keys = (k for area in areas for k in self.store.selected_keys_in(area)
                 if not blanks_only or self.store.get(*k).value_type == "blank")
+        self._exclude(keys, blanks_only)
+
+    def _exclude(self, keys, blanks_only=False):
+        self.cancel_batch_load(quiet=True)
+        self._begin_undo()
         removed = self.store.set_selected(keys, False)
         self._commit_undo()
         self.refresh_selection()
@@ -1556,13 +1561,15 @@ class CellReview:
         dialog = tk.Toplevel(self.root)
         dialog.title("操作一覧")
         dialog.transient(self.root)
-        ui.fit_window(dialog, 520, 420, min_width=440, min_height=340)
         box = ttk.Frame(dialog, padding=18)
         box.pack(fill="both", expand=True)
         ttk.Label(box, text="キーボードとマウスの操作", style="Title.TLabel").pack(anchor="w", pady=(0, 10))
         items = (
             ("クリック / ドラッグ", "橙枠の操作対象を変更（共有対象は変わりません）"),
             ("Shift + クリック / 矢印", "操作対象の矩形を伸縮"),
+            ("Ctrl + クリック", "セル，行，列を追加．橙枠内のセルは枠から外す"),
+            ("Ctrl + ドラッグ", "離れた範囲を橙枠に追加"),
+            ("Esc / Ctrl+F", "橙枠を解除 / 追加済みのセルを元の値で検索"),
             ("Space", "フォーカス中のセルを操作対象にする"),
             ("列 / 行見出しクリック", "列・行を操作対象にする（Shiftで複数）"),
             ("列見出し境界ドラッグ", "その列の幅だけを変更（ダブルクリックで戻す）"),
@@ -1574,17 +1581,145 @@ class CellReview:
             ("右クリック", "列・行・シート選択や仮名化のメニューを表示"),
             ("Ctrl+Enter", "確認画面へ進む"),
         )
+        ttk.Button(box, text="閉じる", style="Primary.TButton", command=dialog.destroy).pack(side="bottom", anchor="e", pady=(12, 0))
         for key, desc in items:
             row = ttk.Frame(box)
             row.pack(fill="x", pady=2)
             ttk.Label(row, text=key, style="Strong.TLabel", width=24).pack(side="left")
             ttk.Label(row, text=desc, style="Hint.TLabel").pack(side="left", fill="x", expand=True)
-        ttk.Button(box, text="閉じる", style="Primary.TButton", command=dialog.destroy).pack(anchor="e", pady=(12, 0))
+        dialog.update_idletasks()
+        width, height = dialog.winfo_reqwidth(), dialog.winfo_reqheight()
+        ui.fit_window(dialog, width, height, min_width=width, min_height=height)
         dialog.bind("<Escape>", lambda _e: dialog.destroy())
         dialog.grab_set()
         dialog.focus_set()
 
     # --- selection & masking ---------------------------------------------
+    def search_cells(self, _event=None):
+        if self._batch_job or not self.current or not self.store.count:
+            self.status.set(f"{self.target_label}への追加が完了してから検索してください．")
+            return "break"
+        origin, target = self.current, self.range_text.get()
+        areas = self.grid.targets
+        dialog = tk.Toplevel(self.root)
+        dialog.title("セルを検索")
+        dialog.transient(self.root)
+        panel = ttk.Frame(dialog, padding=14)
+        panel.pack(fill="both", expand=True)
+        ttk.Label(panel, text=f"{self.target_label}の文字列と数値を，仮名化前の値で検索します．操作は一致した全セルに適用されます．").pack(anchor="w")
+        bar = ttk.Frame(panel)
+        bar.pack(fill="x", pady=8)
+        query = tk.StringVar(dialog)
+        mode = tk.StringVar(dialog, "部分一致")
+        scope = tk.StringVar(dialog, self.target_label + "全体")
+        entry = ttk.Entry(bar, textvariable=query, width=24)
+        entry.pack(side="left", fill="x", expand=True)
+        for var, options in ((mode, ("部分一致", "完全一致", "正規表現")),
+                             (scope, (self.target_label + "全体", "開始時のシート", "操作対象"))):
+            ttk.Combobox(bar, state="readonly", textvariable=var, values=options,
+                         width=14).pack(side="left", padx=(6, 0))
+        result = ttk.Label(panel, text="検索語を入力して Enter を押してください．", style="Strong.TLabel")
+        result.pack(anchor="w")
+        original = tk.StringVar(dialog)
+        ttk.Entry(panel, textvariable=original, state="readonly").pack(fill="x", pady=6)
+        actions = ttk.Frame(panel)
+        actions.pack(fill="x")
+        hits = []
+        index = 0
+
+        def reset(*_):
+            hits.clear()
+            self.grid.matches.clear()
+            self.grid._schedule()
+            result.configure(text="検索語を入力して Enter を押してください．")
+            original.set("")
+            for button in actions.winfo_children():
+                button.configure(state="disabled")
+
+        def unchanged():
+            # Loading a new viewport can drop a cell whose original value changed.
+            if any(not self.store.is_selected(key) for key in hits):
+                reset()
+                result.configure(text="選択内容が変わりました．もう一度検索してください．")
+                return False
+            return bool(hits)
+
+        def move(step):
+            nonlocal index
+            if not unchanged():
+                return
+            index = (index + step) % len(hits)
+            sheet, row, col = hits[index]
+            if self.current.title != sheet:
+                self._open_sheet(self._sheet_by_title(sheet), (row, col))
+            self.grid.move_to(row, col)
+            result.configure(text=f"{len(hits)} 件中 {index+1} 件目　{sheet}　{cell(row, col)}")
+            original.set(stored_text(self.store.get(*hits[index])))
+
+        def find(_event=None):
+            nonlocal index
+            reset()
+            if not query.get():
+                return
+            try:
+                hits.extend(self.store.search_selected(query.get(), mode.get(),
+                            sheet=origin.title if scope.get() == "開始時のシート" else None,
+                            areas=areas if scope.get() == "操作対象" else None))
+            except (re.error, OverflowError, RecursionError):
+                result.configure(text="正規表現を確認してください．")
+                return
+            if not hits:
+                result.configure(text="一致するセルはありません．")
+                return
+            self.grid.matches.update(hits)
+            for button in actions.winfo_children():
+                button.configure(state="normal")
+            index = 0
+            move(0)
+
+        def close(_event=None):
+            self.grid.matches.clear()
+            if self.current != origin:
+                self._open_sheet(origin)
+            self.range_text.set(target)
+            dialog.destroy()
+
+        def apply(action):
+            if not unchanged():
+                return
+            try:
+                name = group_name(group.get()) if action == "仮名化" else None
+            except ValueError as exc:
+                result.configure(text=str(exc))
+                return
+            close()
+            if action == "除外":
+                self._exclude(hits)
+            else:
+                self._apply_mask(dict.fromkeys(hits, name), name is None, ["検索に一致したセル"], False)
+
+        ttk.Button(bar, text="検索", command=find).pack(side="left", padx=(6, 0))
+        for label, step in (("前へ", -1), ("次へ", 1)):
+            ttk.Button(actions, text=label, command=lambda n=step: move(n)).pack(side="left")
+        for action in ("仮名化", "元の値に戻す", "除外"):
+            ttk.Button(actions, text="一致したセルを" + action, command=lambda a=action: apply(a)).pack(side="left", padx=2)
+        footer = ttk.Frame(panel)
+        footer.pack(fill="x", pady=(10, 0))
+        ttk.Label(footer, text="仮名グループ").pack(side="left")
+        group = ttk.Combobox(footer, values=self.group.cget("values"))
+        group.set(self.group.get())
+        group.pack(side="left", padx=6)
+        ttk.Button(footer, text="閉じる", command=close).pack(side="right")
+        for var in (query, mode, scope):
+            var.trace_add("write", reset)
+        reset()
+        entry.bind("<Return>", find)
+        dialog.bind("<Escape>", close)
+        dialog.protocol("WM_DELETE_WINDOW", close)
+        dialog.grab_set()
+        entry.focus_set()
+        return "break"
+
     def change_mask(self, *, clear=False, proposed=False, all_sheets=False) -> None:
         if self._batch_job:
             self.status.set("追加が完了するか，読み込みを中止してから仮名化してください．")
@@ -1609,6 +1744,9 @@ class CellReview:
             if not clear:
                 names.append(f"グループ：{name}")
         targets = self.store.mask_targets(areas)
+        self._apply_mask(targets, clear, names, proposed or all_sheets)
+
+    def _apply_mask(self, targets, clear, names, confirm):
         changed = {k: v for k, v in targets.items() if self.store.group_for(k) != v}
         if not changed:
             self.status.set(f"変更はありません．仮名化できるのは，操作対象のうち{self.target_label}に追加済みの文字列と数値です．")
@@ -1616,7 +1754,7 @@ class CellReview:
         warnings = self.store.warnings(changed)
         # Only prompt when there are mixed-type warnings or explicit proposed-mask confirmation;
         # regular masking/unmasking applies immediately and is reversible via Ctrl+Z.
-        if warnings or proposed or all_sheets:
+        if warnings or confirm:
             action = "元の値に戻します" if clear else "仮名にします"
             text = "\n".join(names + [f"追加済みの {len(changed)} 件を{action}．{self.target_label}は変わりません．"])
             if not clear:
