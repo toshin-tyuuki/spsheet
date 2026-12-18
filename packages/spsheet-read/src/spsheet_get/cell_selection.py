@@ -302,6 +302,15 @@ def approved_payload(spreadsheet_id: str, selected: Sequence[Candidate], *,
 DEFAULT_GROUP = "共通"
 
 
+@dataclass(frozen=True, slots=True)
+class _Mask:
+    group: str
+    proposed: bool
+
+
+_CellState = tuple[bool, _Mask | None, Candidate | None]
+
+
 class SelectionStore:
     """What the person has seen (per cell) and what they have chosen to hand over.
 
@@ -321,11 +330,11 @@ class SelectionStore:
         self.observed_to: str | None = None
         self._cells: dict[tuple[str, int, int], Candidate] = {}
         self._selected: dict[tuple[str, int, int], Candidate] = {}
-        self._masked: dict[tuple[str, int, int], str] = {}
+        self._masked: dict[tuple[str, int, int], _Mask] = {}
         self.pseudonyms = pseudonyms
         self._tiles: dict[tuple[str | None, int | str, str, int, int], list[CellRange]] = {}
         self._plan_cursor = None
-        self._pending_undo: dict[tuple[str, int, int], tuple[bool, str | None, Candidate | None]] | None = None
+        self._pending_undo: dict[tuple[str, int, int], _CellState] | None = None
 
     def reset(self, spreadsheet_id: str, sheet_titles: list[str], *, epoch: str = "", sheet_ids=None) -> None:
         self.spreadsheet_id = spreadsheet_id
@@ -341,7 +350,7 @@ class SelectionStore:
         self._plan_cursor = None
         self._pending_undo = None
 
-    def _cell_state(self, key: tuple[str, int, int]) -> tuple[bool, str | None, Candidate | None]:
+    def _cell_state(self, key: tuple[str, int, int]) -> _CellState:
         group = self._masked.get(key)
         selected = key in self._selected
         return selected, group, self._cells.get(key) if selected or group else None
@@ -355,7 +364,7 @@ class SelectionStore:
         if self._pending_undo is None:
             self._pending_undo = {}
 
-    def end_change(self) -> dict[tuple[str, int, int], tuple[bool, str | None, Candidate | None]] | None:
+    def end_change(self) -> dict[tuple[str, int, int], _CellState] | None:
         """Finish recording and return only keys whose selection/mask state actually changed."""
         pending = self._pending_undo
         self._pending_undo = None
@@ -364,12 +373,12 @@ class SelectionStore:
         delta = {key: before for key, before in pending.items() if self._cell_state(key) != before}
         return delta or None
 
-    def apply_delta(self, delta: dict[tuple[str, int, int], tuple[bool, str | None, Candidate | None]]):
+    def apply_delta(self, delta: dict[tuple[str, int, int], _CellState]):
         """Apply an undo/redo delta while verifying current cell values; return the inverse delta."""
-        inverse: dict[tuple[str, int, int], tuple[bool, str | None, Candidate | None]] = {}
-        for key, (want_selected, want_group, want_sig) in delta.items():
+        inverse: dict[tuple[str, int, int], _CellState] = {}
+        for key, (want_selected, want_mask, want_sig) in delta.items():
             before = self._cell_state(key)
-            if want_selected or want_group:
+            if want_selected or want_mask:
                 cand = self._cells.get(key)
                 if (cand is None and want_sig is not None and want_sig.value_type == "blank"
                         and want_sig.source == "blank" and want_sig.selectable
@@ -383,8 +392,8 @@ class SelectionStore:
                     self._selected[key] = cand
                 else:
                     self._selected.pop(key, None)
-                if want_group and cand.value_type in ("number", "string"):
-                    self._masked[key] = want_group
+                if want_mask and cand.value_type in ("number", "string"):
+                    self._masked[key] = want_mask
                 else:
                     self._masked.pop(key, None)
             else:
@@ -652,7 +661,15 @@ class SelectionStore:
         return len(keys)
 
     def group_for(self, key):
-        return self._masked.get(key)
+        mask = self._masked.get(key)
+        return mask.group if mask else None
+
+    def is_proposed_mask(self, key):
+        mask = self._masked.get(key)
+        return mask is not None and mask.proposed
+
+    def proposed_mask_keys(self):
+        return [key for key, mask in self._masked.items() if mask.proposed]
 
     def mask_targets(self, areas):
         """Explicit ranges include unselected cells. Global removal clears all groups."""
@@ -667,19 +684,20 @@ class SelectionStore:
                     targets[key] = name
         return targets
 
-    def apply_groups(self, targets):
+    def apply_groups(self, targets, *, proposed=False):
         for key, name in targets.items():
             if name is None:
                 if key in self._masked:
                     self._touch(key)
                     self._masked.pop(key, None)
             elif key in self._cells and self._cells[key].selectable and self._cells[key].value_type in ("number", "string"):
-                if self._masked.get(key) != name:
+                if self.group_for(key) != name or (not proposed and self.is_proposed_mask(key)):
                     self._touch(key)
-                    self._masked[key] = name
+                    self._masked[key] = _Mask(name, proposed)
 
     def warnings(self, targets=None):
-        groups = {**self._masked, **(targets or {})}
+        groups = {key: mask.group for key, mask in self._masked.items()}
+        groups.update(targets or {})
         kinds = {}
         for key, name in groups.items():
             if name and key in self._selected:
@@ -752,7 +770,7 @@ class SelectionStore:
             return {}
         if self.pseudonyms is not None:
             return {
-                key: f"〈{self.pseudonyms.cell_value(self._masked[key], self._selected[key].value_type, self._selected[key].value)}〉"
+                key: f"〈{self.pseudonyms.cell_value(self._masked[key].group, self._selected[key].value_type, self._selected[key].value)}〉"
                 for key in self._masked if key in self._selected
             }
         aliases, pseudonyms = {}, {}
@@ -760,7 +778,7 @@ class SelectionStore:
         next_label = 1
         for key in self._ordered(self._masked.keys() & self._selected.keys()):
             candidate = self._selected[key]
-            identity = (self._masked[key], candidate.value_type, candidate.value)
+            identity = (self._masked[key].group, candidate.value_type, candidate.value)
             if identity not in pseudonyms:
                 while MASK_LABEL.format(next_label) in reserved:
                     next_label += 1
@@ -787,8 +805,8 @@ class SelectionStore:
     def masked_metadata(self) -> dict[tuple[str, int, int], tuple[str, str]]:
         """Non-reversible provenance of masked cells: (group_name, original_value_type)."""
         return {
-            key: (group, self._selected[key].value_type)
-            for key, group in self._masked.items()
+            key: (mask.group, self._selected[key].value_type)
+            for key, mask in self._masked.items()
             if key in self._selected
         }
 

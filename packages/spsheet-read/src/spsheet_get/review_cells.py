@@ -1041,16 +1041,6 @@ class CellReview:
                 text="AIの仮名化を使う" if self.ignore_proposed_masks else "AIの仮名化を無視"
             )
 
-    def _proposed_mask_groups(self, proposal: Suggestion) -> dict[tuple[str, int, int], set[str]]:
-        proposed: dict[tuple[str, int, int], set[str]] = {}
-        for area, name in proposal.groups:
-            for key in self.store.mask_targets([(area, name)]):
-                proposed.setdefault(key, set()).add(name)
-        for area, name, *_ in proposal.mask_rules:
-            for key in self.store.mask_targets([(area, name)]):
-                proposed.setdefault(key, set()).add(name)
-        return proposed
-
     def toggle_ignore_proposed_masks(self) -> None:
         if self._batch_job or self._selection_job:
             self.status.set("処理が完了するか，中止してから切り替えてください．")
@@ -1059,13 +1049,7 @@ class CellReview:
         self._set_ignore_proposed_masks(not prev_ignore)
         delta: dict = {}
         if self.ignore_proposed_masks:
-            proposal = self.active_suggestion()
-            proposed_groups = self._proposed_mask_groups(proposal)
-            cleared = {
-                key: None
-                for key, names in proposed_groups.items()
-                if self.store.group_for(key) in names
-            }
+            cleared = dict.fromkeys(self.store.proposed_mask_keys())
             if cleared:
                 self._begin_undo()
                 self.store.apply_groups(cleared)
@@ -1174,7 +1158,7 @@ class CellReview:
             self.store.apply_groups({
                 key: name for key, name in self.store.mask_targets(job["mask"].groups).items()
                 if key in keys and (overwrite or not self.store.is_masked(key))
-            })
+            }, proposed=True)
         job["selected"] += len(keys)
         for rule_area, group, mode, query in job["rules"]:
             if mode == "正規表現":
@@ -1188,7 +1172,7 @@ class CellReview:
                 if (rule_area.contains(key) and candidate and candidate.value_type in ("string", "number")
                         and matcher(str(candidate.value))):
                     matches[key] = group
-            self.store.apply_groups(matches)
+            self.store.apply_groups(matches, proposed=True)
         job["masked"] += sum(self.store.is_masked(key) for key in keys)
         job["index"] += 1
         job["processed"] += area.size
@@ -1240,7 +1224,7 @@ class CellReview:
                         if overwrite or not self.store.is_masked(matched_keys[index])
                     }
                     current["masked"] += sum(not self.store.is_masked(key) for key in matches)
-                    self.store.apply_groups(matches)
+                    self.store.apply_groups(matches, proposed=True)
                     current["timer"] = self.root.after(1, lambda: self._apply_regex_masks(current))
 
                 try:
@@ -2067,7 +2051,7 @@ class CellReview:
             self._load_ranges_then(ranges, apply, label=names[0], action="仮名化")
 
     def _apply_mask(self, targets, clear, names, confirm):
-        changed = {k: v for k, v in targets.items() if self.store.group_for(k) != v}
+        changed = {k: v for k, v in targets.items() if self.store.group_for(k) != v or self.store.is_proposed_mask(k)}
         if not changed:
             self.status.set(f"変更はありません．仮名化できるのは，選択範囲内の文字列と数値です．")
             return

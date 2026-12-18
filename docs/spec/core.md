@@ -6,12 +6,12 @@ profile: system
 mode: analysis
 status: draft
 created: 2026-12-17
-updated: 2026-12-18
+updated: 2026-12-19
 settings: ../../spec-settings.yaml
 unit: core
 ---
 
-# spsheet / core — 許可，履歴，接続，結果
+# spsheet / core — 許可，履歴，接続，結果，実行前保護
 
 [本編](SPEC.md)の「モジュール詳細」の分冊．出所の短縮パスは「ファイル・コンポーネント一覧」，BR番号は「業務ルールと権限」を参照する．
 
@@ -38,9 +38,11 @@ unit: core
 | `snapshot_policy` | ブック → `PolicySnapshot`．版，時刻，開示上限，自動開示，停止，規則，見出し範囲，追記先 | 別時点の規則と版を組み合わせない |
 | `compare_update` | 表示時のスナップショット，編集した項目，編集内容 → `PolicyUpdated`，`PolicyConflict`，`PolicyExpired` | 未編集項目を除外し，競合・期限切れ時は現状を返す |
 | `access_scopes` | ブック情報・タブ情報と範囲指定 → ID，行，列境界 | 表示名と保存されたIDの対応を確認する |
-| `projects` | 案件名・パスの各要素・提案ファイルのパス → 検査済みのパス | 保存先を検査し，公開時に同じディレクトリを指すか再確認する |
+| `projects` | 案件名・パスの各要素・提案ファイルのパス → 検査済みのパス | 案件・公開先のリンクを拒否し，公開時に同じディレクトリを指すか再確認する |
 
 〔コード: core/access.py:364–419，core/access_scopes.py，core/projects.py，read/publication.py〕
+
+`projects.direct` は検査対象のシンボリックリンクとジャンクションを拒否する．`_private_file` は非メモリの履歴DB，`errors.log`，`execution.lock` について同じリンク検査に加え，既存ハードリンクも拒否する．`access.run` は保存領域の作成前後に検査する．〔コード: core/projects.py:24，core/access.py:113,731–779〕
 
 ## 3. 永続化と復旧
 <!-- section: core-ledger -->
@@ -77,10 +79,22 @@ unit: core
 
 | テスト | 変更後に確認する事象 |
 |---|---|
-| [test_access.py](../../tests/test_access.py) | 旧DBの保全と初期化失敗時のロールバック，処理開始後の例外分類 |
+| [test_access.py](../../tests/test_access.py) | 旧DBの保全と初期化失敗時のロールバック，処理開始後の例外分類，保存先のリンク・ハードリンク拒否 |
+| [test_guard.py](../../tests/test_guard.py) | 合成イベントの構文解析，通常・開発モードの保護判定，拒否時に入力本文を出さないこと |
 | [test_migrate_v6_to_v7.py](../../tests/test_migrate_v6_to_v7.py) | v6→v7移行での設定・履歴・却下記録の保持とバックアップ |
 | [test_policy_snapshot.py](../../tests/test_policy_snapshot.py) | 版と設定の同時取得，未編集の期限切れ設定の保持 |
 | [test_sheets_contract.py](../../tests/test_sheets_contract.py) | 応答不一致時の非成功，送信回数 |
 | [test_typed_results.py](../../tests/test_typed_results.py) | 公開結果・見送り/却下位置・申し送りと機械応答の整合 |
 
-〔コード: tests/test_access.py，tests/test_migrate_v6_to_v7.py，tests/test_policy_snapshot.py，tests/test_sheets_contract.py，tests/test_typed_results.py〕
+〔コード: tests/test_access.py，tests/test_guard.py，tests/test_migrate_v6_to_v7.py，tests/test_policy_snapshot.py，tests/test_sheets_contract.py，tests/test_typed_results.py〕
+
+## 5. AI操作の実行前保護
+<!-- section: core-guard -->
+
+`guard.main` は標準入力のツールイベントを `read_event` で共通操作へ変換し，`decide` が保護方針を判定する．Codex・Claude Code形式とAntigravity形式を扱い，BashはTree-sitter，PowerShellは `pwsh` の構文解析器でコマンド列を取り出す．拒否時は各ハーネス形式の応答を返し，Antigravity形式では許可も明示する．対象コマンドを実行したり，指定ファイルの内容を開いたりはしない．〔コード: core/guard.py:294,1146–1204，core/guard_syntax.py:24–100〕
+
+認証情報，許可・履歴・個人保存領域，受け取った共有値の書き込み，Google APIへの直接通信，人が行う管理・適用操作を拒否する．通常モードではソース・フック本体の変更も拒否する．`SPSHEET_GUARD_DEV=1` の開発モードでは一部の開発操作を許可するが，人専用操作や認証情報の保護は残る．モードの切替は人が行う．〔コード: core/guard.py:1020–1143，core/protection.py:50〕
+
+イベント形式や構文を解釈できない場合と解析器が利用できない場合は拒否する．このフックは届いた操作イベントを検査する誤操作防止策であり，サンドボックスではない．設定が無効・未登録の環境や，ファイルへ保存後に実行する任意コードまでは検査できない．実ハーネスでの有効性は導入環境ごとに確認する．〔コード: core/guard.py:1176–1206，core/guard_syntax.py〕〔資料: docs/developer/hooks.md，判定の仕組み〕
+
+合成イベントでの拒否条件と通常・開発モードの差は [test_guard.py](../../tests/test_guard.py) で確認する．この試験は実際の鍵・許可データを使わず，フック設定が導入環境で有効かどうかは代替しない．〔コード: tests/test_guard.py〕

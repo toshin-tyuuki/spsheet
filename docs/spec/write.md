@@ -6,7 +6,7 @@ profile: system
 mode: analysis
 status: draft
 created: 2026-12-17
-updated: 2026-12-18
+updated: 2026-12-19
 settings: ../../spec-settings.yaml
 unit: write
 ---
@@ -18,7 +18,7 @@ unit: write
 ## 1. 提案ファイルと実行経路
 <!-- section: write-input -->
 
-[cli.main](../../packages/spsheet-write/src/spsheet_write/cli.py) は `plan` は提案を検査して保存する．送信を指定した場合は続けて `send` を実行する．`--send-for-review` を指定すると，自動適用を許可した操作も人が確認する．`review` は提案をオフラインで表示し，`apply` は確認付きで実行する．〔コード: write/cli.py:469,533〕
+[cli.main](../../packages/spsheet-write/src/spsheet_write/cli.py) は `plan` で提案を検査して保存する．送信を指定した場合は続けて `send` を実行する．`--send-for-review` を指定すると，自動適用を許可した操作も人が確認する．`review` は提案をオフラインで表示し，`apply` は確認付きで実行する．〔コード: write/cli.py:469,533〕
 
 | 型 | 構成 | 入力検査・保存 |
 |---|---|---|
@@ -34,6 +34,7 @@ spsheet が Sheets に変更を送るとき，一つの操作が複数のAPIリ�
 
 1. `engine.process` は依頼を受け付けて試行を作り，照合元データが同じ案件のものか確認する．送信前に `Store.without_vetoed_groups` でスプレッドシート単位の却下記録（`write_vetoes`・`write_veto_members`）を照合し，全組が却下済みなら `vetoed` で受付停止，一部却下なら残りの組だけを処理して `denied_ops` に原案番号を返す．見送り済み提案の再送は継続許可があっても確認画面を開く．`Store.decide` は必要な許可の種類と人の確認が必要かを判定する．照合条件を含む提案や，既存タブの書式・入力規則・条件付き書式・並べ替えは人の確認が必要になる．BR-022 を参照．〔コード: write/engine.py の Store・process〕
 2. `approval_groups` はタブ，指定グループ，名前付き範囲ID，ピボットテーブルの参照元，数式の依存関係を調べ，まとめて承認する操作を決める．既存タブでグループを指定すると，同じタブというだけでは一律にまとめない．同じ変更案の確認中は式ごとに解析結果を保存し，選択を変えるたびに依存関係を照合する．動的参照や解析警告で依存先を特定できない場合は，その式を含む操作をタブや名前付き範囲の定義操作すべてとまとめる．`selected_plan` は元の操作順と識別子を保つ．〔コード: write/changes.py:1161–1243〕
+   同じ変更案で作成するタブへの `write` に含まれる `null` と空文字列は削除権限を必要とせず，消去として警告しない．同じ組に既存タブの消去などがあれば組全体を初期選択から外す．〔コード: write/changes.py の destructive・default_choices・review_rows，write/engine.py の classify〕
 3. `snapshot` はメタデータと変更対象・照合範囲の現在値を取得し，操作をAPI形式に変換する．削除の影響も調べ，`omit_unchanged` で変更のない部分を除く．`checks` で指定した範囲は照合し，変更しない．〔コード: write/changes.py:791,1027,1119〕
 4. [approval.issue](../../packages/spsheet-write/src/spsheet_write/approval.py) が `ReviewTicket` を作る．`Approved` は承認元と追加の影響確認を持つ．削除の影響を人が追加確認したときも，同じチケットを使う．〔コード: write/approval.py:17–85〕
 5. 変更を選ぶ画面で差分と組ごとの却下・申し送りを確認できる．書式変更はセルごとに変わる項目を変更前後で示す．[ReviewSelection](../../packages/spsheet-write/src/spsheet_write/sheet_review.py) は，選択した操作の差分と承認対象に同じ取得結果を使う．選択を変えると直前の差分を取り消し，新しい差分を取得するまで適用できない．未選択の操作には変更案だけを表示する．〔コード: write/cli.py，write/formatting.py，write/sheet_review.py:85,101,107〕

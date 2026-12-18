@@ -1446,6 +1446,37 @@ class ScreenTest(unittest.TestCase):
         self.assertEqual(self.app.store.count, 12)
         self.assertEqual(self.app.store.masked_count, 0)
 
+    def test_ignore_only_removes_masks_applied_by_the_proposal(self):
+        area = parse_range("'名簿'!A2:A4")
+        for options in (dict(groups=((area, "生徒"),)),
+                        dict(mask_rules=((area, "生徒", "部分一致", "サンプル"),)),
+                        dict(mask_rules=((area, "生徒", "正規表現", "^サンプル"),))):
+            with self.subTest(options=options):
+                self.make_suggested(rc.Suggestion(SID, (area,), **options))
+                app = self.app
+                first, second, third = [("名簿", row, 1) for row in range(2, 5)]
+                app.store.apply_groups({first: "生徒"})
+                app.approve_suggestion()
+                self.settle()
+                self.assertEqual(app.store.masked_count, 3)
+                before = app.store.payload()
+                app._apply_mask({second: "生徒"}, False, [], False)
+                self.assertEqual(app.store.payload(), before)
+                app.undo()
+                self.assertTrue(app.store.is_proposed_mask(second))
+                app.redo()
+                app.toggle_ignore_proposed_masks()
+                self.assertEqual(app.store.count, 3)
+                self.assertEqual(app.store.masked_metadata(),
+                                 {first: ("生徒", "string"), second: ("生徒", "string")})
+                self.assertFalse(app.store.is_masked(third))
+                after = app.store.payload()
+                self.assertEqual([c.get("masked", False) for c in after["cells"]], [True, True, False])
+                app.undo()
+                self.assertTrue(app.store.is_proposed_mask(third))
+                app.redo()
+                self.assertEqual(app.store.payload(), after)
+
     def test_approve_suggestion_prompts_when_existing_mask_conflicts(self):
         area = parse_range("'名簿'!A2:B3")
         self.make_suggested(rc.Suggestion(SID, (area,), groups=((parse_range("'名簿'!A2:A3"), "生徒"),)))

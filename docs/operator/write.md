@@ -82,7 +82,7 @@ uv run --locked --no-sync spsheet-write plan --project 受付管理 --changes dr
 | --- | --- |
 | add | `rows` 行，`cols` 列の新規タブ |
 | rename / delete | 改名先は `title`．タブ全体の削除は追加項目なし |
-| write | `range` と同じ形の二次元配列 `values`．同じセルを複数の `write` で指定しない．文字列，数値，真偽値，消去用の `null`，数式用の `{"formula":"=A2+B2"}` を指定．文字列の先頭の = は文字のまま |
+| write | `range` と同じ形の二次元配列 `values`．同じセルを複数の `write` で指定しない．文字列，数値，真偽値，空欄用の `null`，数式用の `{"formula":"=A2+B2"}` を指定．既存タブでは `null` と空文字列を消去として扱う．同じ案で作成するタブではどちらも削除・消去に数えない．文字列の先頭の = は文字のまま |
 | append | 最終データ行の下にA列から追記．`values` は列数のそろった二次元配列で，文字列・数値・真偽値に限る．例 `{"op":"append","sheet":"記録","values":[["2026-12-14",42]]}` |
 | insert / remove / move | `axis` は ROWS または COLUMNS．`start` は1から数えた位置，`count` は行数・列数．移動は操作前の位置 `before` の直前へ |
 | sort | `range` を `column`（例 C）で並べ替える．`order` は ASCENDING または DESCENDING．見出しを除いて指定する |

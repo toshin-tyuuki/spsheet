@@ -56,7 +56,7 @@ def classify(plan, managed):
     manual = bool(plan.checks)
     for item in plan.changes:
         op, name = item["op"], item["sheet"]
-        if destructive(item):
+        if destructive(item, plan.tabs):
             required.add("delete")
         if name not in plan.tabs:
             required.add("create")
@@ -817,7 +817,7 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
             raise ReviewError("試行状態を確認できません．", reason="history_db")
         if decision != "許可" or require_review:
             groups = approval_groups(plan, _analysis_cache=session.formula_analyses)
-            if len(groups) > 1 or any(destructive(item) for item in plan.changes):
+            if len(groups) > 1 or any(destructive(item, plan.tabs) for item in plan.changes):
                 return show_manual_review(http)
         reviewed = sheet_review.target(http, plan)
         if reviewed.title:

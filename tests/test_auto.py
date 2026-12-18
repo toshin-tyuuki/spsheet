@@ -420,6 +420,19 @@ class AutoTest(unittest.TestCase):
         self.assertEqual(self.store.db.execute("SELECT state FROM attempts").fetchone()[0], "ABORTED_PRE_SEND")
         self.assertEqual(self.store.db.execute("SELECT status FROM jobs").fetchone()[0], "禁止")
 
+    def test_blank_initialization_respects_create_and_existing_clear_permissions(self):
+        self.store.update(SID, {"delete": ("禁止", 0), "create": ("確認", 0)})
+        initialize = op("write", "入力", range="A1:B1", values=[[None, ""]])
+        proposal = plan(ADD, initialize)
+        self.assertEqual(self.store.decide(proposal), "確認")
+        self.allow("create")
+        self.assertEqual(self.store.decide(proposal), "許可")
+        formula = op("write", "入力", range="C1", values=[[{"formula": "=1"}]])
+        self.assertEqual(self.store.decide(plan(ADD, initialize, formula)), "確認")
+        for blank in (None, ""):
+            clear = op("write", range="A1", values=[[blank]])
+            self.assertEqual(self.store.decide(plan(ADD, initialize, clear)), "禁止")
+
     def test_expiry_and_scope(self):
         self.store.update(SID, {"create": ("許可", int(time.time())-1)})
         self.assertEqual(self.store.decide(PLAN), "確認")

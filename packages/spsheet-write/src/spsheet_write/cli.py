@@ -740,7 +740,7 @@ def _main(argv):
                 names = "・".join(dict.fromkeys(edit["file"] for edit in proposal.edits))
                 print(f"GASの変更案 {len(proposal.edits)} 件（{names}）")
             else:
-                count = sum(destructive(item) for item in proposal.changes)
+                count = sum(destructive(item, proposal.tabs) for item in proposal.changes)
                 print(f"変更案 {len(proposal.changes)} 件（削除・消去を含む操作 {count} 件）")
             print(f"提案の保存先　{path.resolve()}")
         else:

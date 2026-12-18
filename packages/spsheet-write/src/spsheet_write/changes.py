@@ -331,7 +331,7 @@ def compile_changes(plan, meta=None, *, allocations=None, titles=None):
                         v = entered(value)
                         batch.formulas |= "formulaValue" in v
                         cells.append({"userEnteredValue": v} if v else {})
-                        if value is None and meta is None:
+                        if value is None and meta is None and name in tabs:
                             batch.deletions.append(f"{show(name)} {cell(r+1,c+1)} の値を消去")
                     data.append({"values": cells})
                 request = {"updateCells": {"range": grid, "rows": data, "fields": "userEnteredValue"}}
@@ -786,8 +786,13 @@ def review_rows(plan, batch, previous=None, removed=()):
                     if old:
                         overwritten += 1
                     prefix = display_observation(data) + " → "
-                risk = "danger" if not new else "warn" if old or "formulaValue" in new else ""
-                after = display(new) if new else "消去（空白）"
+                if new:
+                    risk = "warn" if old or "formulaValue" in new else ""
+                    after = display(new)
+                elif name in plan.tabs:
+                    risk, after = "danger", "消去（空白）"
+                else:
+                    risk, after = "", "空白"
                 notes.append((f"    {cell(y+1, x+1)}　{prefix}{after}", risk))
         details[number] = notes or [("    値の変更なし", "")]
     if batch.rich:
@@ -822,7 +827,7 @@ def review_rows(plan, batch, previous=None, removed=()):
     # One line block per operation: details can never shift the next operation's ID.
     for number, (line, item, op_id) in enumerate(zip(batch.lines, plan.changes, op_ids, strict=True), 1):
         operation, *extra = line.split("\n")
-        tag = "danger" if destructive(item) else ""
+        tag = "danger" if destructive(item, plan.tabs) else ""
         yield ReviewRow(operation, tag or "heading", operation, op_id, "operation")
         for text in extra:
             yield ReviewRow(text, tag, operation, op_id, "detail")
@@ -1281,10 +1286,11 @@ def omit_unchanged(plan, batch, previous):
     batch.payload = check_batch_budget(batch)
 
 
-def destructive(item):
+def destructive(item, existing_tabs=None):
     return (item["op"] in ("delete", "remove", "unname")
             or item.get("action") == "delete" or item.get("clear") is True
-            or (item["op"] == "write" and any(v is None or v == "" for row in item["values"] for v in row)))
+            or (item["op"] == "write" and (existing_tabs is None or item["sheet"] in existing_tabs)
+                and any(v is None or v == "" for row in item["values"] for v in row)))
 
 
 def approval_groups(plan, *, _analysis_cache=None):
@@ -1355,7 +1361,7 @@ def approval_groups(plan, *, _analysis_cache=None):
 
 def default_choices(plan, groups):
     """A group with a deletion or clear starts unselected: the person opts in, and it is not read before."""
-    return [not any(destructive(plan.changes[i]) for i in group) for group in groups]
+    return [not any(destructive(plan.changes[i], plan.tabs) for i in group) for group in groups]
 
 
 def selected_plan(plan, groups, selected, *, _analysis_cache=None):

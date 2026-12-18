@@ -7,7 +7,7 @@ profile: system
 mode: analysis
 status: draft
 created: 2026-12-17
-updated: 2026-12-18
+updated: 2026-12-19
 settings: ../../spec-settings.yaml
 requirements: []
 scope:
@@ -33,6 +33,7 @@ relations_search:
 
 spsheet は，人と実行AIが Google Sheets の調査や変更を行うローカルツールである．〔ヒアリング〕
 読み取り時は開示する情報を絞って案件内に保存する．書き込み時は承認内容と送信内容を照合し，結果を記録する．〔コード: read/execution.py，write/cli.py〕
+設定された実行前フックはAIのツール操作を解析し，保護対象へのアクセスと人専用操作を拒否する．〔コード: core/guard.py，core/guard_syntax.py〕
 Google Apps Script（GAS）では，人が配置したソースを読み込み，変更後のファイルを非公開の候補として人に渡す．〔コード: read/gas.py，write/gas.py〕
 シートの更新やファイルの公開に成功しても，履歴の保存や依頼者への応答が失敗することがある．〔コード: core/outcome.py，read/publication.py，write/engine.py〕
 
@@ -143,11 +144,11 @@ spsheet のコードを参照する際は，次の表の単位名を実装ディ
 
 | 単位 | 実装ディレクトリ | 主な責務 |
 |---|---|---|
-| core | [spsheet_core](../../packages/spsheet-core/src/spsheet_core/) | Googleへの接続，案件管理，排他制御，許可判定，履歴と結果・申し送りの記録，依頼の転送 |
+| core | [spsheet_core](../../packages/spsheet-core/src/spsheet_core/) | Googleへの接続，案件管理，保存先のリンク保護，実行前の操作判定，排他制御，許可判定，履歴と結果・申し送りの記録，依頼の転送 |
 | read | [spsheet_get](../../packages/spsheet-read/src/spsheet_get/) | 取得，構文解析，開示，公開，表示・検査 |
 | write | [spsheet_write](../../packages/spsheet-write/src/spsheet_write/) | 変更案の検査，現状の取得，承認，重複防止，変更の適用，GAS候補の作成 |
 | auto | [spsheet_auto](../../packages/spsheet-auto/src/spsheet_auto/) | 待受け，管理画面，診断 |
-| 共通 | [benchmarks](../../benchmarks/)，[tests](../../tests/) | 数式・構造の性能測定，合成データ・モックによる契約検査 |
+| 共通 | [benchmarks](../../benchmarks/)，[tests](../../tests/) | 合成データで数式解析・構造抽出を測定し，オフライン数式コーパス比較とモック契約検査を行う |
 
 ## 6. サブシステム間インターフェース
 <!-- section: interfaces -->
@@ -161,6 +162,7 @@ spsheet は直接実行と受信方式で同じ関数を使う．読み取りは
 | auto → write | `write` を提案に復元し `review` と `project` を `execute_local` に渡す |〔コード: auto/server.py，write/changes.py〕|
 | write → read | 数式の名前解決，共有セルの証跡，GAS世代・仮名の照合 |〔コード: write/changes.py，write/gas.py〕|
 | 各実行部 → core | `PolicySnapshot`，試行ID，`Outcome`．書き込み用 `Store` が共通 `Store` を拡張 |〔コード: core/access.py，core/outcome.py，write/engine.py〕|
+| AIエージェント → core | `tool_name`/`tool_input` または `toolCall` のイベントJSONを受け，拒否を対応形式で返す（Antigravity形式では許可も明示） |〔コード: core/guard.py:294,1176,1192〕|
 
 機械可読形式 `spsheet.result/7` では，終了コードに加えて `status` と `effect` を確認する．例えば `no_change` と `applied` はともに 0，`unknown` と `applied_unrecorded` はともに 3 である．1 は拒否・見送り等，2 は入力不正，4 は別の依頼を処理中で今回の依頼を開始できなかったことを示す．見送り・却下の位置（`skipped_cells`，`denied_cells`，`denied_ops`）と任意の申し送り（`feedback`，本文は履歴DBに保存しない）もこの形式で返す．〔コード: core/outcome.py:10，core/feedback.py〕
 
@@ -185,7 +187,7 @@ flowchart LR
 |---|---|---|
 | 参照・Sheets | メタデータ・グリッドの取得，一括更新 |〔コード: core/google.py，read/structure.py，write/changes.py〕|
 | 参照・GAS | ファイル連携．Apps Script APIでの取得・反映・実行は対象外 |〔資料: [GAS設計](../developer/gas.md)，冒頭，2026-12-17〕|
-| 被参照・実行AI | 取得依頼，変更案，機械向け結果 |〔資料: [依頼結果](../operator/results.md)，AGENTS.md，2026-12-17〕|
+| 被参照・実行AI | 設定された実行前フックでの操作判定，取得依頼，変更案，機械向け結果 |〔コード: core/guard.py〕〔資料: [依頼結果](../operator/results.md)，AGENTS.md，2026-12-17〕|
 | 被参照・人 | 確認画面，管理，照合，再確認 |〔資料: [運用](../user/auto.md)，[変更](../user/write.md)，2026-12-17〕|
 
 ## 8. ファイル相関表
@@ -199,6 +201,8 @@ spsheet の機能を変更するときは，次の経路に沿って呼び出し
 | 開示設定 |〔コード: core/permissions.py → core/access.py → read/execution.py → read/publication.py〕| 画面を開いた後に許可を取り消すと公開が止まるか |
 | 数式の解釈 |〔コード: read/syntax.py → read/formula.py → read/structure.py，write/changes.py〕| 集約結果と変更グループの依存判定 |
 | 共有形式・仮名 |〔コード: read/redact.py → read/cell_selection.py → read/cell_exports.py → write/changes.py，auto/cli.py〕| 形式の版，決定的仮名と移出入，ブック，ハッシュ，照合用範囲 |
+| 案件・ローカル保存先 |〔コード: core/projects.py → core/access.py，read/publication.py，read/cell_exports.py，read/gas.py〕| 案件内のリンク拒否，履歴・ロック・ログのハードリンク拒否，公開先とGAS取込先のパス検査 |
+| AI操作の実行前判定 |〔コード: core/guard.py → core/guard_syntax.py，core/protection.py〕| イベント解釈，構文解析，保護パス・人専用操作の拒否，判定不能時の拒否，モード別の境界 |
 | 変更案の操作・却下 |〔コード: write/changes.py → write/engine.py → write/sheet_review.py → write/approval.py → core/google.py，auto/cli.py〕| 権限分類，承認単位，却下記録，送信内容，応答検査 |
 | GASの世代形式 |〔コード: read/gas.py → read/cell_exports.py → write/gas.py〕| 部分共有，公開世代と原本の対応，却下記録，候補の配置結果 |
 
@@ -207,7 +211,7 @@ spsheet の機能を変更するときは，次の経路に沿って呼び出し
 
 spsheet の各分冊では，入力から出力までの処理，異常時の挙動，回帰テストを確認できる．〔コード: packages/*/pyproject.toml〕
 
-- [core — 許可，履歴，接続，結果](core.md)
+- [core — 許可，履歴，接続，結果，実行前保護](core.md)
 - [read — 数式解析，開示，公開証跡](read.md)
 - [write — 差分，承認，予約，適用](write.md)
 - [auto — 受信プロトコル，管理，診断](auto.md)
@@ -232,7 +236,7 @@ flowchart LR
 | 人が操作する画面 | 表示契機と入力・出力 | 関連ルール | 出所 |
 |---|---|---|---|
 | 構造 | 確認時に開示水準を選び，必要なら申し送りを添える．今回の結果と今後の許可保存は別に返す | BR-004，BR-009，BR-023 |〔コード: read/execution.py〕|
-| セル | 初期の共有対象は空．範囲を分割して読み込み，検索結果を一括操作できる．共有対象の選択と仮名化は別操作で，条件を指定して案件内で同じ仮名を使える．却下・見送りの位置と申し送りを返す | BR-005～BR-007，BR-023 |〔コード: read/review_cells.py，read/cell_selection.py〕|
+| セル | 初期の共有対象は空．範囲を分割して読み込み，検索結果を一括操作できる．AI提案の範囲を追加すると選択と仮名化を同時に適用するが，仮名化の無視を切り替えて選択を保てる．手動の仮名化と選択は別操作で，条件を指定して案件内で同じ仮名を使える．却下・見送りの位置と申し送りを返す | BR-005～BR-007，BR-023 |〔コード: read/review_cells.py，read/cell_selection.py〕|
 | GAS | 貼り付け・ファイル・フォルダからの取り込み，ファイル単位の部分共有，構文色分け・行番号・検索付きプレビュー，変更候補の却下とコピー，申し送りを扱う | BR-008，BR-019，BR-022，BR-023 |〔コード: read/gas.py，write/gas.py〕|
 | Sheets変更 | 組ごとの選択・却下と部分適用，セル単位の書式変更前後，警告，必要なら削除影響と申し送りを確認 | BR-014，BR-016，BR-022，BR-023 |〔コード: write/cli.py，write/sheet_review.py，write/approval.py〕|
 | 管理 | 許可と対象範囲を設定し，自動実行を一時停止できる．試行の詳細の表示，仮名生成情報の移出入，結果不明の書き込みの照合，却下の解除，動作環境の確認，診断情報のコピーに対応する | BR-001，BR-003，BR-022 |〔コード: auto/cli.py，core/permissions.py〕|
@@ -252,14 +256,14 @@ spsheet が依頼を受け付けてから結果を返すまでの判定条件を
 | BR-004 | 構造の詳細依頼 | 詳細を求めるときは理由を付け，人が今回の開示を決める | `--request-detail` は印字可能な1～200文字で，空白だけの指定は不可．指定時は自動許可でも確認 | 入力不正は拒否，見送り時は取得しない | 引数検査・画面・コード |〔コード: read/execution.py:61,588〕|
 | BR-005 | 見出し | 各範囲は1行．自動取得は許可範囲内に限る | 「許可」で仮名化提案（`--mask-group`・`--mask-if`）がなく，各範囲が同じタブID・行の一つの登録区間に収まる．取得前後は全範囲を一括照合し，各範囲の取得直前にも再確認する | 複数行は拒否，範囲外は確認へ．途中の失効は停止 | 実行部・許可DB |〔コード: read/execution.py:106,744，core/access.py:627〕|
 | BR-006 | セル範囲の提案 | 候補と仮名化条件を小さく区切る | `--suggest` は最大12件，1件あたり200セル以下．`--mask-if` は最大12件（部分一致・完全一致・正規表現，同じセルには異なるグループを指定できない）．正規表現の照合は別プロセスで実行し，制限時間を設ける．理由は600文字以下 | 引数エラーまたは照合打ち切り | 引数検査・実行部・コード |〔コード: read/cell_args.py:119,145，read/regex_search.py〕|
-| BR-007 | セルの開示 | 人が選んだセルだけを共有する | 案件指定時は案件鍵による決定的仮名（`redact.Pseudonyms.cell_value`）を付与．未共有の提案位置は `denied_cells` と `skipped_cells` に分けて返す | 選択しなかったセルの値は含めない．見送り時は共有しない | 画面・出力処理・コード |〔コード: read/cell_selection.py:743，read/execution.py:802〕|
+| BR-007 | セルの開示 | 人が選んだセルだけを共有する | 提案範囲の追加は選択と提案仮名化を同時に適用する．無視を選べばAI提案で設定した仮名化だけを解除し，以後の提案追加では仮名化しない．同名の手動設定とセルの選択は保つ．既存の別グループと競合すると上書き・維持・取消を確認する．案件指定時は案件鍵による決定的仮名（`redact.Pseudonyms.cell_value`）を付与．未共有の提案位置は `denied_cells` と `skipped_cells` に分けて返す | 選択しなかったセルの値は含めない．仮名化条件の照合に失敗した場合は範囲追加も取り消す．見送り時は共有しない | 画面・出力処理・コード |〔コード: read/review_cells.py，read/cell_selection.py:743，read/execution.py:802〕|
 | BR-008 | GASの対象 | スプレッドシートに紐づくGASと独立型を区別し，選択ファイルだけ共有する | `--id` と `--standalone` のどちらかを1回指定．確認画面でファイル単位の除外可（除外分は件数のみ公開）．独立型の詳細開示は今回限り | 指定不正・不一致で停止．0件時は共有不可 | 引数検査・画面・実行部・コード |〔コード: read/execution.py の _perform，read/gas.py の GasReview.share〕|
 | BR-009 | 公開時の権限 | 確認後の権限変更を見落とさない | 公開直前にブック別・全体の設定の版と現在の許可を確認．独立型では全体の版を確認．GASで詳細を開示する参照先も検査 | 公開を中止 | 実行部・許可DB |〔コード: read/execution.py:555，read/publication.py:60〕|
-| BR-010 | 公開先 | 別案件への混入・上書きを防ぐ | 案件と親ディレクトリが同じ実体を指し，公開先が種別ごとの所定の位置にあり，同名のファイルやディレクトリがないことを確認 | 同名のファイルやディレクトリを残して停止 | 公開処理・コード |〔コード: read/publication.py:26〕|
+| BR-010 | 公開先 | 別案件への混入・上書きを防ぐ | 案件と親ディレクトリが同じ実体を指し，公開先が種別ごとの所定の位置にあり，検査する案件・公開先パスにシンボリックリンクやジャンクションがなく，同名のファイルやディレクトリがないことを確認 | リンクや同名の項目があれば公開前に停止 | 公開処理・コード |〔コード: core/projects.py:24，read/publication.py:26〕|
 | BR-011 | 管理タブ | 作成済みタブの管理権限を別タブに流用しない | 対象ブック内のタブIDと名前の組が managed と一致 | 既存の通常編集なら edit に分類 | 実行部・履歴DB |〔コード: write/engine.py:48〕|
 | BR-012 | 追記範囲 | 自動追記は登録済みタブに限る | 既存タブへの追記先が1件以上あり，全タブのIDが許可リストに登録済み | 手動確認へ移る | 実行部・許可DB |〔コード: write/engine.py:92〕|
 | BR-013 | 自動適用 | 手動確認を要する変更を自動で送らない | 必要な操作が1件以上あり，すべて「許可」．`classify` の `manual` は偽で，確認の指定がなく，差分の `rich`，`formulas`，`overwrites` がすべて偽 | 禁止は停止，差分なしは送信省略，その他は確認 | 実行部・コードと許可DB |〔コード: write/engine.py:48,612〕|
-| BR-014 | 削除の選択 | 削除・消去を含む組は人が選ぶ | `delete`，`remove`，`unname`，`action` が `delete`，`clear` が真，または `write` の値に `null` がある場合は初期選択から外す | 未選択の組は送信対象外．空選択は拒否 | 選択処理・コード |〔コード: write/changes.py:1155,1227〕|
+| BR-014 | 削除の選択 | 削除・消去を含む組は人が選ぶ | `delete`，`remove`，`unname`，`action` が `delete`，`clear` が真，または既存タブへの `write` に `null` か空文字列がある場合は初期選択から外す．同じ案で作成するタブへの空欄入力は消去に含めない | 未選択の組は送信対象外．空選択は拒否 | 選択処理・コード |〔コード: write/changes.py の destructive・default_choices〕|
 | BR-015 | 一括送信量 | 一度に扱う変更量を制限 | 生成した `requests` が2,000件以下で，リクエスト本文が2,000,000バイト以下 | 分割を促し停止 | 変換処理・コード |〔コード: write/changes.py:461〕|
 | BR-016 | 承認の一致 | 確認した変更だけを送る | 同じタブIDで現状を再取得し，元の変更案，操作の選択と順序，取得結果，表示内容，警告，削除の影響，送信データを含む承認チケット全体を照合 | 差異の種類を返し未送信で停止 | 実行部・コード |〔コード: write/approval.py:43,86，write/sheet_review.py:29〕|
 | BR-017 | 重複防止 | 同じ変更・追記の二重送信を防ぐ | 元の変更案に禁止操作がないか，選択した操作の許可と予約，追記キーを送信前に確認．拒否後の再確認と直前の追記を指定した再入力では履歴も照合 | 既存予約・未確定・承認不一致で停止 | 実行部・履歴DB |〔コード: write/engine.py:276,303,410〕|
@@ -269,6 +273,7 @@ spsheet が依頼を受け付けてから結果を返すまでの判定条件を
 | BR-021 | 受信結果 | 受信側で処理した可能性があれば人が照合 | 依頼の送信開始後に切断した場合や，受信した結果を公開形式に戻すと元の応答と異なる場合，終了コードが一致しない場合 | `unknown` を返し，再送しない | 転送部・コードと運用 |〔コード: core/receiver.py:101〕|
 | BR-022 | 変更の却下と見送り再送 | 却下した操作を再送させず，見送り案は再送時も確認する | `write_vetoes`・`write_veto_members` でSheetsの依存組/操作（スプレッドシート単位）とGAS編集（ブックまたは独立型単位）の却下を保持し，送信・出力前に照合．見送り済み案は継続許可でも確認画面を開く | 全却下は `vetoed` で停止，一部却下は残りを確認し `denied_ops` を返す．一部却下して残りを見送ると `mixed` | 実行部・履歴DB |〔コード: write/engine.py の Store.without_vetoed_groups，write/gas.py の reject_selected〕|
 | BR-023 | 申し送り | 確認画面で入力した申し送りは，同じ依頼の結果にだけ含める | `Feedback` の入力は1件につき1行で500文字以内，合計4,000文字以内．共有・承認・見送り・却下を明示したときに `feedback` として返し，履歴DBには保存しない．`Esc`/×は破棄確認のみ | 入力条件を満たさなければ画面で拒否．新たな承認の根拠にはしない | 画面・結果投影・コード |〔コード: core/feedback.py，core/outcome.py:154,237〕|
+| BR-024 | AI操作の実行前保護 | 対応するツールイベントを保護方針に照らして判定する | 認証・許可・履歴・個人保存領域へのアクセス，Google APIへの直接通信，人専用操作，保護対象の書き込みを拒否する．通常モードでは本体・フック設定の変更も拒否し，開発モードだけ人が用意した環境で許可する | 構文解析不能，未対応・不正なイベント，解析器の異常時は拒否．この判定はサンドボックスではなく，イベントがフックへ届かない操作を防がない | 実行前フック・運用モード |〔コード: core/guard.py，core/guard_syntax.py，core/protection.py，tests/test_guard.py〕|
 
 BR-004 では，開示上限を「限定」に保ったまま，今回だけ「詳細」を選べる．保存した上限に基づいて詳細を開示する場合は，公開時にも上限が「詳細」であることを確認する．次回以降の自動許可と自動開示の設定は，取得と履歴の記録が済んでから保存する．〔コード: read/execution.py:595–638,837–856〕
 
@@ -323,7 +328,7 @@ spsheet はローカルの uv ワークスペースで動く．ルートのプ�
 |---|---|---|
 | 実行 | Python 3.14以上，SQLite，画面にはTkとデスクトップ |〔コード: pyproject.toml，core/access.py，auto/diagnostics.py〕|
 | 接続 | google-auth 2.63.7以上，gspread 6.2.1以上 |〔コード: packages/spsheet-core/pyproject.toml〕|
-| 解析 | Lark 1.3.1以上，tree-sitter 0.27.0以上，tree-sitter-javascript 0.25.0以上 |〔コード: packages/spsheet-read/pyproject.toml〕|
+| 解析・実行前判定 | Lark 1.3.1以上，tree-sitter 0.27.0以上，tree-sitter-javascript 0.25.0以上，tree-sitter-bash 0.25.1以上 |〔コード: packages/spsheet-core/pyproject.toml，packages/spsheet-read/pyproject.toml〕|
 | 表示 | Pygments 2.19以上（GAS共有プレビューの構文色分け） |〔コード: packages/spsheet-read/pyproject.toml，read/gas.py〕|
 
 開発手順は `uv sync --locked`，`uv run --locked --no-sync python -m unittest discover -s tests -v`，`uv audit --locked`．履歴DBの更新では同じDBを使う処理を停止し，副ファイルと公開記録・候補も保全する．シートの更新後にDBだけを以前の状態に戻すと，適用済みの変更を検出できず，二重に送信するおそれがある．〔資料: [開発者ガイド](../developer/README.md)，[更新手順](../developer/integration-db.md)，2026-12-17〕
@@ -337,7 +342,7 @@ spsheet の実行場所と接続設定は人が管理する．〔資料: AGENTS.
 |---|---|---|---|
 | `SPSHEET_RECEIVER` | BR-020 の方式選択 | 方式指定 |〔コード: core/receiver.py〕|
 | `SPSHEET_WRITE_KEY` | 書き込み用の認証ファイルを指定する場合は絶対パスを使う | 認証先情報 |〔コード: core/google.py:197〕|
-| `SPSHEET_GUARD_DEV` | 開発専用端末の区別 | 保護設定 |〔資料: docs/developer/README.md，2026-12-17〕|
+| `SPSHEET_GUARD_DEV` | 開発用モードの選択．人が環境を用意する | 保護設定 |〔コード: core/protection.py:50，core/guard.py〕〔資料: docs/developer/README.md〕|
 | `SPSHEET_CAPTURE_TK` | 合成画面の撮影用 | テスト設定 |〔資料: docs/developer/README.md，2026-12-17〕|
 
 ## 14. 要確認・課題一覧
@@ -350,6 +355,8 @@ spsheet の導入先で確認する項目と，確認済みの範囲を示す．
 | Q-001 | 要確認 | 外部との参照関係 | 【要確認】別OSユーザーで受信する構成で，公開先と非公開領域のアクセス権が意図どおりか | 導入環境の管理者 |
 | Q-002 | 解決 | 業務ルールと権限 | （解決: 2026-12-17）使用中のAI環境で実行前フックの起動を確認済み．〔ヒアリング〕 | 導入担当者・[導入手順](../user/agent-installation.md) |
 | Q-003 | 要確認 | サブシステム間インターフェース | 【要確認】開発者は，実シートでの受入試験とライブラリが応答の整合性を保証すると考えている．〔ヒアリング〕現行の応答検査のうち，どの操作をどの版で試験したかを照合する． | 保守担当者・受入試験の対象操作と対象版 |
+| Q-004 | 実装済み | 画面仕様・BR-007 | 「AIの仮名化を無視」では，AIが設定した仮名化だけを解除する．〔[CHG-20261219-ai-mask-origin](changes/CHG-20261219-ai-mask-origin.md)〕 | 保守担当者 |
+| Q-005 | 実装済み | 画面仕様・BR-014 | 新規タブへの `null` と空文字列の入力を削除・消去の判定から除外した．〔[CHG-20261219-new-tab-blank-write](changes/CHG-20261219-new-tab-blank-write.md)〕 | 保守担当者 |
 
 Q-003 の確認範囲を判断する際は，通信と応答の判定を分ける．Sheets の一括更新では，spsheet が HTTP セッションから直接応答を受け，対象ブック，応答件数，操作ごとの内容を検査する．例えばタブ追加では指定したタブIDとの一致，セル更新では空の応答オブジェクトを要求する．[オフライン契約試験](../../tests/test_sheets_contract.py)は Sheets API の Discovery 定義から抽出した資料と模擬応答を使う．〔コード: core/google.py:112–177，tests/test_sheets_contract.py:119–253〕
 
@@ -363,3 +370,6 @@ spsheet 本体の変更履歴は [CHANGELOG](../../CHANGELOG.md) を参照する
 | 2026-12-17 | なし | v0.5.1 の開発・リファクタリング向け初版．本編と4分冊 | Codex |
 | 2026-12-17 | なし | Q-002 の起動確認を反映し，Q-003 の確認対象を受入試験の対象版と操作範囲に限定 | Codex |
 | 2026-12-18 | なし | v0.7.0 実装（DB v7・却下テーブル・決定的仮名と移出入・申し送り・GAS部分共有とPygments構文色分け・管理画面比較/診断）に本編と4分冊を整合 | Antigravity |
+| 2026-12-19 | なし | 全体再監査を反映．実行前操作保護とBash構文解析依存，Q-004を記載し，ローカル保存先保護，AIセル提案と仮名化の連動，ベンチマーク対象も明記 | Codex |
+| 2026-12-19 | [CHG-20261219-ai-mask-origin](changes/CHG-20261219-ai-mask-origin.md) | Q-004を起票し，AI提案による仮名化だけを解除するよう修正 | Codex |
+| 2026-12-19 | [CHG-20261219-new-tab-blank-write](changes/CHG-20261219-new-tab-blank-write.md) | Q-005を起票し，新規タブの空欄入力を削除扱いしないよう修正 | Codex |

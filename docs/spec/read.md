@@ -6,7 +6,7 @@ profile: system
 mode: analysis
 status: draft
 created: 2026-12-17
-updated: 2026-12-18
+updated: 2026-12-19
 settings: ../../spec-settings.yaml
 unit: read
 ---
@@ -55,6 +55,10 @@ spsheet は数式を実行せずに構文を解析し，参照先と依存関係
 
 〔コード: read/redact.py の Pseudonyms.cell_value，read/cell_selection.py の SelectionStore.aliases，read/gas_redact.py，read/gas.py の GasReview・publish・verified_contents〕
 
+AI提案の範囲を追加すると共有対象の選択と提案仮名化を同時に適用する．「AIの仮名化を無視」では選択を保ったまま，AI提案で設定した仮名化だけを解除する．手動で同じグループを設定した場合は，提案の適用前後を問わず手動設定を保つ．設定元はUndo/Redoで復元し，共有結果や仮名の生成には含めない．既存の別グループと競合するセルがあれば上書き・既存維持・取消を確認し，正規表現の照合に失敗した場合は範囲追加と仮名化をまとめて戻す．無視中は仮名化提案との不一致警告を表示しない．〔コード: read/review_cells.py の approve_suggestion・toggle_ignore_proposed_masks・_existing_mask_conflicts・_apply_regex_masks〕
+
+GASの貼り付け・ファイル・フォルダ取り込みでは，案件に紐づく配置フォルダと保存先の各パス要素を検査し，新規ファイルを排他的に作成するため既存ファイルを上書きしない．案件識別用の `.spsheet-project-id` もシンボリックリンク・ジャンクションとハードリンクを拒否する．〔コード: read/gas.py の private_open・_drop_gas_folder・_drop_target・_copy_sources，read/cell_exports.py の _pseudonym_identity〕
+
 [Publication](../../packages/spsheet-read/src/spsheet_get/publication.py) は次の順で永続化する．この順序がファイルとDBの間で障害が起きた場合の照合点になる．〔コード: read/publication.py:42–88，read/execution.py:791〕
 
 1. 公開先と内容のSHA-256を含む参照を検査し，公開予定の記録 `PENDING` と試行 `VISIBLE_UNCONFIRMED` を同一トランザクションで確定する．
@@ -74,6 +78,6 @@ GASの世代記録と共通の試行記録は別である．非公開の作業�
 spsheet の読み取り変更は保存後の利用先まで確認する．各リンクが対象テストの出所である．〔コード: tests/test_publication.py，tests/test_gas.py，tests/test_formula.py，tests/test_typed_results.py〕
 
 - [数式](../../tests/test_formula.py)と[構文](../../tests/test_sheets_syntax.py)で，引用文字列，動的参照，不完全な式を確認する．
-- [セル出力](../../tests/test_cell_exports.py)，[セル確認](../../tests/test_review_cells.py)，[正規表現検索](../../tests/test_regex_search.py)，[機械向け結果](../../tests/test_typed_results.py)で，仮名の再現性，仮名生成情報の移出入，条件付き仮名化，選択範囲，見送り・却下したセルの位置，結果に含まれる参照情報を確認する．
+- [セル出力](../../tests/test_cell_exports.py)，[セル確認](../../tests/test_review_cells.py)，[正規表現検索](../../tests/test_regex_search.py)，[機械向け結果](../../tests/test_typed_results.py)で，仮名の再現性と移出入，AI提案の選択・仮名化，競合時の判断，無視切替とUndo/Redo，照合失敗時のロールバック，選択範囲，見送り・却下位置，結果の参照情報を確認する．
 - [公開](../../tests/test_publication.py)で，非公開準備中の許可取消しと公開後の記録失敗を分ける．
-- [GAS](../../tests/test_gas.py)で，取り込み・部分共有，解析不能なファイルの除外，詳細開示でも機密情報を伏せる処理，世代とファイルの照合を確認する．
+- [GAS](../../tests/test_gas.py)で，リンクを含む保存先への取り込み拒否，部分共有，解析不能なファイルの除外，詳細開示でも機密情報を伏せる処理，世代とファイルの照合を確認する．

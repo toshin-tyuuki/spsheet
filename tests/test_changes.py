@@ -193,6 +193,34 @@ class ChangesTest(unittest.TestCase):
         ChangePlan(SID, "独立した値", {"明細": 0, "集計": 1},
                    [op("delete"), op("write", "集計", range="A1", values=[[1]])])
 
+    def test_new_tab_blanks_are_not_deletions(self):
+        from spsheet_write import changes, engine
+
+        for blank in (None, ""):
+            with self.subTest(blank=blank):
+                write = op("write", "入力", range="A1:B1", values=[["項目", blank]])
+                proposal = plan(ADD, write)
+                groups = cli.approval_groups(proposal)
+                self.assertEqual(cli.default_choices(proposal, groups), [True])
+                self.assertEqual(engine.classify(proposal, set()), ({"create"}, False))
+                batch = compile_changes(proposal)
+                self.assertFalse(batch.deletions)
+                self.assertNotIn("danger", [r.tag for r in changes.review_rows(proposal, batch)])
+                http = Mock()
+                http.fetch_sheet_metadata.return_value = metadata()
+                ticket = cli.target(http, proposal).ticket
+                self.assertNotIn("deletion_or_clear", ticket.warnings)
+                self.assertNotIn("danger", [r.tag for r in ticket.render_model])
+                expected = {} if blank is None else {"userEnteredValue": {"stringValue": ""}}
+                self.assertEqual(batch.requests[1]["updateCells"]["rows"][0]["values"][1], expected)
+
+                mixed = plan(dict(ADD, group="組"), write,
+                             op("write", group="組", range="A1", values=[[blank]]))
+                self.assertEqual(cli.default_choices(mixed, cli.approval_groups(mixed)), [False])
+                self.assertIn("delete", engine.classify(mixed, set())[0])
+                rows = changes.review_rows(mixed, compile_changes(mixed))
+                self.assertEqual([r.op_id for r in rows if r.role == "operation" and r.tag == "danger"], [2])
+
     def test_new_tab_single_batch(self):
         proposal = plan(ADD, op("write", "入力", range="A1:B1", values=[["項目", "金額"]]),
                         op("format", "入力", range="A1:B1", style={"bold": True, "background": "#abcdef"}),
