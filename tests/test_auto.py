@@ -179,6 +179,17 @@ class AutoTest(unittest.TestCase):
             result = self.process(proposal)
         public = result.project("write", "R-" + "1" * 32)
         self.assertEqual((public["status"], public["effect"], public["denied_ops"]), ("mixed", "none", [1]))
+        self.assertEqual([row[2] for row in self.store.history()], ["一部却下"])
+        review = Mock(return_value=1)
+        with patch.object(cli, "review", review):
+            # While group 1 stays vetoed, resubmitting only reviews group 2 and closes as mixed.
+            self.assertEqual(self.process(proposal).status, "mixed")
+            self.assertEqual(review.call_count, 1)
+            for digest, _ in self.store.list_vetoes(SID):
+                self.store.restore_veto(SID, digest)
+            # After releasing the veto, retry recognizes the "一部却下" job history and opens review.
+            self.assertEqual(self.process(proposal, retry=True).status, "declined")
+            self.assertEqual(review.call_count, 2)
         self.http.batch_update.assert_not_called()
         with self.assertRaises(ValueError):  # Every operation rejected is not mixed.
             outcome.Outcome("mixed", proposed_count=1, denied_ops=[1])

@@ -142,6 +142,25 @@ class GasChangeTest(OfflineProject):
         self.assertEqual(row[0], "却下")
         self.assertEqual(len(store.list_vetoes(BOUND)), 1)
 
+    def test_partial_gas_rejection_then_close_is_mixed(self):
+        path = self.plan([
+            {"file": "lib/Util.gs", "old": "return 1;", "new": "return 2;"},
+            {"file": "lib/Extra.gs", "new": "function extra() { return 0; }\n"},
+        ])
+
+        def reject_first_then_close(change, _on_export, _on_failure):
+            change.on_reject([1])
+
+        store = self.history(engine.Store)
+        plan = write.load_plan(path)
+        with patch.object(gas, "review", side_effect=reject_first_then_close):
+            outcome_obj = gas.process(store, plan, self.project.name)
+        payload = outcome_obj.project("write", "R-" + "2" * 32)
+        self.assertEqual((payload["status"], payload["denied_ops"], payload["reason"]), ("mixed", [1], "vetoed"))
+        digest = engine.fingerprint(plan)
+        row = store.db.execute("SELECT status FROM jobs WHERE digest=?", (digest,)).fetchone()
+        self.assertEqual(row[0], "一部却下")
+
     def shared_text(self, name="Code.gs"):
         return (self.shared / name).read_text(encoding="utf-8")
 

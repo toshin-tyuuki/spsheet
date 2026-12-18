@@ -319,7 +319,7 @@ class Store(access.Store):
         ).fetchall()
         retryable = {"見送り", "禁止", "適用前に停止", "送信拒否", "候補出力前に拒否", "候補出力前に停止",
                      "確認中", "再確認中", "変更なし", "未適用を確認"}
-        vetoes = {"却下", "却下済みの変更"}  # Unsent; retryable only after the human releases them.
+        vetoes = {"却下", "一部却下", "却下済みの変更"}  # Unsent; retryable only after the human releases them.
         if any(status in vetoes for status, in statuses):
             if plan is None or self._vetoed(plan, book):
                 return False
@@ -831,6 +831,9 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
             return unsent("rejected", f"適用前に停止　{session.error}", session.reason or "internal")
         if session.no_change:
             return unsent("no_change", "変更なし")
+        denied = sorted(set(denied_ops + session.denied_ops))
+        if 0 < len(denied) < original_count:
+            return unsent("declined", "一部却下", "vetoed" if session.decline_veto else None)
         if session.decline_veto:
             return unsent("declined", "却下", "vetoed")
         return unsent("declined", "見送り")

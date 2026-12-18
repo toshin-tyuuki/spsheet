@@ -237,6 +237,7 @@ class ManageTest(unittest.TestCase):
         self.store.register_book(book, "合成台帳")
         self.store.create_attempt(book, "sheets_write", proposal_ref=digest, state="DECLINED")
         self.store.db.execute("INSERT INTO write_vetoes VALUES(?,?,?)", (book, digest, 1))
+        self.store.reject_read(book, "structure")
 
         def mainloop(window):
             notebook = next(w for w in widgets(window) if isinstance(w, ttk.Notebook))
@@ -249,10 +250,18 @@ class ManageTest(unittest.TestCase):
             button(window, "却下を解除").invoke()
             dialog = next(w for w in window.winfo_children()
                           if isinstance(w, tk.Toplevel) and w.title() == "却下の解除")
+            labels_text = [w.cget("text") for w in widgets(dialog) if isinstance(w, ttk.Label)]
+            self.assertTrue(any("取得や変更案" in text for text in labels_text))
             tree = next(w for w in widgets(dialog) if isinstance(w, ttk.Treeview))
-            tree.selection_set(digest)
-            with patch("tkinter.messagebox.askyesno", return_value=True):
+            self.assertEqual(tree.heading("digest", "text"), "却下した項目")
+            tree.selection_set("read:structure")
+            with patch("tkinter.messagebox.askyesno", return_value=True) as ask_read:
                 button(dialog, "選択した却下を解除").invoke()
+            self.assertIn("再依頼", ask_read.call_args.args[1])
+            tree.selection_set(digest)
+            with patch("tkinter.messagebox.askyesno", return_value=True) as ask_write:
+                button(dialog, "選択した却下を解除").invoke()
+            self.assertIn("再送", ask_write.call_args.args[1])
             self.assertEqual(self.store.list_vetoes(book), [])
             window.destroy()
 

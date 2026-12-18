@@ -1003,9 +1003,13 @@ def process(store, plan, project, *, retry=False):
     if terminal is not None:
         return terminal
     if vetoed_numbers:
-        if not store.close_attempt(digest, attempt_id, "却下", "DECLINED"):
+        partial = len(vetoed_numbers) < total
+        label = "一部却下" if partial else "却下"
+        if not store.close_attempt(digest, attempt_id, label, "DECLINED"):
             return result("declined", "却下しましたが，履歴を確認してください．", "history_db", at="reconcile")
-        return result("declined", "却下しました．原本と共有済み内容は変更していません．", "vetoed")
+        message = ("一部の変更を却下し，残りは出力せずに終了しました．原本と共有済み内容は変更していません．"
+                   if partial else "却下しました．原本と共有済み内容は変更していません．")
+        return result("declined", message, "vetoed")
     if not store.close_attempt(digest, attempt_id, "見送り", "DECLINED"):
         return result("declined", "見送りました．履歴を確認してください．", "history_db", at="reconcile")
     return result("declined", "見送りました．原本と共有済み内容は変更していません．")

@@ -1092,10 +1092,10 @@ def dashboard(store, *, auto_fetch=True):
         ui.fit_window(dialog, 560, 360, min_width=440, min_height=260)
         body = ttk.Frame(dialog, padding=16)
         body.pack(fill="both", expand=True)
-        ttk.Label(body, text=f"対象　{book_label}\n解除すると，同じ内容の変更案を次回から再確認できます．\n項目を選び，対象を確かめてください．",
+        ttk.Label(body, text=f"対象　{book_label}\n解除すると，同じ内容の取得や変更案を次回から再確認できます．\n項目を選び，対象を確かめてください．",
                   style="Hint.TLabel", justify="left").pack(anchor="w", pady=(0, 8))
         tree = ttk.Treeview(body, columns=("digest", "created"), show="headings", selectmode="browse")
-        tree.heading("digest", text="却下した変更案")
+        tree.heading("digest", text="却下した項目")
         tree.heading("created", text="日時")
         tree.column("digest", width=350)
         tree.column("created", width=140)
@@ -1111,9 +1111,11 @@ def dashboard(store, *, auto_fetch=True):
             if not selected:
                 return
             digest = selected[0]
+            is_read = digest.startswith("read:")
+            after = "再依頼" if is_read else "再送"
             if not messagebox.askyesno(
                 "却下を解除",
-                f"この却下を解除しますか？\n対象：{book_label}\n{labels.get(digest, digest)}\n\n解除後は人の確認を経て再送できます．",
+                f"この却下を解除しますか？\n対象：{book_label}\n{labels.get(digest, digest)}\n\n解除後は人の確認を経て{after}できます．",
                 parent=dialog, default="no",
             ):
                 return
@@ -1128,7 +1130,8 @@ def dashboard(store, *, auto_fetch=True):
                 return
             if restored:
                 tree.delete(digest)
-                footer_status.set("却下を解除しました．変更案は人の確認が必要です．")
+                footer_status.set("却下を解除しました．取得は人の確認が必要です．" if is_read
+                                  else "却下を解除しました．変更案は人の確認が必要です．")
             else:
                 messagebox.showinfo("解除されていません", "却下の状態が変わったため，一覧を更新してください．", parent=dialog)
 
