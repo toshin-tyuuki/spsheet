@@ -58,7 +58,7 @@ spsheet は変更案全体，今回選択した操作，追記する行の内容
 
 | 観測した事象 | 記録・判断 | 出所 |
 |---|---|---|
-| 一括更新の応答確認 | `sent` が管理タブ情報（`addSheet` を追加，`deleteSheet` と `title` 改名時に削除．`duplicateSheet` は非登録，Q-006）と適用結果を更新 |〔コード: write/engine.py:555-572〕|
+| 一括更新の応答確認 | `sent` が管理タブ情報（`addSheet` を追加，`deleteSheet` と `title` 改名時に削除．`duplicateSheet` は既存タブの写しのため非登録）と適用結果を更新 |〔コード: write/engine.py:555-572〕|
 | 明示拒否 | `rejected` が未適用を記録し，該当する選択・追記予約を解放 |〔コード: write/engine.py:335〕|
 | 結果が判明した後に記録に失敗 | `mark_unrecorded` は適用済みと拒否を `effect` で区別 |〔コード: write/engine.py:574-588〕|
 | 人の照合記録 | `resolve_write` が排他・`BEGIN IMMEDIATE` 下で `attempts`・`jobs`・予約（未適用時は部分予約を含む）を原子的に更新．`未適用を確認` は再確認可能 |〔コード: write/engine.py:321,440-473，auto/cli.py:160〕|
@@ -67,7 +67,7 @@ spsheet は変更案全体，今回選択した操作，追記する行の内容
 ## 4. GASと回帰テスト
 <!-- section: write-gas -->
 
-`GasPlan` は1～200件の編集を受け付け，保存時にも2,000,000バイト上限（`LIMIT`）を検査する．`file, old, new` は置換，`file, new` は追加である．CRLFをLFへ統一し，残った単独CRを拒否する．編集単位の却下（`write_vetoes`：バインド型はスプレッドシートID，独立型は `gas-standalone:<source-id>`．`on_reject` のDB例外時は確認画面を閉じない）を画面表示時と候補意図のトランザクション内で再照合し，`denied_ops` に原案番号を返す．`gas.process` は最終選択から候補のダイジェストを計算し，候補IDを発行する．配置予定（`create_gas_candidate_intent`）と確定rename（`export_candidate` 内で `gas_edit == "禁止"` を再検査し `on_placed` を呼ぶ）は2つの `BEGIN IMMEDIATE` に分かれ，出力後は確認画面からファイルごとに候補コードをコピーできる．却下後に未出力で閉じた試行は「却下」・`DECLINED`（`reason="vetoed"`，一部却下は応答 `mixed`，Q-008）で記録し，`exported`/`unknown` 時は `close_attempt` の戻り値を確認する．BR-019，BR-022 を参照する．〔コード: write/gas.py の GasPlan・export_candidate・reject_selected・process，write/engine.py の Store.gas_vetoes，core/access.py の create_gas_candidate_intent〕
+`GasPlan` は1～200件の編集を受け付け，保存時にも2,000,000バイト上限（`LIMIT`）を検査する．`file, old, new` は置換，`file, new` は追加である．CRLFをLFへ統一し，残った単独CRを拒否する．編集単位の却下（`write_vetoes`：バインド型はスプレッドシートID，独立型は `gas-standalone:<source-id>`．`on_reject` のDB例外時は確認画面を閉じない）を画面表示時と候補意図のトランザクション内で再照合し，`denied_ops` に原案番号を返す．`gas.process` は最終選択から候補のダイジェストを計算し，候補IDを発行する．配置予定（`create_gas_candidate_intent`）と確定rename（`export_candidate` 内で `gas_edit == "禁止"` を再検査し `on_placed` を呼ぶ）は2つの `BEGIN IMMEDIATE` に分かれ，出力後は確認画面からファイルごとに候補コードをコピーできる．却下後に未出力で閉じた試行は，全却下なら `"却下"`，一部却下（応答 `mixed`）なら `"一部却下"`・`DECLINED`（`reason="vetoed"`）で記録し，`exported`/`unknown` 時は `close_attempt` の戻り値を確認する．BR-019，BR-022 を参照する．〔コード: write/gas.py の GasPlan・export_candidate・reject_selected・process，write/engine.py の Store.gas_vetoes・_retry_history，core/access.py の create_gas_candidate_intent〕
 
 | 変更対象 | 回帰テストと照合点 |
 |---|---|
