@@ -24,7 +24,7 @@ uv run --locked --no-sync python scripts/migrate_v6_to_v7.py
 
 停止済みであることを確認し，`yes` と入力する．[移行スクリプト](../../scripts/migrate_v6_to_v7.py)はホームの `.spsheet-auto/history.sqlite` だけを対象にする．処理中は管理画面やほかのコマンドを開かない．
 
-- v0.6.0のv6に対応する．移行前に同じフォルダ内へDBのバックアップを作り，整合性を確認してからDB形式の版番号だけをv7へ進める．許可・禁止設定，履歴，適用結果，未解決試行，二重処理防止記録は書き換えず保持する．存在する `write_vetoes` と `write_veto_members` もそのまま保持する．`releases.sqlite`，案件ファイル，セル値，仮名対応表には触れない．
+- v0.6.0のv6に対応する．移行前に同じフォルダ内へDBのバックアップを作り，整合性を確認してからDB形式の版番号だけをv7へ進める．許可・禁止設定，履歴，適用結果，未解決試行，二重処理防止記録は書き換えず保持する．存在する `write_vetoes`，`write_veto_members`，`write_veto_labels` もそのまま保持する．`releases.sqlite`，案件ファイル，セル値，仮名対応表には触れない．
 - 成功時は `.spsheet-auto/backup-v6-…/history.sqlite` の保存先が表示される．このファイルには許可設定と履歴が含まれるため，共有しない．
 - 途中で止まった場合は，現行DBの `user_version` を管理者が確認してから再開方法を決める．移行成功後のDBと旧バックアップを入れ替えない．
 
@@ -57,6 +57,8 @@ v5からv6への移行後は，続けてv6からv7へ移す．両方の移行後
 
 ## 保存される状態
 
+- 接続時（`access.Store.__init__`）に `PRAGMA foreign_keys = ON` を有効化する（`attempts(attempt_id)` への `REFERENCES` を宣言する `gas_candidate_intents`，`append_attempts`，`new_append_authorizations`，`publication_intents`，`attempt_reasons`，`attempt_stages` の6テーブルに適用）．`write_vetoes` と `write_veto_labels` のDDLは `access.Store._ensure_veto_tables()` で共有する．
+- `find_attempt` は同一秒の試行を安定して並べるため `ORDER BY created DESC, attempt_id DESC` で引く．SQLiteのビジー・ロック判定は拡張エラーコードを含め `exc.sqlite_errorcode & 0xFF` を `SQLITE_BUSY`・`SQLITE_LOCKED` と照合する．
 - 権限にはブックごとの版と全体版を持つ．保存時は読み取った両方の版を比較し，競合があれば草稿を保って保存を止める．期限が自然に切れた許可は，別項目の保存で延長・再付与されない．
 - 試行記録にはID，提案参照，ブック，操作種別，選択件数，状態と安全な結果分類を保存する．セル値，数式，GAS本文，送信payloadは保存しない．
 - 送信済み効果と履歴の記録状態を分ける．送信後の中断や記録失敗は自動再送の許可にならない．管理画面の未解決一覧で照合する．

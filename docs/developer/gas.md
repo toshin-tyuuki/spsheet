@@ -13,7 +13,7 @@ Google Apps Script（GAS）の原本，共有版，変更候補は別々に管�
 | 隠蔽 | [gas_redact.py](../../packages/spsheet-read/src/spsheet_get/gas_redact.py) | ファイルを読まない純粋な処理．構文解析，認証情報の検出，仮名への置き換え，参照先の一覧 |
 | 仮名 | `redact.Pseudonyms`，`cell_exports.project_pseudonyms` | 案件ごとの鍵によるHMAC．限定開示の構造とGASで共通 |
 
-原本は実行側のホーム（`access.home()/sources/<ProjectId>/`）に置き，処理はメモリ上で行う．確認画面で人が確定した処理済みの内容は，最初に同一ボリュームの非公開 `release-staging/` に書き，検査後に `projects/案件名/sources/<仮名>/releases/<ReleaseId>/` へrenameする．公開世代は書換・削除せず，`releases.sqlite` の `gas_active_releases` が有効世代を選ぶ．manifestは共有したファイルのSHA-256を持ち，非共有分は件数のみとする．READYと発行意図を記録し，`Publication` が権限の最終照合からrenameまで管理更新を排他する．可視化後にactive世代を確定できなければファイルを消したり旧版を再公開せず，`VISIBLE_UNCONFIRMED` を残す．想定外の例外は `errors.log` に型と位置だけを記録し（[実行方式](on-demand.md)），Tkのコールバック例外も標準エラーに出さない．
+原本は実行側のホーム（`access.home()/sources/<ProjectId>/`）に置き，処理はメモリ上で行う．走査（`_iter_safe_files`）ではシンボリックリンクとWindowsのジャンクションを除外し，コピー時は事前に相対ファイル名を検査（`validate_relative_names`）する．確認画面で人が確定した処理済みの内容は，最初に同一ボリュームの非公開 `release-staging/` に書き，検査後に `projects/案件名/sources/<仮名>/releases/<ReleaseId>/` へrenameする．公開世代は書換・削除せず，`releases.sqlite` の `gas_active_releases` が有効世代を選ぶ．manifestは共有したファイルのSHA-256を持ち，非共有分は件数のみとする．READYと発行意図を記録し，`Publication` が権限の最終照合からrenameまで管理更新を排他する．可視化後にactive世代を確定できなければファイルを消したり旧版を再公開せず，`VISIBLE_UNCONFIRMED` を残す．想定外の例外は `errors.log` に型と位置だけを記録し（[実行方式](on-demand.md)），Tkのコールバック例外も標準エラーに出さない．
 
 フックは `projects/*/sources/` への書き込みを `shared/` と同様に拒否し，読み取りは許可する．配置フォルダへの直接アクセスはフックで拒否する．公開前に同一ボリュームとOSのACLを確認し，別OSユーザーでアクセスを制限する構成では，親ディレクトリを含め実際の権限を確認する．共有時は世代とmanifest digestを `releases.sqlite` に記録し，active pointerを最後に更新する．`request gas --verify` は確定済みの公開証跡とactive pointerが一致する世代だけを検査し，ファイルごとのSHA-256，欠落，余分な項目，リンクを確認する．旧固定パスは自動昇格せず，各世代の独立した複製をprivateに保全する．旧世代の公開済みファイルは自動削除されず，有効世代の変更だけでは閲覧権を取り消せない．照合は検査時点の状態に限られ，検査後の差し替えや実行側の破損・改変は防げない．`VISIBLE_UNCONFIRMED` は自動公開・ロールバックせず，管理者が可視性とactive pointerを照合する．
 
@@ -35,11 +35,11 @@ Linuxでは，公開前の作業領域と保全した世代を，所有者だけ
 
 - スプレッドシート `<spreadsheet-…>`：ID
 - タブはスプレッドシートIDと sheetId（0を含む），名前付き範囲はスプレッドシートIDと namedRangeId を使う．IDがない場合だけ，元の名前を区別して代用する．
+- 伏せた文字列 `〈文字列_…〉` など：種類と値（8桁）．同じ値の対応だけが分かる
 
 構造を保存すると，実行側の name_index にそのファイルの最新の対応だけを保存する．検索キーは完全一致用とNFC・casefold用のHMAC，値は仮名で，平文の名前やIDは保存しない．参照は完全一致を優先し，正規化は候補が一つのときだけ使う．構造未取得，候補なし，複数候補は未解決とする．時点をまたぐ履歴やIDの再利用は判別しない．
 
 鍵は実行側のOSユーザーごとの共有記録にあるので，直接実行と受信方式を別のOSユーザーで併用すると仮名が一致しない．構造とGASは同じ実行側で取得する．
-- 伏せた文字列 `〈文字列_…〉` など：種類と値（8桁）．同じ値の対応だけが分かる
 
 仮名は案件ごとに異なる．タブID，ファイル名，関数名，処理内容などから対象を推測できることがある．`redact.limited` は鍵を渡されたときにこの仮名を使い，渡されないときは文書内の番号（`シート1` など）を使う．AIの依頼による限定開示は常に鍵を使う．
 
@@ -64,15 +64,15 @@ Linuxでは，公開前の作業領域と保全した世代を，所有者だけ
 
 認証情報の判定は次のいずれかによる．
 
-- 値の形式：Slackのトークン・Webhook，Google・AWS・GitHub・OpenAI・StripeのキーやJWT，Googleのアクセス・リフレッシュトークン，PEM秘密鍵，`Bearer`・`Basic` の値，`password=` などの代入，URLのユーザー情報，20文字以上で数字と英字を含みエントロピーの高い文字列
+- 値の形式：Slackのトークン・Webhook，Google・AWS・GitHub・OpenAI・StripeのキーやJWT，Googleのアクセス・リフレッシュトークン，PEM秘密鍵，`Bearer`・`Basic` の値，`password=` などの代入，URLのユーザー情報，20文字以上で数字と英字を含みエントロピーの高い文字列．`SECRET_HOSTS`（Slack・DiscordのWebhook等）は末尾ドットを除いて末尾一致で判定し，詳細開示の `docs.google.com/spreadsheets/d/...` URLでもID以外の部分に `contains_secret` を適用する
 - 文脈：変数名・プロパティ名・オブジェクトのキーが `token`・`secret`・`passw`・`apiKey`・`auth`・`webhook`・`cookie`・`signature` などを含む値，`setProperty` の値
 - 連結：`+` でつないだ文字列全体，定数を展開した値
 
-限定開示で残す文字列は，A1形式の範囲，HTTPメソッド，MIMEタイプ，日付書式，空文字列と短い区切り文字，`getProperty` などのキー名，`newTrigger` の関数名，オブジェクトのキーである．`openById`・`openByUrl`・`getSheetByName`・`insertSheet`・`getRange`（シート名付き）・`getRangeByName` の引数と，タブの `getName()` と比べる値（`===`・`!==`・`switch`）は，参照先のスプレッドシートが分かれば構造と共通の仮名に，分からなければ `〈未解決シート_…〉` などにする．`setFormula`・`setFormulas`・`setValue(s)` で書き込む `=` で始まる式は，構造の限定開示と同じ数式の規則（`redact._formula`）で伏せ，タブ名には同じ仮名を使う．メニューの `addItem` と `newTrigger` の関数名は残す．
+限定開示で残す文字列は，A1形式の範囲（テンプレートリテラルの断片は `!`・`:`・`$N` を含む `TEMPLATE_A1` に限定），HTTPメソッド，MIMEタイプ，日付書式，空文字列と短い区切り文字，`getProperty` などのキー名，`newTrigger` の関数名，オブジェクトのキーである．`openById`・`openByUrl`・`getSheetByName`・`insertSheet`・`getRange`（シート名付き）・`getRangeByName` の引数と，タブの `getName()` と比べる値（`===`・`!==`・`==`・`!=`・`switch`）は，参照先のスプレッドシートが分かれば構造と共通の仮名に，分からなければ `〈未解決シート_…〉` などにする．`setFormula`・`setFormulas`・`setValue(s)` で書き込む `=` で始まる式は，構造の限定開示と同じ数式の規則（`redact._formula`）で伏せ，タブ名には同じ仮名を使う．メニューの `addItem` と `newTrigger` の関数名は残す．
 
-参照先は，`SpreadsheetApp.getActiveSpreadsheet()`・`getActive()`・`getActiveSheet()`・トリガーの `e.source`・`e.range`（配置フォルダのスプレッドシート），`openById`・`openByUrl`（文字列か定数の引数），`getSheetByName`・`getRange`・`getSheets()[i]` などの連鎖，これらを一度だけ代入した変数，一度だけ定義したオブジェクトリテラルの1階層のメンバー（`CONFIG.SHEET_NAME`）から決める．GASの全ファイルは同じグローバルスコープなので，定数と変数は全ファイルをまとめて解決し，代入が複数あって値が異なる名前は解決しない．
+参照先は，`SpreadsheetApp.getActiveSpreadsheet()`・`getActive()`・`getActiveSheet()`・`getActiveRange()`・トリガーの `e.source`・`e.range`（配置フォルダのスプレッドシート），`openById`・`openByUrl`（文字列か定数の引数），`getSheetByName`・`getRange`・`getSheets()[i]` などの連鎖，これらを一度だけ代入した変数，一度だけ定義したオブジェクトリテラルの1階層のメンバー（`CONFIG.SHEET_NAME`）から決める．GASの全ファイルは同じグローバルスコープなので，定数と変数は全ファイルをまとめて解決し，代入が複数あって値が異なる名前は解決しない．
 
-詳細開示でも，タブ名・名前付き範囲・IDを原本のまま出すのは，管理画面の開示上限が「詳細」のスプレッドシートだけである．他のファイルや参照先が分からないものは限定開示と同じ仮名にする．詳細に出したファイルは記録し，保存直前に上限を再確認する．`Utilities.base64Encode`・`computeHmac*Signature` などに渡す値と `setProperties` の値は，開示レベルにかかわらず認証情報として伏せる．
+詳細開示でも，タブ名・名前付き範囲・IDを原本のまま出すのは，管理画面の開示上限が「詳細」のスプレッドシートだけである．複数のスプレッドシート参照役割で使われる定数は，いずれかの参照先の上限が「詳細」でなければ伏せる．他のファイルや参照先が分からないものは限定開示と同じ仮名にする．詳細に出したファイルは記録し，保存直前に上限を再確認する．`Utilities.base64Encode`・`computeHmac*Signature` などに渡す値と `setProperties` の値は，開示レベルにかかわらず認証情報として伏せる．
 
 `getRange` の引数や `getRangeList` に直接渡した配列の要素が `!` を含む固定文字列で，タブ名や座標を解析できない場合は，参照を未解決として記録する．参照先の詳細開示を確認できなければ，範囲指定全体を伏せる．
 
@@ -80,7 +80,7 @@ Linuxでは，公開前の作業領域と保全した世代を，所有者だけ
 
 ## 変更の適用
 
-実装は [spsheet_write/gas.py](../../packages/spsheet-write/src/spsheet_write/gas.py)．AIは共有済みソースに対する置換（`old` → `new`，新規ファイルは `new` のみ）を書き，`plan` が共有一覧のSHA-256を `manifest` として提案に記録する．指定済みの値は上書きせず，再共有後の旧案は内容が同じでも `gas_plan_stale` で止める．
+実装は [spsheet_write/gas.py](../../packages/spsheet-write/src/spsheet_write/gas.py)．AIは共有済みソースに対する置換（`old` → `new`，新規ファイルは `new` のみ）を書き，`plan` が変更案のサイズ上限（`LIMIT`：2,000,000バイト）を検査したうえで共有一覧のSHA-256を `manifest` として提案に記録する．指定済みの値は上書きせず，再共有後の旧案は内容が同じでも `gas_plan_stale` で止める．
 
 ### 方式の選択
 
@@ -113,15 +113,20 @@ Linuxでは，公開前の作業領域と保全した世代を，所有者だけ
 
 ### 非公開候補の出力
 
-原本は，確認画面の準備時，候補の出力予定を記録する前，一時フォルダ（stage）の作成後に照合する．出力予定を記録するときは，履歴DBの `BEGIN IMMEDIATE` で始めたトランザクション内で，選んだ編集が却下されていないか，対象のスプレッドシートで `gas_edit` が禁止されていないかを再確認する．最後に原本の登録を確認し，一時フォルダの名前を変更して候補を確定する．この排他は同じDBの却下・許可更新にだけ効き，外部エディタによる最後の照合後の変更は防げない．
+原本は，確認画面の準備時，候補の出力予定を記録する前，一時フォルダ（stage）の作成後に照合する．DBの排他（`BEGIN IMMEDIATE`）は次の2つのトランザクションに分かれる．
+
+1. **出力意図の記録（`create_gas_candidate_intent`）**：選んだ編集が却下されていないか再検査し，意図（`INTENT`）と試行状態（`DISPATCHING`）を記録する．
+2. **確定のrename（`export_candidate`）**：原本の登録と `gas_edit == "禁止"` でないことを再確認し，一時フォルダをrenameして `on_placed` を呼ぶ．
+
+この排他は同じDBの却下・許可更新にだけ効き，外部エディタによる最後の照合後の変更は防げない．
 
 確認画面は変更ごとの原本との差分を表示し，選択が変わるたびに `compose` で合成する．同じファイルで複数の変更を選んだ場合は，合成した候補のバイト列と原本との差分（`GasReviewVM.lines`）も同じ画面に表示する．隣り合う編集は個別の差分にない結果を作り得るためである．共有後に伏せた値が見える可能性のある選択は再隠蔽検査で拒否し，その理由を同じ画面に示す．出力できるのは画面の選択と一致する合成結果だけである．元の改行コードとBOMを保って一度だけエンコードし，そのバイト列を実行側の `access.home()/sources/<ProjectId>/candidates/<candidate-id>/` に新規作成する．公開領域や配置フォルダには書き込まない．
 
-変更ごとの却下は，変更内容のダイジェストを `write_vetoes` に記録する．バインド型のbookは `spreadsheetId`，独立型は案件内ソースの安定ID（`gas-standalone:<source-id>`）とする．提案内の元の1始まり番号を維持し，AI応答の `denied_ops` に却下済みの位置を返す．選択画面の表示時と候補出力意図のトランザクション内で却下を照合するため，画面表示後に却下された編集も出力意図を通らない．管理画面の解除は該当するダイジェストだけを削除する．
+変更ごとの却下は，変更内容のダイジェストを `write_vetoes` に記録する．バインド型のbookは `spreadsheetId`，独立型は案件内ソースの安定ID（`gas-standalone:<source-id>`）とする．却下登録（`on_reject`）で `sqlite3.Error`・`ValueError` が起きた場合は確認画面を閉じずにエラーを表示する．提案内の元の1始まり番号を維持し，AI応答の `denied_ops` に却下済みの位置を返す．選択画面の表示時と候補出力意図のトランザクション内で却下を照合するため，画面表示後に却下された編集も出力意図を通らない．管理画面の解除は該当するダイジェストだけを削除する．
 
 候補の `manifest.json` は `spsheet-gas-candidate-v1` で，base manifest SHA-256，選択した提案内の0始まりID，変更前・候補ファイルのSHA-256を記録する．ファイルを同期後，最後にmanifestを書き，ディレクトリを `.stage-<id>` から候補IDへ同じボリューム内でrenameする．既存候補を置き換えない．中断したstageは候補として扱わない．候補には原本の値が含まれるため，実行側のホーム内だけで扱う．
 
-試行は `PREPARED → REVIEW → READY → DISPATCHING → EXPORTED` と遷移する．明示的な見送りは `DECLINED`，意図記録前の停止は `ABORTED_PRE_SEND`，記録後に未配置と確認して中止したものは `REJECTED_NOT_APPLIED`．配置不明は `UNKNOWN`，配置済みで履歴未確定なら `HISTORY_PENDING` とする．DB障害で遷移できず `DISPATCHING` が残る場合も，再出力せず候補と意図を照合する．候補IDは人向け画面にだけ表示し，AI応答にはファイル名・パス・内容を返さない．
+試行は `PREPARED → REVIEW → READY → DISPATCHING → EXPORTED` と遷移する．明示的な見送りは `DECLINED`，却下して候補を出力せずに閉じた試行は「却下」・`DECLINED`（`reason="vetoed"`），意図記録前の停止は `ABORTED_PRE_SEND`，記録後に未配置と確認して中止したものは `REJECTED_NOT_APPLIED`．配置不明は `UNKNOWN`，配置済みで履歴未確定なら `HISTORY_PENDING` とし，`exported`／`unknown` 時は `close_attempt` の戻り値を確認して更新失敗を通知する．DB障害で遷移できず `DISPATCHING` が残る場合も，再出力せず候補と意図を照合する．候補IDは人向け画面にだけ表示し，AI応答にはファイル名・パス・内容を返さない．
 
 原本への取り込みと `sources/` への公開は別作業である．候補を取り込んだ場合は `request gas` を人が確認して実行し，新しい共有版を作る．
 

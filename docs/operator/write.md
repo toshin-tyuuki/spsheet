@@ -8,7 +8,8 @@ GASを変更する場合は，別の手順で[GASの変更案を作る](gas.md#g
 
 [設計原則](design-principles.md)に従い，依頼の範囲で判断する．会話から自由に編集できる対象が明らかなら，改めて許可を求めない．ファイル名で対象を特定できない場合は `spreadsheetId` を確認する．外部からの書き込みと競合する兆候があれば，該当範囲を調べる．
 
-**バックアップ**　破壊的変更の前に対象タブを `duplicate` で複製し，`_BACKUP_YYYYMMDD_HHMMSS_元タブ名` と命名して `hidden: true` を指定する．同じ案では複製を先に置き，元タブの変更と同じ `group` にする．安全に復旧できる見込みがなければ変更を止める．バックアップ自体は廃棄の指示がある場合だけ削除する．
+<a id="backup"></a>
+**バックアップ**　破壊的変更の前に対象タブを `duplicate` で複製し，`_BACKUP_YYYYMMDD_HHMMSS_元タブ名` と命名して `hidden: true` を指定する．同じ案では複製を先に置き，元タブの変更と同じ `group` にする．安全に復旧できる見込みがなければ変更を止める．バックアップ自体は廃棄の指示がある場合だけ削除する．自由な編集を委ねられた資産など，例外の条件は[設計原則](design-principles.md)に従う．
 
 行・列・タブを削除する案では，他のタブも含めて[ピボットの元範囲](read.md#ピボットテーブルを調べる)と重なるか確認する．書き込み時にも参照元を検査する．構成物への影響が判明した場合は人の追加承認を待つ．変更案やコマンドに承認を指定できない．影響を特定できず停止した場合は，未確認の点を人に伝える．
 
@@ -58,11 +59,11 @@ GASを変更する場合は，別の手順で[GASの変更案を作る](gas.md#g
 uv run --locked --no-sync spsheet-write plan --project 受付管理 --changes draft.json -o reception.plan.json --result-format=json
 ```
 
-`plan` はオフラインで形式を検査し，既存ファイルを上書きせずに提案を保存する．表示される件数は操作数で，セル数ではない．人に渡すのは `projects/受付管理/changes/reception.plan.json` だけで，下書きや共有セルのファイルは渡さない．
+`plan` はオフラインで形式を検査し，既存ファイルを上書きせずに提案を保存する．表示される件数は操作数で，セル数ではない．適用時に人に渡すのは `projects/受付管理/changes/reception.plan.json` だけで，下書きや共有セルのファイルは渡さない．
 
 ## 照合専用範囲
 
-人別の書き戻しでは，書き込み先が空でも行の並びが変わり得る．キー，列見出し，判断に使う値を `checks` に指定する．固定座標だけで意味が決まる場合は省略できる．`sheet` には `tabs` のキー（`sheet_id:42` など）を使う．実行側が実名を解決して人の確認画面に示す．タブIDだけで指定できるのは既存タブの write，format，validation，conditional，sort，visibility，tabColor，pivot の参照元と照合範囲である．
+人別の書き戻しでは，書き込み先が空でも行の並びが変わり得る．キー，列見出し，判断に使う値を `checks` に指定する．固定座標だけで意味が決まる場合は省略できる．`sheet` には `tabs` のキー（`sheet_id:42` など）を使う．実行側が実名を解決して人の確認画面に示す．タブIDだけで指定できるのは既存タブの write，format，validation，conditional，sort，visibility，tabColor，duplicate の `source`，pivot の参照元と照合範囲である．
 
 ```json
 {

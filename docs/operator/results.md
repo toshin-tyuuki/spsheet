@@ -41,9 +41,9 @@
 |0|applied / applied_subset|適用済み／人が選んだ操作だけ適用済み|
 |0|gas_candidate_exported|非公開のGAS候補を出力した．原本と共有版は未変更|
 |0|artifact_released / verified|共有結果の確定／共有記録との照合に成功|
-|1|not_sent / connection_unconfirmed|受信方式の設定不備で未送信／受信側の状態を確認できず未送信（受信側が別の依頼を処理中のこともある）|
+|1|not_sent / connection_unconfirmed|受信方式の設定不備または送信データの上限（4,000,000バイト）超過で未送信／受信側の状態を確認できず未送信（受信側が別の依頼を処理中のこともある）|
 |1|declined / rejected|人の見送り／禁止・検査・照合による停止|
-|1|mixed|一部の変更を人が却下し，残りは送らずに閉じた（`denied_ops` が却下分）|
+|1|mixed|一部の変更を人が却下し，残りは適用・候補出力せずに閉じた（`denied_ops` が却下分）|
 |1|duplicate|同じ変更案の受付済み記録があり停止|
 |1|unsupported|受信側の版の不一致．依頼は送られていない|
 |2|invalid|引数・変更案の形式が不正|
@@ -51,7 +51,7 @@
 |3|applied_unrecorded / exported_unrecorded / published_unrecorded|反映・候補出力・公開は済んだが，履歴や索引が未確定|
 |4|busy|別の依頼が実行中で，この依頼は実行されていない|
 
-終了コード3・4，打ち切り，応答途絶，送信後の番号の不一致では同じ依頼を出し直さない．`busy` で，実行中の依頼が自分のものなら，その完了を待つ．それ以外は人に状況の確認を頼む．`not_sent`・`connection_unconfirmed` では，人に受信プロセスの起動・状態の確認を頼む．人が対処を伝えた後は，同じ内容を新しい依頼として1回だけ実行できる．
+終了コード3・4，打ち切り，応答途絶，送信後の番号の不一致では同じ依頼を出し直さない．`busy` で，実行中の依頼が自分のものなら，その完了を待つ．それ以外は人に状況の確認を頼む．`not_sent`・`connection_unconfirmed` では，人に受信プロセスの起動・状態の確認を頼む．送信データの上限超過（4,000,000バイト）による `not_sent` では，同じ内容を再送せず提案や対象範囲を分割する．人が対処を伝えた後は，同じ内容を新しい依頼として1回だけ実行できる．
 
 その他の項目は次のとおり．
 
@@ -100,7 +100,7 @@
 |reason|意味|
 |---|---|
 |forbidden|許可設定で禁止|
-|vetoed|却下済みの操作が含まれている|
+|vetoed|却下された／却下済みの操作・取得が含まれている|
 |google_bad_request / google_auth / google_permission / google_not_found / google_rate_limit|Google APIの HTTP 400 / 401 / 403 / 404 / 429|
 |google_server / google_other|Google側の 5xx／その他の応答|
 |connection|Googleとの通信失敗|

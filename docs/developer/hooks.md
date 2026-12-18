@@ -34,7 +34,7 @@
 | 許可・承認・履歴・個人保存（`~/.spsheet-auto`）と受信方式の通信設定（`.spsheet-receiver`） | 拒否 | 拒否 |
 | `reviewed/`・旧 `output/reviewed-cells*.json` | 拒否 | 拒否 |
 | `shared/`・`sources/` への書き込み（読み取りは許可） | 拒否 | 拒否 |
-| シェルでの `SPSHEET_RECEIVER`・`SPSHEET_WRITE_KEY` の変数参照・設定（`env:` ドライブ，`env`・`printenv` を含む） | 拒否 | 拒否 |
+| シェルでの `SPSHEET_RECEIVER`・`SPSHEET_WRITE_KEY` の変数参照・設定（`env:` ドライブ，`env`・`printenv` を含む．`ENV_PATH_COMMANDS` ではいずれかの引数に `env:` を含む場合に全展開引数を検査） | 拒否 | 拒否 |
 | `SPSHEET_GUARD_DEV` の設定（`$env:SPSHEET_GUARD_DEV` などの参照は許可） | 拒否 | 拒否 |
 | エージェント設定（リポジトリのフック設定以外の `.claude/settings*.json`，`.codex/config.toml` など）の変更．フック設定への `disableAllHooks` と開発用の変数の書き込み | 拒否 | 拒否 |
 | ホームフォルダとその上位，`AppData`，`.config` を範囲にした検索（組込み検索ツールとシェル経由の検索・一覧コマンド） | 拒否 | 拒否 |
@@ -113,7 +113,7 @@ CodexとClaude Codeは `mcp__.*`，Antigravityは `call_mcp_tool`（`ToolName` �
 
 ファイルのリンク数の検査と，特定の動的importの検出は採用しない．前者は無関係なハードリンクやUNCパスも拒否し，後者は文字列やテストデータにも一致するためである．別名の追跡や動的コードの評価も行わず，秘密情報の隔離はOSの権限で担う．
 
-- [tree-sitter-bash 0.25.1](https://pypi.org/project/tree-sitter-bash/0.25.1/)（MIT）は既存のTree-sitter基盤を共用する．Windows，Linux，macOS向けのwheelがある．PowerShellは `pwsh` をプロファイルなしで起動し，標準入力を [Parser.ParseInput](https://learn.microsoft.com/dotnet/api/system.management.automation.language.parser.parseinput) に渡す．対象コードは実行しない．Windowsでの `python -m spsheet_core.guard` 相当の一時コピー起動は5回の中央値でRead 83 ms，Bash 100 ms，PowerShell 507 ms（uv・ハーネスを除く）．常駐プロセスは使わない．
+- [tree-sitter-bash 0.25.1](https://pypi.org/project/tree-sitter-bash/0.25.1/)（MIT）は既存のTree-sitter基盤を共用する．Windows，Linux，macOS向けのwheelがある．PowerShellは `pwsh` をプロファイルなしで起動し，標準入力を [Parser.ParseInput](https://learn.microsoft.com/dotnet/api/system.management.automation.language.parser.parseinput) に渡す．対象コードは実行しない．Windowsでの `python -m spsheet_core.guard` 相当の一時コピー起動は5回の中央値でRead 83 ms，Bash 100 ms，PowerShell 507 ms（`ConvertTo-Json` 採用時．uv・ハーネスを除く．`System.Text.Json` 移行後の計測は[PowerShellの負荷](#powershellの負荷)を参照）．常駐プロセスは使わない．
 - 公式文書の例と配布設定を照合し，Codexの `turn_id` と `tool_input.command`，Claude Codeの `old_string` と `new_string`，Antigravityの `toolCall.args.CommandLine` を合成イベントで検査する．WindowsのCodex（`turn_id` 付きBash）とネイティブシェルはPowerShellと推定する．実際の既定シェルが異なる場合や，別のシェル方言では誤判定し得る．
 - 構文エラー，対象不明・パーサー起動失敗，明確な違反は理由を分けて拒否する．いずれも拒否時の停止規則に従い，人が入力，依存関係，方針のいずれを確認すべきか判断する．編集断片が単独でPythonとして成立しない場合はパスの保護を適用し，断片からimportを推定しない．
 
@@ -149,7 +149,7 @@ Windows，PowerShell 7.7.1で `Get-Content README.md -First 3; git diff --stat; 
 | ConvertTo-Json | 267 | 3.7 | 20.8 | 151 | 0.19 | 441 |
 | System.Text.Json | 248 | 3.6 | 19.1 | 6.8 | 0.19 | 279 |
 
-別に初回を除く5回で測った変更後のプロセス全体はPython起動込み377 ms，配布時のuv起動込み436 ms．PowerShellイベントが直列に10回続けば約4.4秒，50回で約22秒に相当する．実利用の頻度分布は未計測．ファイルツールとBashはpwshを必要としない．入力を保持するキャッシュや常駐プロセスは，効果を裏付ける再利用率が不明で，入力の保持やプロセス管理も必要になるため導入しない．
+移行後のプロセス全体は初回を除く5回の中央値でPython起動込み377 ms，配布時のuv起動込み436 msだった．PowerShellイベントが直列に10回続けば約4.4秒，50回で約22秒に相当する．実利用の頻度分布は未計測．ファイルツールとBashはpwshを必要としない．入力を保持するキャッシュや常駐プロセスは，効果を裏付ける再利用率が不明で，入力の保持やプロセス管理も必要になるため導入しない．
 
 ## PowerShellの引数の扱い
 

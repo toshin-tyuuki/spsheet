@@ -43,7 +43,7 @@
 - 個別の辺（`top`，`bottom`，`left`，`right`，`innerHorizontal`，`innerVertical`）を併用すると，その辺が `outer` / `inner` を上書きする．
 - 各辺の `style` は `NONE`，`DOTTED`，`DASHED`，`SOLID`，`SOLID_MEDIUM`，`SOLID_THICK`，`DOUBLE` のいずれか．`color` は任意．`null` を指定すると `{"style": "NONE"}` として消去する．
 - 範囲罫線の `format` 操作では，`style` に `borders` 以外の属性（`bold` や `background` など）を混在させられない．他の書式は別の `format` 操作に分ける．
-- `top`・`bottom`・`left`・`right` だけを `scope` なしで指定した場合，または `"scope": "cells"` を付けた場合は，各セルの辺（`repeatCell`）として適用し，他の書式と同じ操作に含められる．範囲の外周の一部だけに引きたい場合は `"scope": "range"` を付ける．
+- `top`・`bottom`・`left`・`right` だけを `scope` なしで指定した場合，または `"scope": "cells"` を付けた場合は，各セルの辺（`repeatCell`）として適用し，他の書式と同じ操作に含められる．`scope` に指定できるのは `"cells"` または `"range"` のみである（`null` は拒否され，既定を使う場合はキーごと省略する）．`"scope": "cells"` では `outer`・`inner`・`innerHorizontal`・`innerVertical` を併用できない．範囲の外周の一部だけに引きたい場合は `"scope": "range"` を付ける．
 
 ```json
 {"op": "format", "sheet": "受付", "range": "A1:E20", "style": {"borders": {"outer": {"style": "SOLID_MEDIUM", "color": "#234567"}, "inner": {"style": "DOTTED"}, "bottom": {"style": "DOUBLE"}}}}
