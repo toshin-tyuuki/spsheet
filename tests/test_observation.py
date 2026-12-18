@@ -127,6 +127,7 @@ class Observation(OfflineProject):
                 text = "\n".join(r.text for r in reviewed.ticket.render_model)
                 if key == "userEnteredFormat":
                     self.assertIn('変更を指定した書式　指定の項目を反映 {"textFormat": {"bold": true}}', text)
+                    self.assertIn("B2　太字 false → true", text)
                 elif key == "dataValidation":
                     self.assertIn('B2　{"strict": true} → ', text)
                     self.assertIn('"userEnteredValue": "a"', text)
@@ -167,3 +168,13 @@ class Observation(OfflineProject):
                     cli.target(self.http, plan(op("write", range="B2", values=[[new]])))
                 self.assertEqual(stopped.exception.reason, "manual_review_required")
         self.http.batch_update.assert_not_called()
+
+    def test_format_diff_lists_only_changed_masked_items(self):
+        from spsheet_write.changes import format_diff
+        # Sheets omits zero color channels; the same red must not appear as a change.
+        before = {"backgroundColorStyle": {"rgbColor": {"red": 1}}, "textFormat": {"italic": True}}
+        after = {"backgroundColorStyle": {"rgbColor": {"red": 1.0, "green": 0.0, "blue": 0.0}},
+                 "textFormat": {"bold": True}}
+        fields = "userEnteredFormat.backgroundColorStyle,userEnteredFormat.textFormat.bold"
+        self.assertEqual(format_diff(before, after, fields), "太字 なし → true")
+        self.assertEqual(format_diff(after, after, fields), "変更なし")

@@ -653,6 +653,18 @@ _PREVIEW_PATTERNS = (
 )
 
 
+_FIND_LIMIT = 1000
+
+
+def preview_body(result, included):
+    """Text for one entry and whether it is disclosed: only a shared file's body is ever shown."""
+    if result.text is None:
+        return f"（共有しません）{result.reason}", False
+    if result.name not in included:
+        return "（除外）このファイルは共有しません．本文は表示しません．「このファイルを共有する」で共有対象に戻せます．", False
+    return result.text, True
+
+
 class ReviewFailed(RuntimeError):
     """The person closed a broken preview, not a successful review."""
 
@@ -676,8 +688,9 @@ class GasReview:
         self.bundle = None
         self._last_signature = None
         self.entries = []
+        self.included = set()
+        self.excluded = set()
         from spsheet_core.feedback import Feedback
-        self.feedback = Feedback(frame)
 
         root.title("GASソースの共有  |  spsheet")
         ui.configure(root)
@@ -697,6 +710,7 @@ class GasReview:
         ttk.Button(buttons, text="共有を見送る…", command=self.cancel).pack(side="left")
         self.share_button = ttk.Button(buttons, text="この内容をAIに共有", style="Primary.TButton", command=self.share)
         self.share_button.pack(side="right")
+        self.feedback = Feedback(frame)
 
         ttk.Label(frame, text="AIに渡すGASソースを確認", style="Title.TLabel").pack(anchor="w")
 
@@ -771,23 +785,54 @@ class GasReview:
         ui.scroll_when_needed(self.files, "x")
         self.files.pack(side="left", fill="both", expand=True)
         self.files.bind("<<ListboxSelect>>", lambda _e: self.show())
+        self.toggle_file = ttk.Button(list_frame, text="このファイルを共有しない", command=self.toggle_included)
+        self.toggle_file.pack(side="bottom", fill="x")
         body.add(list_frame, weight=0)
 
         preview_frame = ttk.Frame(body)
+        find_row = ttk.Frame(preview_frame)
+        find_row.pack(side="top", fill="x", pady=(0, 4))
+        ttk.Label(find_row, text="検索（Ctrl+F，Enterで次へ）", style="Hint.TLabel").pack(side="left")
+        self.find_text = tk.StringVar(root)
+        self.find_entry = ttk.Entry(find_row, textvariable=self.find_text, width=28)
+        self.find_entry.pack(side="left", padx=(6, 6))
+        self.find_entry.bind("<Return>", lambda _e: (self.find(advance=True), "break")[1])
+        self.find_text.trace_add("write", lambda *_: (setattr(self, "_find_at", -1), self.find()))
+        self.find_status = ttk.Label(find_row, style="Hint.TLabel")
+        self.find_status.pack(side="left")
+        self._find_at = -1
+        self._disclosed = False
+        from tkinter import font
+        self._gutter_font = font.nametofont("TkFixedFont", root=root)
+        self.gutter = tk.Canvas(preview_frame, width=self._gutter_font.measure("000") + 12,
+                                background=ui.SUBTLE, highlightthickness=0, takefocus=0)
+        self.gutter.pack(side="left", fill="y")
         self.preview = tk.Text(
             preview_frame, wrap="none", font="TkFixedFont", background=ui.SUBTLE, foreground=ui.INK,
             relief="flat", padx=10, pady=8, highlightthickness=1, highlightbackground=ui.LINE,
         )
         ui.scroll_when_needed(self.preview)
         ui.scroll_when_needed(self.preview, "x")
+        bar = self.preview.cget("yscrollcommand")
+        def scroll_preview(first, last):
+            self.preview.tk.call(bar, first, last)
+            self._draw_line_numbers()
+
+        self.preview.configure(yscrollcommand=scroll_preview)
+        self.preview.bind("<Configure>", lambda _e: self._draw_line_numbers(), add="+")
+        # The gutter follows the preview; wheel over it scrolls the preview instead.
+        ui.bind_wheel(self.gutter, lambda e: (self.preview.yview_scroll(ui.wheel_step(e) * 4, "units"), "break")[1])
         self.preview.pack(side="left", fill="both", expand=True)
         self.preview.tag_configure("secret", background=ui.DANGER_BG, foreground=ui.DANGER_FG)
         self.preview.tag_configure("warn", background=ui.WARN_BG, foreground=ui.WARN_FG)
         self.preview.tag_configure("pseudonym", background=ui.TINT, foreground=ui.BLUE)
         self.preview.tag_configure("redacted", background=ui.OK_BG, foreground=ui.OK_FG)
+        self.preview.tag_configure("found", background=ui.WARN_BORDER, foreground=ui.INK)
+        self.preview.tag_raise("found")
         body.add(preview_frame, weight=1)
 
         root.bind("<Escape>", lambda _e: self.close())
+        root.bind("<Control-f>", lambda _e: (self.find_entry.focus_set(), self.find_entry.select_range(0, "end"), "break")[2])
         root.bind("<F5>", lambda _e: self.reload())
         root.bind("<FocusIn>", self._check_folder_changes, add="+")
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -890,23 +935,27 @@ class GasReview:
         self.folder.configure(text=f"配置フォルダ　{bundle.folder / 'gas'}（ファイルを配置して戻ると自動で再読み込みします）")
         self.files.delete(0, "end")
         self.entries = [*bundle.results, *(gas_redact.Result(name, None, reason) for name, reason in bundle.skipped)]
+        current_names = {r.name for r in bundle.shared}
+        self.included = current_names - self.excluded
         restore_idx = 0
         counts = Counter()
         for idx, result in enumerate(self.entries):
             counts.update(result.counts)
             count = sum(result.counts.values())
             suffix = f"  [伏せ字 {count}]" if count else ""
-            mark = "対象外" if idx >= len(bundle.results) else "共有" if result.text is not None else "非開示"
+            mark = ("共有" if result.name in self.included else "除外") if result.text is not None else (
+                "対象外" if idx >= len(bundle.results) else "非開示")
             if result.name == previous_name and idx < len(bundle.results):
                 restore_idx = idx
             self.files.insert("end", f"{mark}　{result.name}{suffix}")
         hidden, secrets_found = sum(counts.values()), counts["secret"]
         withheld = len(self.entries) - len(bundle.shared)
         self.summary.configure(text=(
-            f"共有 {len(bundle.shared)} ファイル，共有しない項目 {withheld} 件．伏せた箇所 {hidden}（うち認証情報 {secrets_found}）．"
+            f"共有 {len(self.included)} ファイル，共有しない項目 {withheld + len(current_names - self.included)} 件．伏せた箇所 {hidden}（うち認証情報 {secrets_found}）．"
             "伏せ字の漏れがないか確認してください．ファイル名・関数名・変数名は原本のまま残ります．"
             if bundle.results or bundle.skipped else "配置フォルダにGASのファイルがありません．「フォルダを開く」から .gs / .js / .html / appsscript.json を配置してください．"))
-        self.share_button.configure(state="normal" if bundle.shared else "disabled")
+        self.share_button.configure(state="normal" if self.included else "disabled")
+        self.toggle_file.configure(state="normal" if bundle.shared else "disabled")
         if self.entries:
             self.files.selection_set(restore_idx)
             self.files.see(restore_idx)
@@ -915,16 +964,81 @@ class GasReview:
     def show(self):
         self.preview.configure(state="normal")
         self.preview.delete("1.0", "end")
+        self._disclosed = False
         selected = self.files.curselection()
         if selected:
             result = self.entries[selected[0]]
-            text = result.text if result.text is not None else f"（共有しません）{result.reason}"
+            self.toggle_file.configure(
+                text="このファイルを共有しない" if result.name in self.included else "このファイルを共有する",
+                state="normal" if result.text is not None else "disabled")
+            text, self._disclosed = preview_body(result, self.included)
             self.preview.insert("1.0", text)
-            if result.text is not None:
+            if self._disclosed:
                 for tag, pattern in _PREVIEW_PATTERNS:
                     for match in pattern.finditer(text):
                         self.preview.tag_add(tag, f"1.0+{match.start()}c", f"1.0+{match.end()}c")
         self.preview.configure(state="disabled")
+        lines = int(self.preview.index("end-1c").split(".")[0]) if self._disclosed else 0
+        self.gutter.configure(width=self._gutter_font.measure("0" * max(3, len(str(lines)))) + 12)
+        self._draw_line_numbers()
+        self._find_at = -1
+        self.find()
+
+    def _draw_line_numbers(self):
+        from spsheet_core import review_style as ui
+
+        self.gutter.delete("all")
+        if not self._disclosed:
+            return
+        line = int(self.preview.index("@0,0").split(".")[0])
+        last = int(self.preview.index("end-1c").split(".")[0])
+        right = int(self.gutter.cget("width")) - 6
+        while line <= last:
+            info = self.preview.dlineinfo(f"{line}.0")
+            if info is None:
+                break
+            self.gutter.create_text(right, info[1], text=str(line), anchor="ne",
+                                    font=self._gutter_font, fill=ui.MUTED)
+            line += 1
+
+    def find(self, advance=False):
+        """Highlight literal matches in the disclosed preview only; Enter moves to the next one."""
+        import tkinter as tk
+        self.preview.tag_remove("found", "1.0", "end")
+        needle = self.find_text.get()
+        if not needle or not self._disclosed:
+            self.find_status.configure(text="")
+            return
+        hits, index, length = [], "1.0", tk.IntVar(self.root)
+        while len(hits) < _FIND_LIMIT:  # bounds work per keystroke on a large file
+            index = self.preview.search(needle, index, stopindex="end", exact=True, nocase=True, count=length)
+            if not index or not length.get():
+                break
+            end = f"{index}+{length.get()}c"
+            self.preview.tag_add("found", index, end)
+            hits.append(index)
+            index = end
+        if not hits:
+            self.find_status.configure(text="見つかりません")
+            return
+        if advance:
+            self._find_at = (self._find_at + 1) % len(hits)
+            self.preview.see(hits[self._find_at])
+        total = f"{len(hits)} 件" + ("以上" if len(hits) >= _FIND_LIMIT else "")
+        self.find_status.configure(text=f"{self._find_at + 1} / {total}" if self._find_at >= 0 else total)
+
+    def toggle_included(self):
+        selected = self.files.curselection()
+        if not selected:
+            return
+        result = self.entries[selected[0]]
+        if result.text is None:
+            return
+        if result.name in self.included:
+            self.excluded.add(result.name)
+        else:
+            self.excluded.discard(result.name)
+        self.reload()
 
     def copy_folder_path(self):
         if not self.bundle:
@@ -1043,15 +1157,19 @@ class GasReview:
     def share(self):
         from tkinter import messagebox
         bundle = self.bundle
-        if not bundle or not bundle.shared:
+        included = frozenset(self.included)
+        if not bundle or not included:
             return
         level = "詳細" if bundle.disclosure == "full" else "限定"
-        if messagebox.askyesno("AIに共有", f"{self.target.cget('text')}\n{len(bundle.shared)} ファイルを{level}開示でAIに共有します．"
+        if messagebox.askyesno("AIに共有", f"{self.target.cget('text')}\n{len(included)} ファイルを{level}開示でAIに共有します．"
                                "新しい世代を公開します．以前に共有した世代も残ります．", parent=self.root, default="no"):
-            if bundle is not self.bundle:
+            if bundle is not self.bundle or included != self.included:
                 return  # A reload during the dialog invalidates this confirmation.
             if not self.feedback.commit():
                 return
+            omitted = len(bundle.shared) - len(included)
+            bundle.results = [r for r in bundle.results if r.name in included]
+            bundle.skipped.extend([("", "利用者が共有対象から外したファイル")] * omitted)
             self.result = bundle
             self.root.destroy()
 

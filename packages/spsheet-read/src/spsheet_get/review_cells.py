@@ -33,7 +33,7 @@ from .cell_selection import (
 )
 from .grid_read import GridReadSpec, grid_cells, metadata_sheets, sheet_id, validate_grid_response
 
-DETAIL_HINT = "橙枠は操作対象です．✓は元の値，〈〉は仮名で扱うセルです．追加・除外は上のボタンで行います．"
+DETAIL_HINT = "橙枠は選択範囲です．✓は元の値，〈〉は仮名で扱うセルです．追加・除外は上のボタンで行います．"
 
 PREFETCH_ROWS = 20  # rows read beyond the window, so scrolling rarely shows an unread cell
 LARGE_LOAD_CONFIRM = 12_000  # ask before fetching more than this many unread cells in one bulk action
@@ -631,7 +631,9 @@ class CellReview:
         self._undo_stack: list = []
         self._redo_stack: list = []
         self._batch_job: dict | None = None
+        self._selection_job: dict | None = None
         self._batch_token = 0
+        self._screen_closing = False
         self._prefetch_queue: list[CellRange] = []
 
         self.id_text = tk.StringVar(root)
@@ -656,6 +658,7 @@ class CellReview:
         ui.fit_window(root, 1280, 820, min_width=730, min_height=550)
         outer = ttk.Frame(root, padding=(16, 10))
         outer.pack(fill="both", expand=True)
+        outer.bind("<Destroy>", lambda event: self._screen_destroyed() if event.widget is outer else None)
 
         step_labels = ("セルを選択", "共有内容を確認", "完了") if self.share else ("セルを選択", "保存内容を確認", "結果")
         ui.steps(outer, 1, labels=step_labels)
@@ -718,7 +721,7 @@ class CellReview:
         # One A1 target for every operation. Navigation never commits a change.
         sel_bar = ttk.Frame(outer)
         sel_bar.pack(fill="x", pady=(0, 4))
-        ttk.Label(sel_bar, text="操作対象 (A1)", style="Strong.TLabel").pack(side="left")
+        ttk.Label(sel_bar, text="選択範囲 (A1)", style="Strong.TLabel").pack(side="left")
         self.range_entry = ttk.Entry(sel_bar, textvariable=self.range_text, width=10)
         self.range_entry.pack(side="left", fill="x", expand=True, padx=(6, 4))
         self.range_entry.bind("<Return>", lambda _e: self.goto_range_input())
@@ -743,7 +746,7 @@ class CellReview:
         ttk.Button(mode, text="仮名解除", width=8, command=lambda: self.change_mask(clear=True)).pack(side="left", padx=2)
         others = ttk.Menubutton(mode, text="その他")
         menu = tk.Menu(others, tearoff=False)
-        menu.add_command(label="このシート全体を操作対象にする", command=lambda: self.grid._corner_click())
+        menu.add_command(label="このシート全体を選択範囲にする", command=lambda: self.grid._corner_click())
         menu.add_command(label=f"このシートを{self.target_label}から除外", command=self.clear_current_sheet)
         menu.add_command(label=f"全シートの{self.target_label}を仮名化…", command=lambda: self.change_mask(all_sheets=True))
         menu.add_command(label="全シートの仮名化を解除…", command=lambda: self.change_mask(all_sheets=True, clear=True))
@@ -1023,27 +1026,131 @@ class CellReview:
     def _add_ranges(self, areas, groups=()) -> None:
         def finish():
             self._begin_undo()
+            chunks = []
             for area in areas:
-                self.store.include_loaded_blanks(area)
-            keys = {k for area in areas for k in self.store.selectable_keys_in(area)}
-            added = self.store.set_selected(keys, True)
-            if groups:
-                self.store.apply_groups({k: name for k, name in self.store.mask_targets(groups).items() if k in keys})
+                chunk_cols = min(area.last_col - area.first_col + 1, 5000)
+                chunk_rows = max(1, 5000 // chunk_cols)
+                for col0 in range(area.first_col, area.last_col + 1, chunk_cols):
+                    col1 = min(area.last_col, col0 + chunk_cols - 1)
+                    for row0 in range(area.first_row, area.last_row + 1, chunk_rows):
+                        row1 = min(area.last_row, row0 + chunk_rows - 1)
+                        chunks.append(CellRange(area.sheet, row0, col0, row1, col1))
+            rules = []
             for area, group, mode, query in getattr(self.active_suggestion(), "mask_rules", ()):
-                matcher = re.compile(query).search if mode == "正規表現" else (
-                    query.__eq__ if mode == "完全一致" else lambda value: query in value)
-                matches = {key: group for key in keys if area.contains(key)
-                           and self.store.get(*key).value_type in ("string", "number")
-                           and matcher(str(self.store.get(*key).value))}
-                self.store.apply_groups(matches)
-            self._commit_undo()
-            self.refresh_selection()
-            masked = sum(map(self.store.is_masked, keys))
-            self.status.set(f"{label}：{self.target_label}に {added} 件追加．範囲内の対象は計 {len(keys)} 件"
-                            f"（仮名 {masked} 件）．Ctrl+Z で元に戻せます．")
+                rules.append((area, group, mode, query))
+            self._selection_job = {"chunks": chunks, "index": 0, "added": 0, "masked": 0, "processed": 0,
+                                   "total": sum(a.size for a in chunks),
+                                   "selected": 0, "label": label, "groups": tuple(groups), "rules": rules,
+                                   "rule_index": 0, "rule_chunk": 0, "timer": None}
+            button = getattr(self, "cancel_load_button", None)
+            if button is not None:
+                button.configure(text="追加中止")
+            self._show_cancel_load(True)
+            self._add_next_selection_chunk()
 
         label = "，".join(a.a1 for a in areas[:2]) + (" ほか" if len(areas) > 2 else "")
         self._load_ranges_then(areas, finish, label=label)
+
+    def _add_next_selection_chunk(self) -> None:
+        job = getattr(self, "_selection_job", None)
+        if job is None or getattr(self, "_screen_closing", False):
+            return
+        if job["index"] >= len(job["chunks"]):
+            self._apply_regex_masks(job)
+            return
+        area = job["chunks"][job["index"]]
+        self.store.include_loaded_blanks(area)
+        keys = set(self.store.selectable_keys_in(area))
+        job["added"] += self.store.set_selected(keys, True)
+        job["selected"] += len(keys)
+        if job["groups"]:
+            self.store.apply_groups({key: name for key, name in self.store.mask_targets(job["groups"]).items()
+                                     if key in keys})
+        for area, group, mode, query in job["rules"]:
+            if mode == "正規表現":
+                continue
+            matcher = query.__eq__ if mode == "完全一致" else lambda value, q=query: q in value
+            matches = {}
+            for key in keys:
+                candidate = self.store.get(*key)
+                if (area.contains(key) and candidate and candidate.value_type in ("string", "number")
+                        and matcher(str(candidate.value))):
+                    matches[key] = group
+            self.store.apply_groups(matches)
+        job["masked"] += sum(self.store.is_masked(key) for key in keys)
+        job["index"] += 1
+        job["processed"] += area.size
+        self.status.set(f"{job['label']} を追加中…（{job['processed']:,}/{job['total']:,} セル）")
+        if job["index"] >= len(job["chunks"]):
+            self._apply_regex_masks(job)
+        else:
+            if job["total"] <= 5000:
+                self._add_next_selection_chunk()
+            else:
+                job["timer"] = self.root.after(1, self._add_next_selection_chunk)
+
+    def _apply_regex_masks(self, job) -> None:
+        from .regex_search import match_indices
+
+        if self._selection_job is not job or getattr(self, "_screen_closing", False):
+            return
+        while job["rule_index"] < len(job["rules"]):
+            area, group, mode, query = job["rules"][job["rule_index"]]
+            if mode != "正規表現":
+                job["rule_index"] += 1
+                job["rule_chunk"] = 0
+                continue
+            while job["rule_chunk"] < len(job["chunks"]):
+                chunk = job["chunks"][job["rule_chunk"]]
+                job["rule_chunk"] += 1
+                if (chunk.sheet != area.sheet or chunk.last_row < area.first_row or area.last_row < chunk.first_row
+                        or chunk.last_col < area.first_col or area.last_col < chunk.first_col):
+                    continue
+                keys = [key for key in self.store.selected_keys_in(chunk) if area.contains(key)
+                        and self.store.get(*key).value_type in ("string", "number")]
+                values = [str(self.store.get(*key).value) for key in keys]
+                if not values:
+                    continue
+                self.status.set(f"{job['label']} の仮名化条件を照合中…")
+
+                def complete(indices, exc, *, current=job, matched_keys=keys, name=group):
+                    if self._selection_job is not current or getattr(self, "_screen_closing", False):
+                        return
+                    if exc is not None:
+                        self.cancel_batch_load(quiet=True)
+                        self.refresh_selection()
+                        detail = str(exc) if isinstance(exc, ValueError) else "仮名化条件を照合できませんでした．"
+                        self.status.set(f"選択を元に戻しました．{detail}")
+                        return
+                    matches = {matched_keys[index]: name for index in indices}
+                    current["masked"] += sum(not self.store.is_masked(key) for key in matches)
+                    self.store.apply_groups(matches)
+                    current["timer"] = self.root.after(1, lambda: self._apply_regex_masks(current))
+
+                try:
+                    self.worker.submit(lambda pattern=query, vals=values: match_indices(pattern, vals), complete)
+                except Exception as exc:
+                    self.cancel_batch_load(quiet=True)
+                    self.refresh_selection()
+                    self.status.set("仮名化条件を照合できませんでした．選択を元に戻しました．")
+                return
+            job["rule_index"] += 1
+            job["rule_chunk"] = 0
+        self._finish_selection_job(job)
+
+    def _finish_selection_job(self, job) -> None:
+        if self._selection_job is not job:
+            return
+        self._selection_job = None
+        self._commit_undo()
+        if not getattr(self, "_screen_closing", False):
+            button = getattr(self, "cancel_load_button", None)
+            if button is not None:
+                button.configure(text="読み込み中止")
+            self._show_cancel_load(False)
+            self.refresh_selection()
+            self.status.set(f"{job['label']}：{self.target_label}に {job['added']} 件追加．範囲内の対象は計 {job['selected']} 件"
+                            f"（仮名 {job['masked']} 件）．Ctrl+Z で元に戻せます．")
 
     def _open_sheet(self, sheet: SheetInfo, start: tuple[int, int] = (1, 1), highlight: CellRange | None = None) -> None:
         self.current = sheet
@@ -1064,6 +1171,8 @@ class CellReview:
 
     # --- Undo / Redo (delta-based, O(changed) memory & time) -------------
     def _begin_undo(self) -> None:
+        if getattr(self, "_selection_job", None) is not None:
+            self.cancel_batch_load(quiet=True)
         self._commit_undo()
         self.store.begin_change()
 
@@ -1086,7 +1195,7 @@ class CellReview:
             self.redo_button.configure(state="normal" if self._redo_stack else "disabled")
 
     def _travel_history(self, source, destination, message):
-        if self._batch_job:
+        if self._batch_job or getattr(self, "_selection_job", None):
             self.cancel_batch_load()
             return
         self._commit_undo()
@@ -1301,7 +1410,7 @@ class CellReview:
         removed = self.store.set_selected(keys, False)
         self._commit_undo()
         self.refresh_selection()
-        target = "操作対象の空欄を" if blanks_only else ""
+        target = "選択範囲の空欄を" if blanks_only else ""
         self.status.set(f"{self.target_label}から{target} {removed} 件除外しました．Ctrl+Z で元に戻せます．")
 
     def clear_current_sheet(self) -> None:
@@ -1361,10 +1470,13 @@ class CellReview:
             self._advance_batch_or_view()
 
     def _show_cancel_load(self, visible: bool) -> None:
+        if getattr(self, "_screen_closing", False):
+            return
         btn = getattr(self, "cancel_load_button", None)
         if btn is None:
             return
-        self.save_button.configure(state="normal" if self.store.count and not visible else "disabled")
+        self.save_button.configure(state="normal" if self.store.count and not visible
+                                   and self._selection_job is None else "disabled")
         if visible:
             if not btn.winfo_manager():
                 btn.pack(side="right", before=self.notice_label, padx=(6, 0))
@@ -1373,13 +1485,25 @@ class CellReview:
                 btn.pack_forget()
 
     def cancel_batch_load(self, *, quiet: bool = False) -> None:
-        had_job = getattr(self, "_batch_job", None) is not None
+        had_job = getattr(self, "_batch_job", None) is not None or getattr(self, "_selection_job", None) is not None
+        selection = getattr(self, "_selection_job", None)
+        if selection:
+            if selection.get("timer"):
+                self.root.after_cancel(selection["timer"])
+            self._selection_job = None
+            delta = self.store.end_change()
+            if delta:
+                self.store.apply_delta(delta)
+            if not getattr(self, "_screen_closing", False) and getattr(self, "cancel_load_button", None) is not None:
+                self.cancel_load_button.configure(text="読み込み中止")
         self._batch_job = None
         if hasattr(self, "_batch_token"):
             self._batch_token += 1
         self._show_cancel_load(False)
         if had_job and not quiet:
-            self._idle("広範囲の読み込みを中止しました．読み込み済みのセルは使えます．")
+            if not getattr(self, "_screen_closing", False):
+                self.refresh_selection()
+                self._idle("追加を中止しました．選択は開始前の状態に戻しました．読み込み済みのセルは使えます．")
 
     def _next_batch_box(self) -> CellRange | None:
         job = self._batch_job
@@ -1565,9 +1689,9 @@ class CellReview:
         menu.add_command(label=f"{col_name}{row} を{self.target_label}に追加", command=self.select_range_input)
         menu.add_command(label=f"{col_name}{row} を除外", command=lambda: self.select_range_input(select=False))
         menu.add_separator()
-        menu.add_command(label=f"{col_name} 列を操作対象にする", command=lambda: self.range_text.set(col_name))
-        menu.add_command(label=f"{row} 行を操作対象にする", command=lambda: self.range_text.set(str(row)))
-        menu.add_command(label="このシート全体を操作対象にする（Ctrl+A）", command=self.grid._corner_click)
+        menu.add_command(label=f"{col_name} 列を選択範囲にする", command=lambda: self.range_text.set(col_name))
+        menu.add_command(label=f"{row} 行を選択範囲にする", command=lambda: self.range_text.set(str(row)))
+        menu.add_command(label="このシート全体を選択範囲にする（Ctrl+A）", command=self.grid._corner_click)
         menu.add_separator()
         menu.add_command(label=f"{col_name} 列の{self.target_label}を仮名化", command=lambda: self._quick_mask(col_name))
         menu.add_command(label=f"{row} 行の{self.target_label}を仮名化", command=lambda: self._quick_mask(str(row)))
@@ -1589,16 +1713,16 @@ class CellReview:
         box.pack(fill="both", expand=True)
         ttk.Label(box, text="キーボードとマウスの操作", style="Title.TLabel").pack(anchor="w", pady=(0, 10))
         items = (
-            ("クリック / ドラッグ", "橙枠の操作対象を変更（共有対象は変わりません）"),
-            ("Shift + クリック / 矢印", "操作対象の矩形を伸縮"),
+            ("クリック / ドラッグ", "橙枠の選択範囲を変更（共有対象は変わりません）"),
+            ("Shift + クリック / 矢印", "選択範囲の矩形を伸縮"),
             ("Ctrl + クリック", "セル，行，列を追加．橙枠内のセルは枠から外す"),
             ("Ctrl + ドラッグ", "離れた範囲を橙枠に追加"),
             ("Esc / Ctrl+F", "橙枠を解除 / 追加済みのセルを元の値で検索"),
-            ("Space", "フォーカス中のセルを操作対象にする"),
-            ("列 / 行見出しクリック", "列・行を操作対象にする（Shiftで複数）"),
+            ("Space", "フォーカス中のセルを選択範囲にする"),
+            ("列 / 行見出しクリック", "列・行を選択範囲にする（Shiftで複数）"),
             ("列見出し境界ドラッグ", "その列の幅だけを変更（ダブルクリックで戻す）"),
-            ("左上「全範囲」／Ctrl+A", "現在のシート全体を操作対象にする"),
-            ("Insert / Delete", "操作対象を追加／除外（表にフォーカス時）"),
+            ("左上「全範囲」／Ctrl+A", "現在のシート全体を選択範囲にする"),
+            ("Insert / Delete", "選択範囲を追加／除外（提案セルの見送り，表にフォーカス時）"),
             ("Ctrl+Shift+A / Alt+A", "全提案を追加（仮名化提案も適用）"),
             ("範囲入力 + Enter", "先頭へ移動．Shift+Enter は追加"),
             ("Ctrl+Z / Ctrl+Y", "選択・仮名化操作を元に戻す／やり直す"),
@@ -1616,11 +1740,11 @@ class CellReview:
         ui.fit_window(dialog, width, height, min_width=width, min_height=height)
         dialog.bind("<Escape>", lambda _e: dialog.destroy())
         dialog.grab_set()
-        dialog.focus_set()
+        dialog.focus_force()
 
     # --- selection & masking ---------------------------------------------
     def search_cells(self, _event=None):
-        if self._batch_job or not self.current or not self.store.count:
+        if self._batch_job or self._selection_job or not self.current or not self.store.count:
             self.status.set(f"{self.target_label}への追加が完了してから検索してください．")
             return "break"
         origin, target = self.current, self.range_text.get()
@@ -1641,7 +1765,7 @@ class CellReview:
         entry = ttk.Entry(bar, textvariable=query, width=24)
         entry.pack(side="left", fill="x", expand=True)
         for var, options in ((mode, ("部分一致", "完全一致", "正規表現")),
-                             (scope, (self.target_label + "全体", "開始時のシート", "操作対象"))):
+                             (scope, (self.target_label + "全体", "開始時のシート", "選択範囲"))):
             ttk.Combobox(bar, state="readonly", textvariable=var, values=options,
                          width=14).pack(side="left", padx=(6, 0))
         result = ttk.Label(panel, text="検索語を入力して Enter を押してください．", style="Strong.TLabel")
@@ -1652,8 +1776,11 @@ class CellReview:
         actions.pack(fill="x")
         hits = []
         index = 0
+        search_generation = 0
 
         def reset(*_):
+            nonlocal search_generation
+            search_generation += 1
             hits.clear()
             self.grid.matches.clear()
             self.grid._schedule()
@@ -1683,25 +1810,47 @@ class CellReview:
             original.set(stored_text(self.store.get(*hits[index])))
 
         def find(_event=None):
-            nonlocal index
+            nonlocal index, search_generation
             reset()
             if not query.get():
                 return
+            search_generation += 1
+            generation = search_generation
+            search_query, search_mode, search_scope = query.get(), mode.get(), scope.get()
+            search_areas = tuple(areas) if search_scope == "選択範囲" else None
+            search_sheet = origin.title if search_scope == "開始時のシート" else None
+            result.configure(text="検索中… 閉じると検索結果は破棄されます．")
+
+            def searched(found, exc):
+                nonlocal index
+                if generation != search_generation or not dialog.winfo_exists():
+                    return
+                if exc is not None:
+                    if isinstance(exc, ValueError):
+                        result.configure(text=str(exc))
+                    elif isinstance(exc, (re.error, OverflowError, RecursionError)):
+                        result.configure(text="正規表現を確認してください．")
+                    else:
+                        result.configure(text="検索に失敗しました．検索語を確認して再試行してください．")
+                    return
+                hits.extend(found)
+                if not hits:
+                    result.configure(text="一致するセルはありません．")
+                    return
+                self.grid.matches.update(hits)
+                for button in actions.winfo_children():
+                    button.configure(state="normal")
+                index = 0
+                move(0)
+
             try:
-                hits.extend(self.store.search_selected(query.get(), mode.get(),
-                            sheet=origin.title if scope.get() == "開始時のシート" else None,
-                            areas=areas if scope.get() == "操作対象" else None))
-            except (re.error, OverflowError, RecursionError):
-                result.configure(text="正規表現を確認してください．")
-                return
-            if not hits:
-                result.configure(text="一致するセルはありません．")
-                return
-            self.grid.matches.update(hits)
-            for button in actions.winfo_children():
-                button.configure(state="normal")
-            index = 0
-            move(0)
+                self.worker.submit(
+                    lambda: self.store.search_selected(search_query, search_mode, sheet=search_sheet,
+                                                       areas=search_areas),
+                    searched,
+                )
+            except Exception:
+                result.configure(text="検索を開始できませんでした．")
 
         def close(_event=None):
             self.grid.matches.clear()
@@ -1751,7 +1900,7 @@ class CellReview:
         return "break"
 
     def change_mask(self, *, clear=False, proposed=False, all_sheets=False) -> None:
-        if self._batch_job:
+        if self._batch_job or self._selection_job:
             self.status.set("追加が完了するか，読み込みを中止してから仮名化してください．")
             return
         if not self.store.count:
@@ -1779,7 +1928,7 @@ class CellReview:
     def _apply_mask(self, targets, clear, names, confirm):
         changed = {k: v for k, v in targets.items() if self.store.group_for(k) != v}
         if not changed:
-            self.status.set(f"変更はありません．仮名化できるのは，操作対象のうち{self.target_label}に追加済みの文字列と数値です．")
+            self.status.set(f"変更はありません．仮名化できるのは，選択範囲のうち{self.target_label}に追加済みの文字列と数値です．")
             return
         warnings = self.store.warnings(changed)
         # Only prompt when there are mixed-type warnings or explicit proposed-mask confirmation;
@@ -1861,7 +2010,8 @@ class CellReview:
                 if outside:
                     detail.append(f"提案外 {outside}")
         self.count_text.set(f"{self.target_label} {count} 件" + (f"（{'，'.join(detail)}）" if detail else ""))
-        self.save_button.configure(state="normal" if count and not self._batch_job else "disabled")
+        self.save_button.configure(state="normal" if count and not self._batch_job
+                                   and not getattr(self, "_selection_job", None) else "disabled")
         self.refresh_sheet_list()
         self.grid.refresh()
 
@@ -1963,7 +2113,7 @@ class CellReview:
         )
 
     def save(self) -> None:
-        if getattr(self, "_batch_job", None):
+        if getattr(self, "_batch_job", None) or getattr(self, "_selection_job", None):
             self.status.set("追加が完了するか，読み込みを中止してから確認してください．")
             return
         if extract_spreadsheet_id(self.id_text.get()) != self.store.spreadsheet_id:
@@ -2052,7 +2202,8 @@ class CellReview:
         self.saves.append((spreadsheet_id, frozenset(key for key, _ in selected_keys)))
 
     def choose_denials(self):
-        if self._batch_job or self.store.spreadsheet_id != self.suggestion.spreadsheet_id:
+        if self._batch_job or getattr(self, "_selection_job", None) \
+                or self.store.spreadsheet_id != self.suggestion.spreadsheet_id:
             self.status.set("対象の読み込みと追加が完了してから指定してください．")
             return
         keys = denial_candidates(self.store, self.active_suggestion().ranges, self._sheet_bounds())
@@ -2143,6 +2294,10 @@ class CellReview:
         self._cancel_timers()
         self.root.destroy()
 
+    def _screen_destroyed(self) -> None:
+        self._screen_closing = True
+        self.cancel_batch_load(quiet=True)
+
     def _cancel_timers(self) -> None:
         self.cancel_batch_load(quiet=True)
         if self.view_timer is not None:
@@ -2157,14 +2312,13 @@ class CellReview:
         return feedback is None or feedback.commit()
 
     def on_close(self, *, explicit=False) -> None:
-        if self.share and getattr(self, "load_failure_reason", None) is None:
-            discard = f"選択中の {self.store.count} 件は破棄されます．\n" if self.store.count else ""
+        if self.share and self.store.count and getattr(self, "load_failure_reason", None) is None:
+            discard = f"選択中の {self.store.count} 件は破棄されます．\n"
             denial = ("一部のセルだけを断る場合は，閉じずに「却下を指定…」を使います．"
                       if self.suggestion.ranges else "")
             if not messagebox.askokcancel(
                 "今回は見送る",
-                "セルの値をAIに共有せずに終了します．AIには共有しなかった提案セルの位置が伝わり，"
-                "AIはこの依頼を繰り返しません．許可設定は変わりません．\n" + discard + denial,
+                "AIには見送りと提案セルの位置が伝わります．許可設定は変わりません．\n" + discard + denial,
                 parent=self.root, default="cancel",
             ):
                 return

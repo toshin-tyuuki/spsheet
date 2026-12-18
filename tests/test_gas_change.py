@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from offline import OfflineProject, text_request
 from spsheet_core import access
-from spsheet_get import cell_exports, cli as read, gas as share
+from spsheet_get import cell_exports, cli as read, gas as share, gas_redact
 from spsheet_write import cli as write, engine, gas
 from spsheet_write.changes import ReviewError
 from tk_support import tk_root, widgets
@@ -58,14 +58,57 @@ class GasChangeTest(OfflineProject):
         return sorted((path for path in root.iterdir() if not path.name.startswith(".stage-")),
                       key=lambda path: path.name) if root.exists() else []
 
-    def share(self, disclosure="limited"):
+    def share(self, disclosure="limited", selected=None):
         def review(project, sid, maximum, pseudonyms, full_books=None, **_):
-            return share.prepare(project, sid, disclosure, pseudonyms, full_books)
+            bundle = share.prepare(project, sid, disclosure, pseudonyms, full_books)
+            if selected is not None:
+                bundle.results = [result if result.name in selected else
+                                  gas_redact.Result(result.name, None, "人が共有対象から外しました")
+                                  for result in bundle.results]
+            return bundle
         with patch.object(share, "review", side_effect=review):
             self.assertEqual(read.main(["request", "gas", "--project", self.project.name, "--id", BOUND]), 0,
                              self.err.getvalue())
         self.names = cell_exports.project_pseudonyms(self.project)
         self.shared = share.verify(self.project, BOUND, self.names)
+
+    def test_partial_share_allows_an_edit_only_to_an_included_file(self):
+        self.share(selected={"Code.gs"})
+        path = self.plan([{"file": "Code.gs", "old": "getRange('A2:F')", "new": "getRange('A2:G')"}])
+        code, _ = self.apply(path)
+        self.assertEqual(code, 0, self.out.getvalue() + self.err.getvalue())
+        candidate = self.candidates()[-1]
+        self.assertEqual(sorted(p.relative_to(candidate).as_posix() for p in candidate.rglob("*") if p.is_file()),
+                         ["Code.gs", "manifest.json"])
+        self.assertEqual(self.original("lib/Util.gs").decode(), UTIL)
+        self.assertNotIn("function util", (self.shared / "Code.gs").read_text(encoding="utf-8"))
+
+    def test_partial_share_rejects_an_edit_to_an_omitted_file_without_leaking_it(self):
+        secret = "OMITTED-CODE-CANARY-93C8A1"
+        self.place({"lib/Util.gs": f"function util() {{ return '{secret}'; }}\n"})
+        self.share(selected={"Code.gs"})
+        draft = self.project / "changes" / "omitted-edit.json"
+        draft.write_text(json.dumps({"gas": self.label, "purpose": "合成の変更",
+                                     "edits": [{"file": "lib/Util.gs", "old": f"'{secret}'",
+                                                "new": "'changed'"}]}, ensure_ascii=False), encoding="utf-8")
+        with self.assertRaises(SystemExit) as rejected:
+            write.main(["plan", "--project", self.project.name, "--changes", draft.name, "-o", "omitted.plan.json"])
+        self.assertEqual(rejected.exception.code, 2)
+        self.assertEqual(self.candidates(), [])
+        self.assertNotIn(secret, self.out.getvalue() + self.err.getvalue())
+
+    def test_fully_vetoed_proposal_is_refused_without_opening_a_review(self):
+        path = self.util_plan()
+        plan = write.load_plan(path)
+        store = self.history(engine.Store)
+        store.reject_gas_edits(BOUND, plan.edits, [1])
+        opened = []
+        with patch.object(gas, "review", side_effect=lambda *args: opened.append(args)):
+            code = write.main(["apply", str(path)])
+        self.assertNotEqual(code, 0)
+        self.assertEqual(opened, [])
+        self.assertIn("却下済みの変更は再依頼できません", self.out.getvalue())
+        self.assertEqual(self.candidates(), [])
 
     def shared_text(self, name="Code.gs"):
         return (self.shared / name).read_text(encoding="utf-8")
@@ -331,8 +374,10 @@ class GasChangeTest(OfflineProject):
         path = self.util_plan()
         self.assertEqual(self.apply(path, lambda change: set())[0], 1)
         self.assertEqual(self.history().history()[0][2], "見送り")
-        self.assertEqual(self.apply(path)[0], 1)  # the AI cannot resend a declined change
-        self.assertIn("受付済み", self.out.getvalue())
+        code, seen = self.apply(path, lambda change: set())
+        self.assertEqual(code, 1)
+        self.assertIn("change", seen)  # Same proposal reopened the human review.
+        self.assertEqual(self.history().history()[0][2], "見送り")
         self.assertEqual(self.original("lib/Util.gs").decode(), UTIL)
         store = self.history()
 
@@ -346,7 +391,7 @@ class GasChangeTest(OfflineProject):
         self.assertEqual(self.original("lib/Util.gs").decode(), UTIL)
         self.assertEqual(store.rules(BOUND).get("gas_edit"), ("禁止", 0))
         retry_digest = store.db.execute("SELECT digest FROM retry_attempts WHERE proposal_digest=? "
-                                        "ORDER BY created DESC LIMIT 1",
+                                        "ORDER BY rowid DESC LIMIT 1",
                                         (engine.fingerprint(write.load_plan(path)),)).fetchone()[0]
         self.assertEqual(store.db.execute("SELECT status FROM jobs WHERE digest=?", (retry_digest,)).fetchall(),
                          [("候補出力前に拒否",)])

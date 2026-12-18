@@ -312,7 +312,7 @@ class SelectionStore:
     Pseudonyms are one-way: no mapping is stored anywhere.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, pseudonyms=None) -> None:
         self.spreadsheet_id: str | None = None
         self.epoch = ""
         self.sheet_order: list[str] = []
@@ -322,6 +322,7 @@ class SelectionStore:
         self._cells: dict[tuple[str, int, int], Candidate] = {}
         self._selected: dict[tuple[str, int, int], Candidate] = {}
         self._masked: dict[tuple[str, int, int], str] = {}
+        self.pseudonyms = pseudonyms
         self._tiles: dict[tuple[str | None, int | str, str, int, int], list[CellRange]] = {}
         self._plan_cursor = None
         self._pending_undo: dict[tuple[str, int, int], tuple[bool, str | None, Candidate | None]] | None = None
@@ -723,27 +724,31 @@ class SelectionStore:
         """Search the original, maskable values without extending the selection."""
         if not query:
             return []
-        if mode == "正規表現":
-            matches = re.compile(query).search
-        elif mode == "完全一致":
-            matches = query.__eq__
-        else:
-            def matches(value):
-                return query in value
-        found = []
+        eligible = []
         for key, item in self._selected.items():
             if item.value_type not in ("string", "number") or (sheet is not None and key[0] != sheet):
                 continue
             if areas is not None and not any(area.contains(key) for area in areas):
                 continue
-            if matches(str(item.value)):
-                found.append(key)
+            eligible.append((key, str(item.value)))
+        if mode == "正規表現":
+            from .regex_search import match_indices
+            indices = match_indices(query, [value for _, value in eligible])
+            found = [eligible[index][0] for index in indices]
+        else:
+            matches = query.__eq__ if mode == "完全一致" else lambda value: query in value
+            found = [key for key, value in eligible if matches(value)]
         return self._ordered(found)
 
     def aliases(self) -> dict:
-        """Assign once per type/value/group in sheet order. Never use a literal in the export."""
+        """Use project-keyed labels so equal typed values match across releases and books."""
         if not self._masked:
             return {}
+        if self.pseudonyms is not None:
+            return {
+                key: f"〈{self.pseudonyms.cell_value(self._masked[key], self._selected[key].value_type, self._selected[key].value)}〉"
+                for key in self._masked
+            }
         aliases, pseudonyms = {}, {}
         reserved = {item.value for item in self._selected.values() if item.value_type == "string"}
         next_label = 1

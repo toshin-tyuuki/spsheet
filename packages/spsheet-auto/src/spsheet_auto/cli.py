@@ -1,6 +1,7 @@
 """Permission-first management UI and CLI entry points for spsheet-auto."""
 import argparse
 import json
+from pathlib import Path
 import queue
 import sqlite3
 import sys
@@ -134,6 +135,130 @@ def diagnostic_text(attempt, *, version, platform_name):
     return (f"spsheet-auto {version}\nOS {platform_name}\n"
             f"attempt={attempt[0]}\naction={attempt[5]}\nstate={attempt[6]}\n"
             f"effect={attempt[9] or '未確定'}\nresolution={attempt[10] or 'unresolved'}")
+
+
+def compare_unresolved_write(store, attempt_id, plan, http):
+    """Compare selected set-value cells with a fetched userEnteredValue grid; never infer success."""
+    import re
+
+    from spsheet_core import column_number
+    from spsheet_get.grid_read import GridReadSpec, validate_grid_response
+    from spsheet_write import engine
+    from spsheet_write.changes import ChangePlan, observe
+
+    attempt = store.attempt(attempt_id)
+    if (not attempt or attempt[5] != "sheets_write" or attempt[6] not in ("UNKNOWN", "DISPATCHING")
+            or not isinstance(plan, ChangePlan) or plan.spreadsheet_id != attempt[3] or not attempt[2]):
+        raise ValueError("試行と変更案が一致しないため，比較しません．")
+    # A partial-send reservation keeps the original proposal digest and operation IDs.
+    owners = store.db.execute(
+        "SELECT DISTINCT selected_op_ids FROM reservation_owners WHERE owner_attempt=? AND proposal_ref=?",
+        (attempt_id, engine.fingerprint(plan)),
+    )
+    original_ids = {operation_id: index for index, operation_id in enumerate(engine.selected_op_ids(plan))}
+    selections = set()
+    for encoded, in owners:
+        try:
+            ids = json.loads(encoded)
+        except (TypeError, ValueError):
+            raise ValueError("送信対象を特定できないため，比較しません．") from None
+        if not isinstance(ids, list) or any(type(i) is not str or i not in original_ids for i in ids):
+            raise ValueError("送信対象を特定できないため，比較しません．")
+        if ids and len(ids) == attempt[7] == len(set(ids)):
+            selections.add(tuple(sorted(original_ids[i] for i in ids)))
+    if len(selections) != 1:
+        raise ValueError("送信対象を特定できないため，比較しません．")
+    selected, = selections
+    if callable(http):
+        http = http()
+
+    results = []
+    for index in selected:
+        item = plan.changes[index]
+        number = index + 1
+        if item.get("op") != "write" or item.get("sheet") not in plan.tabs:
+            results.append((number, "対象外の操作", "判定不能"))
+            continue
+        rows = item.get("values")
+        match = re.fullmatch(
+            r"([A-Z]{1,3})([1-9][0-9]*)(?::([A-Z]{1,3})([1-9][0-9]*))?",
+            item.get("range", ""),
+        )
+        if not match or not isinstance(rows, list) or not rows or any(not isinstance(r, list) for r in rows):
+            results.append((number, "値の範囲を解釈できない", "判定不能"))
+            continue
+        left, top, right, bottom = match.groups()
+        width = column_number(right or left) - column_number(left) + 1
+        height = int(bottom or top) - int(top) + 1
+        if (len(rows) != height or any(len(r) != width for r in rows)
+                or height * width > 5000
+                or any(v is not None and type(v) not in (str, int, float, bool)
+                       and not (isinstance(v, dict) and set(v) == {"formula"})
+                       for r in rows for v in r)):
+            results.append((number, item["range"], "判定不能（値または範囲が比較対象外）"))
+            continue
+        tab = item["sheet"]
+        try:
+            catalog = observe(http, plan.spreadsheet_id)
+            catalog_sheets = catalog.get("sheets", [])
+            catalog_sheet = next((sheet for sheet in catalog_sheets
+                                  if sheet.get("properties", {}).get("sheetId") == plan.tabs[tab]), None)
+            if catalog_sheet is None or catalog_sheet.get("properties", {}).get("sheetType") != "GRID":
+                results.append((number, item["range"], "判定不能（タブを確認できない）"))
+                continue
+            title = catalog_sheet["properties"].get("title")
+            escaped_tab = title.replace("'", "''")
+            observed = observe(http, plan.spreadsheet_id,
+                               ranges=[f"'{escaped_tab}'!{item['range']}"],
+                               cell_fields="userEnteredValue")
+        except Exception:
+            results.append((number, item["range"], "判定不能（取得失敗）"))
+            continue
+        sheets = observed.get("sheets", [])
+        if len(sheets) != 1 or sheets[0].get("properties", {}).get("sheetId") != plan.tabs[tab]:
+            results.append((number, item["range"], "判定不能（タブを確認できない）"))
+            continue
+        blocks = sheets[0].get("data", [])
+        if len(blocks) != 1:
+            results.append((number, item["range"], "判定不能（範囲を確認できない）"))
+            continue
+        block = blocks[0]
+        start_row, start_col = block.get("startRow", 0), block.get("startColumn", 0)
+        origin_row, origin_col = int(top) - 1, column_number(left) - 1
+        try:
+            validate_grid_response(
+                GridReadSpec(plan.spreadsheet_id, plan.tabs[tab], title,
+                             (origin_row, origin_col, origin_row + height, origin_col + width),
+                             ("userEnteredValue",), "management-compare"),
+                observed,
+            )
+        except ValueError:
+            results.append((number, item["range"], "判定不能（取得範囲を確認できない）"))
+            continue
+        row_data = block.get("rowData", [])
+        equal = True
+        for r in range(height):
+            response_row = r + origin_row - start_row
+            response_values = (row_data[response_row].get("values", [])
+                               if 0 <= response_row < len(row_data) else [])
+            for c in range(width):
+                response_col = c + origin_col - start_col
+                current = (response_values[response_col].get("userEnteredValue")
+                           if 0 <= response_col < len(response_values) else None)
+                expected = rows[r][c]
+                if isinstance(expected, dict):
+                    expected = {"formulaValue": expected["formula"]}
+                elif expected is not None:
+                    key = ("boolValue" if type(expected) is bool else
+                           "numberValue" if type(expected) in (int, float) else "stringValue")
+                    expected = {key: expected}
+                if current != expected:
+                    equal = False
+                    break
+            if not equal:
+                break
+        results.append((number, item["range"], "現在値と提案値が一致" if equal else "現在値と提案値が異なる"))
+    return results
 
 
 def managed_books(store):
@@ -341,23 +466,31 @@ def dashboard(store, *, auto_fetch=True):
     hist_status_combo.pack(side="left", padx=(6, 0))
     hist_actions = ttk.Frame(hist_tab)
     hist_actions.pack(fill="x", pady=(0, 6))
-    history_more = ttk.Button(hist_actions, text="さらに読み込む")
+    hist_refs = ttk.Frame(hist_actions)
+    hist_refs.pack(fill="x")
+    hist_ids = ttk.Frame(hist_actions)
+    hist_ids.pack(fill="x", pady=(4, 0))
+    hist_recovery = ttk.Frame(hist_actions)
+    hist_recovery.pack(fill="x", pady=(4, 0))
+    history_more = ttk.Button(hist_refs, text="さらに読み込む")
     history_more.pack(side="right", padx=(6, 0))
-    copy_reference = ttk.Button(hist_actions, text="照合番号をコピー", state="disabled")
+    copy_reference = ttk.Button(hist_refs, text="照合番号をコピー", state="disabled")
     copy_reference.pack(side="left")
-    open_from_hist = ttk.Button(hist_actions, text="選択したファイルの権限を開く", style="Soft.TButton", state="disabled")
+    open_from_hist = ttk.Button(hist_refs, text="選択したファイルの権限を開く", style="Soft.TButton", state="disabled")
     open_from_hist.pack(side="right", padx=(6, 0))
-    attempt_details = ttk.Button(hist_actions, text="試行の詳細", state="disabled")
+    attempt_details = ttk.Button(hist_refs, text="試行の詳細", state="disabled")
     attempt_details.pack(side="right")
-    copy_diagnostic = ttk.Button(hist_actions, text="診断情報をコピー", state="disabled")
+    copy_diagnostic = ttk.Button(hist_ids, text="診断情報をコピー", state="disabled")
     copy_diagnostic.pack(side="left", padx=(6, 0))
-    copy_book_id = ttk.Button(hist_actions, text="IDをコピー", state="disabled")
+    copy_book_id = ttk.Button(hist_ids, text="IDをコピー", state="disabled")
     copy_book_id.pack(side="left", padx=(6, 0))
-    open_sheet = ttk.Button(hist_actions, text="シートを開く", style="Soft.TButton", state="disabled")
+    open_sheet = ttk.Button(hist_ids, text="シートを開く", style="Soft.TButton", state="disabled")
     open_sheet.pack(side="left", padx=(6, 0))
-    review_again = ttk.Button(hist_actions, text="変更案を人が再確認", style="Soft.TButton", state="disabled")
+    review_again = ttk.Button(hist_recovery, text="変更案を人が再確認", style="Soft.TButton", state="disabled")
     review_again.pack(side="left", padx=(6, 0))
-    restore_veto = ttk.Button(hist_actions, text="却下を解除", state="disabled")
+    compare_result = ttk.Button(hist_recovery, text="現在値と提案を照合", state="disabled")
+    compare_result.pack(side="left", padx=(6, 0))
+    restore_veto = ttk.Button(hist_recovery, text="却下を解除", state="disabled")
     restore_veto.pack(side="left", padx=(6, 0))
 
     hist_table = table(hist_tab, (
@@ -705,6 +838,9 @@ def dashboard(store, *, auto_fetch=True):
         review_again.configure(state="normal" if attempt_id and selected_row and selected_row[5] == "sheets_write"
                                 and selected_row[6] in ("DECLINED", "ABORTED_PRE_SEND")
                                 else "disabled")
+        compare_result.configure(state="normal" if attempt_id and selected_row
+                                 and selected_row[5] == "sheets_write"
+                                 and selected_row[6] in ("UNKNOWN", "DISPATCHING") else "disabled")
         restore_veto.configure(state="normal" if book and hasattr(store, "list_vetoes") else "disabled")
 
     def copy_selected_book_id():
@@ -753,6 +889,28 @@ def dashboard(store, *, auto_fetch=True):
         footer_status.set("変更案の再確認が終了しました．結果を実行履歴で確認してください．" if result == 0
                           else "再確認は完了しませんでした．実行履歴を確認してください．")
         load_history_page(reset=True)
+
+    def compare_selected_proposal():
+        attempt_id, _ = selected_history()
+        if not attempt_id:
+            return
+        path = filedialog.askopenfilename(parent=root, title="照合する元の変更案を選択",
+                                          filetypes=[("JSON", "*.json"), ("すべてのファイル", "*.*")])
+        if not path:
+            return
+        try:
+            from spsheet_core import google
+            from spsheet_write.changes import load_plan
+            plan = load_plan(Path(path))
+            result = compare_unresolved_write(store, attempt_id, plan,
+                                               lambda: google.reader().http_client)
+        except Exception as exc:
+            messagebox.showerror("照合できません", f"変更案を照合できませんでした（{type(exc).__name__}）．", parent=root)
+            return
+        lines = [f"操作 {number}　{label}　{status}" for number, label, status in result]
+        lines.extend(("", "現在値と提案値の比較です．元の値を保存していないため，"
+                      "変更が適用されたかは判定できません．自動で再送しません．"))
+        messagebox.showinfo("現在値と提案値の照合", "\n".join(lines), parent=root)
 
     def manage_vetoes():
         attempt_id, _ = selected_history()
@@ -885,6 +1043,7 @@ def dashboard(store, *, auto_fetch=True):
     copy_book_id.configure(command=copy_selected_book_id)
     open_sheet.configure(command=open_selected_sheet)
     review_again.configure(command=review_selected_proposal)
+    compare_result.configure(command=compare_selected_proposal)
     restore_veto.configure(command=manage_vetoes)
     hist_table.bind("<Double-1>", open_selected_history_book)
     open_from_hist.configure(command=open_selected_history_book)

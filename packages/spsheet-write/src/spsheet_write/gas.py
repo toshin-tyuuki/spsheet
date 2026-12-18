@@ -269,18 +269,20 @@ class Change:
         context = gas_redact.Context(pseudonyms, self.disclosure, self.sid, execution._FullBooks(store))
         results = {r.name: r for r in gas_redact.process(self.files, context)}
         expected = {f["name"]: f.get("sha256") for f in manifest["files"]}
-        found = {name: hashlib.sha256(r.text.encode()).hexdigest()
-                 for name, r in results.items() if r.text is not None}
+        found = {name: hashlib.sha256(results[name].text.encode()).hexdigest()
+                 for name in expected if name in results and results[name].text is not None}
         if found != expected:
             raise ReviewError("共有時の隠蔽結果を再現できません．開示上限を変更した場合や，構造を再取得して"
                               "仮名が変わった場合があります．人が共有範囲を確認し，最新の共有から案を作り直してください．",
                               reason="gas_redaction_changed")
         aliases = {}
-        for result in results.values():
+        approved = set(expected)
+        for name in approved:
+            result = results[name]
             for key, values in result.aliases.items():
                 aliases.setdefault(key, set()).update(values)
-        self.shared = {name: r.text for name, r in results.items() if r.text is not None}
-        self.pieces = {name: r.pieces for name, r in results.items() if r.pieces is not None}
+        self.shared = {name: results[name].text for name in approved}
+        self.pieces = {name: results[name].pieces for name in approved}
         located = locate(plan, self.shared, names)
         # Checks that do not depend on hidden values answer the AI at once. Anything that does is
         # shown to the person in the window: an immediate answer would let the AI probe the values.
@@ -448,7 +450,8 @@ class Change:
         for result in results:
             if result.name not in by_file:
                 # Redaction depends on how names are used in every file: unchanged files must read the same.
-                check(result.text == self.shared.get(result.name), REVEALS)
+                if result.name in self.shared:
+                    check(result.text == self.shared[result.name], REVEALS)
                 continue
             if result.text is None:
                 raise ReviewError(f"変更後の {result.name} を解析できません．選択を見直してください．", reason="request_invalid")
@@ -551,6 +554,15 @@ class Change:
         return candidate_id
 
 
+def _check_gas_vetoes(store, book, edits, zero_based_selection):
+    """Recheck persisted rejections at the candidate-intent transaction boundary."""
+    selected = {number + 1 for number in zero_based_selection}
+    denied = selected.intersection(store.gas_vetoes(book, edits))
+    if denied:
+        raise ReviewError("却下された変更が選択に含まれています．画面を開き直して確認してください．",
+                          reason="vetoed")
+
+
 def review(change, on_export, on_failure=None):
     """The person selects edits, sees each one in the originals, and exports the composed selection.
 
@@ -559,10 +571,13 @@ def review(change, on_export, on_failure=None):
     import tkinter as tk
     from tkinter import messagebox, ttk
     from spsheet_core import review_style as ui
+    from spsheet_core.feedback import Feedback
 
     from spsheet_core.task_shell import TaskReviewShell
     shell = TaskReviewShell()
     root = shell.root
+    vetoed = set(getattr(change, "vetoed", ()))
+    on_reject = getattr(change, "on_reject", None)
     root.title("GAS候補の作成  |  spsheet")
     ui.configure(root)
     ui.fit_window(root, 1080, 720, min_width=760, min_height=480)
@@ -572,6 +587,7 @@ def review(change, on_export, on_failure=None):
         # review (including a failed one) must not offer a second export.
         body.destroy()
         apply_button.destroy()
+        reject_button.destroy()
         status.set(message)
         close.configure(text="閉じる", command=root.destroy)
         root.bind("<Escape>", lambda _e: root.destroy())
@@ -609,6 +625,7 @@ def review(change, on_export, on_failure=None):
               style="CardHint.TLabel", wraplength=1000).pack(anchor="w")
     for label in card.winfo_children():
         ui.wrap_to(label, card, 28)
+    feedback = Feedback(frame, [f"変更{edit.number}" for edit in change.edits])
 
     body = ttk.PanedWindow(frame, orient="horizontal")
     body.pack(fill="both", expand=True)
@@ -642,6 +659,7 @@ def review(change, on_export, on_failure=None):
     body.add(pane, weight=1)
 
     selected = {}
+    vetoed = set(vetoed)
     for edit in change.edits:
         details.mark_set(f"edit{edit.number}", "end-1c")
         details.mark_gravity(f"edit{edit.number}", "left")
@@ -658,11 +676,15 @@ def review(change, on_export, on_failure=None):
         for line in change.preview(edit):
             details.insert("end", line + "\n", "add" if line.startswith("+") else "remove" if line.startswith("-") else ())
         details.insert("end", "\n")
-        selected[edit.number] = tk.BooleanVar(root, value=not edit.problem)
+        blocked = edit.number in vetoed
+        if blocked:
+            details.insert("end", "却下済み　この変更は再依頼できません．管理画面で解除できます．\n", "remove")
+        selected[edit.number] = tk.BooleanVar(root, value=not edit.problem and not blocked)
         # One hit target: the name toggles the edit and shows its diff. An edit that cannot apply
         # stays clickable for viewing, but its selection never changes.
         ttk.Checkbutton(choices.inner, variable=selected[edit.number],
-                        text=f"変更{edit.number}　{edit.file}（{'適用不可' if edit.problem else kind}）",
+                        text=f"変更{edit.number}　{edit.file}（{'却下済み' if blocked else '適用不可' if edit.problem else kind}）",
+                        state="disabled" if blocked else "normal",
                         command=lambda e=edit: show_edit(e)).pack(anchor="w", fill="x", pady=2)
     details.configure(state="disabled")
 
@@ -684,6 +706,7 @@ def review(change, on_export, on_failure=None):
             if edit.number not in numbers:
                 details.tag_add("excluded", start, end)
         apply_button.configure(state="disabled", text=f"この内容を候補に出力（{len(numbers)} 件）")
+        reject_button.configure(state="normal" if numbers and on_reject is not None else "disabled")
         change.composed = None
         merged.pack_forget()
         if not numbers:
@@ -714,30 +737,80 @@ def review(change, on_export, on_failure=None):
         if changed is None or changed.selection != tuple(sorted(n - 1 for n in numbers)):
             status.set("選択が変わったため出力しませんでした．表示を確認し直してください．")
             return
+        if not feedback.commit():
+            return
         apply_button.configure(state="disabled")
         status.set("候補を出力しています．そのままお待ちください．")
         root.update_idletasks()
         finish(on_export(changed, len(numbers)))
         folder = getattr(change, "exported_folder", None)
         if folder is not None:
+            files = dict(changed.files)
+            copy_row = ttk.Frame(frame, padding=(0, 6))
+            copy_row.pack(fill="x")
+            selected_file = tk.StringVar(root, value=next(iter(files)))
+            ttk.Combobox(copy_row, textvariable=selected_file, values=list(files), state="readonly",
+                         width=28).pack(side="left")
+
+            def copy_candidate():
+                path = selected_file.get()
+                try:
+                    text = files[path].decode("utf-8-sig")
+                    root.clipboard_clear()
+                    root.clipboard_append(text)
+                except (tk.TclError, UnicodeError):
+                    copy_status.configure(text="コピーできませんでした．保存済みの候補を開いてください．")
+                else:
+                    copy_status.configure(text=f"{path} をコピーしました．Apps Scriptのエディタに貼り付けてください．")
+
+            ttk.Button(copy_row, text="候補コードをコピー", command=copy_candidate).pack(side="left", padx=8)
+            copy_status = ttk.Label(frame, style="Hint.TLabel")
+            copy_status.pack(anchor="w")
+            ui.wrap_to(copy_status, frame)
             try:
-                share.open_folder(folder)  # the person goes on to compare and copy the files
+                share.open_folder(folder)
             except OSError:
                 status.set(status.get() + "\nフォルダを開けませんでした．上の保存先を開いてください．")
 
     def cancel():
         if messagebox.askyesno("GAS候補の見送り", "候補を出力せずに終了しますか？\n"
-                                  "「いいえ」で選択に戻ります．同じ案の再確認は人が行います．",
+                                  "「いいえ」で選択に戻ります．同じ案を再送した場合は人の確認画面を開きます．",
                                   parent=root, default="no"):
+            if not feedback.commit():
+                return
+            root.destroy()
+
+    def reject_selected():
+        numbers = sorted(chosen())
+        if not numbers or on_reject is None:
+            return
+        labels = "，".join(str(number) for number in numbers)
+        if not messagebox.askyesno("変更案を却下", f"変更{labels}を却下しますか？\n却下した変更は再依頼できません．",
+                                  parent=root, default="no"):
+            return
+        on_reject(numbers)
+        vetoed.update(numbers)
+        for number in numbers:
+            selected[number].set(False)
+        # Disable the corresponding controls while preserving original IDs.
+        for child in choices.inner.winfo_children():
+            if any(child.cget("text").startswith(f"変更{number}　") for number in numbers):
+                child.configure(state="disabled")
+        refresh()
+
+    def close():
+        if feedback.discard():
             root.destroy()
 
     close = ttk.Button(footer, text="候補出力を見送る…", command=cancel)
     close.pack(side="left")
+    reject_button = ttk.Button(footer, text="選択を却下…", command=reject_selected, state="disabled")
+    reject_button.pack(side="left", padx=(8, 0))
     apply_button = ttk.Button(footer, style="Primary.TButton", command=submit)
     apply_button.pack(side="right")
     root.after_idle(refresh)  # as a Tk callback, so an unexpected error reaches failed()
-    root.bind("<Escape>", lambda _e: cancel())
-    root.protocol("WM_DELETE_WINDOW", cancel)
+    root.bind("<Escape>", lambda _e: close())
+    root.protocol("WM_DELETE_WINDOW", close)
     try:
         shell.wait()
     finally:
@@ -775,12 +848,20 @@ def process(store, plan, project, *, retry=False):
     except (OSError, ValueError):
         return outcome.Outcome("invalid", "共有元を特定できません．",
                                reason="gas_release_mismatch", stage="admission", proposed_count=total)
-    book = sid or plan.gas
+    try:
+        source_folder = share.ensure_folder(root, sid, standalone=plan.gas if not sid else STANDALONE)
+        source_id = cell_exports.gas_source_id(root, sid, source_folder)
+    except (OSError, ValueError):
+        return outcome.Outcome("invalid", "共有元を特定できません．",
+                               reason="gas_release_mismatch", stage="admission", proposed_count=total)
+    book = sid or f"gas-standalone:{source_id}"
+    retry = retry or store._only_declined(plan)
     digest = store.claim_retry(plan, book) if retry else store.claim(plan, book)
     if not digest:
         return store.duplicate(plan, retry=retry)
     attempt_id = store.attempt_for(digest)
     selected, terminal = 0, None
+    vetoed_numbers = set()
     stage = "admission"
 
     def result(status, message, reason=None, *, at=None):
@@ -790,7 +871,8 @@ def process(store, plan, project, *, retry=False):
             store.set_attempt_reason(attempt_id, reason, at)
         terminal = outcome.Outcome(status, message, selected_count=selected,
                                    unselected_count=total - selected, proposed_count=total,
-                                   attempt_id=attempt_id, backend="gas", reason=reason, stage=at)
+                                   attempt_id=attempt_id, backend="gas", reason=reason, stage=at,
+                                   denied_ops=sorted(vetoed_numbers) or None)
         return terminal
 
     def stopped(label, reason, message="候補出力前に停止しました．"):
@@ -830,7 +912,8 @@ def process(store, plan, project, *, retry=False):
             intent_started = True
             store.create_gas_candidate_intent(
                 attempt_id, digest, candidate_id, candidate_digest, change.release_id,
-                selected, total - selected)
+                selected, total - selected,
+                check_veto=lambda: _check_gas_vetoes(store, book, plan.edits, changed.selection))
             stage = "publish"
             exporting = True
             change.export_candidate(changed, candidate_id, candidate_digest, on_placed=acknowledge)
@@ -840,6 +923,10 @@ def process(store, plan, project, *, retry=False):
         except Exception as exc:
             if isinstance(exc, ReviewError):
                 reason = exc.reason
+                try:
+                    vetoed_numbers.update(store.gas_vetoes(book, plan.edits))
+                except Exception as veto_error:
+                    access.record_error(veto_error)
             else:
                 access.record_error(exc)
                 reason = outcome.reason_for(exc)
@@ -886,7 +973,16 @@ def process(store, plan, project, *, retry=False):
         if not store.transition_attempt(attempt_id, "PREPARED", "REVIEW"):
             raise ReviewError("試行状態を確認できません．", reason="history_db")
         change = Change(store, root, plan, pseudonyms)
+        vetoed_numbers.update(store.gas_vetoes(book, plan.edits))
+        if len(vetoed_numbers) == total:
+            return stopped("却下済みの変更", "vetoed", "却下済みの変更は再依頼できません．")
+        change.vetoed = vetoed_numbers
         stage = "review"
+        def reject_edits(numbers):
+            store.reject_gas_edits(book, plan.edits, numbers)
+            vetoed_numbers.update(numbers)
+
+        change.on_reject = reject_edits
         review(change, on_export, on_failure)
     except Exception as exc:
         if not isinstance(exc, ReviewError):

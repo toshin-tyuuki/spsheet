@@ -578,6 +578,40 @@ def shared_observation(book, ref):
     raise ReviewError("共有記録と照合できません．", reason="observation_changed")
 
 
+FORMAT_LABELS = {
+    "textFormat.bold": "太字", "textFormat.italic": "斜体", "textFormat.underline": "下線",
+    "textFormat.strikethrough": "取り消し線", "textFormat.fontFamily": "フォント",
+    "textFormat.fontSize": "文字サイズ", "textFormat.foregroundColorStyle": "文字色",
+    "backgroundColorStyle": "背景色", "numberFormat": "表示形式", "borders": "罫線",
+    "borders.top": "上罫線", "borders.bottom": "下罫線", "borders.left": "左罫線", "borders.right": "右罫線",
+    "horizontalAlignment": "水平配置", "verticalAlignment": "垂直配置", "wrapStrategy": "折り返し",
+}
+
+
+def _format_value(value):
+    if value is None:
+        return "なし"
+    if isinstance(value, dict) and set(value) == {"rgbColor"} and isinstance(value["rgbColor"], dict):
+        # Sheets omits zero channels, so compare colors by their displayed hex value.
+        return "#" + "".join(f"{round(float(value['rgbColor'].get(k, 0)) * 255):02x}" for k in ("red", "green", "blue"))
+    return show(value)
+
+
+def format_diff(before, after, fields):
+    """Changed direct-format items of one cell: `label before → after`, only for the masked fields."""
+    parts = []
+    for path in fields.split(","):
+        path = path.removeprefix("userEnteredFormat.")
+        old, new = before, after
+        for key in path.split("."):
+            old = old.get(key) if isinstance(old, dict) else None
+            new = new.get(key) if isinstance(new, dict) else None
+        old, new = _format_value(old), _format_value(new)
+        if old != new:
+            parts.append(f"{FORMAT_LABELS.get(path, path)} {old} → {new}")
+    return "　".join(parts) or "変更なし"
+
+
 def observed_rows(plan, batch, previous):
     artifacts = {}
     for number, name, grid, item in batch.observations:
@@ -592,22 +626,27 @@ def observed_rows(plan, batch, previous):
                 artifacts[key] = shared_observation(plan.spreadsheet_id, ref)
             shared = artifacts[key]
             caption += "　共有記録一致 " + ref["locator"]
-        yield number, f"{caption}　{show(batch.names[gid])} (ID {gid}) {item['range']}"
         top, left = grid["startRowIndex"], grid["startColumnIndex"]
-        after = None
+        after = repeat = None
         if op == "format":
             request = formatting.compile_format(grid, item["style"])
             repeat = request.get("repeatCell")
             after = ("指定の項目を反映 " + show(repeat["cell"]["userEnteredFormat"]) if repeat
                      else "範囲の罫線を設定 " + show({k: v for k, v in request["updateBorders"].items() if k != "range"}))
+            if repeat:
+                caption = caption.replace("変更前の直接書式", "直接書式の変更（変更前 → 変更後）")
         elif op == "validation":
             request, _ = formatting.compile_validation(grid, item)
             rule = request["setDataValidation"].get("rule")
             after = show(rule) if rule else "設定なし"
+        yield number, f"{caption}　{show(batch.names[gid])} (ID {gid}) {item['range']}"
         for y in range(top, grid["endRowIndex"]):
             for x in range(left, grid["endColumnIndex"]):
                 data = previous.get((gid, y, x), {})
-                if op in ("format", "validation"):
+                if repeat:
+                    text = format_diff(data.get("userEnteredFormat", {}), repeat["cell"]["userEnteredFormat"],
+                                       repeat["fields"])
+                elif op in ("format", "validation"):
                     key = "userEnteredFormat" if op == "format" else "dataValidation"
                     before = show(data[key]) if key in data else "設定なし"
                     text = f"{before} → {after}" if op == "validation" else before

@@ -1,3 +1,4 @@
+import json
 import tkinter as tk
 import unittest
 from tkinter import ttk
@@ -6,6 +7,10 @@ from unittest.mock import Mock, patch
 from spsheet_auto import cli
 from spsheet_core import access, access_scopes, outcome, permissions, review_style
 from spsheet_write.engine import Store as WriteStore
+from spsheet_write import engine
+from spsheet_write.engine import fingerprint
+from spsheet_write.changes import ChangePlan
+from test_write import SID
 from tk_support import tk_root, widgets
 
 
@@ -59,6 +64,70 @@ class ManageTest(unittest.TestCase):
         self.assertNotIn("sensitive-book-id", text)
         self.assertNotIn("R-" + "a" * 32, text)
         self.assertNotIn("b" * 64, text)
+
+    def test_read_only_comparison_checks_identity_and_selected_operations(self):
+        plan = ChangePlan(SID, "合成比較", {"sheet_id:4": 4}, [
+            {"op": "write", "sheet": "sheet_id:4", "range": "B2:C2", "values": [["合成", {"formula": "=1+1"}]]},
+            {"op": "format", "sheet": "sheet_id:4", "range": "B2:C2", "style": {"bold": True}},
+        ])
+        ref = fingerprint(plan)
+        attempt_id = self.store.create_attempt(SID, "sheets_write", proposal_ref=ref, state="UNKNOWN",
+                                               selected_count=2)
+        self.store.db.execute("INSERT INTO reservation_owners VALUES(?,?,?,?)",
+                              ("reservation-digest", attempt_id, ref, json.dumps(engine.selected_op_ids(plan))))
+        response = {"spreadsheetId": SID, "sheets": [{"properties": {
+            "sheetId": 4, "title": "明細", "sheetType": "GRID"}, "data": [{
+                "startRow": 1, "startColumn": 1, "rowData": [{"values": [
+                    {"userEnteredValue": {"stringValue": "合成"}},
+                    {"userEnteredValue": {"formulaValue": "=1+1"}},
+                ]}],
+            }]}]}
+        metadata = {"spreadsheetId": SID, "sheets": [{"properties": {
+            "sheetId": 4, "title": "明細", "sheetType": "GRID"}}]}
+        with patch("spsheet_write.changes.observe", side_effect=[metadata, response, metadata, response]) as observe:
+            result = cli.compare_unresolved_write(self.store, attempt_id, plan, object())
+        self.assertEqual(result, [(1, "B2:C2", "現在値と提案値が一致"), (2, "対象外の操作", "判定不能")])
+        self.assertEqual(observe.call_count, 2)
+        self.assertEqual(observe.call_args.kwargs["ranges"], ["'明細'!B2:C2"])
+        self.assertEqual(observe.call_args.kwargs["cell_fields"], "userEnteredValue")
+        different = {"spreadsheetId": SID, "sheets": [{"properties": {
+            "sheetId": 4, "title": "明細", "sheetType": "GRID"}, "data": [{
+                "startRow": 1, "startColumn": 1, "rowData": [{"values": [
+                    {"userEnteredValue": {"stringValue": "別"}},
+                    {"userEnteredValue": {"formulaValue": "=1+1"}},
+                ]}],
+            }]}]}
+        with patch("spsheet_write.changes.observe", side_effect=[metadata, different]):
+            self.assertEqual(cli.compare_unresolved_write(self.store, attempt_id, plan, object())[0][2],
+                             "現在値と提案値が異なる")
+        with patch("spsheet_write.changes.observe", side_effect=[metadata, OSError]):
+            self.assertEqual(cli.compare_unresolved_write(self.store, attempt_id, plan, object())[0][2],
+                             "判定不能（取得失敗）")
+        bad = ChangePlan(SID, "変更済み", plan.tabs, [plan.changes[0] | {"values": [["別", {"formula": "=1+1"}]]}, plan.changes[1]])
+        reader = Mock()
+        with self.assertRaises(ValueError):
+            cli.compare_unresolved_write(self.store, attempt_id, bad, reader)
+        reader.assert_not_called()
+
+    def test_read_only_comparison_accepts_original_reservation_and_exact_subset(self):
+        plan = ChangePlan(SID, "合成比較", {"sheet_id:4": 4}, [
+            {"op": "format", "sheet": "sheet_id:4", "range": "B2", "style": {"bold": True}},
+            {"op": "validation", "sheet": "sheet_id:4", "range": "B2", "choices": ["合成"]},
+        ])
+        ref = fingerprint(plan)
+        attempt_id = self.store.create_attempt(SID, "sheets_write", proposal_ref=fingerprint(ChangePlan(SID, plan.purpose, plan.tabs, [plan.changes[1]])),
+                                               state="UNKNOWN", selected_count=1)
+        self.store.db.executemany("INSERT INTO reservation_owners VALUES(?,?,?,?)",
+                                  [("whole", attempt_id, ref, '["0","1"]'), ("chosen", attempt_id, ref, '["1"]')])
+        http = Mock()
+        self.assertEqual(cli.compare_unresolved_write(self.store, attempt_id, plan, http),
+                         [(2, "対象外の操作", "判定不能")])
+        self.store.db.execute("INSERT INTO reservation_owners VALUES(?,?,?,?)",
+                              ("ambiguous", attempt_id, ref, '["0"]'))
+        http.reset_mock()
+        with self.assertRaises(ValueError):
+            cli.compare_unresolved_write(self.store, attempt_id, plan, http)
+        http.assert_not_called()
 
     def test_store_lists_books_from_history_and_rules(self):
         self.store.log("book-from-history", "取得", "構造")
@@ -280,6 +349,11 @@ class ManageTest(unittest.TestCase):
             root.update()
             hist_btn = button(root, "選択したファイルの権限を開く")
             self.assertTrue(hist_btn.winfo_ismapped())
+            for label in ("照合番号をコピー", "試行の詳細", "診断情報をコピー", "IDをコピー",
+                          "シートを開く", "変更案を人が再確認", "現在値と提案を照合", "却下を解除"):
+                control = button(root, label)
+                self.assertTrue(control.winfo_ismapped(), label)
+                self.assertGreaterEqual(control.winfo_width(), control.winfo_reqwidth(), label)
             table = next(w for w in widgets(root) if isinstance(w, ttk.Treeview)
                          and "reference" in w.cget("columns"))
             self.assertFalse(any(table.item(i, "values")[1] == "適用済み" for i in table.get_children()))

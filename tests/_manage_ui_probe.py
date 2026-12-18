@@ -1,4 +1,5 @@
 from contextlib import chdir
+from unittest.mock import patch
 from pathlib import Path
 import tempfile
 import tkinter as tk
@@ -116,17 +117,16 @@ def probe():
             if len(store.unresolved_attempts()) != 1:
                 raise AssertionError("synthetic unresolved attempt missing from management history")
             capture_tk_window(root, "v070-synthetic-permissions-unresolved-history.png")
+            history = next(item for item in widgets(root) if isinstance(item, ttk.Treeview)
+                           and "reference" in item.cget("columns"))
             history.selection_set(history.get_children()[0])
             root.update()
+            capture_tk_window(root, Path(__file__).resolve().parents[1] / "docs" / "_build" / "screenshots" / "manage-review-v070.png")
             for label in ("診断情報をコピー", "IDをコピー", "シートを開く"):
                 action = next(item for item in widgets(root) if isinstance(item, ttk.Button)
                               and item.cget("text") == label)
                 if action.instate(["disabled"]):
                     raise AssertionError(f"history action should be enabled for synthetic row: {label}")
-            history = next(item for item in widgets(root) if isinstance(item, ttk.Treeview)
-                           and "reference" in item.cget("columns"))
-            history.selection_set(history.get_children()[0])
-            root.update()
             next(item for item in widgets(root) if isinstance(item, ttk.Button)
                  and item.cget("text") == "試行の詳細").invoke()
             notebook.select(0)
@@ -150,7 +150,7 @@ def probe():
 
     tk.Tk.mainloop = mainloop
     try:
-        with chdir(temp.name):
+        with chdir(temp.name), patch.object(access, "home", return_value=Path(temp.name) / "private"):
             cli.dashboard(store, auto_fetch=False)
         if failures:
             raise failures[0]

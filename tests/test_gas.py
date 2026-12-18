@@ -836,6 +836,15 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
         # Highlight tags mark redacted secrets and business text.
         self.assertTrue(app.preview.tag_ranges("secret"))
         self.assertTrue(app.preview.tag_ranges("redacted"))
+        # Find searches only the disclosed body; an excluded file shows its state, not its body.
+        app.find_text.set("SLACK_TOKEN")
+        self.assertTrue(app.preview.tag_ranges("found"))
+        app.toggle_included()
+        self.assertNotIn("SLACK_TOKEN", app.preview.get("1.0", "end"))
+        self.assertIn("除外", app.preview.get("1.0", "end"))
+        self.assertFalse(app.preview.tag_ranges("found"))
+        app.toggle_included()
+        app.find_text.set("")
         # Can raise to full disclosure in place via callback and lower back to limited.
         updated = []
         app.on_update_disclosure = lambda level: (updated.append(level), True)[1]
@@ -850,6 +859,14 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
         with patch("tkinter.messagebox.askyesno", return_value=True):
             app.share()
         self.assertEqual([r.name for r in app.result.shared], ["Code.gs"])
+
+    def test_preview_discloses_only_shared_bodies(self):
+        shared, unparsed = gas_redact.Result("Code.gs", "body"), gas_redact.Result("Bad.gs", None, "構文を解析できません")
+        self.assertEqual(gas.preview_body(shared, {"Code.gs"}), ("body", True))
+        for result, included in ((shared, set()), (unparsed, {"Bad.gs"})):
+            text, disclosed = gas.preview_body(result, included)
+            self.assertFalse(disclosed)
+            self.assertNotIn("body", text)
 
     def test_full_disclosure_block_comment_preserves_delimiters_and_uppercase_ext(self):
         names = Pseudonyms(b"k" * 32)

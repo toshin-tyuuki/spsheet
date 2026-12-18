@@ -29,6 +29,7 @@ from spsheet_get.review_cells import (
     typed_value,
     write_payload,
 )
+from spsheet_get.redact import Pseudonyms
 from tk_support import tk_root, widgets
 
 SID = "abcdefghijklmnopqrstuvwxyz0123456789ABCD"
@@ -709,6 +710,7 @@ class CellInteractionTest(unittest.TestCase):
         app.current = SheetInfo("S", 300, 4)
         app.sheets = [app.current]
         app._batch_token, app._batch_job = 0, None
+        app._selection_job = None
         app._undo_stack, app._redo_stack = [], []
         app.saves, app.saved_keys = [], frozenset()
         app.detail_key = app.loading_box = app.failed_box = None
@@ -1278,6 +1280,38 @@ class ScreenTest(unittest.TestCase):
         self.app.undo()
         self.assertEqual(self.app.store.count, 0)
 
+    def test_cancel_during_large_add_rolls_back_every_selection_chunk(self):
+        self.load()
+        sheet = SheetInfo("名簿", 200, 26)
+        self.app.sheets[0] = self.app.current = sheet
+        self.app.grid.n_rows = 200
+        area = CellRange("名簿", 1, 1, 200, 26)
+        self.app.store.mark_loaded(area)
+        self.app._add_ranges([area])
+        self.assertEqual(self.app.store.count, 4992)
+        self.assertIsNotNone(self.app._selection_job)
+        self.app.cancel_batch_load()
+        self.settle()
+        self.assertEqual(self.app.store.count, 0)
+        self.assertIsNone(self.app._selection_job)
+        self.assertIsNone(self.app.store._pending_undo)
+        self.assertEqual(self.app._undo_stack, [])
+
+    def test_regex_mask_failure_rolls_back_the_pending_add(self):
+        area = parse_range("'名簿'!A1:A2")
+        self.make_suggested(rc.Suggestion(SID, (area,), mask_rules=((area, "受講者", "正規表現", "^N"),)))
+        pending = []
+        self.app.worker = SimpleNamespace(submit=lambda work, done: pending.append((work, done)))
+        self.app._add_ranges([area])
+        self.assertEqual(self.app.store.count, 2)
+        self.assertEqual(self.app.store.masked_count, 0)
+        self.assertEqual(len(pending), 1)
+        _work, done = pending.pop()
+        done(None, ValueError("正規表現の照合を中止しました．検索する範囲または条件を絞ってください．"))
+        self.assertEqual(self.app.store.count, 0)
+        self.assertEqual(self.app.store.masked_count, 0)
+        self.assertIn("元に戻しました", self.app.status.get())
+
     def test_select_whole_sheet_columns_rows_and_undo_redo(self):
         self.load()
         # All 150 cells are selected, including 87 blanks.
@@ -1332,6 +1366,7 @@ class ScreenTest(unittest.TestCase):
 
     def test_confirm_dialog_search_and_filter(self):
         self.load()
+        self.app.store.pseudonyms = Pseudonyms(b"synthetic screenshot-only key")
         self.app.store.set_selected([("名簿", 1, 1), ("名簿", 2, 1), ("名簿", 2, 2)], True)
         self.app.store.apply_groups({("名簿", 2, 1): "生徒"})
         candidates = self.app.store.selected_candidates()
