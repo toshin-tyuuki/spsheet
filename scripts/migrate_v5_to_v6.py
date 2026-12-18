@@ -21,7 +21,9 @@ def tables(db):
 
 
 def validate(old, template):
-    if access.HISTORY_VERSION != 6 or old.execute("PRAGMA user_version").fetchone() != (5,):
+    # The current schema template remains compatible with v6. Keep the older
+    # staged path available; it leaves the database at v6 for migrate_v6_to_v7.
+    if access.HISTORY_VERSION != 7 or old.execute("PRAGMA user_version").fetchone() != (5,):
         raise ValueError("移行元はv5，移行先はv6に限ります．")
     expected = tables(template) | {"legacy_job_aliases"}
     actual = tables(old)

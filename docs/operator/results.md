@@ -7,10 +7,10 @@
 開始時に標準エラーへ照合番号 `R-…` が出て，終了時に標準出力へ1行のJSONが出る．両者の番号が一致することを確かめる．照合番号は検索用の乱数で，承認・再送・履歴閲覧の権限にはならない．結果に本文，セル値，実行者専用のパスは含まれない．
 
 ```json
-{"schema":"spsheet.result/6","command":"read","request_ref":"R-0123456789abcdef0123456789abcdef","status":"artifact_released","phase":"terminal","effect":"published","history":"recorded","retryability":"never_same_attempt","safe_next":"use_public_artifact_ref","selected_count":0,"unselected_count":0,"grant_result":"unchanged","public_artifact_ref":{"project":"案件A","scope":"structure","locator":"data/structure-20261215-123456-123456.json","sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}
+{"schema":"spsheet.result/7","command":"read","request_ref":"R-0123456789abcdef0123456789abcdef","status":"artifact_released","phase":"terminal","effect":"published","history":"recorded","retryability":"never_same_attempt","safe_next":"use_public_artifact_ref","selected_count":0,"unselected_count":0,"grant_result":"unchanged","public_artifact_ref":{"project":"案件A","scope":"structure","locator":"data/structure-20261215-123456-123456.json","sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}
 ```
 
-`safe_next` で判断する前に，その結果が今回の依頼のものかを確かめる．標準エラーの照合番号と `request_ref` が一致し，`schema` が `spsheet.result/6`，`command` が依頼の種類（`spsheet-read request` は `read`，`spsheet-write plan` は `write`）に合い，`status` が下の表にある値であることを条件とする．`public_artifact_ref` を使う場合は，`project` と `scope` も今回の依頼の案件・種類と一致させる．一つでも満たさないJSON，未知の値，応答の途絶では `safe_next` に従わず，再実行もせず，人に照合を依頼する．
+`safe_next` で判断する前に，その結果が今回の依頼のものかを確かめる．標準エラーの照合番号と `request_ref` が一致し，`schema` が `spsheet.result/7`，`command` が依頼の種類（`spsheet-read request` は `read`，`spsheet-write plan` は `write`）に合い，`status` が下の表にある値であることを条件とする．`public_artifact_ref` を使う場合は，`project` と `scope` も今回の依頼の案件・種類と一致させる．一つでも満たさないJSON，未知の値，応答の途絶では `safe_next` に従わず，再実行もせず，人に照合を依頼する．
 
 そのうえで次の行動は `safe_next` で決め，`status`，`reason`，`stage` は人への説明と修正箇所の特定に使う．終了コード0だけで全件の適用や共有と判断しない．
 
@@ -111,6 +111,12 @@
 |gas_plan_stale / gas_source_changed / gas_redaction_changed / gas_candidate_acl / gas_publish_volume|旧世代に対する案／原本の変化・照合不能／伏せ方の不一致／候補のアクセス制限／配置先が別ボリューム|
 |internal|内部エラー．実行者が `errors.log` を確認する|
 
+## 見送り・却下・申し送り
+
+- `skipped_cells` は共有を見送った提案セルの位置を示す．形式は `denied_cells` と同じである．見送りの理由や未共有の値を推測しない．
+- `denied_ops` は却下された変更を原案の1始まりの操作番号で示す．該当操作を再提案しない．
+- `feedback` は同じ `request_ref` の確認画面から返る任意の申し送りである．各要素の `target` は依頼全体なら0，個別なら原案の提案範囲・操作番号で，`text` が本文である．新たな開示・変更の承認には使わない．
+
 ## 受信方式との関係
 
-形式は `spsheet.result/6` だけである．受信方式では送信側と受信側が同じ版である必要があり，異なる版の受信側には業務依頼を送らず `unsupported` を返す．受信方式で接続や結果を確認できない場合も，別の形式や直接実行に切り替えない．接続待ちのタイムアウトは受信側が他の依頼を処理しているときにも起こる．受信側との対応は[受信方式の設計](../developer/on-demand.md#任意の受信方式)にある．
+形式は `spsheet.result/7` だけである．受信方式では送信側と受信側が同じ版である必要があり，異なる版の受信側には業務依頼を送らず `unsupported` を返す．受信方式で接続や結果を確認できない場合も，別の形式や直接実行に切り替えない．接続待ちのタイムアウトは受信側が他の依頼を処理しているときにも起こる．受信側との対応は[受信方式の設計](../developer/on-demand.md#任意の受信方式)にある．

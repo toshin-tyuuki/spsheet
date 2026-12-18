@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from scripts import migrate_v5_to_v6 as migration
+from scripts import migrate_v6_to_v7 as migration_v7
 from spsheet_core import access
 from spsheet_write.engine import Store
 
@@ -37,6 +38,7 @@ class MigrationTest(unittest.TestCase):
             self.assertEqual(old.execute("PRAGMA user_version").fetchone(), (5,))
             with self.assertRaises(sqlite3.IntegrityError):
                 old.execute("UPDATE rules SET mode='確認'")
+        self.assertEqual(migration_v7.migrate(self.folder).name, "history.sqlite")
         store = Store(self.path)
         with closing(store.db) as db:
             self.assertEqual(store.mode("book", "edit"), "禁止")

@@ -5,9 +5,9 @@ import re
 import secrets
 import sys
 
-from . import projects
+from . import feedback as notes, projects
 
-SCHEMA = "spsheet.result/6"
+SCHEMA = "spsheet.result/7"
 HEADER_NAME = re.compile(r"header-\d{8}-\d{6}-\d{6}-[0-9a-f]{10}\.json")
 request_ref = ContextVar("request_ref", default=None)
 current = ContextVar("current", default=None)
@@ -27,6 +27,7 @@ RESULTS = {
 
 # Why a request stopped. Fixed codes only: exception messages can contain cell values or names.
 REASONS = {
+    "vetoed": "却下された変更が含まれています．",
     "forbidden": "許可設定で禁止されています",
     "google_bad_request": "Google APIが要求を受け付けませんでした（HTTP 400）",
     "google_auth": "Googleの認証に失敗しました（HTTP 401）",
@@ -142,7 +143,7 @@ class Outcome:
     def __init__(self, status, message="", *, selected_count=0, unselected_count=0,
                 grant_result="unchanged", attempt_id=None, backend=None, release_handle=None,
                 public_artifact_ref=None, reason=None, stage=None, proposed_count=None, denied_cells=None,
-                applied_ops=None, hint=None):
+                applied_ops=None, hint=None, skipped_cells=None, denied_ops=None, feedback=None):
         if reason is not None and reason not in REASONS:
             raise ValueError
         if stage is not None and stage not in STAGES:
@@ -150,13 +151,27 @@ class Outcome:
         if proposed_count is not None and (type(proposed_count) is not int or proposed_count < 0):
             raise ValueError
         self.message = message
-        if denied_cells is not None:
-            if (status not in ("artifact_released", "declined") or not isinstance(denied_cells, list)
-                    or not 1 <= len(denied_cells) <= min(2400, unselected_count)
+        if feedback is not None:
+            notes.validate(feedback)
+        self.feedback = feedback
+        if denied_ops is not None and (
+                not isinstance(denied_ops, list) or not denied_ops or proposed_count is None
+                or any(type(i) is not int or not 1 <= i <= proposed_count for i in denied_ops)
+                or denied_ops != sorted(set(denied_ops))):
+            raise ValueError
+        self.denied_ops = denied_ops
+        self.skipped_cells = skipped_cells
+        if any(items is not None and (not isinstance(items, list) or not items)
+               for items in (denied_cells, skipped_cells)):
+            raise ValueError
+        positions = (denied_cells or []) + (skipped_cells or [])
+        if positions:
+            if (status not in ("artifact_released", "declined")
+                    or not 1 <= len(positions) <= min(2400, unselected_count)
                     or any(not isinstance(pair, list) or len(pair) != 2 or type(pair[0]) is not int
                            or not 1 <= pair[0] <= 12 or not isinstance(pair[1], str)
-                           or not re.fullmatch(r"[A-Z]{1,3}[1-9][0-9]{0,9}", pair[1]) for pair in denied_cells)
-                    or len(set(map(tuple, denied_cells))) != len(denied_cells)):
+                           or not re.fullmatch(r"[A-Z]{1,3}[1-9][0-9]{0,9}", pair[1]) for pair in positions)
+                    or len(set(map(tuple, positions))) != len(positions)):
                 raise ValueError
         if status == "applied_subset":
             if (not isinstance(applied_ops, list) or not selected_count or not unselected_count
@@ -219,6 +234,16 @@ class Outcome:
             result["hint"] = self.hint
         if self.applied_ops is not None:
             result["applied_ops"] = self.applied_ops
+        if self.feedback:
+            result["feedback"] = self.feedback
+        if self.denied_ops:
+            if command != "write" or set(self.denied_ops).intersection(self.applied_ops or []):
+                raise ValueError
+            result["denied_ops"] = self.denied_ops
+        if self.skipped_cells:
+            if command != "read":
+                raise ValueError
+            result["skipped_cells"] = self.skipped_cells
         if self.denied_cells is not None:
             if command != "read":
                 raise ValueError
@@ -255,7 +280,7 @@ def run_json(command, invoke):
     from contextlib import redirect_stdout, redirect_stderr
     from io import StringIO
     ref = "R-" + secrets.token_hex(16)
-    with request_ref.set(ref), current.set(None):
+    with request_ref.set(ref), current.set(None), notes.messages.set(None):
         print(ref, file=sys.stderr, flush=True)
         with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
             try:
@@ -269,6 +294,8 @@ def run_json(command, invoke):
                 result = current.get()
                 if result is None:
                     result = Outcome("unknown", reason=reason_for(exc), stage="execute")
+        if notes.messages.get():
+            result.feedback = notes.messages.get()
         if result.status == "invalid":
             # Never echo argparse stderr: it may include paths, proposal text or values.
             hint = result.project(command, ref).get("hint")

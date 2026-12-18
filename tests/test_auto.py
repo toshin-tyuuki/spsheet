@@ -34,6 +34,61 @@ class AutoTest(unittest.TestCase):
     def process(self, proposal, **options):
         return engine.process(self.store, proposal, self.connect, **options)
 
+    def test_group_veto_matches_renamed_tab_and_can_be_restored(self):
+        original = ChangePlan(SID, "説明A", {"明細": 0, "別": 1}, [
+            op("add", "入力", rows=10, cols=2, group="first"),
+            op("add", "設定", rows=10, cols=2, group="second"),
+        ])
+        groups = engine.approval_groups(original)
+        self.assertEqual(len(groups), 2)
+        self.store.reject_groups(original, [1])
+        renamed = ChangePlan(SID, "別の説明", {"名前変更": 0, "別": 1}, [
+            op("add", "入力", rows=10, cols=2, group="renamed"),
+            op("add", "設定", rows=10, cols=2, group="second"),
+        ])
+        self.assertEqual(self.store.blocked_groups(renamed), [(1, (1,))])
+        allowed, denied = self.store.without_vetoed_groups(renamed)
+        self.assertEqual((len(allowed.changes), denied), (1, [1]))
+        self.store.restore_groups(renamed, [1])
+        self.assertEqual(self.store.blocked_groups(renamed), [])
+
+    def test_veto_survives_regrouping_and_keeps_other_books_separate(self):
+        a = op("add", "入力", rows=10, cols=2, group="together")
+        b = op("add", "設定", rows=10, cols=2, group="together")
+        original = ChangePlan(SID, "説明", {}, [a, b])
+        self.store.reject_groups(original, [1])
+        split = ChangePlan(SID, "説明", {}, [dict(b, group="another")])
+        self.assertEqual(self.store.blocked_groups(split), [(1, (1,))])
+        merged = ChangePlan(SID, "説明", {}, [a, b, op("add", "集計", rows=10, cols=2, group="together")])
+        self.assertEqual(self.store.blocked_groups(merged), [(1, (1, 2, 3))])
+        self.assertEqual(self.store.blocked_groups(ChangePlan("different-book" * 3, "説明", {}, [b])), [])
+        self.store.restore_groups(original, [1])
+        self.assertEqual(self.store.blocked_groups(split), [])
+
+    def test_mixed_veto_only_sends_unblocked_groups(self):
+        proposal = plan(op("add", "設定", rows=10, cols=2), ADD)
+        self.store.reject_groups(proposal, [1])
+        self.allow("create")
+        result = self.accepting(proposal)
+        self.assertEqual(result.status, "applied_subset", result.message)
+        public = result.project("write", "R-" + "1" * 32)
+        self.assertEqual(public["applied_ops"], [2])
+        self.assertEqual(public["denied_ops"], [1])
+        self.assertEqual((public["selected_count"], public["unselected_count"]), (1, 1))
+        self.http.batch_update.assert_called_once()
+        self.assertEqual(self.process(proposal).status, "duplicate")
+        self.http.batch_update.assert_called_once()
+
+    def test_gas_veto_is_scoped_to_source_and_edit(self):
+        a = {"file": "Code.gs", "old": "f();", "new": "g();"}
+        b = {"file": "Util.gs", "new": "function util() {}"}
+        self.store.reject_gas_edits(SID, [a, b], [2])
+        self.assertEqual(self.store.gas_vetoes(SID, [b, a]), [1])
+        self.assertEqual(self.store.gas_vetoes("other-book", [b]), [])
+        [(digest, _)] = self.store.list_vetoes(SID)
+        self.assertTrue(self.store.restore_veto(SID, digest))
+        self.assertEqual(self.store.gas_vetoes(SID, [b]), [])
+
     @staticmethod
     def send_selected(proposal, http, session):
         # Substitute the decision only; exercise the real preflight, reservation and dispatch.
@@ -87,6 +142,12 @@ class AutoTest(unittest.TestCase):
                     self.assertEqual(review.call_count, attempt + 1)
                     self.assertEqual([row[2] for row in self.store.history()], ["見送り"] * (attempt + 1))
         self.http.batch_update.assert_not_called()
+
+    def test_same_declined_proposal_can_be_resubmitted_with_confirmation(self):
+        with patch.object(cli, "review", lambda *_args, **_kwargs: 1):
+            self.assertEqual(self.process(PLAN).status, "declined")
+        self.allow("create")
+        self.assertEqual(self.accepting(PLAN).status, "applied")
 
     def test_retry_is_denied_for_unknown_or_applied_results(self):
         self.allow("create")

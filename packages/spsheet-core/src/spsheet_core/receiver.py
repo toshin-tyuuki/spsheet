@@ -140,11 +140,17 @@ def submit(request, *, proposals=()):
                                         reason=result.get("reason"), stage=result.get("stage"),
                                         proposed_count=result.get("proposed_count"),
                                         denied_cells=result.get("denied_cells"),
-                                        applied_ops=result.get("applied_ops"))
+                                        feedback=result.get("feedback"), denied_ops=result.get("denied_ops"),
+                                        skipped_cells=result.get("skipped_cells"), applied_ops=result.get("applied_ops"))
+                write = request.get("write", {})
+                operation_count = len(write.get("changes", write.get("edits", [])))
                 if (result.get("safe_next") == "correct_arguments"
-                        or (value.applied_ops and value.proposed_count != len(request.get("write", {}).get("changes", [])))):
+                        or ((value.applied_ops or value.denied_ops) and value.proposed_count != operation_count)
+                        or (value.feedback and any(item["target"] > (operation_count if "write" in request
+                                                                     else len(proposals))
+                                                   for item in value.feedback))):
                     raise ValueError
-                if value.denied_cells:
+                if value.denied_cells or value.skipped_cells:
                     from . import cell
                     if request.get("read") not in ("cells", "header"):
                         raise ValueError
@@ -153,7 +159,7 @@ def submit(request, *, proposals=()):
                         for row in range(area.first_row, area.last_row + 1):
                             for col in range(area.first_col, area.last_col + 1):
                                 allowed.setdefault((area.sheet or area.sheet_id, cell(row, col)), index)
-                    if not set(map(tuple, value.denied_cells)) <= {(i, a) for (_, a), i in allowed.items()}:
+                    if not set(map(tuple, (value.denied_cells or []) + (value.skipped_cells or []))) <= {(i, a) for (_, a), i in allowed.items()}:
                         raise ValueError
                 if value.code != code or value.project("read" if "read" in request else "write", ref) != result:
                     raise ValueError

@@ -194,7 +194,7 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
     from spsheet_core.task_shell import TaskReviewShell
     shell = TaskReviewShell()
     root = shell.root
-    root.title("構造取得の確認  |  spsheet")
+    root.title("数式・設定の取得  |  spsheet")
     ui.configure(root)
     ui.fit_window(root, 720, 660, min_width=540, min_height=460)
 
@@ -210,7 +210,7 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
     scroller.pack(side="top", fill="both", expand=True)
     frame = scroller.inner
 
-    ttk.Label(frame, text="AIに渡す構造情報を確認", style="Title.TLabel").pack(anchor="w")
+    ttk.Label(frame, text="AIに渡す数式・設定を確認", style="Title.TLabel").pack(anchor="w")
 
     # Target summary card
     card = ttk.Frame(frame, style="Card.TFrame", padding=(12, 10))
@@ -241,9 +241,9 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
         ui.wrap_to(label, card, 28)
 
     # Disclosure level for THIS run (always allows choosing either limited or full)
-    level_box = ttk.LabelFrame(frame, text="今回の取得でAIに渡す範囲（どちらもフォント・太字・背景色等を含む）", padding=(12, 8))
+    level_box = ttk.LabelFrame(frame, text="今回の取得でAIに渡す範囲", padding=(12, 8))
     level_box.pack(fill="x", pady=(0, 10))
-    choice = tk.StringVar(root, value="full" if maximum == "full" and not detail_reason else "limited")
+    choice = tk.StringVar(root, value="limited")
     ttk.Radiobutton(
         level_box,
         text="限定（今回のみ）　シート名，数式内の文字列，設定値を伏せる",
@@ -272,8 +272,16 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
     grant_dur_combo = None
 
     if allow_manage:
-        policy_box = ttk.LabelFrame(frame, text="このファイルの今後の設定（任意）", padding=(12, 8))
-        policy_box.pack(fill="x", pady=(0, 6))
+        def toggle_policy():
+            if policy_box.winfo_manager():
+                policy_box.pack_forget()
+            else:
+                policy_box.pack(fill="x", pady=(0, 6), after=toggle)
+            sync_ui()
+
+        toggle = ttk.Button(frame, command=toggle_policy)
+        toggle.pack(anchor="w", pady=(0, 4))
+        policy_box = ttk.LabelFrame(frame, text="このファイルの今後の設定", padding=(12, 8))
 
         limit_check = ttk.Checkbutton(policy_box, variable=update_limit_var)
         limit_check.pack(anchor="w")
@@ -302,23 +310,21 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
         )
         auto_default_combo.pack(side="left")
 
+    from spsheet_core.feedback import Feedback
+    feedback = Feedback(frame)
+
     def sync_ui(*_args):
         selected = choice.get()
         if selected == "full":
             banner.configure(style="Warn.TFrame")
             banner_label.configure(style="Warn.TLabel")
-            banner_text.set(
-                "今回の取得だけ詳細にします．シート名・数式内の文字列・設定値もAIに渡ります．"
-                + ("結合する共有済みセルの値とシート名も含みます．" if reviewed_cells else "通常のセル値は含みません．")
-                + "保存済みの上限と自動取得の設定は別です．"
-            )
+            banner_text.set("人名やURLが式や設定に含まれていないか確認してください．")
         else:
             banner.configure(style="Card.TFrame")
             banner_label.configure(style="CardHint.TLabel")
-            extra = "（管理上の開示上限「詳細」はそのまま維持され，次回も「詳細」を選べます）" if maximum == "full" else ""
-            banner_text.set(
-                "タブIDと数式中の数値は残ります．共有済みセルを取り込むと，そのシート名と共有した値も含まれます．" + extra
-            )
+            banner_text.set("式に直接書かれた数値とタブIDは残ります．")
+        banner_text.set(banner_text.get() + (" 共有済みの値とシート名も含みます．" if reviewed_cells
+                                            else " 通常のセル値は含みません．"))
         if limit_check is not None:
             if selected == "full" and maximum != "full":
                 limit_check.configure(
@@ -339,12 +345,20 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
                 )
         if grant_dur_combo is not None and auto_default_combo is not None:
             allowing = auto_grant_var.get() == "allow"
+            summary = []
+            if update_limit_var.get():
+                summary.append("上限を" + ("詳細" if selected == "full" else "限定") + "に変更")
+            if allowing:
+                summary.append(f"自動取得 {auto_default_var.get()}・{grant_duration_var.get()}")
+            toggle.configure(text=("− " if policy_box.winfo_manager() else "＋ ") +
+                             "次回以降の設定" + ("　" + " / ".join(summary) if summary else ""))
             grant_dur_combo.configure(state="readonly" if allowing else "disabled")
             future_limit = selected if update_limit_var.get() else maximum
             if not allowing:
                 auto_default_combo.configure(state="disabled")
             elif future_limit != "full":
-                auto_default_var.set("限定")
+                if auto_default_var.get() != "限定":
+                    auto_default_var.set("限定")
                 auto_default_combo.configure(state="disabled")
             else:
                 auto_default_combo.configure(state="readonly")
@@ -358,6 +372,8 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
     choice.trace_add("write", on_choice_change)
     update_limit_var.trace_add("write", sync_ui)
     auto_grant_var.trace_add("write", sync_ui)
+    grant_duration_var.trace_add("write", sync_ui)
+    auto_default_var.trace_add("write", sync_ui)
     sync_ui()
 
     fetched_title = title
@@ -376,8 +392,10 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
 
     result = None
 
-    def finish(accepted):
+    def finish(accepted=None):
         nonlocal result
+        if not (feedback.discard() if accepted is None else feedback.commit()):
+            return
         if accepted:
             selected = choice.get()
             grant = None
@@ -402,8 +420,8 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
     ttk.Button(footer, text="今回は見送る", command=lambda: finish(False)).pack(side="left")
     ttk.Button(footer, text="この範囲で取得", style="Primary.TButton",
                command=lambda: finish(True)).pack(side="right")
-    root.bind("<Escape>", lambda _e: finish(False))
-    root.protocol("WM_DELETE_WINDOW", lambda: finish(False))
+    root.bind("<Escape>", lambda _e: finish())
+    root.protocol("WM_DELETE_WINDOW", finish)
     try:
         shell.wait()
         return result
@@ -462,7 +480,7 @@ def _denied_cells(args, payload, denied, *, resolved_ranges=None):
     return result
 
 
-def _cell_counts(args, payload, *, resolved_ranges=None):
+def _cell_counts(args, payload, *, resolved_ranges=None, skipped=None):
     from .cell_selection import proposal_keys, split_cell
 
     ranges = resolved_ranges if resolved_ranges is not None else args.ranges
@@ -475,7 +493,13 @@ def _cell_counts(args, payload, *, resolved_ranges=None):
         row, col = split_cell(item["cell"])
         sheet_key = id_to_sheet.get(item.get("sheet_id"), item["sheet"])
         unselected.discard((sheet_key, row, col))
-        unselected.discard((item["sheet"], row, col))
+        if item.get("sheet_id") not in id_to_sheet:
+            unselected.discard((item["sheet"], row, col))
+    if skipped is not None:
+        from .cell_selection import cell
+        for index, area in enumerate(ranges, 1):
+            for key in sorted(unselected & proposal_keys((area,))):
+                skipped.setdefault(key, [index, cell(*key[1:])])
     return {"selected_count": len(payload["cells"]), "unselected_count": len(unselected),
             "proposed_count": proposed_count}
 
@@ -717,7 +741,7 @@ def _perform(store, kind, args, mode, before_publish, policy):
     mask_sheet_names = (policy.ceiling != "full") if policy else True
 
     header_name = args.save_as.name if kind == "header" and args.save_as else None
-    if kind == "header" and mode == "許可" and not args.groups:
+    if kind == "header" and mode == "許可" and not args.groups and not getattr(args, "mask_rules", ()):
         from . import review_cells
         client = google.reader()
         ranges, grid_sheets = _sheet_ids(client, args)
@@ -770,18 +794,24 @@ def _perform(store, kind, args, mode, before_publish, policy):
                                        automatic=True, resolved_ranges=resolved_areas)
 
     check()
-    pseudonyms_factory = (lambda: cell_exports.project_pseudonyms(args.project)) if mask_sheet_names else None
+    def pseudonyms_factory():
+        return cell_exports.project_pseudonyms(args.project)
+
     result = _review_cells(args, on_title=lambda t: store.set_book_title(sid, t),
                            mask_sheet_names=mask_sheet_names, pseudonyms_factory=pseudonyms_factory)
-    if result["ok"] or result.get("denied"):
+    if result["ok"] or result.get("declined") or result.get("denied"):
         check()
         resolved_ranges = result.get("resolved_ranges")
         payload, name = result["release"] if result["ok"] else ({"cells": []}, None)
         denied = _denied_cells(args, payload, result.get("denied", ()), resolved_ranges=resolved_ranges)
+        skipped = {}
+        counts = _cell_counts(args, payload, resolved_ranges=resolved_ranges, skipped=skipped)
         if result["ok"]:
             result = _publish_cells(args, payload, name, kind, before_publish, resolved_ranges=resolved_ranges)
         else:
-            result.update(_cell_counts(args, payload, resolved_ranges=resolved_ranges))
+            result.update(counts)
+        denied_pairs = set(map(tuple, denied))
+        result["skipped_cells"] = [pair for pair in skipped.values() if tuple(pair) not in denied_pairs] or None
         if denied:
             result["denied_cells"] = denied
             result["status"] += "　却下（提案番号:セル） " + ", ".join(f"{i}:{a}" for i, a in denied)
@@ -859,6 +889,7 @@ def execute(store, kind, args, *, report=print):
         result_code = outcome.Outcome(verdict, grant_result=grant, attempt_id=attempt, backend=kind,
                                       public_artifact_ref=publication.ref if success else None,
                                       release_handle=result.get("release_handle") if success else None,
+                                      skipped_cells=result.get("skipped_cells") if verdict in ("artifact_released", "declined") else None,
                                       denied_cells=result.get("denied_cells") if verdict in ("artifact_released", "declined") else None,
                                       reason=reason, stage=stage, **counts)
     except ValueError:

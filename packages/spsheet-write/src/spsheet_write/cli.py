@@ -5,6 +5,7 @@ from dataclasses import asdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import sys
+import sqlite3
 
 from spsheet_core import access, google, outcome as results, projects
 from . import gas
@@ -149,8 +150,23 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
 
     frame, footer = shell.screen("変更内容の確認  |  spsheet", 1000 if choosable else 900, 700,
                                  min_width=720 if choosable else 660, min_height=480)
-    perm_host = ttk.Frame(frame)
-    perm_host.pack(side="bottom", fill="x")
+    permission_panel = ttk.Frame(frame)
+    permission_panel.pack(side="bottom", fill="x")
+    perm_visible = tk.BooleanVar(root, value=False)
+    perm_toggle = ttk.Button(permission_panel, text="▸ 次回以降の設定", style="Plain.TButton",
+                             command=lambda: toggle_permissions())
+    perm_toggle.pack(anchor="w")
+    perm_host = ttk.Frame(permission_panel)
+
+    def toggle_permissions():
+        if perm_visible.get():
+            perm_host.pack_forget()
+            perm_visible.set(False)
+        else:
+            perm_visible.set(True)
+            perm_toggle.configure(text="▾ 次回以降の設定")
+            perm_host.pack(fill="x", pady=(4, 0))
+        perm_toggle.configure(text="▾ 次回以降の設定" if perm_visible.get() else "▸ 次回以降の設定")
 
     status = ttk.Label(frame, wraplength=820)
     status.pack(side="bottom", anchor="w", pady=(6, 8))
@@ -173,7 +189,8 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
 
     body = ttk.Frame(frame)
     body.pack(side="top", fill="both", expand=True, pady=(10, 4))
-    controls, boxes = [], []
+    controls, boxes, deny_buttons = [], [], []
+    rejected_groups = set()
     if choosable:
         picker = ttk.Frame(body)
         picker.pack(side="left", fill="y", padx=(0, 10))
@@ -190,22 +207,39 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         cards.pack(fill="both", expand=True)
         for index, (group, var, danger) in enumerate(zip(groups, picks, dangers)):
             # One hit target: the name toggles the group and shows its rows.
-            box = ttk.Checkbutton(cards.inner, variable=var, command=lambda k=index: changed(k),
+            row = ttk.Frame(cards.inner)
+            row.pack(anchor="w", fill="x", pady=2)
+            box = ttk.Checkbutton(row, variable=var, command=lambda k=index: changed(k),
                                   style="Danger.TCheckbutton" if danger else "TCheckbutton")
-            box.pack(anchor="w", fill="x", pady=2)
+            box.pack(side="left", anchor="w", fill="x", expand=True)
             controls.append(box)
             boxes.append((box, group, danger))
+            if session:
+                deny = ttk.Button(row, text="却下", style="Plain.TButton",
+                                  command=lambda k=index: reject_groups([k]))
+                deny.pack(side="right")
+                controls.append(deny)
+                deny_buttons.append(deny)
 
     def captions():
         """Group names with live tab titles, refreshed once any read has seen them."""
-        for box, group, danger in boxes:
+        for index, (box, group, danger) in enumerate(boxes):
             names = list(dict.fromkeys(current.tab_title(plan.changes[i]["sheet"]) for i in group))
             labels = list(dict.fromkeys(plan.changes[i]["group"] for i in group if "group" in plan.changes[i]))
             caption = "・".join(labels + names)
             caption = (caption[:31] + "…" if len(caption) > 32 else caption) + f"（{len(group)}）"
-            box.configure(text=("【削除・消去】" if danger else "") + caption)
+            prefix = "【却下済み】" if index in rejected_groups else "【削除・消去】" if danger else ""
+            box.configure(text=prefix + caption)
 
     captions()
+    from spsheet_core.feedback import Feedback
+    feedback_labels = {
+        int(current.op_ids[group[0]]) + 1: box.cget("text") for box, group, _ in boxes
+    }
+    if session and not feedback_labels and current.op_ids:
+        number = int(current.op_ids[0]) + 1
+        feedback_labels[number] = f"変更 {number}"
+    feedback = Feedback(frame, feedback_labels)
     details = tk.Text(body, width=84, height=16, font="TkTextFont", wrap="none",
                       relief="flat", background=ui.SUBTLE, foreground=ui.INK,
                       padx=12, pady=10, spacing3=4,
@@ -336,8 +370,8 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         details.see(f"{position % 100 + 1}.0")
 
     def set_all(mode):
-        for var, danger in zip(picks, dangers):
-            var.set(mode == "all" or (mode == "safe" and not danger))
+        for index, (var, danger) in enumerate(zip(picks, dangers)):
+            var.set(index not in rejected_groups and (mode == "all" or (mode == "safe" and not danger)))
         changed()
 
     def show():
@@ -395,16 +429,11 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
     previous.pack(side="right", padx=(0, 6))
     page_label.pack(side="left", expand=True, anchor="w")
 
-    def close_review():
+    def close_review(explicit=False):
         reviewed = current.reviewed
-        if (session and str(close.cget("text")) == "今回は見送る" and not current.problem
-                and not messagebox.askokcancel(
-                    "今回は見送る",
-                    "変更を適用せずに終了します．AIには「見送り」とだけ伝わり，理由は伝わりません．\n"
-                    "AIが同じ案を送り直しても，確認画面は再び開きません．"
-                    "後で適用する場合は，spsheet-write retry で同じ案を再確認します．"
-                    + ("\n一部だけ適用しない場合は，閉じずに左の一覧で選択を外します．" if choosable else ""),
-                    parent=root, default="cancel")):
+        if session and explicit and not feedback.commit():
+            return
+        if session and not explicit and not feedback.discard():
             return
         if session and current.problem:
             # Closing on a selection that could not be read is a stop with its reason, not a decline.
@@ -413,8 +442,38 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
             session.no_change = True
         shell.finish(result)
 
-    close = ttk.Button(footer, text="今回は見送る" if session else "閉じる", command=close_review)
+    def reject_groups(indices):
+        if session is None or pending is not None or not feedback.commit():
+            return
+        indices = set(indices) - rejected_groups
+        if not indices:
+            return
+        try:
+            session.store.reject_groups(plan, [i + 1 for i in indices])
+        except (sqlite3.Error, ValueError) as exc:
+            access.record_error(exc)
+            messagebox.showerror("却下できませんでした", "履歴の記録を確認してください．", parent=root)
+            return
+        rejected_groups.update(indices)
+        session.denied_ops = sorted(int(current.op_ids[i]) + 1
+                                    for k in rejected_groups for i in groups[k])
+        session.decline_veto = True
+        if len(rejected_groups) == len(groups):
+            shell.finish(1)
+            return
+        for index in indices:
+            picks[index].set(False)
+            boxes[index][0].configure(state="disabled")
+            deny_buttons[index].configure(state="disabled", text="却下済み")
+        changed()
+
+    close = ttk.Button(footer, text="今回は見送る" if session else "閉じる",
+                       command=lambda: close_review(explicit=bool(session)))
     close.pack(side="left")
+    if session and groups:
+        deny_all = ttk.Button(footer, text="案を却下", command=lambda: reject_groups(range(len(groups))))
+        deny_all.pack(side="left", padx=(6, 0))
+        controls.append(deny_all)
     result = 1 if http is not None else 0
 
     def submit():
@@ -428,6 +487,8 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
             impact_ticket = confirm_impacts(root, reviewed.ticket, chosen.spreadsheet_id, reviewed.title)
             if impact_ticket is not reviewed.ticket or current.reviewed is not reviewed or pending is not None:
                 return
+        if session and not feedback.commit():
+            return
         if session:
             session.freeze()
         for widget in controls:

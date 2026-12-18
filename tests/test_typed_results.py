@@ -44,11 +44,34 @@ class TypedResults(OfflineProject):
                 self.assertEqual(cli.main(args), 0 if publish else 1)
             data = self.result("artifact_released" if publish else "declined")
             self.assertEqual(data["denied_cells"], [[1, "B1"]])
+            self.assertEqual(data["skipped_cells"], [[1, "C1"]] if publish else [[1, "A1"], [1, "C1"]])
             self.assertEqual(data["unselected_count"], 2 if publish else 3)
         _, parsed = execution.read_request("cells", args[2:])
         for key in (("Tab", 1, 1), ("private-canary", 1, 2)):
             with self.assertRaises(execution.Rejected):
                 execution._denied_cells(parsed, payload, {key})
+
+    def test_conditional_mask_validation(self):
+        args = ["--project", "demo", "--id", SID, "--suggest", "Tab!A1:C1", "--mask-if", "生徒"]
+        _, parsed = execution.read_request("cells", args + ["Tab!A1", "正規表現", "^N[0-9]{7}$"])
+        self.assertEqual(parsed.mask_rules[0][1:], ("生徒", "正規表現", "^N[0-9]{7}$"))
+        for bad in (["Tab!A2", "完全一致", "N"], ["Tab!A1", "正規表現", "("], ["Tab!A1", "別", "N"]):
+            with self.assertRaises(execution.Rejected):
+                execution.read_request("cells", args + bad)
+
+    def test_feedback_bound_to_one_request(self):
+        from spsheet_core import feedback
+        message = [{"target": 0, "text": "次はD列を確認"}]
+        def review(*args, **kwargs):
+            feedback.messages.set(message)
+            return None
+        with self.loopback(), patch.object(execution, "_choose_structure_disclosure", side_effect=review):
+            self.assertEqual(cli.main(self.args), 1)
+            self.assertEqual(self.result("declined")["feedback"], message)
+        self.assertIsNone(feedback.messages.get())
+        for invalid in (message * 2, [{"target": True, "text": "x"}], [{"target": 0, "text": "x"*501}]):
+            with self.assertRaises(ValueError):
+                outcome.Outcome("declined", feedback=invalid)
 
     def test_manual_header_receipt_matches_wire_result(self):
         payload = {"spreadsheet_id": SID, "cells": [{"sheet": "Tab", "cell": "A1", "value": "private-canary"}]}
@@ -361,7 +384,8 @@ else:
             return 0, json.dumps(data)
 
         for override in ({}, {"applied_ops": [True]}, {"applied_ops": [0]},
-                         {"proposed_count": 3, "unselected_count": 2}, {"applied_ops": None}):
+                         {"proposed_count": 3, "unselected_count": 2}, {"applied_ops": None},
+                         {"denied_ops": [2]}, {"feedback": [{"target": 3, "text": "対象外"}]}):
             with self.subTest(override=override), self.loopback(peer=answer):
                 outcome.run_json("write", lambda: writer.send(proposal))
                 if override:

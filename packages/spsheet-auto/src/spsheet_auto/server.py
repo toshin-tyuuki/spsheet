@@ -7,7 +7,7 @@ import socket
 import sqlite3
 import sys
 
-from spsheet_core import access, outcome, projects, protection, receiver
+from spsheet_core import access, feedback, outcome, projects, protection, receiver
 from spsheet_get import execution
 from spsheet_write import cli, changes
 
@@ -41,7 +41,7 @@ def dispatch(request):
     command = "read" if "read" in payload else "write"
     outcome.Outcome("invalid").project(command, ref)  # Validate before executing.
     messages = []
-    with outcome.request_ref.set(ref), outcome.current.set(None):
+    with outcome.request_ref.set(ref), outcome.current.set(None), feedback.messages.set(None):
         try:
             result = outcome.resolved(_execute(payload, messages.append))
         except _InvalidRequest:
@@ -52,6 +52,7 @@ def dispatch(request):
             access.record_error(exc, stage="execute")
             result = outcome.Outcome("unknown", reason=outcome.reason_for(exc), stage="execute")
             messages[:] = [TEXT_UNKNOWN]
+        result.feedback = feedback.messages.get()
     # Display text goes to a person's terminal only when asked; the AI's channel gets the projection.
     return result.code, "\n".join(messages) if text else receiver.encode(result.project(command, ref)).decode()
 

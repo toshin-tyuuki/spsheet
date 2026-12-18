@@ -676,6 +676,8 @@ class GasReview:
         self.bundle = None
         self._last_signature = None
         self.entries = []
+        from spsheet_core.feedback import Feedback
+        self.feedback = Feedback(frame)
 
         root.title("GASソースの共有  |  spsheet")
         ui.configure(root)
@@ -706,6 +708,9 @@ class GasReview:
         ui.wrap_to(self.target, top_card, 28)
         folder_row = ttk.Frame(top_card, style="CardRow.TFrame")
         folder_row.pack(fill="x", pady=(4, 0))
+        ttk.Button(folder_row, text="コードを貼り付け", command=self.paste_source).pack(side="right", padx=(6, 0))
+        ttk.Button(folder_row, text="ファイルを追加", command=self.add_files).pack(side="right", padx=(6, 0))
+        ttk.Button(folder_row, text="フォルダを追加", command=self.add_folder).pack(side="right", padx=(6, 0))
         ttk.Button(folder_row, text="再読み込み", command=self.reload).pack(side="right", padx=(6, 0))
         ttk.Button(folder_row, text="パスをコピー", command=self.copy_folder_path).pack(side="right", padx=(6, 0))
         ttk.Button(folder_row, text="フォルダを開く", command=self.open).pack(side="right", padx=(8, 0))
@@ -782,10 +787,10 @@ class GasReview:
         self.preview.tag_configure("redacted", background=ui.OK_BG, foreground=ui.OK_FG)
         body.add(preview_frame, weight=1)
 
-        root.bind("<Escape>", lambda _e: self.cancel())
+        root.bind("<Escape>", lambda _e: self.close())
         root.bind("<F5>", lambda _e: self.reload())
         root.bind("<FocusIn>", self._check_folder_changes, add="+")
-        root.protocol("WM_DELETE_WINDOW", self.cancel)
+        root.protocol("WM_DELETE_WINDOW", self.close)
         # Tk prints callback tracebacks to stderr, which the AI may read: keep only the type, in the executor's log.
         root.report_callback_exception = self.failed
         self.reload()
@@ -939,12 +944,100 @@ class GasReview:
         except OSError:
             self.summary.configure(text="配置先を開けません．「パスをコピー」で場所を確認してください．")
 
+    def add_files(self):
+        from tkinter import filedialog, messagebox
+        paths = filedialog.askopenfilenames(parent=self.root, title="GASソースを選択",
+                                            filetypes=[("GASソース", "*.gs *.js *.html *.htm appsscript.json"),
+                                                       ("すべてのファイル", "*")])
+        if not paths:
+            return
+        self._copy_sources(paths)
+
+    def add_folder(self):
+        from tkinter import filedialog
+        folder = filedialog.askdirectory(parent=self.root, title="GASソースのフォルダを選択")
+        if not folder:
+            return
+        root = Path(folder)
+        paths = [p for p in root.rglob("*") if p.is_file() and not p.is_symlink()
+                 and (p.suffix.lower() in SOURCE_SUFFIXES or p.name == MANIFEST)
+                 and len(p.relative_to(root).parts) <= MAX_DEPTH]
+        if not paths:
+            from tkinter import messagebox
+            messagebox.showinfo("対象ファイルなし", ".gs，.js，.html，.htm のファイルがありません．", parent=self.root)
+            return
+        if len(paths) > MAX_FILES:
+            messagebox.showerror("追加できません", f"一度に追加できるのは{MAX_FILES}ファイルまでです．", parent=self.root)
+            return
+        self._copy_sources(paths, root)
+
+    def _copy_sources(self, paths, source_root=None):
+        from tkinter import messagebox
+        destination = self.bundle.folder / "gas"
+        try:
+            destination.mkdir(parents=True, exist_ok=True)
+            names = [Path(path).relative_to(source_root).as_posix() if source_root else Path(path).name
+                     for path in paths]
+            targets = [destination / name for name in names]
+            if len(names) != len(set(names)) or any(target.exists() for target in targets):
+                raise FileExistsError
+            for path, target in zip(paths, targets):
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, target)
+        except (OSError, FileExistsError):
+            messagebox.showerror("追加できません", "同名ファイルがあるか，ファイルを読み込めません．既存ファイルは上書きしていません．",
+                                 parent=self.root)
+            return
+        self.reload()
+
+    def paste_source(self):
+        import tkinter as tk
+        from tkinter import messagebox, ttk
+        dialog = tk.Toplevel(self.root)
+        dialog.title("GASソースを貼り付け")
+        dialog.transient(self.root)
+        name = tk.StringVar(dialog, "Code.gs")
+        ttk.Label(dialog, text="ファイル名").pack(anchor="w", padx=12, pady=(12, 2))
+        ttk.Entry(dialog, textvariable=name).pack(fill="x", padx=12)
+        editor = tk.Text(dialog, width=88, height=24, wrap="none")
+        editor.pack(fill="both", expand=True, padx=12, pady=8)
+
+        def save():
+            filename = name.get().strip()
+            if Path(filename).name != filename or Path(filename).suffix.lower() not in SOURCE_SUFFIXES:
+                messagebox.showerror("ファイル名を確認", ".gs，.js，.html，.htm のファイル名を入力してください．",
+                                     parent=dialog)
+                return
+            path = self.bundle.folder / "gas" / filename
+            if path.exists():
+                messagebox.showerror("追加できません", "同名ファイルがあります．既存ファイルは上書きしていません．",
+                                     parent=dialog)
+                return
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(editor.get("1.0", "end-1c"), encoding="utf-8", newline="")
+            except OSError:
+                messagebox.showerror("追加できません", "ソースを保存できませんでした．", parent=dialog)
+                return
+            dialog.destroy()
+            self.reload()
+
+        ttk.Button(dialog, text="追加する", command=save).pack(anchor="e", padx=12, pady=(0, 12))
+        dialog.grab_set()
+        editor.focus_set()
+
     def cancel(self):
         from tkinter import messagebox
         if self.bundle is None or messagebox.askyesno(
                 "GAS共有の見送り", "今回はAIに共有せずに終了しますか？\n"
                 "「いいえ」で確認画面に戻ります．変更済みの開示上限は元に戻りません．",
                 parent=self.root, default="no"):
+            if not self.feedback.commit():
+                return
+            self.root.destroy()
+
+    def close(self):
+        if self.feedback.discard():
             self.root.destroy()
 
     def share(self):
@@ -957,6 +1050,8 @@ class GasReview:
                                "新しい世代を公開します．以前に共有した世代も残ります．", parent=self.root, default="no"):
             if bundle is not self.bundle:
                 return  # A reload during the dialog invalidates this confirmation.
+            if not self.feedback.commit():
+                return
             self.result = bundle
             self.root.destroy()
 

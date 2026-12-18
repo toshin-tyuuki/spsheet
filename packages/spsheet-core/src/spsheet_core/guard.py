@@ -744,7 +744,7 @@ _STRUCTURE = {"spreadsheet_id": 1, "--project": 1, ("-o", "--output"): 1, "--hea
               "--follow-id": 1, "--chunk-rows": 1, "--include-setting-values": 0,
               "--mask-ids": 0, "--reviewed-cells": 1, "--format-range": 1, "--no-formats": 0}
 _CELLS = {"--project": 1, "--id": 1, "--suggest": 1, "--purpose": 1, "--range-note": 2,
-          "--mask-group": 2, "--reason": 1, "--save-as": 1}
+          "--mask-group": 2, "--mask-if": 4, "--reason": 1, "--save-as": 1}
 CLI_ARGS = {
     "read structure": _STRUCTURE, "read review-cells": _CELLS,
     "read request structure": {"spreadsheet_id": 1, "--project": 1, "--chunk-rows": 1,
@@ -764,7 +764,7 @@ CLI_ARGS = {
     "write retry": {"file": 1, "--new-append": 0, "--after-attempt": 1},
     "auto manage": {}, "auto start": {}, "auto check": {}, "auto check-receiver": {},
 }
-CLI_APPEND = {"--format-range", "--header", "--follow-id", "--suggest", "--range-note", "--mask-group", "--sheet"}
+CLI_APPEND = {"--format-range", "--header", "--follow-id", "--suggest", "--range-note", "--mask-group", "--mask-if", "--sheet"}
 CLI_INPUTS = {"path", "file", "changes", "reviewed_cells"}
 CLI_OUTPUTS = {"output", "save_as"}
 

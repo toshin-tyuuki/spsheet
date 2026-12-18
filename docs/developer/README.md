@@ -72,4 +72,4 @@ Google Sheets側には，読み取った状態と更新時点のあいだの外�
 
 [実行方式と許可判定](on-demand.md) · [ハーネスのフック設計](hooks.md) · [GAS設計](gas.md)
 
-[履歴DB v6の更新と復旧](integration-db.md)
+[履歴DB v7の更新と復旧](integration-db.md)

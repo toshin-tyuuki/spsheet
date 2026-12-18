@@ -47,7 +47,7 @@ uv run --locked --no-sync spsheet-write plan --project "案件名" --changes dra
 
 ## 結果を確かめる
 
-確認中はバックグラウンドに移っても同じ実行の終了を待つ．終了コード0だけで全件の適用・共有と判断しない．別の依頼を重ねない．[結果仕様](../../../docs/operator/results.md)で標準エラーの照合番号と `request_ref`，`command`（`read` / `write`），`schema`（`spsheet.result/6`）と既知の `status` を照合する．成果物は `project` と `scope` も照合する．未知の値や不一致があれば再実行せず人に確認する．一致した場合だけ `safe_next` に従う．
+確認中はバックグラウンドに移っても同じ実行の終了を待つ．終了コード0だけで全件の適用・共有と判断しない．別の依頼を重ねない．[結果仕様](../../../docs/operator/results.md)で標準エラーの照合番号と `request_ref`，`command`（`read` / `write`），`schema`（`spsheet.result/7`）と既知の `status` を照合する．成果物は `project` と `scope` も照合する．未知の値や不一致があれば再実行せず人に確認する．一致した場合だけ `safe_next` に従う．
 
 - `proposal_saved` は保存のみ．`applied_subset` は `applied_ops` の原案番号だけが適用済み．残りを送らない．成果物は `public_artifact_ref` の範囲に限る．
 - `correct_arguments` は送信前の不備を直して新規依頼にできる．見送りや禁止を迂回しない．失敗時は `reason` と `stage` を確認して伝える．

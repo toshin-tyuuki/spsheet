@@ -5,6 +5,20 @@ from unittest.mock import patch
 
 from spsheet_get import check, structure
 from spsheet_get.redact import limited
+from spsheet_get.redact import Pseudonyms
+
+
+class CellPseudonymTest(unittest.TestCase):
+    def test_value_alias_is_deterministic_and_scoped_by_group_type_and_project_key(self):
+        one = Pseudonyms(b"a" * 32)
+        same_key = Pseudonyms(b"a" * 32)
+        other_key = Pseudonyms(b"b" * 32)
+        alias = one.cell_value("student", "string", "123")
+        self.assertEqual(alias, same_key.cell_value("student", "string", "123"))
+        self.assertNotEqual(alias, one.cell_value("staff", "string", "123"))
+        self.assertNotEqual(alias, one.cell_value("student", "number", 123))
+        self.assertNotEqual(alias, other_key.cell_value("student", "string", "123"))
+        self.assertRegex(alias, r"^[A-Z2-7]{20}$")
 
 
 class RedactStructureTest(unittest.TestCase):

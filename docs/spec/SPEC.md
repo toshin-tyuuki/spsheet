@@ -26,7 +26,7 @@ relations_search:
 
 # spsheet システム仕様書
 
-> v0.6.0 の開発・リファクタリング用．改修時は「ファイル相関表」で関連箇所を確認し，該当する分冊で業務ルールと回帰テストを調べる．〔ヒアリング〕〔コード: pyproject.toml〕
+> v0.7.0 の開発・リファクタリング用．改修時は「ファイル相関表」で関連箇所を確認し，該当する分冊で業務ルールと回帰テストを調べる．〔ヒアリング〕〔コード: pyproject.toml〕
 
 ## 1. 要約
 <!-- section: summary -->
@@ -162,7 +162,7 @@ spsheet は直接実行と受信方式で同じ関数を使う．読み取りは
 | write → read | 数式の名前解決，共有セルの証跡，GAS世代・仮名の照合 |〔コード: write/changes.py，write/gas.py〕|
 | 各実行部 → core | `PolicySnapshot`，試行ID，`Outcome`．書き込み用 `Store` が共通 `Store` を拡張 |〔コード: core/access.py，core/outcome.py，write/engine.py〕|
 
-機械可読形式 `spsheet.result/6` では，終了コードに加えて `status` と `effect` を確認する．例えば `no_change` と `applied` はともに 0，`unknown` と `applied_unrecorded` はともに 3 である．1 は拒否・見送り等，2 は入力不正，4 は別の依頼を処理中で今回の依頼を開始できなかったことを示す．〔コード: core/outcome.py:10〕
+機械可読形式 `spsheet.result/7` では，終了コードに加えて `status` と `effect` を確認する．例えば `no_change` と `applied` はともに 0，`unknown` と `applied_unrecorded` はともに 3 である．1 は拒否・見送り等，2 は入力不正，4 は別の依頼を処理中で今回の依頼を開始できなかったことを示す．〔コード: core/outcome.py:10〕
 
 ## 7. 外部との参照関係
 <!-- section: relations -->

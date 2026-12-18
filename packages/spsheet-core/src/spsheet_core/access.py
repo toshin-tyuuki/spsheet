@@ -110,7 +110,7 @@ def home():
     return Path.home() / ".spsheet-auto"
 
 
-HISTORY_VERSION = 6
+HISTORY_VERSION = 7
 
 
 class UnsupportedHistory(sqlite3.DatabaseError):
@@ -457,13 +457,16 @@ class Store:
         return self.db.execute(ATTEMPTS + " WHERE attempt_id=?", (attempt_id,)).fetchone()
 
     def create_gas_candidate_intent(self, attempt_id, job_digest, candidate_id, candidate_digest,
-                                    base_release_id, selected_count, unselected_count):
+                                    base_release_id, selected_count, unselected_count, *, check_veto=None):
         if (not isinstance(candidate_id, str) or not re.fullmatch(r"[0-9a-f]{32}", candidate_id)
                 or not isinstance(candidate_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", candidate_digest)
                 or not isinstance(base_release_id, str)
                 or any(type(value) is not int or value < 0 for value in (selected_count, unselected_count))):
             raise ValueError("GAS候補の照合情報を確認してください．")
         with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if check_veto is not None:
+                check_veto()
             self.db.execute("INSERT INTO gas_candidate_intents "
                             "VALUES(?,?,?,?, 'INTENT', ?)",
                             (attempt_id, candidate_id, candidate_digest, base_release_id, int(time.time())))

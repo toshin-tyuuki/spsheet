@@ -31,6 +31,27 @@ class PublicationTest(OfflineProject):
             cell_exports.read_shared(self.project / "shared" / saved.name, SID)
         self.assertNotIn(saved.name, self.out.getvalue() + self.err.getvalue())
 
+    def test_pseudonym_bundle_reproduces_labels_without_raw_names(self):
+        names = cell_exports.project_pseudonyms(self.project)
+        names.remember(SID, {"sheets": [{"name": "Synthetic tab", "sheet_id": 4}], "named_ranges": []})
+        cell_exports.save_index(self.project, names)
+        exported = cell_exports.export_project_pseudonyms(self.project)
+        self.assertNotIn(b"Synthetic tab", exported)
+        self.assertNotIn(SID.encode(), exported)
+        other = projects.project("collaborator", create=True)
+        cell_exports.import_project_pseudonyms(other, exported)
+        restored = cell_exports.project_pseudonyms(other)
+        self.assertEqual(names.sheet(SID, "Synthetic tab"), restored.sheet(SID, "Synthetic tab"))
+        with self.assertRaises(ValueError):
+            cell_exports.import_project_pseudonyms(other, exported)
+
+    def test_pseudonym_bundle_rejects_malformed_input_without_partial_install(self):
+        other = projects.project("malformed", create=True)
+        with self.assertRaises(ValueError):
+            cell_exports.import_project_pseudonyms(other, b'{"format_version":1}')
+        with self.assertRaises(ValueError):
+            cell_exports.export_project_pseudonyms(other)
+
     def test_confirmed_release_is_bound_to_file_project_and_book(self):
         with patch.object(execution, "_review_cells", return_value=self.review):
             self.assertEqual(cli.main(self.request), 0)

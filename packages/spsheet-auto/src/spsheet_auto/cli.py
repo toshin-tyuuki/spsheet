@@ -192,6 +192,53 @@ def dashboard(store, *, auto_fetch=True):
 
     notebook = ttk.Notebook(outer)
     notebook.pack(fill="both", expand=True)
+    from spsheet_core import projects
+    from spsheet_get import cell_exports
+    from tkinter import filedialog
+
+    names_tab = ttk.Frame(notebook, padding=16)
+    notebook.add(names_tab, text="  仮名の共有  ")
+    ttk.Label(names_tab, text="案件の仮名生成情報を移出・取り込みます．ファイルを共有できる人は，元の値から仮名を照合できる可能性があります．",
+              wraplength=800, style="Hint.TLabel").pack(anchor="w", pady=(0, 10))
+    project_names = [name for name, _ in projects.list_projects()]
+    project_name = tk.StringVar(root, value=project_names[0] if project_names else "")
+    project_row = ttk.Frame(names_tab)
+    project_row.pack(fill="x")
+    ttk.Label(project_row, text="案件").pack(side="left")
+    project_box = ttk.Combobox(project_row, textvariable=project_name, values=project_names, state="readonly")
+    project_box.pack(side="left", fill="x", expand=True, padx=8)
+
+    def export_names():
+        if not project_name.get():
+            return
+        path = filedialog.asksaveasfilename(parent=root, title="仮名生成情報を保存",
+                                            defaultextension=".json", filetypes=[("JSON", "*.json")])
+        if path:
+            try:
+                with open(path, "xb") as output:
+                    output.write(cell_exports.export_project_pseudonyms(projects.project(project_name.get())))
+            except FileExistsError:
+                messagebox.showerror("保存できません", "同名のファイルがあります．別の名前を指定してください．", parent=root)
+            except (OSError, ValueError) as exc:
+                messagebox.showerror("保存できません", str(exc), parent=root)
+
+    def import_names():
+        if not project_name.get():
+            return
+        path = filedialog.askopenfilename(parent=root, title="仮名生成情報を選択",
+                                          filetypes=[("JSON", "*.json")])
+        if path:
+            try:
+                cell_exports.import_project_pseudonyms(projects.project(project_name.get()), open(path, "rb").read())
+            except (OSError, ValueError) as exc:
+                messagebox.showerror("取り込めません", str(exc), parent=root)
+            else:
+                messagebox.showinfo("取り込みました", "案件の仮名生成情報を取り込みました．", parent=root)
+
+    actions = ttk.Frame(names_tab)
+    actions.pack(anchor="w", pady=10)
+    ttk.Button(actions, text="ファイルに書き出す", command=export_names).pack(side="left")
+    ttk.Button(actions, text="ファイルから取り込む", command=import_names).pack(side="left", padx=8)
 
     # --- Tab 1: Permissions & Disclosure (primary view) ---
     perm_tab = ttk.Frame(notebook, padding=(0, 8, 0, 0))

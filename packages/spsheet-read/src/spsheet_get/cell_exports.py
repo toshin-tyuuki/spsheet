@@ -1,6 +1,7 @@
 """Keep personal saves outside the workspace and attest each deliberate release."""
 from contextlib import closing
 import hashlib
+import base64
 import json
 import os
 from pathlib import Path
@@ -71,6 +72,51 @@ def save_index(project, names):
     with _registry() as db, db:
         db.executemany("INSERT OR REPLACE INTO name_index VALUES (?,?,?)",
                        ((identity, slot, json.dumps(names.index[slot])) for slot in names.updated))
+
+
+def export_project_pseudonyms(project):
+    """Export only the secret key and hashed lookup index needed to reproduce labels."""
+    identity = os.path.normcase(str(projects.project(project.name).absolute()))
+    with _registry() as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_keys'").fetchone():
+            raise ValueError("この案件には仮名生成情報がありません．")
+        row = db.execute("SELECT key FROM project_keys WHERE project=?", (identity,)).fetchone()
+        if row is None:
+            raise ValueError("この案件には仮名生成情報がありません．")
+        entries = dict(db.execute("SELECT slot, entries FROM name_index WHERE project=?", (identity,)))
+    return _encode({
+        "format_version": 1,
+        "key": base64.b64encode(row[0]).decode("ascii"),
+        "index": {slot: json.loads(value) for slot, value in entries.items()},
+    })
+
+
+def import_project_pseudonyms(project, raw):
+    """Install a validated portable bundle only into a project with no pseudonym key."""
+    try:
+        data = json.loads(raw)
+        key = base64.b64decode(data["key"], validate=True)
+        index = data["index"]
+        if (set(data) != {"format_version", "key", "index"} or data["format_version"] != 1
+                or len(key) != 32 or not isinstance(index, dict)
+                or any(not isinstance(slot, str) or not isinstance(entries, dict)
+                       or any(not isinstance(digest, str) or not isinstance(label, str)
+                              for digest, label in entries.items())
+                       for slot, entries in index.items())):
+            raise ValueError
+    except (ValueError, TypeError, KeyError, json.JSONDecodeError):
+        raise ValueError("仮名生成ファイルの形式が正しくありません．") from None
+
+    identity = os.path.normcase(str(projects.project(project.name).absolute()))
+    with _registry() as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS project_keys (project TEXT PRIMARY KEY, key BLOB NOT NULL)")
+        if db.execute("SELECT 1 FROM project_keys WHERE project=?", (identity,)).fetchone():
+            raise ValueError("この案件には仮名生成情報があり，上書きできません．")
+        db.execute("CREATE TABLE IF NOT EXISTS name_index (project TEXT, slot TEXT, entries TEXT, PRIMARY KEY(project, slot))")
+        db.execute("INSERT INTO project_keys VALUES (?,?)", (identity, key))
+        db.executemany("INSERT INTO name_index VALUES (?,?,?)",
+                       ((identity, slot, json.dumps(entries, ensure_ascii=False))
+                        for slot, entries in index.items()))
 
 
 

@@ -4,7 +4,9 @@ from __future__ import annotations
 from collections import Counter
 import hashlib
 import hmac
+import json
 import re
+import base64
 
 from . import formula, pivot, syntax
 from .grid_read import GRID_EXTRACTION_STATES
@@ -71,6 +73,13 @@ class Pseudonyms:
     def text(self, kind: str, value: str) -> str:
         """Equal hidden values share a label; the label says nothing else about the value."""
         return self._digest("text", kind, value, size=8)
+
+    def cell_value(self, group: str, value_type: str, value) -> str:
+        """Return the same project-scoped label for an exact typed value across spreadsheets."""
+        encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+                             allow_nan=False)
+        digest = hmac.new(self.key, f"cell\0{group}\0{value_type}\0{encoded}".encode(), hashlib.sha256).digest()[:12]
+        return base64.b32encode(digest).decode("ascii").rstrip("=")
 
 
 HIDDEN = "=〈数式を非開示〉"

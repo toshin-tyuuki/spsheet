@@ -10,7 +10,7 @@ from decimal import Decimal, InvalidOperation
 from spsheet_core import access
 from spsheet_core import outcome
 from . import sheet_review
-from .changes import ChangePlan, OPERATIONS, ReviewError, SendRejected, approval_groups, destructive
+from .changes import ChangePlan, OPERATIONS, ReviewError, SendRejected, approval_groups, destructive, selected_plan
 from .plan import proposal_fields
 
 
@@ -45,6 +45,12 @@ def fingerprint(plan):
     return _digest(_retarget(data, {k: f"sheet_id:{v}" for k, v in data["tabs"].items()}))
 
 
+def _veto_members(plan):
+    # Use the same book and stable tab identity as the reservation, without the proposal's grouping.
+    data = _retarget(proposal_fields(plan), {k: f"sheet_id:{v}" for k, v in plan.tabs.items()})
+    return tuple(map(_digest, data["changes"]))
+
+
 def classify(plan, managed):
     required = set()
     manual = bool(plan.checks)
@@ -74,6 +80,104 @@ class Store(access.Store):
             self.db.execute("""CREATE TABLE IF NOT EXISTS retry_attempts (
                 digest TEXT PRIMARY KEY, proposal_digest TEXT NOT NULL, created INTEGER NOT NULL
             )""")
+            self.db.execute("""CREATE TABLE IF NOT EXISTS write_vetoes (
+                book TEXT NOT NULL, digest TEXT NOT NULL, created INTEGER NOT NULL,
+                PRIMARY KEY(book, digest)
+            )""")
+
+            self.db.execute("""CREATE TABLE IF NOT EXISTS write_veto_members (
+                book TEXT NOT NULL, digest TEXT NOT NULL, member TEXT NOT NULL,
+                PRIMARY KEY(book, digest, member)
+            )""")
+
+    def blocked_groups(self, plan):
+        """Return vetoed approval groups and original 1-based operation IDs."""
+        if not isinstance(plan, ChangePlan):
+            return []
+        groups = approval_groups(plan)
+        vetoed = {row[0] for row in self.db.execute(
+            "SELECT digest FROM write_vetoes WHERE book=?", (plan.spreadsheet_id,))}
+        if not vetoed:
+            return []
+        members = {row[0] for row in self.db.execute(
+            "SELECT m.member FROM write_veto_members m JOIN write_vetoes v "
+            "ON v.book=m.book AND v.digest=m.digest WHERE m.book=?", (plan.spreadsheet_id,))}
+        keys = _veto_members(plan)
+        ids = getattr(plan, "_op_ids", tuple(range(len(plan.changes))))
+        return [(number, tuple(int(ids[i]) + 1 for i in group))
+                for number, group in enumerate(groups, 1)
+                if any(keys[i] in members for i in group)
+                or fingerprint(selected_plan(plan, groups, [j == number - 1 for j in range(len(groups))])) in vetoed]
+
+    def without_vetoed_groups(self, plan):
+        blocked = self.blocked_groups(plan)
+        if not blocked:
+            return plan, []
+        groups = approval_groups(plan)
+        vetoed = {number for number, _ in blocked}
+        selected = [i + 1 not in vetoed for i in range(len(groups))]
+        denied = sorted({op for _, ops in blocked for op in ops})
+        if not any(selected):
+            return None, denied
+        return selected_plan(plan, groups, selected), denied
+
+    def reject_groups(self, plan, group_numbers):
+        """Persist explicit rejection of whole dependency groups, scoped to a spreadsheet."""
+        if not isinstance(plan, ChangePlan):
+            raise ValueError("この変更案では変更単位の却下を利用できません．")
+        groups = approval_groups(plan)
+        if any(type(number) is not int or not 1 <= number <= len(groups) for number in group_numbers):
+            raise ValueError("却下する変更を確認してください．")
+        keys = _veto_members(plan)
+        rejected = [
+            (fingerprint(selected_plan(plan, groups, [i == number - 1 for i in range(len(groups))])),
+             {keys[i] for i in groups[number - 1]})
+            for number in sorted(set(group_numbers))
+        ]
+        with self.db:
+            self.db.executemany("INSERT OR IGNORE INTO write_vetoes VALUES(?,?,?)",
+                                [(plan.spreadsheet_id, digest, int(time.time())) for digest, _ in rejected])
+            self.db.executemany("INSERT OR IGNORE INTO write_veto_members VALUES(?,?,?)",
+                                [(plan.spreadsheet_id, digest, member)
+                                 for digest, members in rejected for member in members])
+
+    def restore_groups(self, plan, group_numbers):
+        """Remove explicit group rejections without sending the change."""
+        if not isinstance(plan, ChangePlan):
+            raise ValueError("この変更案では変更単位の却下を利用できません．")
+        groups = approval_groups(plan)
+        if any(type(number) is not int or not 1 <= number <= len(groups) for number in group_numbers):
+            raise ValueError("解除する変更を確認してください．")
+        digests = [fingerprint(selected_plan(plan, groups, [i == number - 1 for i in range(len(groups))]))
+                   for number in sorted(set(group_numbers))]
+        keys = [(plan.spreadsheet_id, digest) for digest in digests]
+        with self.db:
+            self.db.executemany("DELETE FROM write_veto_members WHERE book=? AND digest=?", keys)
+            self.db.executemany("DELETE FROM write_vetoes WHERE book=? AND digest=?", keys)
+
+    def list_vetoes(self, book):
+        """Return opaque rejection identifiers and timestamps for the human dashboard."""
+        return self.db.execute("SELECT digest,created FROM write_vetoes WHERE book=? "
+                               "ORDER BY created DESC,digest", (book,)).fetchall()
+
+    def restore_veto(self, book, digest):
+        """Release exactly the chosen rejection, without sending any operation."""
+        with self.db:
+            self.db.execute("DELETE FROM write_veto_members WHERE book=? AND digest=?", (book, digest))
+            return bool(self.db.execute("DELETE FROM write_vetoes WHERE book=? AND digest=?",
+                                        (book, digest)).rowcount)
+
+    def gas_vetoes(self, book, edits):
+        vetoes = {digest for digest, _ in self.list_vetoes(book)}
+        return [i for i, edit in enumerate(edits, 1) if _digest(["gas-edit", edit]) in vetoes]
+
+    def reject_gas_edits(self, book, edits, numbers):
+        if any(type(i) is not int or not 1 <= i <= len(edits) for i in numbers):
+            raise ValueError("却下する変更を確認してください．")
+        with self.db:
+            self.db.executemany("INSERT OR IGNORE INTO write_vetoes VALUES(?,?,?)",
+                                [(book, _digest(["gas-edit", edits[i - 1]]), int(time.time()))
+                                 for i in sorted(set(numbers))])
 
     def required(self, plan):
         managed = set(self.db.execute("SELECT gid,name FROM managed WHERE book=?", (plan.spreadsheet_id,)))
@@ -197,6 +301,13 @@ class Store(access.Store):
                      "確認中", "再確認中", "変更なし"}
         return all(status in retryable for status, in statuses)
 
+    def _only_declined(self, plan):
+        digest = fingerprint(plan)
+        attempts = self.db.execute(
+            "SELECT state,effect FROM attempts WHERE proposal_ref=?", (digest,)
+        ).fetchall()
+        return bool(attempts) and all((state, effect) == ("DECLINED", "none") for state, effect in attempts)
+
     def duplicate(self, plan, *, retry=False, new_append_after=None):
         """This request has no selection, no effect and no new attempt."""
         digest = fingerprint(plan)
@@ -317,6 +428,8 @@ class Store(access.Store):
             if verdict == "禁止" or (automatic and verdict != "許可"):
                 raise ReviewError("許可が変更されたか期限が切れました．適用を中止しました．",
                                   reason="forbidden" if verdict == "禁止" else "policy_changed")
+            if self.blocked_groups(plan):
+                raise ReviewError("却下された変更が含まれているため，送信を中止しました．", reason="vetoed")
             proposal_ref = fingerprint(original)
             op_ids = selected_op_ids(plan)
             try:
@@ -501,6 +614,8 @@ class Session:
         self.rejected = None
         self.attempt_id = attempt_id
         self.total = operation_count(proposal)
+        self.denied_ops = []
+        self.decline_veto = False
         self.grant_result = "unchanged"
         self.remote_applied = False
 
@@ -559,6 +674,17 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
     if retry and new_append_after is not None:
         return outcome.Outcome("invalid", "再確認と追記の再入力は同時に指定できません．")
     require_review = require_review or retry or new_append_after is not None
+    original_plan = plan
+    original_count = operation_count(plan)
+    plan, denied_ops = store.without_vetoed_groups(plan)
+    if plan is None:
+        return outcome.Outcome("rejected", "却下済みの変更だけが含まれています．",
+                               reason="vetoed", stage="admission", backend="sheets",
+                               proposed_count=original_count, denied_ops=denied_ops)
+    require_review = require_review or bool(denied_ops)
+    if not retry and store._only_declined(plan):
+        retry = True
+        require_review = True
     try:
         if new_append_after is not None:
             digest = store.claim_new_append(plan, new_append_after)
@@ -571,7 +697,7 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
         return store.duplicate(plan, retry=retry, new_append_after=new_append_after)
     attempt_id = store.attempt_for(digest)
     session = Session(store, digest, retry_of=fingerprint(plan) if retry else None,
-                      attempt_id=attempt_id, proposal=plan, new_append_after=new_append_after)
+                      attempt_id=attempt_id, proposal=original_plan, new_append_after=new_append_after)
     total = session.total
 
     def result(status, message, reason=None, stage=None):
@@ -579,10 +705,12 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
         if reason is not None:
             stage = stage or session.stage
             store.set_attempt_reason(attempt_id, reason, stage)
-        return outcome.Outcome(status, message, selected_count=selected, unselected_count=total - selected,
+        return outcome.Outcome(status, message, selected_count=selected, unselected_count=original_count - selected,
                                applied_ops=([int(i) + 1 for i in selected_op_ids(session.submitted[0])]
                                             if status == "applied_subset" else None),
-                               proposed_count=total, grant_result=session.grant_result,
+                               proposed_count=original_count,
+                               denied_ops=sorted(set(denied_ops + session.denied_ops)) or None,
+                               grant_result=session.grant_result,
                                attempt_id=attempt_id, backend="sheets", reason=reason, stage=stage)
 
     def unsent(status, message, reason=None):
@@ -603,7 +731,7 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
                 session.grant_result = "failed"
             return result("applied_unrecorded", "変更は適用済みです．履歴の確定を確認してください．",
                           session.reason or "history_db", "reconcile")
-        subset = session.approved_count < total
+        subset = session.approved_count < original_count
         return result("applied_subset" if subset else "applied", "自動適用" if session.automatic else "確認して適用")
 
     def unknown(reason):
@@ -637,6 +765,8 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
             return unsent("rejected", f"適用前に停止　{session.error}", session.reason or "internal")
         if session.no_change:
             return unsent("no_change", "変更なし")
+        if session.decline_veto:
+            return unsent("declined", "却下", "vetoed")
         return unsent("declined", "見送り")
 
     try:

@@ -27,7 +27,7 @@ class AccessTest(unittest.TestCase):
         with closing(sqlite3.connect(self.path)) as db:
             db.executescript("CREATE TABLE reservations (digest TEXT PRIMARY KEY);"
                              "INSERT INTO reservations VALUES('partial');")
-            for version in (*range(6), 7):
+            for version in (*range(7), 8):
                 with self.subTest(version=version):
                     db.execute(f"PRAGMA user_version={version}")
                     before = self.path.read_bytes()
@@ -44,7 +44,7 @@ class AccessTest(unittest.TestCase):
 
         with patch.object(access.Store, "_create_schema", fail), self.assertRaises(sqlite3.DatabaseError):
             self.store()
-        self.assertEqual(self.store().db.execute("PRAGMA user_version").fetchone(), (6,))
+        self.assertEqual(self.store().db.execute("PRAGMA user_version").fetchone(), (7,))
 
     def test_unexpected_errors_are_logged_without_their_content(self):
         def fail(_store):
@@ -101,7 +101,7 @@ class AccessTest(unittest.TestCase):
         self.assertEqual(store.auto_disclosure("a"), "limited")
         self.assertEqual(store.mode("a", "structure"), "許可")
         self.assertEqual(store.mode("a", "delete"), "禁止")
-        self.assertEqual(store.db.execute("PRAGMA user_version").fetchone(), (6,))
+        self.assertEqual(store.db.execute("PRAGMA user_version").fetchone(), (7,))
         for options, expected in (
             (dict(disclosure="full", auto_disclosure="full"), ("full", "full")),
             (dict(auto_disclosure="limited"), ("full", "limited")),
@@ -299,3 +299,22 @@ with exclusive(Path(sys.argv[1])):
             self.assertEqual(store.gas_candidate_intent(attempt)[3], intent)
             self.assertEqual(store.attempt(attempt)[6:10], (state, 3, 2, effect))
             self.assertEqual(store.db.execute("SELECT status FROM jobs WHERE digest=?", (key,)).fetchone(), (status,))
+
+    def test_gas_candidate_veto_check_runs_inside_atomic_transaction(self):
+        store = self.store()
+        key, candidate = "veto-check", "e" * 32
+        store.log("book", "候補準備", "GAS", attempt_id=key)
+        attempt = store.create_attempt("book", "gas", state="READY")
+
+        def reject():
+            self.assertTrue(store.db.in_transaction)
+            raise ValueError("vetoed")
+
+        with self.assertRaisesRegex(ValueError, "vetoed"):
+            store.create_gas_candidate_intent(
+                attempt, key, candidate, "d" * 64, "rel-base", 1, 0, check_veto=reject,
+            )
+        self.assertIsNone(store.gas_candidate_intent(attempt))
+        self.assertEqual(store.attempt(attempt)[6], "READY")
+        self.assertEqual(store.db.execute("SELECT status FROM jobs WHERE digest=?", (key,)).fetchone(),
+                         ("候補準備",))
