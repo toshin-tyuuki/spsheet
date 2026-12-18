@@ -10,7 +10,7 @@
 | 取得済みJSONを読む | [show](#show) で概要や必要なシートだけを表示する． |
 | JSONの形式を確認する | [check](#check) を使う．値は表示されない． |
 
-初めて使う場合は[クイックスタート](quickstart.md)から始める．AIに変更を頼む手順は[手動適用](write.md)と[許可に従った確認・適用](auto.md)を参照する．各コマンドの `--help` でも引数を確認できる．
+初めて使う場合は[導入と初期設定](agent-installation.md)を済ませる．AIに変更を頼む手順は[手動適用](write.md)と[許可に従った確認・適用](auto.md)を参照する．各コマンドの `--help` でも引数を確認できる．
 
 ## project
 
@@ -94,7 +94,7 @@ AIは `spsheet-read request` で取得を依頼する．人はコマンドを入
 
 ## structure
 
-全シートの数式・構造を抽出する．Googleに接続するため，人が実行する．初回は[クイックスタート](quickstart.md#setup)の手順1〜3を済ませる．スプレッドシートIDは，URL `https://docs.google.com/spreadsheets/d/<ID>/edit` の `/d/` と `/edit` の間の文字列である．
+全シートの数式・構造を抽出する．Googleに接続するため，人が実行する．初回は[導入と初期設定](agent-installation.md)の環境の準備とGoogleへの接続を済ませる．スプレッドシートIDは，URL `https://docs.google.com/spreadsheets/d/<ID>/edit` の `/d/` と `/edit` の間の文字列である．
 
 ```text
 uv run --locked --no-sync spsheet-read structure スプレッドシートID -o output/structure.json
@@ -183,42 +183,6 @@ JSONが既定出力かどうかを，値を表示せずに1行で答える．既
 ```text
 uv run --locked --no-sync spsheet-read check output/structure.json
 ```
-
-## review-cells
-
-人が表でセルを確認し，AIへ渡してよい値を選んで保存する画面．操作は[セルの選択](cells.md)で説明している．
-
-```text
-uv run --locked --no-sync spsheet-read review-cells
-uv run --locked --no-sync spsheet-read review-cells --id スプレッドシートID --suggest "'明細'!A1:D1" --suggest "'名簿'!A1:B20" --reason "列の意味を確認するため" --save-as output/reviewed-cells.json
-```
-
-人が直接使う `review-cells` では，対象，範囲，理由，保存先の候補を省略できる．範囲はタブIDで `sheet_id:42!A1:B1` とも指定できる．
-
-- `--id`　スプレッドシートのIDまたはURL．指定すると，画面が起動時に自動で読み込み，最初の提案範囲を表示する．
-- `--suggest RANGE` で青枠を表示する．範囲は1件200セル以下，最大12件．表示しただけでは選択されない．
-- `--purpose TEXT` は調査の目的（100文字まで），`--reason TEXT` は構造や数式だけでは判断できない理由（600文字まで）．
-- `--range-note RANGE TEXT` は指定した提案範囲の用途（各範囲に1件，200文字まで）．`--suggest` と同じ範囲を指定する．
-- `--mask-group NAME RANGE` は仮名化の提案．名前は1〜40文字，範囲は1件の `--suggest` に収める．同じ名前を繰り返して複数の範囲を対応付ける．同じセルに異なる名前を指定すると起動前にエラーになる．
-- `--save-as` は保存時に表示するファイル名の候補．既存のファイルは上書きしない．
-  - `--project` を指定した場合は，[案件内のファイル名](#ファイル名の指定)だけを指定する．省略した場合や同名のファイルがある場合は，保存のたびに日時付きの名前を提案する．
-  - `--project` を省略した場合は，フォルダを含むパスも指定できる．指定したフォルダが存在する場合は，そこを保存画面で開く．パスに使えるのは文字，数字，空白と `. - _ / \ : ~` に限る．
-
-`--id` を指定した場合，提案の範囲・理由・保存先候補はそのスプレッドシートでのみ有効になる．シートを切り替えても `--project` で指定した案件の `reviewed/` に保存する．
-
-例として，両シートでIDを同じ仮名にし，点数・出席回数をそのまま残す提案を示す．
-
-```text
-uv run --locked --no-sync spsheet-read review-cells --purpose "受講者ごとの点数と出席回数を比較する" --reason "数式だけでは両シートの行を対応付けられないため，受講者IDで照合します．氏名は不要です．" --suggest "'成績'!B2:C4" --range-note "'成績'!B2:C4" "受講者IDと点数" --suggest "'出席'!A2:B4" --range-note "'出席'!A2:B4" "受講者IDと出席回数" --mask-group "受講者" "'成績'!B2:B4" --mask-group "受講者" "'出席'!A2:A4"
-```
-
-仮名化する列には同じ種類のIDごとにグループ名を付ける．[仮名が一致する条件](cells.md#氏名やidを仮名にする)を確認してから照合する．
-
-表はシート全体をスクロールできる．読み込みはスクロールが止まってから，見えている範囲とその上下20行を含めて，20行×10列のブロック単位で行う．1回のAPI呼び出しは4000セルまでである．提案範囲は人に確認してほしい位置を示すもので，実際の読み込み範囲はブロック単位で決まり，保存される範囲は人の選択で決まる．
-
-提案つきで起動した画面を閉じると，標準出力に提案への結果が出る．提案なしの起動では出ない．保存の有無，提案範囲ごとの保存セル数，範囲外の保存数，未保存の選択数で，セルの値とファイルの場所は含まない．保存セル数は，複数回の保存を合算したものである．
-
-保存したJSONには，選んだセルの値が入る．構造出力とともに，共有先を確認する．
 
 <a id="check-file"></a>
 ## review-output

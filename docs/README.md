@@ -2,12 +2,11 @@
 
 ## 利用を始める
 
-初めて使う場合は[AIに導入を依頼する](../SETUP.md)．WindowsではGoogleに接続する前に[サンプル画面](user/sample-ui.md)を試せる．導入済みであれば，[クイックスタート](user/quickstart.md)で月次合計の参照範囲を調べる．
+初めて使う場合は[AIに導入を依頼する](../SETUP.md)．練習用シートで操作を試す場合は[クイックスタート](user/quickstart.md)を使う．
 
 | 用途 | 資料 |
 | --- | --- |
-| Googleへの接続を設定する | [初回の設定](user/quickstart.md#google) · [共有先の追加，鍵の管理，接続エラー](user/service-account.md) |
-| AIの起動や更新後の動作を確認する | [AIの起動，スキルの使い分け，実行前フックの確認](user/agent-installation.md) |
+| 導入，実行前フックの確認，Googleへの接続を設定する | [導入と初期設定](user/agent-installation.md) |
 | AIに何が見えるかを確認する | [数式とセル値の違い，限定と詳細の比較](user/reference.md#disclosure) |
 | 自分で取得・確認する | [数式や設定の取得](user/reference.md#structure) · [セルの選択](user/cells.md) · [共有前の確認](user/reference.md#review-output) |
 | GASを共有・変更する | [GASソースの共有と変更](user/gas.md) |

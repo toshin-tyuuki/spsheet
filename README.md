@@ -20,7 +20,7 @@ AIアプリで次のURLを開いて「これを使えるようにして」と依
 
 > https://github.com/toshin-tyuuki/spsheet
 
-**[AI向けの導入・更新手順](SETUP.md)** · [初めて使う人向けクイックスタート](docs/user/quickstart.md) · [サンプル画面を操作する](docs/user/sample-ui.md)
+**[AI向けの導入・更新手順](SETUP.md)** · [導入と初期設定](docs/user/agent-installation.md) · [サンプル画面](docs/user/agent-installation.md#sample) · [練習用シートで試す](docs/user/quickstart.md)
 
 ## 普段の使い方
 
