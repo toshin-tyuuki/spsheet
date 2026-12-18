@@ -463,6 +463,25 @@ class SelectionStoreTest(unittest.TestCase):
         # the cached snapshot (what is on screen for the person) is untouched
         self.assertEqual(store.get("S", 1, 1).value, "甲")
 
+    def test_project_pseudonyms_keep_masked_values_stable_across_selection_order(self):
+        class ProjectAliases:
+            def cell_value(self, group, value_type, value):
+                return f"{group}-{value_type}-{value}"
+
+        store = SelectionStore(ProjectAliases())
+        store.reset(SID, ["S"])
+        store.update(CellRange("S", 1, 1, 2, 1), [string("S", "A1", "甲"), string("S", "A2", "乙")])
+        store.set_selected([("S", 1, 1), ("S", 2, 1)], True)
+        store.apply_groups({("S", 1, 1): "生徒", ("S", 2, 1): "生徒"})
+        first = {c.cell: c.value for c in store.selected_candidates()}
+        another = SelectionStore(ProjectAliases())
+        another.reset(SID, ["S"])
+        another.update(CellRange("S", 1, 1, 1, 1), [string("S", "A1", "甲")])
+        another.set_selected([("S", 1, 1)], True)
+        another.apply_groups({("S", 1, 1): "生徒"})
+        self.assertEqual(first["A1"], another.selected_candidates()[0].value)
+        self.assertNotEqual(first["A1"], first["A2"])
+
     def test_removal_undo_and_refresh_include_the_exported_display_and_source(self):
         store = self.make()
         area, key = parse_range("'名簿'!B2"), ("名簿", 2, 2)
@@ -1320,6 +1339,7 @@ class ScreenTest(unittest.TestCase):
         groups = dict(self.app.store.selected_keys())
         dialog = rc.ConfirmDialog(self.root, candidates, 1, originals=originals, groups=groups, share=True)
         self.settle()
+        self.assertEqual(dialog.table.cget("columns"), ("sheet", "cell", "value"))
         self.assertEqual(len(dialog.table.get_children()), 3)
         dialog.filter_mode.set("仮名化のみ")
         dialog._populate()
@@ -1327,9 +1347,23 @@ class ScreenTest(unittest.TestCase):
         dialog.filter_mode.set("元の値のみ")
         dialog._populate()
         self.assertEqual(len(dialog.table.get_children()), 2)
+        dialog.filter_mode.set("元の文字列（重複なし）")
+        dialog._populate()
+        self.assertEqual(len(dialog.table.get_children()), 1)
+        self.assertEqual(dialog.table.item(dialog.table.get_children()[0], "values")[2], '"見出し1"')
+        dialog.filter_mode.set("元の数値（重複なし）")
+        dialog._populate()
+        self.assertEqual(len(dialog.table.get_children()), 1)
+        self.assertEqual(dialog.table.item(dialog.table.get_children()[0], "values")[2], "20")
         dialog.filter_mode.set("すべて")
         dialog.filter_text.set("見出し1")
         self.assertEqual(len(dialog.table.get_children()), 1)
+        if os.environ.get("SPSHEET_CAPTURE_TK") == "1" and os.name == "nt":
+            from tk_screenshot import capture_tk_window
+            dialog.filter_text.set("")
+            dialog._populate()
+            dialog.title("spsheet-test-cells-review")
+            capture_tk_window(dialog, "cells-review.png")
         dialog._cancel()
 
     def test_bad_id_and_failures_are_reported_without_loading(self):

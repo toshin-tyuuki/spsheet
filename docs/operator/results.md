@@ -91,6 +91,7 @@
 |reason|意味|
 |---|---|
 |forbidden|許可設定で禁止|
+|vetoed|却下済みの操作が含まれている|
 |google_bad_request / google_auth / google_permission / google_not_found / google_rate_limit|Google APIの HTTP 400 / 401 / 403 / 404 / 429|
 |google_server / google_other|Google側の 5xx／その他の応答|
 |connection|Googleとの通信失敗|

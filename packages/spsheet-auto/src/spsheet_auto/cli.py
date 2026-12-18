@@ -6,6 +6,7 @@ import sqlite3
 import sys
 import threading
 import time
+import webbrowser
 
 from spsheet_core import access, extract_id, outcome
 
@@ -126,6 +127,15 @@ def attempt_evidence(store, attempt_id, state):
     return ""
 
 
+def diagnostic_text(attempt, *, version, platform_name):
+    """Return a deliberately small diagnostic without workbook or user data."""
+    if not attempt:
+        return f"spsheet-auto {version}\nOS {platform_name}"
+    return (f"spsheet-auto {version}\nOS {platform_name}\n"
+            f"attempt={attempt[0]}\naction={attempt[5]}\nstate={attempt[6]}\n"
+            f"effect={attempt[9] or '未確定'}\nresolution={attempt[10] or 'unresolved'}")
+
+
 def managed_books(store):
     return sorted({row[0] for row in store.db.execute(
         "SELECT book FROM books UNION SELECT book FROM jobs UNION SELECT book FROM rules "
@@ -197,15 +207,13 @@ def dashboard(store, *, auto_fetch=True):
     from tkinter import filedialog
 
     names_tab = ttk.Frame(notebook, padding=16)
-    notebook.add(names_tab, text="  仮名の共有  ")
     ttk.Label(names_tab, text="案件の仮名生成情報を移出・取り込みます．ファイルを共有できる人は，元の値から仮名を照合できる可能性があります．",
               wraplength=800, style="Hint.TLabel").pack(anchor="w", pady=(0, 10))
-    project_names = [name for name, _ in projects.list_projects()]
-    project_name = tk.StringVar(root, value=project_names[0] if project_names else "")
+    project_name = tk.StringVar(root)
     project_row = ttk.Frame(names_tab)
     project_row.pack(fill="x")
     ttk.Label(project_row, text="案件").pack(side="left")
-    project_box = ttk.Combobox(project_row, textvariable=project_name, values=project_names, state="readonly")
+    project_box = ttk.Entry(project_row, textvariable=project_name)
     project_box.pack(side="left", fill="x", expand=True, padx=8)
 
     def export_names():
@@ -317,6 +325,7 @@ def dashboard(store, *, auto_fetch=True):
     # --- Tab 2: Execution History (independent view) ---
     hist_tab = ttk.Frame(notebook, padding=(0, 8, 0, 0))
     notebook.add(hist_tab, text="  実行履歴  ")
+    notebook.add(names_tab, text="  仮名の共有  ")
 
     hist_bar = ttk.Frame(hist_tab)
     hist_bar.pack(fill="x", pady=(0, 6))
@@ -340,6 +349,16 @@ def dashboard(store, *, auto_fetch=True):
     open_from_hist.pack(side="right", padx=(6, 0))
     attempt_details = ttk.Button(hist_actions, text="試行の詳細", state="disabled")
     attempt_details.pack(side="right")
+    copy_diagnostic = ttk.Button(hist_actions, text="診断情報をコピー", state="disabled")
+    copy_diagnostic.pack(side="left", padx=(6, 0))
+    copy_book_id = ttk.Button(hist_actions, text="IDをコピー", state="disabled")
+    copy_book_id.pack(side="left", padx=(6, 0))
+    open_sheet = ttk.Button(hist_actions, text="シートを開く", style="Soft.TButton", state="disabled")
+    open_sheet.pack(side="left", padx=(6, 0))
+    review_again = ttk.Button(hist_actions, text="変更案を人が再確認", style="Soft.TButton", state="disabled")
+    review_again.pack(side="left", padx=(6, 0))
+    restore_veto = ttk.Button(hist_actions, text="却下を解除", state="disabled")
+    restore_veto.pack(side="left", padx=(6, 0))
 
     hist_table = table(hist_tab, (
         ("date", "日時", 150, False),
@@ -675,9 +694,119 @@ def dashboard(store, *, auto_fetch=True):
 
     def on_hist_select(_event=None):
         attempt_id, refs = selected_history()
+        selected_row = next((row for row in history_rows if row[0] == attempt_id), None)
+        book = selected_row[3] if selected_row else None
         open_from_hist.configure(state="normal" if refs else "disabled")
         attempt_details.configure(state="normal" if attempt_id else "disabled")
         copy_reference.configure(state="normal" if refs else "disabled")
+        copy_diagnostic.configure(state="normal" if attempt_id else "disabled")
+        copy_book_id.configure(state="normal" if book else "disabled")
+        open_sheet.configure(state="normal" if book else "disabled")
+        review_again.configure(state="normal" if attempt_id and selected_row and selected_row[5] == "sheets_write"
+                                and selected_row[6] in ("DECLINED", "ABORTED_PRE_SEND")
+                                else "disabled")
+        restore_veto.configure(state="normal" if book and hasattr(store, "list_vetoes") else "disabled")
+
+    def copy_selected_book_id():
+        attempt_id, _ = selected_history()
+        row = next((row for row in history_rows if row[0] == attempt_id), None)
+        if row:
+            root.clipboard_clear()
+            root.clipboard_append(row[3])
+            footer_status.set("スプレッドシートIDをコピーしました．")
+
+    def open_selected_sheet():
+        attempt_id, _ = selected_history()
+        row = next((row for row in history_rows if row[0] == attempt_id), None)
+        if row:
+            webbrowser.open(f"https://docs.google.com/spreadsheets/d/{row[3]}/edit")
+
+    def copy_selected_diagnostic():
+        attempt_id, _ = selected_history()
+        row = store.attempt(attempt_id) if attempt_id else None
+        if row:
+            try:
+                from importlib.metadata import version
+                app_version = version("spsheet-auto")
+            except Exception:
+                app_version = "unknown"
+            report = diagnostic_text(row, version=app_version, platform_name=sys.platform)
+            root.clipboard_clear()
+            root.clipboard_append(report)
+            footer_status.set("シート内容やファイルパスを含まない診断情報をコピーしました．")
+
+    def review_selected_proposal():
+        attempt_id, _ = selected_history()
+        row = store.attempt(attempt_id) if attempt_id else None
+        if not row:
+            return
+        path = filedialog.askopenfilename(parent=root, title="人が再確認する変更案を選択",
+                                          filetypes=[("JSON", "*.json"), ("すべてのファイル", "*.*")])
+        if not path:
+            return
+        try:
+            from spsheet_write.cli import main as write_main
+            result = write_main(["retry", path])
+        except Exception as exc:
+            messagebox.showerror("再確認できません", f"変更案を再確認できませんでした．\n{type(exc).__name__}", parent=root)
+            return
+        footer_status.set("変更案の再確認が終了しました．結果を実行履歴で確認してください．" if result == 0
+                          else "再確認は完了しませんでした．実行履歴を確認してください．")
+        load_history_page(reset=True)
+
+    def manage_vetoes():
+        attempt_id, _ = selected_history()
+        row = next((row for row in history_rows if row[0] == attempt_id), None)
+        if not row or not hasattr(store, "list_vetoes"):
+            return
+        book = row[3]
+        try:
+            vetoes = store.list_vetoes(book)
+        except (sqlite3.Error, ValueError):
+            messagebox.showerror("却下を読み込めません", "履歴DBを確認してください．", parent=root)
+            return
+        if not vetoes:
+            messagebox.showinfo("却下の解除", "このファイルに解除できる却下はありません．", parent=root)
+            return
+        dialog = tk.Toplevel(root)
+        dialog.title("却下の解除")
+        ui.fit_window(dialog, 560, 360, min_width=440, min_height=260)
+        body = ttk.Frame(dialog, padding=16)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="解除すると，同じ内容の変更案を次回から再確認できます．\n項目を選び，対象を確かめてください．",
+                  style="Hint.TLabel", justify="left").pack(anchor="w", pady=(0, 8))
+        tree = ttk.Treeview(body, columns=("digest", "created"), show="headings", selectmode="browse")
+        tree.heading("digest", text="却下した変更案")
+        tree.heading("created", text="日時")
+        tree.column("digest", width=350)
+        tree.column("created", width=140)
+        tree.pack(fill="both", expand=True)
+        for digest, created in vetoes:
+            tree.insert("", "end", iid=digest, values=(digest, time.strftime("%Y-%m-%d %H:%M", time.localtime(created))))
+        buttons = ttk.Frame(body)
+        buttons.pack(fill="x", pady=(10, 0))
+        ttk.Button(buttons, text="閉じる", command=dialog.destroy).pack(side="right")
+
+        def restore():
+            selected = tree.selection()
+            if not selected:
+                return
+            digest = selected[0]
+            if not messagebox.askyesno("却下を解除", f"この却下を解除しますか？\n変更案 {digest}\n\n解除後は人の確認を経て再送できます．",
+                                       parent=dialog, default="no"):
+                return
+            try:
+                restored = store.restore_veto(book, digest)
+            except (sqlite3.Error, ValueError):
+                messagebox.showerror("解除できません", "履歴DBを確認してください．", parent=dialog)
+                return
+            if restored:
+                tree.delete(digest)
+                footer_status.set("却下を解除しました．変更案は人の確認が必要です．")
+            else:
+                messagebox.showinfo("解除されていません", "却下の状態が変わったため，一覧を更新してください．", parent=dialog)
+
+        ttk.Button(buttons, text="選択した却下を解除", command=restore).pack(side="right", padx=(0, 6))
 
     def copy_attempt_reference():
         _, refs = selected_history()
@@ -752,6 +881,11 @@ def dashboard(store, *, auto_fetch=True):
     hist_table.bind("<<TreeviewSelect>>", on_hist_select)
     attempt_details.configure(command=show_attempt_details)
     copy_reference.configure(command=copy_attempt_reference)
+    copy_diagnostic.configure(command=copy_selected_diagnostic)
+    copy_book_id.configure(command=copy_selected_book_id)
+    open_sheet.configure(command=open_selected_sheet)
+    review_again.configure(command=review_selected_proposal)
+    restore_veto.configure(command=manage_vetoes)
     hist_table.bind("<Double-1>", open_selected_history_book)
     open_from_hist.configure(command=open_selected_history_book)
 
@@ -806,7 +940,8 @@ def main(argv=None):
     if receiver.enabled():
         print("許可と履歴は受信側の端末で管理してください．", file=sys.stderr)
         return 1
-    return access.run(dashboard, manage=True)
+    from spsheet_write.engine import Store as WriteStore
+    return access.run(dashboard, store_class=WriteStore, manage=True)
 
 
 if __name__ == "__main__":

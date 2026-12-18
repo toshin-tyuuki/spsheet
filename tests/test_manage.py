@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 
 from spsheet_auto import cli
 from spsheet_core import access, access_scopes, outcome, permissions, review_style
+from spsheet_write.engine import Store as WriteStore
 from tk_support import tk_root, widgets
 
 
@@ -14,7 +15,7 @@ def button(parent, label):
 
 class ManageTest(unittest.TestCase):
     def setUp(self):
-        self.store = access.Store(":memory:")
+        self.store = WriteStore(":memory:")
         self.addCleanup(self.store.db.close)
 
     def test_pending_evidence_is_for_reconciliation_only(self):
@@ -47,6 +48,18 @@ class ManageTest(unittest.TestCase):
         self.assertNotIn("理由", cli.attempt_notes(self.store, old))
         self.assertNotIn("precheck", outcome.REASONS)
 
+    def test_diagnostic_copy_contains_only_minimal_attempt_metadata(self):
+        attempt_id = self.store.create_attempt("sensitive-book-id", "sheets_write", state="UNKNOWN",
+                                               request_ref="R-" + "a" * 32,
+                                               proposal_ref="b" * 64)
+        row = self.store.attempt(attempt_id)
+        text = cli.diagnostic_text(row, version="0.7.0", platform_name="win32")
+        self.assertIn("spsheet-auto 0.7.0", text)
+        self.assertIn("state=UNKNOWN", text)
+        self.assertNotIn("sensitive-book-id", text)
+        self.assertNotIn("R-" + "a" * 32, text)
+        self.assertNotIn("b" * 64, text)
+
     def test_store_lists_books_from_history_and_rules(self):
         self.store.log("book-from-history", "取得", "構造")
         self.store.update("book-from-rules", {"structure": ("禁止", 0)})
@@ -62,12 +75,68 @@ class ManageTest(unittest.TestCase):
              patch.object(cli, "dashboard", return_value=0) as dashboard:
             self.assertEqual(cli.main(["manage"]), 0)
             callback = run.call_args.args[0]
-            self.assertEqual(run.call_args.kwargs, {"manage": True})
+            self.assertEqual(run.call_args.kwargs, {"store_class": WriteStore, "manage": True})
             self.assertEqual(callback(self.store), 0)
             dashboard.assert_called_once_with(self.store)
         with patch("spsheet_auto.server.start", return_value=0) as start:
             self.assertEqual(cli.main(["start"]), 0)
             start.assert_called_once_with()
+
+    def test_dashboard_restores_only_the_selected_veto(self):
+        root = tk_root()
+        self.addCleanup(root.destroy)
+        book = "synthetic-book"
+        digest = "c" * 64
+        self.store.register_book(book, "合成台帳")
+        self.store.create_attempt(book, "sheets_write", proposal_ref=digest, state="DECLINED")
+        self.store.db.execute("INSERT INTO write_vetoes VALUES(?,?,?)", (book, digest, 1))
+
+        def mainloop(window):
+            notebook = next(w for w in widgets(window) if isinstance(w, ttk.Notebook))
+            notebook.select(1)
+            window.update()
+            history = next(w for w in widgets(window) if isinstance(w, ttk.Treeview)
+                           and "reference" in w.cget("columns"))
+            history.selection_set(history.get_children()[0])
+            window.update()
+            button(window, "却下を解除").invoke()
+            dialog = next(w for w in window.winfo_children()
+                          if isinstance(w, tk.Toplevel) and w.title() == "却下の解除")
+            tree = next(w for w in widgets(dialog) if isinstance(w, ttk.Treeview))
+            tree.selection_set(digest)
+            with patch("tkinter.messagebox.askyesno", return_value=True):
+                button(dialog, "選択した却下を解除").invoke()
+            self.assertEqual(self.store.list_vetoes(book), [])
+            window.destroy()
+
+        with patch.object(tk.Tk, "mainloop", mainloop):
+            cli.dashboard(self.store, auto_fetch=False)
+
+    def test_review_again_is_human_selected_and_goes_through_retry_confirmation(self):
+        root = tk_root()
+        self.addCleanup(root.destroy)
+        book = "synthetic-book"
+        self.store.register_book(book, "合成台帳")
+        attempt_id = self.store.create_attempt(book, "sheets_write", proposal_ref="d" * 64, state="DECLINED")
+
+        def mainloop(window):
+            notebook = next(w for w in widgets(window) if isinstance(w, ttk.Notebook))
+            notebook.select(1)
+            window.update()
+            history = next(w for w in widgets(window) if isinstance(w, ttk.Treeview)
+                           and "reference" in w.cget("columns"))
+            iid = next(i for i in history.get_children() if history.item(i, "values")[5] == book)
+            history.selection_set(iid)
+            window.update()
+            self.assertTrue(button(window, "変更案を人が再確認").instate(["!disabled"]))
+            with patch("tkinter.filedialog.askopenfilename", return_value="C:/synthetic/proposal.json"), \
+                 patch("spsheet_write.cli.main", return_value=0) as retry:
+                button(window, "変更案を人が再確認").invoke()
+                retry.assert_called_once_with(["retry", "C:/synthetic/proposal.json"])
+            window.destroy()
+
+        with patch.object(tk.Tk, "mainloop", mainloop):
+            cli.dashboard(self.store, auto_fetch=False)
 
     def test_a1_header_ranges_resolve_to_stable_column_numbers(self):
         self.assertEqual(access_scopes.parse_header_range("B1:D1"), (1, 2, 4))
@@ -200,7 +269,8 @@ class ManageTest(unittest.TestCase):
                 self.assertGreaterEqual(btn.winfo_width(), btn.winfo_reqwidth(), label)
             # Register a new spreadsheet by URL and edit its disclosure limit & auto default inline.
             new_id = "1NewSyntheticBookId0123456789abcdefgh"
-            add_entry = next(w for w in widgets(root) if isinstance(w, ttk.Entry) and not isinstance(w, ttk.Combobox))
+            active_tab = root.nametowidget(notebook.select())
+            add_entry = next(w for w in widgets(active_tab) if isinstance(w, ttk.Entry) and not isinstance(w, ttk.Combobox))
             add_entry.insert(0, f"https://docs.google.com/spreadsheets/d/{new_id}/edit")
             button(root, "追加して開く").invoke()
             root.update()
@@ -247,6 +317,19 @@ class ManageTest(unittest.TestCase):
                         self.assertNotIn("公開の記録", detail.call_args.args[1])
                         button(root, "照合番号をコピー").invoke()
                         copied.assert_called_with(request_ref)
+            table.selection_set(next(i for i in table.get_children() if "結果未確認" in table.item(i, "values")))
+            root.update()
+            with patch.object(root, "clipboard_clear"), patch.object(root, "clipboard_append") as copied_id, \
+                 patch.object(cli.webbrowser, "open") as open_url:
+                button(root, "IDをコピー").invoke()
+                copied_id.assert_called_with("synthetic-id")
+                button(root, "シートを開く").invoke()
+                open_url.assert_called_with("https://docs.google.com/spreadsheets/d/synthetic-id/edit")
+            with patch.object(root, "clipboard_clear"), patch.object(root, "clipboard_append") as copied_diag:
+                button(root, "診断情報をコピー").invoke()
+                diagnostic = copied_diag.call_args.args[0]
+                self.assertIn("state=UNKNOWN", diagnostic)
+                self.assertNotIn("synthetic-id", diagnostic)
             notebook.select(0)
             root.update()
             control = button(root, "自動実行を一時停止")

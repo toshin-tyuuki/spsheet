@@ -124,6 +124,12 @@ class Observation(OfflineProject):
                 self.assertTrue(engine.classify(proposal, {(0, "明細")})[1])
                 reviewed = cli.target(self.http, proposal)
                 self.assertTrue(any(next(iter(before)) in r.text for r in reviewed.ticket.render_model))
+                text = "\n".join(r.text for r in reviewed.ticket.render_model)
+                if key == "userEnteredFormat":
+                    self.assertIn('変更を指定した書式　指定の項目を反映 {"textFormat": {"bold": true}}', text)
+                elif key == "dataValidation":
+                    self.assertIn('B2　{"strict": true} → ', text)
+                    self.assertIn('"userEnteredValue": "a"', text)
                 self.cells.clear()
                 with self.assertRaises(ReviewError) as stopped:
                     cli.apply_once(self.http, proposal, reviewed)

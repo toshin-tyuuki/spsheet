@@ -619,10 +619,10 @@ class Session:
         self.grant_result = "unchanged"
         self.remote_applied = False
 
-    def options(self, frame, plan, reviewed):
+    def options(self, frame, plan, reviewed, *, on_choice=None):
         from .gui import permission_options
         self.policy_snapshot = self.store.snapshot_policy(plan.spreadsheet_id)
-        self.collect = permission_options(frame, plan, reviewed, self.store)
+        self.collect = permission_options(frame, plan, reviewed, self.store, on_choice=on_choice)
 
     def freeze(self):
         self.pending = self.collect()

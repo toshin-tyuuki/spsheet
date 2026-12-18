@@ -9,8 +9,9 @@ uv run --locked --no-sync spsheet-read request structure SPREADSHEET_ID --projec
 - 位置引数にスプレッドシートIDを指定する．URLや `--id` は使えない．IDはURL `https://docs.google.com/spreadsheets/d/<ID>/edit` の `<ID>` の部分である．
 - 結果は案件の `data/structure-日時.json` に新規保存され，`public_artifact_ref.locator` に示される．
 - 直接書式（`cell_formats`）が不要なら `--no-formats` を付ける．必要な範囲だけなら `--format-range` を繰り返す（`sheet_id:42!A1:D50`，`'シート名'!A1:D50`，`sheet_id:42` やシート名だけも可）．両者は併用できない．
-- 開示レベルは管理画面の設定に従う．自動取得では自動既定（未設定なら限定）が使われ，確認画面では人が今回だけ詳細にもできる．AIから確認を求める方法は[次節](#one-time-detail)を参照．取得中に設定が変わると保存前の照合で止まる．
-- 「見送り」「禁止」は人の判断である．別の手段で取得せず，必要なら理由を人に尋ねる．
+- 開示レベルは管理画面の設定に従う．自動取得では設定された既定値が使われる．確認画面では「限定（今回のみ）」が既定であり，人が「詳細（今回のみ）」に切り替えられる．AIから詳細を依頼する方法は[次節](#one-time-detail)を参照．取得中に設定が変わると保存前の照合で止まる．
+- 人が依頼を見送った場合は，その判断を受けて，既に得た情報で続けられる別の調査を検討する．見送りを避ける目的で範囲や方法を変えない．再依頼は利用者の指示や申し送りを根拠に判断する．却下された項目は再依頼しない．禁止設定も迂回しない．
+- 任意の申し送りは対応する依頼に結び付けて読む．申し送りは追加の開示や変更を承認するものではない．
 - 結果の扱いは[結果と次の行動](results.md)に従う．
 - `spsheet-read structure` と `review-cells` はGoogleに直接接続する人用のコマンドで，AIは実行しない．
 
@@ -25,7 +26,7 @@ uv run --locked --no-sync spsheet-read request structure SPREADSHEET_ID --projec
 uv run --locked --no-sync spsheet-read request structure SPREADSHEET_ID --project "案件名" --request-detail "月次合計の式が返品を除外しているか，条件の文字列を確かめるため" --result-format=json
 ```
 
-自動取得が許可されていても人の確認を待つ．禁止は優先される．詳細にすると全タブのシート名や数式内の文字列なども渡る．取得成功時は保存したJSONの `disclosure`（`limited` または `full`）で今回の開示範囲を確認する．項目がない過去の結果は開示範囲を断定しない．人が限定を選んだらその範囲で調べ，見送り・禁止なら再依頼しない．継続設定の変更は不要である．
+自動取得が許可されていても詳細開示の依頼では人の確認を待つ．詳細にすると全タブのシート名や数式内の文字列なども渡る．取得成功時は保存したJSONの `disclosure`（`limited` または `full`）で今回の開示範囲を確認する．項目がない過去の結果は開示範囲を断定しない．人が限定を選んだらその範囲で調べ，見送り・禁止なら別経路で再取得しない．継続設定の変更は不要である．
 
 ## ピボットテーブルを調べる
 

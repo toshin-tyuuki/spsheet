@@ -19,6 +19,14 @@ def tables(db):
     return {name for name, in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
 
 
+def table_counts(db):
+    counts = {}
+    for name in tables(db):
+        quoted = '"' + name.replace('"', '""') + '"'
+        counts[name] = db.execute(f"SELECT count(*) FROM {quoted}").fetchone()[0]
+    return counts
+
+
 def validate(db):
     if access.HISTORY_VERSION != 7 or db.execute("PRAGMA user_version").fetchone() != (6,):
         raise ValueError("移行元はv6，移行先はv7に限ります．")
@@ -39,7 +47,8 @@ def validate(db):
 
 def migrate(folder):
     path = access.runtime_database(folder)
-    if folder.is_symlink() or path.is_symlink() or not path.is_file():
+    if (folder.is_symlink() or folder.is_junction() or path.is_symlink()
+            or not path.is_file() or path.stat().st_nlink != 1):
         raise ValueError("移行元の history.sqlite が見つからないか，リンクになっています．")
     uri = path.absolute().as_uri()
     with access.exclusive(folder), closing(
@@ -57,13 +66,10 @@ def migrate(folder):
             source.backup(backup)
             validate(backup)
             backup.execute("PRAGMA query_only=ON")
-            before = {name: backup.execute(f'SELECT count(*) FROM "{name}"').fetchone()[0]
-                      for name in tables(backup)}
+            before = table_counts(backup)
             db.execute("PRAGMA user_version=7")
             validate_v7(db)
-            after = {name: db.execute(f'SELECT count(*) FROM "{name}"').fetchone()[0]
-                     for name in tables(db)}
-            if before != after:
+            if before != table_counts(db):
                 raise ValueError("履歴DBの移行前後でテーブルまたは件数が一致しません．")
             check(db)
         target = target.rename(directory / path.name)

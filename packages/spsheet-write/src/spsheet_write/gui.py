@@ -6,7 +6,7 @@ from spsheet_core.access import ACTIONS
 from spsheet_core.permissions import permissions as edit_permissions
 
 
-def permission_options(frame, plan, reviewed, store):
+def permission_options(frame, plan, reviewed, store, *, on_choice=None):
     panel = ttk.LabelFrame(frame, text="今後の許可（このスプレッドシートへの同種の変更）", padding=(12, 8))
     panel.pack(fill="x", pady=(0, 10))
     book = plan.spreadsheet_id
@@ -35,6 +35,13 @@ def permission_options(frame, plan, reviewed, store):
     custom.pack(side="left")
     edit_btn = ttk.Button(custom_row, text="設定を開く…", style="Plain.TButton", command=edit)
     edit_btn.pack(side="left", padx=(8, 0))
+
+    if on_choice:
+        def changed(*_):
+            mode = option.get()
+            on_choice(f"{ACTIONS[action]}を無期限で許可" if mode == "always"
+                      else f"詳細設定 {len(pending)} 件" if mode == "custom" and pending else "")
+        option.trace_add("write", changed)
 
     def _disable(widget):
         for child in widget.winfo_children():

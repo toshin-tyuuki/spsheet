@@ -594,12 +594,23 @@ def observed_rows(plan, batch, previous):
             caption += "　共有記録一致 " + ref["locator"]
         yield number, f"{caption}　{show(batch.names[gid])} (ID {gid}) {item['range']}"
         top, left = grid["startRowIndex"], grid["startColumnIndex"]
+        after = None
+        if op == "format":
+            request = formatting.compile_format(grid, item["style"])
+            repeat = request.get("repeatCell")
+            after = ("指定の項目を反映 " + show(repeat["cell"]["userEnteredFormat"]) if repeat
+                     else "範囲の罫線を設定 " + show({k: v for k, v in request["updateBorders"].items() if k != "range"}))
+        elif op == "validation":
+            request, _ = formatting.compile_validation(grid, item)
+            rule = request["setDataValidation"].get("rule")
+            after = show(rule) if rule else "設定なし"
         for y in range(top, grid["endRowIndex"]):
             for x in range(left, grid["endColumnIndex"]):
                 data = previous.get((gid, y, x), {})
                 if op in ("format", "validation"):
                     key = "userEnteredFormat" if op == "format" else "dataValidation"
-                    text = show(data[key]) if key in data else "設定なし"
+                    before = show(data[key]) if key in data else "設定なし"
+                    text = f"{before} → {after}" if op == "validation" else before
                 else:
                     raw, effective = data.get("userEnteredValue"), data.get("effectiveValue")
                     if "artifact" in item:
@@ -614,6 +625,8 @@ def observed_rows(plan, batch, previous):
                         text += "　" + show({k: v for k, v in data.items()
                                              if k not in ("userEnteredValue", "effectiveValue")})
                 yield number, f"    {cell(y+1, x+1)}　{text}"
+        if op == "format":
+            yield number, f"変更を指定した書式　{after}"
     for number, rules in batch.rules.items():
         yield number, "変更前の条件付き書式（優先順，先頭追加は既存ルールより優先）"
         if not rules:

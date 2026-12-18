@@ -1,4 +1,5 @@
 from contextlib import closing
+import os
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -54,6 +55,22 @@ class MigrationV6ToV7Test(unittest.TestCase):
         with self.assertRaises(ValueError):
             migration.migrate(self.folder)
         self.assertEqual(self.path.read_bytes(), before)
+
+    def test_preserves_extra_table_with_a_quoted_identifier(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            db.executescript('CREATE TABLE "extra""history" (text); INSERT INTO "extra""history" VALUES (1);')
+        backup = migration.migrate(self.folder)
+        for path in (backup, self.path):
+            with closing(sqlite3.connect(path)) as db:
+                self.assertEqual(db.execute('SELECT text FROM "extra""history"').fetchall(), [(1,)])
+
+    def test_refuses_to_update_through_a_hard_link(self):
+        alias = self.folder / "alias.sqlite"
+        os.link(self.path, alias)
+        with self.assertRaises(ValueError):
+            migration.migrate(self.folder)
+        with closing(sqlite3.connect(alias)) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (6,))
 
     def test_failed_version_change_rolls_back(self):
         with patch.object(migration, "validate_v7", side_effect=sqlite3.DatabaseError("synthetic")):

@@ -153,6 +153,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
     permission_panel = ttk.Frame(frame)
     permission_panel.pack(side="bottom", fill="x")
     perm_visible = tk.BooleanVar(root, value=False)
+    perm_summary = ""
     perm_toggle = ttk.Button(permission_panel, text="▸ 次回以降の設定", style="Plain.TButton",
                              command=lambda: toggle_permissions())
     perm_toggle.pack(anchor="w")
@@ -164,9 +165,14 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
             perm_visible.set(False)
         else:
             perm_visible.set(True)
-            perm_toggle.configure(text="▾ 次回以降の設定")
             perm_host.pack(fill="x", pady=(4, 0))
-        perm_toggle.configure(text="▾ 次回以降の設定" if perm_visible.get() else "▸ 次回以降の設定")
+        update_permission_caption(perm_summary)
+
+    def update_permission_caption(summary):
+        nonlocal perm_summary
+        perm_summary = summary
+        label = "▾ 次回以降の設定" if perm_visible.get() else "▸ 次回以降の設定"
+        perm_toggle.configure(text=label + (f"　{summary}" if summary else ""))
 
     status = ttk.Label(frame, wraplength=820)
     status.pack(side="bottom", anchor="w", pady=(6, 8))
@@ -272,8 +278,9 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
             child.destroy()
         session.collect = None
         shown = current.approvable()
+        update_permission_caption("")
         if shown:
-            session.options(perm_host, *shown)
+            session.options(perm_host, *shown, on_choice=update_permission_caption)
 
     def refresh():
         reviewed = current.reviewed

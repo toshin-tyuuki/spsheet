@@ -1,3 +1,4 @@
+from contextlib import chdir
 from pathlib import Path
 import tempfile
 import tkinter as tk
@@ -5,6 +6,7 @@ from tkinter import messagebox, ttk
 
 from spsheet_auto import cli
 from spsheet_core import access
+from spsheet_write.engine import Store as WriteStore
 from spsheet_core.permissions import PermissionEditor
 from tk_screenshot import capture_tk_window
 
@@ -32,7 +34,7 @@ def probe():
     messagebox.showinfo = lambda *args, **kwargs: None
     temp = tempfile.TemporaryDirectory(prefix="spsheet-manage-ui-")
     dbpath = Path(temp.name) / "history.sqlite"
-    store = access.Store(dbpath)
+    store = WriteStore(dbpath)
     book = "synthetic-ledger-0123456789"
     store.register_book(book, "合成 経理台帳")
     store.update(book, {"structure": ("許可", 0), "delete": ("禁止", 0)},
@@ -55,7 +57,7 @@ def probe():
         root.report_callback_exception = fail_callback
         root.geometry("1280x800")
         root.update()
-        capture_tk_window(root, "permissions-overview.png")
+        capture_tk_window(root, "v070-synthetic-permissions-overview.png")
 
         def dirty_refresh():
             editor = next(item for item in widgets(root) if isinstance(item, PermissionEditor))
@@ -64,7 +66,7 @@ def probe():
             def continue_dialog():
                 dialog = next(item for item in root.winfo_children()
                               if isinstance(item, tk.Toplevel) and item.title() == "spsheet-test-permissions-dirty")
-                capture_tk_window(dialog, "permissions-dirty-refresh.png")
+                capture_tk_window(dialog, "v070-synthetic-permissions-dirty-refresh.png")
                 next(item for item in widgets(dialog)
                      if isinstance(item, ttk.Button) and item.cget("text") == "編集に戻る").invoke()
 
@@ -105,7 +107,7 @@ def probe():
                     f"conflict={editor.conflict_snapshot is not None}, book={editor.book}, "
                     f"revision={editor.policy_snapshot.book_rev}, current={store.policy_revision(editor.book)}"
                 )
-            capture_tk_window(root, "permissions-conflict-draft.png")
+            capture_tk_window(root, "v070-synthetic-permissions-conflict-draft.png")
             editor.conflict_button.invoke()
             editor.reset_draft()
             notebook = next(item for item in widgets(root) if isinstance(item, ttk.Notebook))
@@ -113,7 +115,14 @@ def probe():
             root.update()
             if len(store.unresolved_attempts()) != 1:
                 raise AssertionError("synthetic unresolved attempt missing from management history")
-            capture_tk_window(root, "permissions-unresolved-history.png")
+            capture_tk_window(root, "v070-synthetic-permissions-unresolved-history.png")
+            history.selection_set(history.get_children()[0])
+            root.update()
+            for label in ("診断情報をコピー", "IDをコピー", "シートを開く"):
+                action = next(item for item in widgets(root) if isinstance(item, ttk.Button)
+                              and item.cget("text") == label)
+                if action.instate(["disabled"]):
+                    raise AssertionError(f"history action should be enabled for synthetic row: {label}")
             history = next(item for item in widgets(root) if isinstance(item, ttk.Treeview)
                            and "reference" in item.cget("columns"))
             history.selection_set(history.get_children()[0])
@@ -128,7 +137,7 @@ def probe():
             def discard_on_close():
                 dialog = next(item for item in root.winfo_children()
                               if isinstance(item, tk.Toplevel) and item.title() == "spsheet-test-permissions-dirty")
-                capture_tk_window(dialog, "permissions-dirty-close.png")
+                capture_tk_window(dialog, "v070-synthetic-permissions-dirty-close.png")
                 next(item for item in widgets(dialog)
                      if isinstance(item, ttk.Button) and item.cget("text") == "変更を破棄").invoke()
 
@@ -141,7 +150,8 @@ def probe():
 
     tk.Tk.mainloop = mainloop
     try:
-        cli.dashboard(store, auto_fetch=False)
+        with chdir(temp.name):
+            cli.dashboard(store, auto_fetch=False)
         if failures:
             raise failures[0]
         print("PASS: overview, F5 continue, book switch save, CAS conflict draft, "
