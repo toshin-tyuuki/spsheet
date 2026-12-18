@@ -131,7 +131,7 @@ spsheetは，Googleに接続する専用のアカウント（サービスアカ�
 
 1. [Google Cloud コンソール](https://console.cloud.google.com/)を開く．画面上部で利用するプロジェクトを選ぶ．新しく作る場合はプロジェクト選択画面から作成し，作成後に選び直す．Google Cloudのプロジェクトは接続設定を管理する単位である．同じ設定を複数のファイルに使える．
 2. [Google Sheets API](https://console.cloud.google.com/apis/library/sheets.googleapis.com)を開き，同じプロジェクトが選ばれていることを確かめて「有効にする」を押す．「管理」と表示されていれば有効になっている．
-3. [サービス アカウント](https://console.cloud.google.com/iam-admin/serviceaccounts)で「サービス アカウントを作成」を押す．名前を `spsheet-reader` などにして「作成して続行」を押す．Cloudのロールやほかの利用者への権限は追加せずに完了する．シートの閲覧権限は次の手順でファイルごとに設定する．
+3. [サービス アカウント](https://console.cloud.google.com/iam-admin/serviceaccounts)で「サービス アカウントを作成」を押す．名前を `spsheet-tanaka` や `spsheet-sales` のように担当者や用途が分かりプロジェクト内で重複しないものにして「作成して続行」を押す．Cloudのロールやほかの利用者への権限は追加せずに完了する．シートの閲覧権限は次の手順でファイルごとに設定する．
 4. 一覧から作成したアカウントのメールアドレスをコピーする．末尾が `.iam.gserviceaccount.com` のアドレスを使う．
 
 <a id="roles"></a>
