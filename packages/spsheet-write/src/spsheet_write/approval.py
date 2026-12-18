@@ -47,6 +47,8 @@ def issue(plan, reviewed):
     allocations = tuple((r["addSheet"]["properties"]["title"],
                          r["addSheet"]["properties"]["sheetId"])
                         for r in requests if "addSheet" in r)
+    allocations += tuple((r["duplicateSheet"]["newSheetName"], r["duplicateSheet"]["newSheetId"])
+                         for r in requests if "duplicateSheet" in r)
     selected = getattr(plan, "_op_ids", tuple(range(len(plan.changes))))
     proposed_count = len(source.changes)
     if source is not plan and (

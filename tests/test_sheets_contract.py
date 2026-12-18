@@ -251,6 +251,23 @@ class SheetsContract(unittest.TestCase):
                     http.session.send.assert_called_once()
                     http.auth.refresh.assert_not_called()
 
+    def test_duplicate_sheet_ack_must_match_requested_identity(self):
+        request = {"duplicateSheet": {"sourceSheetId": 4, "newSheetId": 98,
+                                      "newSheetName": "_BACKUP_売上"}}
+        self.assertTrue(google._matches_batch_reply(request, {"duplicateSheet": {
+            "properties": {"sheetId": 98, "title": "_BACKUP_売上"}}}))
+        for reply in (
+            {"duplicateSheet": {"properties": {"sheetId": 99, "title": "_BACKUP_売上"}}},
+            {"duplicateSheet": {"properties": {"sheetId": 98, "title": "_BACKUP_別"}}},
+            {"duplicateSheet": {"properties": {"title": "_BACKUP_売上"}}},
+            {"duplicateSheet": {"properties": {"sheetId": 98}}},
+            {"duplicateSheet": {"properties": {"sheetId": True, "title": "_BACKUP_売上"}}},
+            {"duplicateSheet": {"properties": {"sheetId": 98, "title": "_BACKUP_売上"}},
+             "addSheet": {"properties": {"sheetId": 98}}},
+        ):
+            with self.subTest(reply=reply):
+                self.assertFalse(google._matches_batch_reply(request, reply))
+
     def test_discovery_masks_and_actual_get_parameters(self):
         for fields in (structure.META_FIELDS, structure.HEADER_FIELDS, structure.GRID_FIELDS,
                        structure.GRID_FIELDS_NO_FORMAT, structure.FORMAT_FIELDS,

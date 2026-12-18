@@ -456,7 +456,8 @@ class AutoTest(unittest.TestCase):
         self.assertEqual(self.store.history()[0][2], "自動適用")
 
     def test_sent_managed_projection_uses_approved_ticket_bytes(self):
-        proposal = plan(ADD)
+        proposal = plan(ADD, op("tabColor", ADD["sheet"], color="ACCENT1"),
+                        op("visibility", ADD["sheet"], hidden=True))
         digest = self.store.claim(proposal)
         attempt_id = self.store.attempt_for(digest)
         self.store.transition_attempt(attempt_id, "PREPARED", "REVIEW")

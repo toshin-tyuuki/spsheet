@@ -23,7 +23,7 @@ def _operation_fields(plan):
     data = proposal_fields(plan)
     data.pop("checks", None)
     used = {item["sheet"] for item in data["changes"]}
-    used.update(item["source"] for item in data["changes"] if item["op"] == "pivot")
+    used.update(item["source"] for item in data["changes"] if item["op"] in ("pivot", "duplicate"))
     data["tabs"] = {name: gid for name, gid in plan.tabs.items() if name in used}
     return data
 
@@ -32,7 +32,7 @@ def _retarget(data, names):
     changes = []
     for item in data["changes"]:
         item = dict(item, sheet=names.get(item["sheet"], item["sheet"]))
-        if item["op"] == "pivot":
+        if item["op"] in ("pivot", "duplicate"):
             item["source"] = names.get(item["source"], item["source"])
         changes.append(item)
     return dict(data, tabs={names.get(k, k): v for k, v in data["tabs"].items()}, changes=changes)
@@ -563,7 +563,7 @@ class Store(access.Store):
                     props = req["addSheet"]["properties"]
                     self.db.execute("INSERT OR REPLACE INTO managed VALUES(?,?,?)",
                                     (book, props["sheetId"], props["title"]))
-                if "deleteSheet" in req or "updateSheetProperties" in req:
+                if "deleteSheet" in req or "title" in req.get("updateSheetProperties", {}).get("properties", {}):
                     props = req.get("deleteSheet") or req["updateSheetProperties"]["properties"]
                     self.db.execute("DELETE FROM managed WHERE book=? AND gid=?", (book, props["sheetId"]))
             self.db.execute("UPDATE jobs SET status=? WHERE digest=?", (status, digest))

@@ -58,7 +58,7 @@ uv run --locked --no-sync spsheet-write plan --project 受付管理 --changes dr
 
 ## 照合専用範囲
 
-人別の書き戻しでは，書き込み先が空でも行の並びが変わり得る．キー，列見出し，判断に使う値を `checks` に指定する．固定座標だけで意味が決まる場合は省略できる．`sheet` には `tabs` のキー（`sheet_id:42` など）を使う．実行側が実名を解決して人の確認画面に示す．タブIDだけで指定できるのは既存タブの write，format，validation，conditional，sort，pivot の参照元と照合範囲である．
+人別の書き戻しでは，書き込み先が空でも行の並びが変わり得る．キー，列見出し，判断に使う値を `checks` に指定する．固定座標だけで意味が決まる場合は省略できる．`sheet` には `tabs` のキー（`sheet_id:42` など）を使う．実行側が実名を解決して人の確認画面に示す．タブIDだけで指定できるのは既存タブの write，format，validation，conditional，sort，visibility，tabColor，pivot の参照元と照合範囲である．
 
 ```json
 {
@@ -80,8 +80,11 @@ uv run --locked --no-sync spsheet-write plan --project 受付管理 --changes dr
 
 | op | 追加項目と意味 |
 | --- | --- |
-| add | `rows` 行，`cols` 列の新規タブ |
+| add | `rows` 行，`cols` 列の新規タブ．任意で `position` |
+| duplicate | 同一ファイルの既存タブ全体を複製．`source` は `tabs` のキー（ID参照可），`sheet` は新しい名前．任意で `hidden`（既定は表示），`position`．毎回人が確認する |
 | rename / delete | 改名先は `title`．タブ全体の削除は追加項目なし |
+| visibility | `hidden` を `true` で非表示，`false` で再表示．最後の表示タブを隠す前に別のタブを表示する |
+| tabColor | `color` に `"#3366CC"` などのRGB色，`"ACCENT1"` などのテーマ色，解除は `null` |
 | write | `range` と同じ形の二次元配列 `values`．同じセルを複数の `write` で指定しない．文字列，数値，真偽値，空欄用の `null`，数式用の `{"formula":"=A2+B2"}` を指定．既存タブでは `null` と空文字列を消去として扱う．同じ案で作成するタブではどちらも削除・消去に数えない．文字列の先頭の = は文字のまま |
 | append | 最終データ行の下にA列から追記．`values` は列数のそろった二次元配列で，文字列・数値・真偽値に限る．例 `{"op":"append","sheet":"記録","values":[["2026-12-14",42]]}` |
 | insert / remove / move | `axis` は ROWS または COLUMNS．`start` は1から数えた位置，`count` は行数・列数．移動は操作前の位置 `before` の直前へ |
@@ -94,6 +97,17 @@ uv run --locked --no-sync spsheet-write plan --project 受付管理 --changes dr
 | name / redefine / unname | 名前付き範囲の `name`．追加・変更は `range`，変更・削除は構造JSONの `namedRangeId` を `id` に指定 |
 
 ## まとめて承認する操作
+
+`add` と `duplicate` の配置は `"position":"last"`（既定の末尾），`"position":"first"`（先頭），`"position":{"before":42}`（直前），`"position":{"after":42}`（直後）から選ぶ．基準は `tabs` に登録した既存タブの数値ID．各操作の時点で位置を決める．途中挿入は順序に依存する処理への影響を確認する．複製先では同じ案で表示・色を変更できる．内容の編集は複製後に確認して別の案にする．
+
+例として，明示的に依頼された改名の前に非表示の複製を残す場合，`changes` を次のようにする．
+
+```json
+[
+  {"op":"duplicate","source":"明細","sheet":"_BACKUP_20261219_153042_明細","hidden":true,"group":"明細の移行"},
+  {"op":"rename","sheet":"明細","title":"売上明細","group":"明細の移行"}
+]
+```
 
 既定ではタブ単位で選ぶ．既存タブで別々に承認したい操作には異なる `group`（任意の名前）を付ける．同じ `group` の操作はタブをまたいで一緒に選ばれる．新規タブの作成とそのタブ内の操作，ピボットと集計元の変更はまとめる．
 

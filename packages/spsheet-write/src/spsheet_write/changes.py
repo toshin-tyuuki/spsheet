@@ -106,11 +106,14 @@ class Batch:
     payload: bytes | None = None
 
 
-ID_OPERATIONS = {"write", "format", "validation", "conditional", "sort"}
+ID_OPERATIONS = {"write", "format", "validation", "conditional", "sort", "visibility", "tabColor"}
 
 OPERATIONS = {
     "add": ("タブを追加", "rows cols"),
+    "duplicate": ("タブを複製", "source"),
     "rename": ("タブ名を変更", "title"),
+    "visibility": ("タブの表示を変更", "hidden"),
+    "tabColor": ("タブの色を変更", "color"),
     "delete": ("タブ全体を削除", ""),
     "append": ("最終データ行の下に追記", "values"),
     "write": ("値・数式を入力", "range values"),
@@ -149,6 +152,20 @@ def describe_options(options):
     options.update(style_options)
     return "　".join(f"{LABELS[key]} {show(value)}" for key, value in options.items()
                     if key not in ("axis", "start", "count"))
+
+
+def insertion_position(position, order, tabs, names):
+    if position == "last":
+        return len(order), "末尾"
+    if position == "first":
+        return 0, "先頭"
+    check(isinstance(position, dict) and set(position) in ({"before"}, {"after"}),
+          "position は first，last，before または after の指定が必要です．")
+    side, anchor = next(iter(position.items()))
+    check(type(anchor) is int and anchor in tabs.values() and anchor in order,
+          "配置の基準には tabs にある削除前のタブIDを指定してください．")
+    label = "直前" if side == "before" else "直後"
+    return order.index(anchor) + int(side == "after"), f"{show(names.get(anchor, f'sheet_id:{anchor}'))} の{label}"
 
 
 def compile_changes(plan, meta=None, *, allocations=None, titles=None):
@@ -193,6 +210,14 @@ def compile_changes(plan, meta=None, *, allocations=None, titles=None):
     append_only = {}
     cond_state = {}
     allocated = {s.get("sheetId", 0) for s in live.values()} | set(ids.values())
+    visible = {s.get("sheetId", 0) for s in live.values() if not s.get("hidden", False)}
+    tab_order = list(batch.names) if meta else list(ids.values())
+    if meta and any(isinstance(i, dict) and isinstance(i.get("position"), dict) for i in changes):
+        indices = [p.get("index", 0) for p in live.values()]
+        check(all(type(i) is int for i in indices) and sorted(indices) == list(range(len(tab_order))),
+              "タブの並び順を確認できません．", "target_changed")
+        tab_order = [gid for _, gid in sorted(zip(indices, tab_order))]
+    copies = set()
     op_ids = getattr(plan, "_op_ids", None)
     for index, item in enumerate(changes, 1):
         number = op_ids[index - 1] + 1 if op_ids else index
@@ -205,21 +230,32 @@ def compile_changes(plan, meta=None, *, allocations=None, titles=None):
             option_keys = formatting.check_item_keys(op, item, keys)
             if name in tabs and name.startswith("sheet_id:"):
                 check(op in ID_OPERATIONS,
-                      "IDのみの参照は固定範囲の操作に使えます．")
+                      "この操作にはタブ名が必要です．")
             else:
                 title(name)
-            if op == "add":
+            if op in ("add", "duplicate"):
                 check(name.casefold() not in names, "同名のタブがあります．")
                 names.add(name.casefold())
                 gid = allocations[name] if name in allocations else secrets.randbelow(2**31 - 1) + 1
                 check(gid not in allocated, "新規タブのIDが重複しました．")
                 allocated.add(gid)
                 ids[name] = gid
+                at, placement = insertion_position(item.get("position", "last"), tab_order, tabs, batch.names)
+                tab_order.insert(at, gid)
+            if op == "duplicate":
+                source = item["source"]
+                check(source in tabs and source not in touched, "複製は既存タブの変更前に指定してください．")
+                check(type(item.get("hidden", False)) is bool, "hidden は true または false で指定してください．")
+                copies.add(name)
+                sizes[name] = sizes[source]
+            elif op == "add":
                 rows, cols = item["rows"], item["cols"]
                 check(type(rows) is int and rows > 0 and integer(cols, 1, 18278))
                 check(rows * cols <= LOCAL_TAB_CELLS, "新規タブがローカルの安全上限（1,000万セル）を超えます．")
                 sizes[name] = rows, cols
             check(name in ids, "既存タブのID指定または新規タブの追加が必要です．")
+            check(name not in copies or op in ("duplicate", "visibility", "tabColor"),
+                  "複製先の内容は複製後に確認し，別の変更案で編集してください．")
             gid = ids[name]
             check(append_only.setdefault(name, op == "append") == (op == "append"),
                   "追記は同じタブの他の操作と分けてください．")
@@ -238,6 +274,12 @@ def compile_changes(plan, meta=None, *, allocations=None, titles=None):
             if op == "validation" and item.get("clear"):
                 desc = "入力規則を解除"
             line = f"{number}．{desc}　{show(name)}"
+            if op in ("add", "duplicate"):
+                line += f"　配置：{placement}"
+            if op == "duplicate":
+                source_id = tabs[options.pop("source")]
+                line += f"　複製元：{show(batch.names.get(source_id, source))}（ID {source_id}）"
+                line += "　非表示" if item.get("hidden") else "　表示"
             if name.startswith("sheet_id:") and gid in batch.names:
                 line += "　" + show(batch.names[gid])
             if "range" in item:
@@ -262,6 +304,14 @@ def compile_changes(plan, meta=None, *, allocations=None, titles=None):
                     batch.rules[index] = rules
             if op in ("write", "append"):
                 options.pop("values")
+            if op == "visibility":
+                hidden = options.pop("hidden")
+                check(type(hidden) is bool, "hidden は true または false で指定してください．")
+                line += "　非表示にする" if hidden else "　再表示する"
+            if op == "tabColor":
+                color = options.pop("color")
+                style = formatting.color_style(color) if color is not None else None
+                line += "　色を解除" if style is None else f"　{color}"
             if options:
                 line += "　" + describe_options(options)
             batch.lines.append(line)
@@ -273,14 +323,38 @@ def compile_changes(plan, meta=None, *, allocations=None, titles=None):
             if op in ("delete", "remove") and meta:
                 batch.removals.append((index, name, sizes[name], item))
             if op == "add":
+                visible.add(gid)
                 request = {"addSheet": {"properties": dict(sheetId=gid, title=name,
                            gridProperties=dict(rowCount=rows, columnCount=cols))}}
+                if item.get("position", "last") != "last":
+                    request["addSheet"]["properties"]["index"] = at
+            elif op == "duplicate":
+                if not item.get("hidden"):
+                    visible.add(gid)
+                request = {"duplicateSheet": dict(sourceSheetId=source_id, newSheetId=gid,
+                                                   newSheetName=name, insertSheetIndex=at)}
+            elif op in ("visibility", "tabColor"):
+                props = {"sheetId": gid}
+                if op == "visibility":
+                    field = "hidden"
+                    props[field] = hidden
+                    if hidden:
+                        visible.discard(gid)
+                    else:
+                        visible.add(gid)
+                else:
+                    field = "tabColorStyle"
+                    if style is not None:
+                        props[field] = style
+                request = {"updateSheetProperties": {"properties": props, "fields": field}}
             elif op == "rename":
                 title(item["title"])
                 check(item["title"].casefold() not in names)
                 names.add(item["title"].casefold())
                 request = {"updateSheetProperties": {"properties": dict(sheetId=gid, title=item["title"]), "fields": "title"}}
             elif op == "delete":
+                tab_order.remove(gid)
+                visible.discard(gid)
                 request = {"deleteSheet": {"sheetId": gid}}
             elif op in ("insert", "remove", "move"):
                 axis, start, count = item["axis"], item["start"], item["count"]
@@ -385,6 +459,8 @@ def compile_changes(plan, meta=None, *, allocations=None, titles=None):
                     request = {"addNamedRange": {"namedRange": dict(name=item["name"], range=grid)}}
                 else:
                     request = {"updateNamedRange": {"namedRange": dict(namedRangeId=item["id"], range=grid), "fields": "range"}}
+            if meta and op in ("visibility", "delete"):
+                check(visible, "表示中のタブを1枚以上残してください．先に別のタブを表示できます．")
             batch.requests.append(request)
         except (ValueError, TypeError, KeyError, OverflowError) as exc:
             text = str(exc) if isinstance(exc, ReviewError) else "変更の種類と指定値を確認してください．"
@@ -426,8 +502,6 @@ def compile_changes(plan, meta=None, *, allocations=None, titles=None):
     # The initial catalog cannot bind references across coordinate changes.
     check(not batch.formulas or not any(i["op"] in ("delete", "rename", "insert", "remove", "move", "sort") for i in changes),
           "位置やタブ名の変更と数式の入力は別の変更案に分け，変更後の参照を確認してください．")
-    check(not meta or len(live) + sum(i["op"] == "add" for i in changes)
-          > sum(i["op"] == "delete" for i in changes), "すべてのタブは削除できません．")
     if meta is None:
         # Existing cells can be unchanged. Limit input separately from the final sparse payload.
         check(len(show({"changes": changes}).encode()) <= LIMIT, "変更案が 2,000,000 B を超えています．")
@@ -854,7 +928,7 @@ SHOWN_REMOVED = 200
 RANGE_QUERY_BYTES = 12_000
 
 _CATALOG = "spreadsheetId,properties(title),namedRanges(namedRangeId,name,range),"
-_TAB = "properties(sheetId,title,sheetType,gridProperties(rowCount,columnCount))"
+_TAB = "properties(sheetId,title,index,sheetType,hidden,tabColorStyle,gridProperties(rowCount,columnCount))"
 FIELDS = _CATALOG + f"sheets({_TAB})"
 _PIVOT_DATA = ",data(startRow,startColumn,rowData(values(pivotTable(source,dataSourceId))))"
 REMOVAL_FIELDS = (_CATALOG + "commentsViewMode,"
@@ -1282,6 +1356,10 @@ def omit_unchanged(plan, batch, previous):
         elif "formula" in item or item.get("type") == "ONE_OF_RANGE":
             batch.formulas = True
         requests.append(request)
+        if item["op"] == "duplicate":
+            # Keep one entry per proposal until the final batch expansion.
+            requests.append({"updateSheetProperties": {"fields": "hidden", "properties": {
+                "sheetId": request["duplicateSheet"]["newSheetId"], "hidden": item.get("hidden", False)}}})
     batch.requests = requests
     batch.payload = check_batch_budget(batch)
 
@@ -1320,14 +1398,14 @@ def approval_groups(plan, *, _analysis_cache=None):
 
     # A string literal is not a dependency. Unknown calls can construct a reference.
     definitions = [(i, item) for i, item in enumerate(changes)
-                   if item["op"] in ("add", "rename", "name", "redefine")]
+                   if item["op"] in ("add", "duplicate", "rename", "name", "redefine")]
     if definitions:
         from spsheet_get.formula import analyze, normalized_name, roles
 
         refs = {}
         analyses = {} if _analysis_cache is None else _analysis_cache
         for index, item in definitions:
-            kind = "sheet" if item["op"] in ("add", "rename") else "name"
+            kind = "sheet" if item["op"] in ("add", "duplicate", "rename") else "name"
             name = item.get("title", item["sheet"]) if kind == "sheet" else item["name"]
             refs.setdefault((kind, normalized_name(name)), []).append(index)
         for i, item in enumerate(changes):

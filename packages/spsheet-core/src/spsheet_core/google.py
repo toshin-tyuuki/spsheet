@@ -146,6 +146,15 @@ def _matches_batch_reply(request, reply):
         return (set(reply) == {"addSheet"} and isinstance(properties, dict)
                 and type(expected) is int and type(properties.get("sheetId")) is int
                 and properties["sheetId"] == expected)
+    if request_type == "duplicateSheet":
+        response = reply.get("duplicateSheet")
+        properties = response.get("properties") if isinstance(response, dict) else None
+        requested = body
+        expected_id, expected_title = requested.get("newSheetId"), requested.get("newSheetName")
+        return (set(reply) == {"duplicateSheet"} and isinstance(properties, dict)
+                and type(expected_id) is int and type(properties.get("sheetId")) is int
+                and properties["sheetId"] == expected_id
+                and isinstance(expected_title, str) and properties.get("title") == expected_title)
     if request_type == "addNamedRange":
         response = reply.get("addNamedRange")
         named = response.get("namedRange") if isinstance(response, dict) else None

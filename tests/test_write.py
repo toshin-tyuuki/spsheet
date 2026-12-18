@@ -32,6 +32,85 @@ def metadata(comments_view_mode="COMMENTS_VIEW_MODE_OMITTED"):
 
 
 class WriteTest(unittest.TestCase):
+    def test_backup_is_grouped_and_hidden_before_original_changes(self):
+        from spsheet_write.changes import approval_groups, default_choices
+        from spsheet_write.engine import classify, fingerprint
+        copy = dict(op="duplicate", source="明細", sheet="_BACKUP_明細", hidden=True, group="保全")
+        plan = replace(PLAN, changes=[copy, dict(op="rename", sheet="明細", title="新明細", group="保全"),
+                                      dict(op="add", sheet="別表", rows=2, cols=2)])
+        groups = approval_groups(plan)
+        chosen = selected_plan(plan, groups, [True, False])
+        self.assertEqual(chosen.changes, plan.changes[:2])
+        self.assertEqual(default_choices(replace(PLAN, changes=[copy, dict(op="delete", sheet="明細",
+                                                                          group="保全")]),
+                                         [groups[0]]), [False])
+        only = replace(PLAN, changes=[copy])
+        self.assertEqual(classify(only, set()), ({"create"}, True))
+        self.assertEqual(fingerprint(only), fingerprint(replace(only, tabs={"sheet_id:0": 0},
+                         changes=[dict(copy, source="sheet_id:0")])))
+        self.assertNotEqual(fingerprint(only), fingerprint(replace(only, tabs={"明細": 1})))
+        review = cli.target(self.http, chosen, allocations={"_BACKUP_明細": 7})
+        self.assertIn("非表示", review.batch.lines[0])
+        cli.apply_once(self.http, chosen, review)
+        duplicate, hide, rename = self.http.batch_update.call_args.args[1]["requests"]
+        self.assertEqual(duplicate["duplicateSheet"], dict(sourceSheetId=0, newSheetId=7,
+                                                          newSheetName="_BACKUP_明細", insertSheetIndex=1))
+        self.assertEqual(hide["updateSheetProperties"], {"fields": "hidden",
+                                                         "properties": {"sheetId": 7, "hidden": True}})
+        self.assertEqual(rename["updateSheetProperties"]["properties"]["sheetId"], 0)
+
+    def test_tab_placement_uses_live_indices_and_prior_insertions(self):
+        meta = metadata()
+        meta["sheets"].insert(0, {"properties": dict(meta["sheets"][0]["properties"],
+                                                     sheetId=3, index=1, title="末尾")})
+        self.http.fetch_sheet_metadata.side_effect = lambda *a, **k: meta
+        add = dict(op="add", sheet="先頭", position="first", rows=1, cols=1)
+        copy = dict(op="duplicate", sheet="複製", source="明細", position={"after": 0})
+        plan = replace(PLAN, tabs={"明細": 0, "末尾": 3}, changes=[
+            add, copy, dict(add, sheet="追加", position={"before": 3})])
+        review = cli.target(self.http, plan)
+        first, second, show, third = review.batch.requests
+        self.assertEqual(first["addSheet"]["properties"]["index"], 0)
+        self.assertEqual(second["duplicateSheet"]["insertSheetIndex"], 2)
+        self.assertFalse(show["updateSheetProperties"]["properties"]["hidden"])
+        self.assertEqual(third["addSheet"]["properties"]["index"], 3)
+        for bad in (dict(copy, source="不明"), dict(copy, hidden=1), dict(copy, position={"after": False}),
+                    dict(add, position={"before": 99}), dict(copy, sheet="明細")):
+            with self.subTest(bad=bad), self.assertRaises(cli.ReviewError):
+                replace(plan, changes=[bad])
+        meta["sheets"][0]["properties"]["index"] = 0
+        meta["sheets"][1]["properties"]["index"] = 1
+        with self.assertRaises(cli.ReviewError):
+            cli.apply_once(self.http, plan, review)
+        self.http.batch_update.assert_not_called()
+
+    def test_tab_properties_use_narrow_masks_and_preserve_a_visible_tab(self):
+        from spsheet_write.changes import compile_changes
+        from spsheet_write.engine import classify
+        meta = metadata()
+        meta["sheets"].append({"properties": dict(meta["sheets"][0]["properties"],
+                                                 sheetId=4, title="補助", hidden=True)})
+        hide = dict(op="visibility", sheet="sheet_id:0", hidden=True)
+        show = dict(op="visibility", sheet="補助", hidden=False)
+        color = dict(op="tabColor", sheet="補助", color="#ff0000")
+        plan = ChangePlan(SID, "整理", {"sheet_id:0": 0, "補助": 4}, [show, hide, color])
+        batch = compile_changes(plan, meta)
+        self.assertEqual([r["updateSheetProperties"] for r in batch.requests], [
+            {"fields": "hidden", "properties": {"sheetId": 4, "hidden": False}},
+            {"fields": "hidden", "properties": {"sheetId": 0, "hidden": True}},
+            {"fields": "tabColorStyle", "properties": {"sheetId": 4, "tabColorStyle": {
+                "rgbColor": {"red": 1, "green": 0, "blue": 0}}}}])
+        self.assertIn("非表示", batch.lines[1])
+        self.assertIn("#ff0000", batch.lines[2])
+        for item in (show, color):
+            self.assertEqual(classify(replace(plan, changes=[item]), set()), ({"edit"}, True))
+        clear = compile_changes(replace(plan, changes=[dict(color, color=None)]), meta)
+        self.assertEqual(clear.requests, [{"updateSheetProperties": {
+            "fields": "tabColorStyle", "properties": {"sheetId": 4}}}])
+        for changes in ([hide], [hide, show], [dict(show, hidden=1)], [dict(color, color="red")]):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                compile_changes(replace(plan, changes=changes), meta)
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)

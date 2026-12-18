@@ -192,6 +192,10 @@ def compile_format(grid, options):
 def check_item_keys(op, item, keys):
     """Validate allowed keys for op, supporting variant schemas on validation and conditional."""
     provided = set(item) - {"op", "sheet", "group"}
+    if op in ("add", "duplicate"):
+        provided.discard("position")
+        if op == "duplicate":
+            provided.discard("hidden")
     if op == "validation":
         check("range" in provided and provided <= {"range", *VALIDATION_EXTRA_KEYS},
               "必須項目の欠落または未知の項目があります．")

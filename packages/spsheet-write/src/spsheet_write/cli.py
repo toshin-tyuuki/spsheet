@@ -647,7 +647,7 @@ def _main(argv, *, expected_ref=None):
     delivery.add_argument("--send", action="store_true", help="許可設定に従って変更案を実行する")
     delivery.add_argument("--send-for-review", action="store_true", help="許可済みの変更も，今回は人の確認を経て実行する")
     plan.description = "--changes と -o が必須です．GASの変更案には --project も必要です．"
-    plan.add_argument("--changes", required=True, help="Sheets または GAS の変更案を記述したJSONファイル．既存タブの固定範囲には sheet_id:番号 を使えます．checks には照合専用の範囲を指定します")
+    plan.add_argument("--changes", required=True, help="Sheets または GAS の変更案を記述したJSONファイル．既存タブの固定範囲・表示・タブ色には sheet_id:番号 を使えます．checks には照合専用の範囲を指定します")
     plan.add_argument("-o", "--output", required=True,
                       help="保存する提案ファイル名（既存ファイルは上書きしない）")
     commands.add_parser("review", help="提案だけをオフラインで確認").add_argument(
