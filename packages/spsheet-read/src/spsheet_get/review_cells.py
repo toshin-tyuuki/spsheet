@@ -409,7 +409,7 @@ class ConfirmDialog(tk.Toplevel):
         filter_bar.pack(fill="x", pady=(0, 6))
         ttk.Label(filter_bar, text="絞り込み", style="Hint.TLabel").pack(side="left")
         self.filter_text = tk.StringVar(self)
-        ttk.Entry(filter_bar, textvariable=self.filter_text, width=14).pack(side="left", padx=(6, 10))
+        ttk.Entry(filter_bar, textvariable=self.filter_text, width=22).pack(side="left", padx=(6, 10))
         self.filter_mode = tk.StringVar(self, value="すべて")
         mode_combo = ttk.Combobox(
             filter_bar, textvariable=self.filter_mode, state="readonly", width=22,
@@ -435,7 +435,7 @@ class ConfirmDialog(tk.Toplevel):
         ui.scroll_when_needed(self.table)
         ui.scroll_when_needed(self.table, "x")
         self.table.pack(side="left", fill="both", expand=True)
-        self.table.tag_configure("masked", foreground=MASKED_FG, background="#f1f8f5")
+        self.table.tag_configure("masked", foreground=ui.WARN_FG, background=ui.WARN_BG)
 
         self.filter_text.trace_add("write", lambda *_: self._populate())
         mode_combo.bind("<<ComboboxSelected>>", lambda _e: self._populate())

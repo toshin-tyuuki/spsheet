@@ -260,16 +260,18 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
     auto_default_combo = None
     grant_dur_combo = None
 
+    toggle_row = ttk.Frame(options)
+    toggle_row.pack(fill="x")
     if allow_manage:
         def toggle_policy():
             if policy_box.winfo_manager():
                 policy_box.pack_forget()
             else:
-                policy_box.pack(fill="x", pady=(0, 6), after=toggle)
+                policy_box.pack(fill="x", pady=(6, 4), after=toggle_row)
             sync_ui()
 
-        toggle = ttk.Button(options, command=toggle_policy)
-        toggle.pack(anchor="w", pady=(0, 4))
+        toggle = ttk.Button(toggle_row, command=toggle_policy)
+        toggle.pack(side="left")
         policy_box = ttk.LabelFrame(options, text="このファイルの今後の設定", padding=(12, 8))
 
         limit_check = ttk.Checkbutton(policy_box, variable=update_limit_var)
@@ -300,7 +302,7 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
         auto_default_combo.pack(side="left")
 
     from spsheet_core.feedback import Feedback
-    feedback = Feedback(options)
+    feedback = Feedback(options, toggle_parent=toggle_row)
 
     def sync_ui(*_args):
         selected = choice.get()
@@ -309,7 +311,7 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
             banner_label.configure(style="Warn.TLabel")
             banner_text.set("人名やURLが式や設定に含まれていないか確認してください．")
         else:
-            banner.configure(style="Card.TFrame")
+            banner.configure(style="CardRow.TFrame")
             banner_label.configure(style="CardHint.TLabel")
             banner_text.set("式に直接書かれた数値とタブIDは残ります．")
         banner_text.set(banner_text.get() + (" 共有済みの値とシート名も含みます．" if reviewed_cells

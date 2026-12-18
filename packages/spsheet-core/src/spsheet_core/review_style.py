@@ -67,6 +67,7 @@ def configure(root):
     style.configure("Danger.TLabel", background=DANGER_BG, foreground=DANGER_FG, font=(family, 9))
     style.configure("DangerStrong.TLabel", background=DANGER_BG, foreground=DANGER_FG, font=(family, 10, "bold"))
     style.configure("Ok.TLabel", background=OK_BG, foreground=OK_FG, font=(family, 9))
+    style.configure("ExpiryWarn.TLabel", foreground=WARN_FG, font=(family, 9, "bold"))
 
     style.configure("TRadiobutton", background=PAPER, foreground=INK, padding=(2, 2))
     style.configure("TCheckbutton", background=PAPER, foreground=INK, padding=(2, 2),
@@ -103,11 +104,13 @@ def configure(root):
         style.configure(name, background=bg, foreground=fg, relief="solid", borderwidth=1,
                         padding=(12, 6), width=0, bordercolor=LINE, lightcolor=bg, darkcolor=bg,
                         font=(family, 10, "bold" if name in ("Primary.TButton", "Danger.TButton") else "normal"))
-        style.map(name, background=[("disabled", SUBTLE), ("pressed", hover), ("active", hover)],
-                  foreground=[("disabled", "#788493")], focuscolor=[("focus", PAPER if name == "Primary.TButton" else FOCUS)])
+        style.map(name, background=[("disabled", "#f7f9f8"), ("pressed", hover), ("active", hover)],
+                  bordercolor=[("disabled", "#dde5e2")],
+                  foreground=[("disabled", "#98a4a0")],
+                  focuscolor=[("focus", PAPER if name == "Primary.TButton" else FOCUS)])
 
     for name in ("TEntry", "TCombobox"):
-        style.configure(name, padding=(6, 4), borderwidth=1, relief="flat", arrowsize=13,
+        style.configure(name, padding=(8, 4), borderwidth=1, relief="flat", arrowsize=13,
                         fieldbackground=PAPER, bordercolor=BORDER, arrowcolor=MUTED)
         style.map(name, fieldbackground=[("readonly", PAPER)], background=[("readonly", SUBTLE)],
                   bordercolor=[("focus", FOCUS), ("active", BORDER)])
@@ -118,22 +121,23 @@ def configure(root):
         name = axis + ".TScrollbar"
         style.layout(name, [(name + ".trough", {"sticky": "nswe", "children": [
             (name + ".thumb", {"sticky": "nswe", "expand": True})]})])
-        style.configure(name, troughcolor=SUBTLE, background=BORDER, gripcount=0,
-                        relief="flat", borderwidth=0, arrowsize=16, width=16,
-                        lightcolor=BORDER, darkcolor=BORDER, bordercolor=SUBTLE)
-        style.map(name, background=[("active", MUTED)])
+        style.configure(name, troughcolor=SUBTLE, background="#a2b3ac", gripcount=0,
+                        relief="flat", borderwidth=0, arrowsize=12, width=10,
+                        lightcolor="#a2b3ac", darkcolor="#a2b3ac", bordercolor=SUBTLE)
+        style.map(name, background=[("active", BORDER), ("pressed", MUTED)])
 
     style.configure("Treeview", fieldbackground=PAPER, background=PAPER, borderwidth=0,
                     rowheight=max(28, base.metrics("linespace") + 8))
     style.map("Treeview", background=[("selected", TINT)], foreground=[("selected", INK)])
     style.configure("Treeview.Heading", background=SUBTLE, foreground=MUTED, relief="flat",
-                    borderwidth=0, padding=(4, 7), font=(family, 10, "bold"))
+                    borderwidth=0, padding=(6, 7), font=(family, 10, "bold"))
 
     style.configure("TNotebook", background=PAPER, borderwidth=0)
-    style.configure("TNotebook.Tab", background=SUBTLE, foreground=MUTED, padding=(12, 6),
+    style.configure("TNotebook.Tab", background="#edf2f0", foreground=MUTED, padding=(16, 8),
                     borderwidth=0, font=(family, 10))
     style.map("TNotebook.Tab", background=[("selected", PAPER), ("active", TINT)],
-              foreground=[("selected", BLUE), ("active", INK)])
+              foreground=[("selected", BLUE), ("active", INK)],
+              font=[("selected", (family, 10, "bold"))])
 
 
 def fit_window(window, width, height, *, min_width=None, min_height=None):
@@ -226,7 +230,7 @@ class ScrollableFrame(ttk.Frame):
         if float(first) <= 0 and float(last) >= 1:
             self.scrollbar.pack_forget()
         elif not self.scrollbar.winfo_manager():
-            self.scrollbar.pack(side="right", fill="y")
+            self.scrollbar.pack(side="right", fill="y", padx=(6, 0))
         self.scrollbar.set(first, last)
 
     def _sync_region(self, _event=None):

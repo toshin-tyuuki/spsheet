@@ -24,15 +24,19 @@ def validate(items):
 
 
 class Feedback:
-    def __init__(self, parent, labels=()):
+    def __init__(self, parent, labels=(), *, toggle_parent=None):
         from tkinter import ttk
         self.frame = ttk.Frame(parent)
         self.frame.pack(fill="x")
         self.entries = {}
         self.labels = {0: "依頼全体"}
         self.labels.update(labels if isinstance(labels, dict) else enumerate(labels, 1))
-        self.toggle = ttk.Button(self.frame, text="＋ AIへのメッセージ", command=self._toggle)
-        self.toggle.pack(anchor="w")
+        host = toggle_parent if toggle_parent is not None else self.frame
+        self.toggle = ttk.Button(host, text="＋ AIへのメッセージ", command=self._toggle)
+        if toggle_parent is not None:
+            self.toggle.pack(side="left", padx=(6, 0))
+        else:
+            self.toggle.pack(anchor="w")
         self.row = ttk.Frame(self.frame)
         self.selector = ttk.Combobox(self.row, state="readonly", width=18,
                                      values=list(self.labels.values()))

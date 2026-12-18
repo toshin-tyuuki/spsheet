@@ -294,9 +294,12 @@ class PermissionEditor(ttk.Frame):
         footer.pack(side="bottom", fill="x", pady=(10, 0))
         ui.divider(self, side="bottom", pady=(8, 0))
 
-        self.status_label = ttk.Label(self, textvariable=self.status_var, style="Hint.TLabel", wraplength=540)
-        self.status_label.pack(side="bottom", anchor="w", pady=(6, 0))
-        ui.wrap_to(self.status_label, self, 8)
+        self.status_box = ttk.Frame(self, padding=(0, 0))
+        self.status_box.pack(side="bottom", fill="x", pady=(6, 0))
+        self.status_label = ttk.Label(self.status_box, textvariable=self.status_var, style="Hint.TLabel", wraplength=540)
+        self.status_label.pack(anchor="w")
+        ui.wrap_to(self.status_label, self.status_box, 24)
+        self.status_var.trace_add("write", self._sync_status_style)
 
         if not self.embedded:
             ttk.Button(footer, text="キャンセル", command=self._cancel).pack(side="left")
@@ -493,16 +496,32 @@ class PermissionEditor(ttk.Frame):
         if self.on_tabs_loaded is not None:
             self.on_tabs_loaded(tabs)
 
+    def _sync_status_style(self, *_args):
+        text = self.status_var.get()
+        if not text:
+            self.status_box.configure(style="TFrame", padding=(0, 0))
+            self.status_label.configure(style="Hint.TLabel")
+        elif self.conflict_snapshot is not None:
+            self.status_box.configure(style="Warn.TFrame", padding=(10, 6))
+            self.status_label.configure(style="WarnStrong.TLabel")
+        else:
+            self.status_box.configure(style="TFrame", padding=(0, 0))
+            self.status_label.configure(style="Hint.TLabel")
+
     def _show_expiries(self):
         now = self.policy_snapshot.checked_at if self.policy_snapshot else time.time()
         for action, label in self.expiry_labels.items():
             mode, expires = self.rules.get(action, ("確認", 0))
             if mode != "許可":
-                label.configure(text="")
+                label.configure(text="", style="Hint.TLabel")
                 label.pack_forget()
                 continue
             text = date(expires) if expires else "無期限"
-            label.configure(text=f"期限切れ（{text}）" if expires and expires <= now else text)
+            expired = bool(expires and expires <= now)
+            label.configure(
+                text=f"期限切れ（{text}）" if expired else text,
+                style="ExpiryWarn.TLabel" if expired else "Hint.TLabel",
+            )
             label.pack(side="right", padx=8)
 
     def reset_draft(self):

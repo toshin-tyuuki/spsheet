@@ -155,13 +155,15 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
                           min_width=720 if choosable else 660, min_height=480,
                           heading="変更内容を確認" if http is not None else "提案のプレビュー（未接続）")
     frame, footer = layout.body, layout.footer
+    toggle_row = ttk.Frame(layout.options)
+    toggle_row.pack(fill="x")
     permission_panel = ttk.Frame(layout.options)
     permission_panel.pack(fill="x")
     perm_visible = tk.BooleanVar(root, value=False)
     perm_summary = ""
-    perm_toggle = ttk.Button(permission_panel, text="▸ 次回以降の設定",
+    perm_toggle = ttk.Button(toggle_row, text="＋ 次回以降の設定",
                              command=lambda: toggle_permissions())
-    perm_toggle.pack(anchor="w")
+    perm_toggle.pack(side="left")
     perm_host = ttk.Frame(permission_panel)
 
     def toggle_permissions():
@@ -176,7 +178,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
     def update_permission_caption(summary):
         nonlocal perm_summary
         perm_summary = summary
-        label = "▾ 次回以降の設定" if perm_visible.get() else "▸ 次回以降の設定"
+        label = "− 次回以降の設定" if perm_visible.get() else "＋ 次回以降の設定"
         perm_toggle.configure(text=label + (f"　{summary}" if summary else ""))
 
     status = ttk.Label(frame, wraplength=820)
@@ -256,10 +258,10 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
 
     captions()
     from spsheet_core.feedback import Feedback
-    feedback = Feedback(layout.options, current.feedback_labels()) if session else None
+    feedback = Feedback(layout.options, current.feedback_labels(), toggle_parent=toggle_row) if session else None
     details = tk.Text(body, width=84, height=16, font="TkTextFont", wrap="none",
                       relief="flat", background=ui.SUBTLE, foreground=ui.INK,
-                      padx=12, pady=10, spacing3=4,
+                      padx=14, pady=12, spacing1=2, spacing3=4,
                       highlightthickness=1, highlightbackground=ui.LINE)
     ui.scroll_when_needed(details)
     ui.scroll_when_needed(details, "x")
@@ -454,7 +456,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
     following.pack(side="right")
     previous = ttk.Button(pager, text="前へ", command=lambda: move_page(-1))
     previous.pack(side="right", padx=(0, 6))
-    page_label.pack(side="left", expand=True, anchor="w")
+    page_label.pack(side="left", expand=True, anchor="w", padx=(14, 0))
 
     def close_review(explicit=False):
         reviewed = current.reviewed
