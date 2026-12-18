@@ -378,8 +378,8 @@ spsheet の導入先で確認する項目と，確認済みの範囲を示す．
 | Q-006 | 解決 | write-dispatch・BR-011 | （解決: 2026-12-19）`duplicate` は既存タブの業務データの複製であるため，`managed` には登録せず `edit` 権限扱いに留める現行挙動を仕様として確定．〔コード: write/engine.py:555-566〕 | 保守担当者 |
 | Q-007 | 解決 | screens・BR-022 | （解決: 2026-12-19）「却下の解除」ダイアログの見出し・案内を `却下した項目` / `取得や変更案` に中立化し，確認文・完了メッセージを読み取り却下（`再依頼`）と変更却下（`再送`）で出し分けた．〔コード: auto/cli.py:1095-1135〕 | 保守担当者 |
 | Q-008 | 解決 | write-dispatch・write-gas・BR-022 | （解決: 2026-12-19）Sheets・GASともに一部却下して未送信／未出力で閉じた試行（`mixed`）の `jobs.status` を `"一部却下"` として記録し，`_retry_history` の `vetoes` に含めて全却下（`"却下"`）と区別した．〔コード: write/engine.py:322,834-839，write/gas.py:1005-1012〕 | 保守担当者 |
-| Q-009 | 課題 | core-ledger・BR-022 | `outcome.REASONS["vetoed"]` の文言が `"却下された変更が含まれています．"` と「変更」固定のまま（読み取り却下にも使われる）．〔コード: core/outcome.py:30〕 | 保守担当者 |
-| Q-010 | 課題 | auto-entry・BR-022 | 管理画面の履歴一覧が `ATTEMPT_STATES["DECLINED"]` を一律 `"見送り"` と表示するため，全却下・一部却下も一覧では `見送り` と表示され，詳細で `reason: vetoed` を見るまで区別できない．〔コード: auto/cli.py:25,52-66〕 | 保守担当者 |
+| Q-009 | 解決 | core-ledger・BR-022 | （解決: 2026-12-19）`outcome.REASONS["vetoed"]` を `"却下された操作または取得が含まれています"` に中立化し，末尾句点を他項目にそろえた．〔コード: core/outcome.py:30〕 | 保守担当者 |
+| Q-010 | 解決 | auto-entry・BR-022 | （解決: 2026-12-19）管理画面の履歴一覧と詳細で，`DECLINED` かつ `attempt_reasons` が `vetoed` の試行を `"却下"`，それ以外を `"見送り"` と表示するようにした（DB変更なし）．〔コード: auto/cli.py:52-54,835,1158〕 | 保守担当者 |
 
 Q-003 の確認範囲を判断する際は，通信と応答の判定を分ける．Sheets の一括更新では，spsheet が HTTP セッションから直接応答を受け，対象ブック，応答件数，操作ごとの内容を検査する．例えばタブ追加では指定したタブIDとの一致，セル更新では空の応答オブジェクトを要求する．[オフライン契約試験](../../tests/test_sheets_contract.py)は Sheets API の Discovery 定義から抽出した資料と模擬応答を使う．〔コード: core/google.py:112–177，tests/test_sheets_contract.py:119–253〕
 
@@ -397,4 +397,4 @@ spsheet 本体の変更履歴は [CHANGELOG](../../CHANGELOG.md) を参照する
 | 2026-12-19 | [CHG-20261219-ai-mask-origin](changes/CHG-20261219-ai-mask-origin.md) | Q-004を起票し，AI提案による仮名化だけを解除するよう修正 | Codex |
 | 2026-12-19 | [CHG-20261219-new-tab-blank-write](changes/CHG-20261219-new-tab-blank-write.md) | Q-005を起票し，新規タブの空欄入力を削除扱いしないよう修正 | Codex |
 | 2026-12-19 | なし | `e79c0ee`〜`5354dba` の実装変更（結果照合の排他・原子化，`duplicate`/`visibility`/`tabColor`/`position`，追加バックアップ，タブ色表示，監査修正，`PRAGMA foreign_keys = ON`，UI/UX改善，GAS新規共有時の `public_artifact_ref` 利用）を本編・4分冊へ反映し，Q-006〜Q-008 を整理・解決（Q-006 仕様確定，Q-007 ダイアログ文言修正，Q-008 Sheets・GAS共通で `mixed` を `"一部却下"` として記録） | Antigravity |
-| 2026-12-19 | なし | `BR` 一覧を重要ルール（不変条件21件）と仕様へ腑分けし，`旧BR 006`・`015`・`023`・`025` を各分冊へ移管．11.4に操作結果の用語対応を追加し，コード側の用語揺れを `Q-009`・`Q-010` として起票 | Antigravity |
+| 2026-12-19 | なし | `BR` 一覧を重要ルール（不変条件21件）と仕様へ腑分けし，`旧BR 006`・`015`・`023`・`025` を各分冊へ移管．11.4に操作結果の用語対応を追加し，`Q-009`・`Q-010` を修正・解決 | Antigravity |
