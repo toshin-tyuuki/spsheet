@@ -8,18 +8,6 @@ Google スプレッドシートをAIに調べてもらうとき，明細の値�
 - 共有するセルを確認し，必要なら仮名に置き換える．
 - スプレッドシートやGASの変更案を確認し，適用する内容を選ぶ．
 
-## 利用例と画面
-
-![数式と設定の確認画面](docs/user/images/structure-review.png)
-
-![セル共有の確認画面](docs/user/images/cells-review.png)
-
-![GAS共有の確認画面](docs/user/images/gas-share-review.png)
-
-![変更案の確認画面](docs/user/images/write-review.png)
-
-![管理画面](docs/user/images/manage-review.png)
-
 ## 導入
 
 使うには次の3つが必要．
@@ -52,6 +40,18 @@ spsheetのフォルダをAIアプリで開き，普段の言葉で頼む．
 - 自動適用を許可した範囲を除き，人が確認画面で選んだ変更だけを適用する．
 - サービスアカウントの鍵とGoogle側の設定は人が扱う．AIは鍵を探したり開いたりしない．
 - 実行前フックがAIの操作を検査し，鍵の読み取りや人専用のコマンドの実行などを拒否する．
+
+## 利用例と画面
+
+![数式と設定の確認画面](docs/user/images/structure-review.png)
+
+![セル共有の確認画面](docs/user/images/cells-review.png)
+
+![GAS共有の確認画面](docs/user/images/gas-share-review.png)
+
+![変更案の確認画面](docs/user/images/write-review.png)
+
+![管理画面](docs/user/images/manage-review.png)
 
 ## 資料
 
