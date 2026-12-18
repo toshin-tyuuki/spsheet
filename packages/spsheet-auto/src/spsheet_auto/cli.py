@@ -456,7 +456,12 @@ def dashboard(store, *, auto_fetch=True):
                                           filetypes=[("JSON", "*.json")])
         if path:
             try:
-                cell_exports.import_project_pseudonyms(projects.project(project_name.get()), open(path, "rb").read())
+                max_bytes = 16 * 1024 * 1024
+                with open(path, "rb") as stream:
+                    raw = stream.read(max_bytes + 1)
+                if len(raw) > max_bytes:
+                    raise ValueError("ファイルが大きすぎます（上限16MB）．")
+                cell_exports.import_project_pseudonyms(projects.project(project_name.get()), raw)
             except (OSError, ValueError) as exc:
                 messagebox.showerror("取り込めません", str(exc), parent=root)
             else:
@@ -968,7 +973,7 @@ def dashboard(store, *, auto_fetch=True):
     def open_selected_sheet():
         attempt_id, _ = selected_history()
         row = next((row for row in history_rows if row[0] == attempt_id), None)
-        if row:
+        if row and row[3] and not row[3].startswith(STANDALONE_GAS):
             webbrowser.open(f"https://docs.google.com/spreadsheets/d/{row[3]}/edit")
 
     def copy_selected_diagnostic():
@@ -1065,7 +1070,10 @@ def dashboard(store, *, auto_fetch=True):
         attempt_id, _ = selected_history()
         row = next((row for row in history_rows if row[0] == attempt_id), None)
         # From the permissions tab the selected file is used; from history, the selected row's file.
-        book = row[3] if row and notebook.select() == str(hist_tab) else state["selected_book"]
+        if notebook.select() == str(hist_tab):
+            book = row[3] if row else None
+        else:
+            book = state["selected_book"]
         if not book or not hasattr(store, "list_vetoes"):
             return
         try:
@@ -1077,12 +1085,15 @@ def dashboard(store, *, auto_fetch=True):
         if not vetoes:
             messagebox.showinfo("却下の解除", "このファイルに解除できる却下はありません．", parent=root)
             return
+        title = store.book_title(book) if hasattr(store, "book_title") else ""
+        book_label = f"{title}（{book}）" if title else book
         dialog = tk.Toplevel(root)
         dialog.title("却下の解除")
+        dialog.transient(root)
         ui.fit_window(dialog, 560, 360, min_width=440, min_height=260)
         body = ttk.Frame(dialog, padding=16)
         body.pack(fill="both", expand=True)
-        ttk.Label(body, text="解除すると，同じ内容の変更案を次回から再確認できます．\n項目を選び，対象を確かめてください．",
+        ttk.Label(body, text=f"対象　{book_label}\n解除すると，同じ内容の変更案を次回から再確認できます．\n項目を選び，対象を確かめてください．",
                   style="Hint.TLabel", justify="left").pack(anchor="w", pady=(0, 8))
         tree = ttk.Treeview(body, columns=("digest", "created"), show="headings", selectmode="browse")
         tree.heading("digest", text="却下した変更案")
@@ -1101,13 +1112,20 @@ def dashboard(store, *, auto_fetch=True):
             if not selected:
                 return
             digest = selected[0]
-            if not messagebox.askyesno("却下を解除", f"この却下を解除しますか？\n{labels.get(digest, digest)}\n\n解除後は人の確認を経て再送できます．",
-                                       parent=dialog, default="no"):
+            if not messagebox.askyesno(
+                "却下を解除",
+                f"この却下を解除しますか？\n対象：{book_label}\n{labels.get(digest, digest)}\n\n解除後は人の確認を経て再送できます．",
+                parent=dialog, default="no",
+            ):
                 return
             try:
-                restored = store.restore_veto(book, digest)
-            except (sqlite3.Error, ValueError):
-                messagebox.showerror("解除できません", "履歴DBを確認してください．", parent=dialog)
+                with access.exclusive(access.home()):
+                    restored = store.restore_veto(book, digest)
+            except access.Busy:
+                messagebox.showerror("解除できません", "別の依頼を処理中です．終了後に再度お試しください．", parent=dialog)
+                return
+            except (OSError, sqlite3.Error, ValueError):
+                messagebox.showerror("解除できません", "実行ロックと履歴DBを確認してください．", parent=dialog)
                 return
             if restored:
                 tree.delete(digest)
@@ -1116,6 +1134,7 @@ def dashboard(store, *, auto_fetch=True):
                 messagebox.showinfo("解除されていません", "却下の状態が変わったため，一覧を更新してください．", parent=dialog)
 
         ttk.Button(buttons, text="選択した却下を解除", command=restore).pack(side="right", padx=(0, 6))
+        dialog.grab_set()
 
     def copy_attempt_reference():
         _, refs = selected_history()

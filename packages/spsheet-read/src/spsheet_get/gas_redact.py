@@ -52,7 +52,11 @@ SENSITIVE_QUERY = re.compile(r"(?i)key|token|secret|sig|pass|pwd|auth|code|sessi
 SECRET_HOSTS = ("hooks.slack.com", "discord.com", "discordapp.com")
 TOKEN = re.compile(r"[A-Za-z0-9+/=_.~-]{20,}")
 A1 = re.compile(r"\$?[A-Z]{1,3}\$?\d*(?::\$?[A-Z]{1,3}\$?\d*)?|\$?\d+:\$?\d+|R\d*C\d*(?::R\d*C\d*)?")
-TEMPLATE_A1 = re.compile(r"[A-Z$:!0-9]{1,12}")
+# Fragments of A1 references split around ${...}, e.g. "!A1:B2", "A1:", ":C", "!A", "$10".
+_A1_PART = r"(?:\$?[A-Z]{1,3}\$?\d*|\$?\d+)"
+TEMPLATE_A1 = re.compile(
+    rf"!{_A1_PART}?(?::(?:{_A1_PART})?)?|{_A1_PART}:(?:{_A1_PART})?|:{_A1_PART}?|\$\d+"
+)
 METHODS = {"get", "post", "put", "patch", "delete", "head", "options"}
 MIME = re.compile(r"(?:application|text|image|multipart|audio|video)/[\w.+-]+(?:;\s*charset=[\w-]+)?", re.I)
 DATE_FORMAT = re.compile(r"[yMdHhmsSaEuzZXL'/\-.:, 年月日時分秒]{2,40}")
@@ -437,7 +441,7 @@ class Redactor:
         if not parts.scheme or not host:
             return self.hidden("url", value, "URL")
         base = f"{parts.scheme}://{host}" + (f":{port}" if port else "")
-        if host.endswith(SECRET_HOSTS) or "@" in parts.netloc:
+        if host.rstrip(".").endswith(SECRET_HOSTS) or "@" in parts.netloc:
             self.counts["secret"] += 1
             return base + "/" + SECRET
         sheet = re.match(r"/spreadsheets/d/([a-zA-Z0-9_-]{20,})(.*)", parts.path) if host == "docs.google.com" else None
@@ -457,7 +461,10 @@ class Redactor:
         if hidden:
             self.counts["secret"] += hidden
         rest = path + (f"?{query}" if query else "") + (f"#{parts.fragment}" if parts.fragment else "")
-        if contains_secret(rest.replace(SECRET, "")) and not sheet:
+        checked = rest.replace(SECRET, "")
+        if sheet:
+            checked = checked.replace(sheet.group(1), "")
+        if contains_secret(checked):
             self.counts["secret"] += 1
             return base + "/" + SECRET
         return base + rest
@@ -615,6 +622,10 @@ class Redactor:
                                        methods.pop() if len(methods) == 1 else roles[0][0])
             if replaced is not None:
                 return replaced
+        elif len(kinds) > 1 and not self.limited and (kinds - {"property", "trigger"}):
+            books = {self.scripts.book(receiver) for _, receiver in roles}
+            if any(not self.context.reveals(book) for book in books):
+                return self.hidden("text", value)
         parent = node.parent
         if parent is not None and parent.type == "pair" and parent.child_by_field_name("key") == node \
                 and PROPERTY_KEY.fullmatch(value):

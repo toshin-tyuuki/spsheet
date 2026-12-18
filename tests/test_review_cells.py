@@ -719,6 +719,54 @@ class SheetSwitchTest(unittest.TestCase):
         self.app.save()
         self.app.status.set.assert_called_once()
 
+    def test_limited_share_fails_closed_without_pseudonyms(self):
+        app = CellReview.__new__(CellReview)
+        app.store = SelectionStore()
+        app.store.reset(SID, ["名簿"])
+        app.store.update(CellRange("名簿", 1, 1, 1, 1), [string("名簿", "A1", "値")])
+        app.store.set_selected([("名簿", 1, 1)], True)
+        app.id_text = mock.Mock()
+        app.id_text.get.return_value = SID
+        app.status = mock.Mock()
+        app.share = True
+        app.mask_sheet_names = True
+        app.pseudonyms = None
+        app.pseudonyms_factory = None
+        app.sheets = [SheetInfo("名簿", 10, 5, id=1)]
+        app.release = None
+        app.confirm_values = mock.Mock()
+        app.confirm_release = mock.Mock()
+        app.save()
+        app.confirm_values.assert_not_called()
+        app.confirm_release.assert_not_called()
+        self.assertIsNone(app.release)
+        self.assertIn("仮名設定", app.status.set.call_args.args[0])
+
+    def test_confirm_release_uses_confirmed_selected_keys_snapshot(self):
+        app = CellReview.__new__(CellReview)
+        app.store = SelectionStore()
+        app.store.reset(SID, ["名簿"])
+        app.sheets = [SheetInfo("名簿", 10, 5, id=1)]
+        app.share = True
+        app.project = SimpleNamespace(name="synthetic-project")
+        app.suggestion = rc.Suggestion(spreadsheet_id=SID, project=app.project)
+        app.status = mock.Mock()
+        app.root = mock.Mock()
+        app.commit_feedback = mock.Mock(return_value=True)
+        app.confirm_denials = mock.Mock(return_value=True)
+        app._cancel_timers = mock.Mock()
+        key = ("名簿", 1, 1)
+        app.pending_denials = {key}
+        payload = {"spreadsheet_id": SID, "cells": [
+            {"sheet": "名簿", "cell": "A1", "source": "input", "value_type": "string",
+             "value": "ok", "display_value": "ok"},
+        ]}
+        # Even if store selection shrinks after confirmation, the confirmed snapshot governs denials.
+        app.confirm_release(payload, selected_keys=frozenset({(key, None)}))
+        self.assertEqual(app.confirmed_denials, set())
+        app.confirm_denials.assert_not_called()
+        app.root.destroy.assert_called_once()
+
 
 class CellInteractionTest(unittest.TestCase):
     """Real handlers and Tcl variables. Replace device drawing and network only."""

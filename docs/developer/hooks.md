@@ -27,7 +27,7 @@
 | `packages/*/src/` の変更 | 拒否 | 許可 |
 | フック本体と設定（`protection.FILES`）の参照・変更 | 拒否 | 許可 |
 | `spsheet_get` の純粋な解析モジュール（`formula`，`syntax`，`redact`，`compact`，`review_output`，`check`，`show`，`progress`）のimport | 許可 | 許可 |
-| Google・許可データに届くモジュール（`gspread`，`spsheet_core.google`・`access`・`permissions`・`receiver`，`spsheet_write`，`spsheet_auto`，上記以外の `spsheet_get`）を使うPython | 拒否 | 許可 |
+| Google・許可データに届くモジュール（`gspread`，`spsheet_core.google`・`access`・`access_scopes`・`permissions`・`receiver`，`spsheet_write`，`spsheet_auto`，上記以外の `spsheet_get`）を使うPython | 拒否 | 許可 |
 | テスト，ベンチマーク，プロファイリング，依存関係の更新 | 内容による | 許可 |
 | 人専用コマンド（`spsheet-read structure`・`review-cells`，`python -m`/`uv run -m` 経由の `spsheet_get.structure`・`review_cells`，`spsheet-write review`・`apply`・`retry`，`spsheet-auto manage`・`start`，`npx`・`npm exec` などのパッケージ実行経由を含む `clasp` の全サブコマンド） | 拒否 | 拒否 |
 | 鍵（gspreadの保存場所，`service_account*.json`・`client_secret*.json` など，claspの `.clasprc.json`，`SPSHEET_WRITE_KEY` のファイル，`.pem`・`.key`） | 拒否 | 拒否 |

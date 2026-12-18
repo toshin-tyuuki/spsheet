@@ -2273,12 +2273,14 @@ class CellReview:
         if self.share and getattr(self, "mask_sheet_names", False):
             if getattr(self, "pseudonyms", None) is None and getattr(self, "pseudonyms_factory", None) is not None:
                 self.pseudonyms = self.pseudonyms_factory()
-            if getattr(self, "pseudonyms", None) is not None:
-                self.pseudonyms.remember(spreadsheet_id, {
-                    "sheets": [{"name": s.title, "sheet_id": s.id} for s in self.sheets if s.id >= 0],
-                    "named_ranges": [],
-                })
-                sheet_labels = {s.title: self.pseudonyms.sheet(spreadsheet_id, s.title) for s in self.sheets}
+            if getattr(self, "pseudonyms", None) is None:
+                self.status.set("限定開示に必要な仮名設定を読み込めないため，共有を中止しました．")
+                return
+            self.pseudonyms.remember(spreadsheet_id, {
+                "sheets": [{"name": s.title, "sheet_id": s.id} for s in self.sheets if s.id >= 0],
+                "named_ranges": [],
+            })
+            sheet_labels = {s.title: self.pseudonyms.sheet(spreadsheet_id, s.title) for s in self.sheets}
         self._preview_labels = sheet_labels
         payload = approved_payload(
             spreadsheet_id,
@@ -2297,7 +2299,7 @@ class CellReview:
             return
         if self.share:
             if action == "share":
-                self.confirm_release(payload)
+                self.confirm_release(payload, selected_keys=selected_keys)
             elif action == "private":
                 try:
                     saved = cell_exports.save_private(payload)
@@ -2397,7 +2399,7 @@ class CellReview:
                                    "位置だけが伝わり，AIは同じ目的でこれらのセルを求め直しません．",
                                    parent=self.root, default="no")
 
-    def confirm_release(self, payload: dict) -> None:
+    def confirm_release(self, payload: dict, *, selected_keys=None) -> None:
         cells = payload.get("cells") if isinstance(payload, dict) else None
         if (not isinstance(cells, list) or not cells or
                 any(not isinstance(item, dict) or item.get("value_type") not in ("string", "number", "boolean", "blank")
@@ -2423,7 +2425,9 @@ class CellReview:
         # ConfirmDialog already presented the exact cells, project, target ID and destination;
         # avoid a redundant modal dialog here. Execution re-checks grants before publishing.
         bounds = self._sheet_bounds()
-        selected_coords = {key for key, _ in self.store.selected_keys()}
+        selected_coords = {
+            key for key, _ in (selected_keys if selected_keys is not None else self.store.selected_keys())
+        }
         denied = {
             key for key in getattr(self, "pending_denials", set())
             if key[0] in bounds and 1 <= key[1] <= bounds[key[0]][0] and 1 <= key[2] <= bounds[key[0]][1]

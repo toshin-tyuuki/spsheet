@@ -1013,7 +1013,9 @@ CHDIR = {"cd", "chdir", "pushd", "set-location", "sl", "push-location"}
 SHELL_SEARCH = {"rg", "grep", "findstr", "select-string", "sls", "find", "tree", "get-childitem", "gci", "ls", "dir"}
 ENV_COMMANDS = {":variable", ":assignment", "unset", "export", "setx", "set", "remove-item",
                 "set-item", "get-item", "clear-item", "printenv", "env"}
-ENV_PATH_COMMANDS = {"get-content", "set-content", "get-childitem", "ri", "del", "erase", "rm", "si", "cli"}
+ENV_PATH_COMMANDS = {"get-content", "set-content", "get-childitem", "ri", "del", "erase", "rm", "si", "cli",
+                     "copy-item", "move-item", "new-item", "add-content", "out-file", "rename-item", "rni",
+                     "test-path", "select-string", "sls"}
 ENV_READ_ONLY = {":variable", "get-item", "get-content", "get-childitem", "printenv"}
 
 
@@ -1043,7 +1045,7 @@ def restricted(name):
     child = rest.partition(".")[0]
     return (root in {"gspread", "googleapiclient", "spsheet_write", "spsheet_auto"}
             or root == "google" and child in {"oauth2", "auth"}
-            or root == "spsheet_core" and child in {"google", "access", "permissions", "receiver"}
+            or root == "spsheet_core" and child in {"google", "access", "access_scopes", "permissions", "receiver"}
             or root == "spsheet_get" and bool(child) and child not in PURE)
 
 
@@ -1104,9 +1106,11 @@ def check_command(name, args, cwd, developing):
     if command := human_command(name, args):
         return deny(None, human_reason(command))
     if name in ENV_COMMANDS | ENV_PATH_COMMANDS:
-        for arg in (v for a in args for v in (a if isinstance(a, tuple) else (a,))):
+        flat_args = [v for a in args for v in (a if isinstance(a, tuple) else (a,))]
+        env_drive = name in ENV_PATH_COMMANDS and any(arg.casefold().startswith("env:") for arg in flat_args)
+        for arg in flat_args:
             raw_var = arg.casefold()
-            if name in ENV_PATH_COMMANDS and not raw_var.startswith("env:"):
+            if name in ENV_PATH_COMMANDS and not env_drive:
                 continue
             var = raw_var.split("=")[0].lstrip("$").removeprefix("env:").lstrip("\\/")
             if var in p.KEY_VARIABLES:

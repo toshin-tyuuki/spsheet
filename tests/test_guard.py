@@ -645,6 +645,7 @@ class ProtectionTest(HookCase):
             sh("python -I -m spsheet_get.review_cells"),
         ]] + [
             (sh("uv run --module spsheet_core.google"), "モジュール", ALLOW),
+            (sh('python -c "from spsheet_core import access_scopes"'), "モジュール", ALLOW),
         ])
         self.check([(event, ALLOW, ALLOW) for event in [
             sh('uv run -m spsheet_get request structure abcdefghijklmnopqrstuv --project "a"'),
@@ -701,6 +702,11 @@ class ProtectionTest(HookCase):
             (ps(r"Get-Content env:\SPSHEET_RECEIVER"), "環境変数"),
             (ps(r"Get-ChildItem env:\SPSHEET_WRITE_KEY"), "環境変数"),
             (ps(r"Clear-Item env:\SPSHEET_RECEIVER"), "環境変数"),
+            (ps("Copy-Item env:SPSHEET_RECEIVER out.txt"), "環境変数"),
+            (ps("cpi env:SPSHEET_RECEIVER out.txt"), "環境変数"),
+            (ps("Move-Item env:SPSHEET_RECEIVER out.txt"), "環境変数"),
+            (ps("Rename-Item env:SPSHEET_RECEIVER X"), "環境変数"),
+            (ps("Test-Path env:SPSHEET_RECEIVER"), "環境変数"),
             (ps("Get-Content -Head 20 token.json"), "認証情報"),
             (ps("Get-Content -UnknownFlag 20 token.json"), "認証情報"),
             (ps("Get-FileHash a.txt,service_account.json"), "認証情報"),
@@ -735,6 +741,11 @@ class ProtectionTest(HookCase):
             (sh("env SPSHEET_GUARD_DEV=1 python -c 'print(1)'"), "開発用の環境への切替"),
             (ps("Set-Content env:SPSHEET_GUARD_DEV 1"), "開発用の環境への切替"),
             (ps(r"Set-Item -Path:env:\SPSHEET_GUARD_DEV -Value 1"), "開発用の環境への切替"),
+            (ps("New-Item env:SPSHEET_GUARD_DEV -Value 1"), "開発用の環境への切替"),
+            (ps("New-Item -Path env: -Name SPSHEET_GUARD_DEV -Value 1"), "開発用の環境への切替"),
+            (ps("ni env:SPSHEET_GUARD_DEV -Value 1"), "開発用の環境への切替"),
+            (ps("Add-Content env:SPSHEET_GUARD_DEV 1"), "開発用の環境への切替"),
+            (ps("Out-File env:SPSHEET_GUARD_DEV"), "開発用の環境への切替"),
             (ps('[Environment]::SetEnvironmentVariable("SPSHEET_GUARD_DEV", "1", "User")'), "開発用の環境への切替"),
             (claude("Write", file_path=local, content='{"env": {"SPSHEET_GUARD_DEV": "1"}}'), "開発用の環境への切替"),
             (claude("Edit", file_path="~/.bashrc", old_string="", new_string="export SPSHEET_GUARD_DEV=1"), "開発用の環境への切替"),
@@ -750,7 +761,11 @@ class ProtectionTest(HookCase):
             (sh('sh -ec "echo ok"'), "未対応のシェル"),
             (sh("env -S 'echo hi'"), "未対応のenv構文"),
         ]])
-        self.check([(claude("Read", file_path=local), ALLOW, ALLOW)])
+        self.check([
+            (claude("Read", file_path=local), ALLOW, ALLOW),
+            (ps("Test-Path foo.txt"), ALLOW, ALLOW),
+            (ps("Copy-Item a.txt b.txt"), ALLOW, ALLOW),
+        ])
 
     def test_searches_must_not_start_above_keys_or_approval_data(self):
         self.check([(event, "検索範囲", "検索範囲") for event in [

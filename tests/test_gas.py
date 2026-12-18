@@ -954,6 +954,45 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
         self.assertNotIn("secret12345", results[0].text)
         self.assertNotIn("mysecret", results[0].text)
 
+    def test_audit_hardening_urls_templates_and_multi_role_references(self):
+        names = Pseudonyms(b"k" * 32)
+        src = (
+            f'const u = "https://docs.google.com/spreadsheets/d/{BOUND}/edit#password=SuperSecret123";\n'
+            f'const u2 = "https://docs.google.com/spreadsheets/d/{BOUND}/edit?note={SLACK}";\n'
+            'const w = "https://hooks.slack.com./services/T0SYNTH/B0SYNTH/abc123";\n'
+            f'const other = SpreadsheetApp.openById("{MASTER}");\n'
+            'const sharedName = "秘密タブ名";\n'
+            'other.getSheetByName(sharedName);\n'
+            'other.getRangeByName(sharedName);\n'
+            'const selfBook = SpreadsheetApp.getActiveSpreadsheet();\n'
+            'const selfName = "自ブックタブ";\n'
+            'selfBook.getSheetByName(selfName);\n'
+            'selfBook.getRangeByName(selfName);\n'
+        )
+        full = gas_redact.process({"Code.gs": src}, gas_redact.Context(names, "full", BOUND))[0]
+        self.assertIsNotNone(full.text)
+        for leaked in ("SuperSecret123", SLACK, "T0SYNTH", "秘密タブ名"):
+            self.assertNotIn(leaked, full.text)
+        self.assertIn("https://hooks.slack.com./〈秘密〉", full.text)
+        self.assertIn("自ブックタブ", full.text)
+
+        tmpl = (
+            'const a = `${p}SECRET123`;\n'
+            'const b = `${p}APIKEY${q}`;\n'
+            'const c = `${p}!SECRET123`;\n'
+            'const r1 = `${sheet}!A1:B2`;\n'
+            'const r2 = `A1:${row}`;\n'
+            'const r3 = `${sheet}!A${row}:C${last}`;\n'
+            'const r4 = `$A$1:${col}$10`;\n'
+            'const r5 = `${sheet}!A2:F`;\n'
+        )
+        lim = gas_redact.process({"Code.gs": tmpl}, gas_redact.Context(names, "limited", BOUND))[0]
+        self.assertIsNotNone(lim.text)
+        for leaked in ("SECRET123", "APIKEY"):
+            self.assertNotIn(leaked, lim.text)
+        for kept in ("!A1:B2", "A1:", "!A", ":C", "$A$1:", "$10", "!A2:F"):
+            self.assertIn(kept, lim.text)
+
 
 class HookTest(unittest.TestCase):
     def test_ai_reads_but_never_writes_shared_sources(self):
