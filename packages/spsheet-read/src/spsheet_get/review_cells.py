@@ -1034,27 +1034,42 @@ class CellReview:
         suggestion = self.active_suggestion()
         return suggestion if (suggestion.groups or suggestion.mask_rules) else None
 
-    def toggle_ignore_proposed_masks(self) -> None:
-        if self._batch_job or self._selection_job:
-            self.status.set("処理が完了するか，中止してから切り替えてください．")
-            return
-        self.ignore_proposed_masks = not self.ignore_proposed_masks
+    def _set_ignore_proposed_masks(self, value: bool) -> None:
+        self.ignore_proposed_masks = bool(value)
         if self.ignore_masks_button is not None:
             self.ignore_masks_button.configure(
                 text="AIの仮名化を使う" if self.ignore_proposed_masks else "AIの仮名化を無視"
             )
+
+    def _proposed_mask_groups(self, proposal: Suggestion) -> dict[tuple[str, int, int], set[str]]:
+        proposed: dict[tuple[str, int, int], set[str]] = {}
+        for area, name in proposal.groups:
+            for key in self.store.mask_targets([(area, name)]):
+                proposed.setdefault(key, set()).add(name)
+        for area, name, *_ in proposal.mask_rules:
+            for key in self.store.mask_targets([(area, name)]):
+                proposed.setdefault(key, set()).add(name)
+        return proposed
+
+    def toggle_ignore_proposed_masks(self) -> None:
+        if self._batch_job or self._selection_job:
+            self.status.set("処理が完了するか，中止してから切り替えてください．")
+            return
+        prev_ignore = self.ignore_proposed_masks
+        self._set_ignore_proposed_masks(not prev_ignore)
+        delta: dict = {}
         if self.ignore_proposed_masks:
             proposal = self.active_suggestion()
-            areas = [area for area, _ in proposal.groups] + [rule[0] for rule in proposal.mask_rules]
+            proposed_groups = self._proposed_mask_groups(proposal)
             cleared = {
                 key: None
-                for key in self.store.mask_targets([(area, None) for area in dict.fromkeys(areas)])
-                if self.store.is_masked(key)
+                for key, names in proposed_groups.items()
+                if self.store.group_for(key) in names
             }
             if cleared:
                 self._begin_undo()
                 self.store.apply_groups(cleared)
-                self._commit_undo()
+                delta = self.store.end_change()
                 self.refresh_selection()
                 self.status.set(
                     f"AIの仮名化提案を無視します（{len(cleared)} 件の仮名化を解除．Ctrl+Z で元に戻せます）"
@@ -1063,6 +1078,9 @@ class CellReview:
                 self.status.set("AIの仮名化提案を無視します．提案を追加しても仮名化しません．")
         else:
             self.status.set("AIの仮名化提案を有効に戻しました．提案を追加すると仮名化も適用されます．")
+        self._push_delta(self._undo_stack, (delta, prev_ignore))
+        self._redo_stack.clear()
+        self._sync_undo_buttons()
 
     def select_suggested_range(self, area: CellRange) -> None:
         self.show_suggested(area)
@@ -1078,8 +1096,43 @@ class CellReview:
             return
         self._add_ranges(valid, mask_proposal=self._active_mask_proposal())
 
+    def _existing_mask_conflicts(self, areas, mask_proposal: Suggestion) -> set[tuple[str, int, int]]:
+        target_keys = {key for area in areas for key in self.store.selectable_keys_in(area)}
+        conflicts: set[tuple[str, int, int]] = set()
+        for key, name in self.store.mask_targets(mask_proposal.groups).items():
+            if key in target_keys and self.store.is_masked(key) and self.store.group_for(key) != name:
+                conflicts.add(key)
+        for rule_area, group, mode, query in mask_proposal.mask_rules:
+            for key in target_keys:
+                if not rule_area.contains(key) or not self.store.is_masked(key) or self.store.group_for(key) == group:
+                    continue
+                candidate = self.store.get(*key)
+                if not candidate or candidate.value_type not in ("string", "number"):
+                    continue
+                if mode == "正規表現":
+                    conflicts.add(key)
+                elif (mode == "完全一致" and str(candidate.value) == query) or (
+                    mode == "部分一致" and query in str(candidate.value)
+                ):
+                    conflicts.add(key)
+        return conflicts
+
     def _add_ranges(self, areas, *, mask_proposal=None) -> None:
         def finish():
+            overwrite_masks = True
+            if mask_proposal is not None:
+                conflicts = self._existing_mask_conflicts(areas, mask_proposal)
+                if conflicts:
+                    choice = messagebox.askyesnocancel(
+                        "仮名化の上書き確認",
+                        f"提案範囲に既に別の仮名化が設定されたセルが {len(conflicts)} 件あります．\n"
+                        "AIの仮名化提案で上書きしますか？\n"
+                        "（「いいえ」を選ぶと既存の仮名化を残して追加します）",
+                        parent=self.root,
+                    )
+                    if choice is None:
+                        return
+                    overwrite_masks = bool(choice)
             self._begin_undo()
             chunks = []
             for area in areas:
@@ -1093,6 +1146,7 @@ class CellReview:
             self._selection_job = {"chunks": chunks, "index": 0, "added": 0, "masked": 0, "processed": 0,
                                    "total": sum(a.size for a in chunks),
                                    "selected": 0, "label": label, "mask": mask_proposal,
+                                   "overwrite_masks": overwrite_masks,
                                    "rules": mask_proposal.mask_rules if mask_proposal else (),
                                    "rule_index": 0, "rule_chunk": 0, "timer": None}
             button = getattr(self, "cancel_load_button", None)
@@ -1115,9 +1169,12 @@ class CellReview:
         self.store.include_loaded_blanks(area)
         keys = set(self.store.selectable_keys_in(area))
         job["added"] += self.store.set_selected(keys, True)
+        overwrite = job.get("overwrite_masks", True)
         if job["mask"]:
-            self.store.apply_groups({key: name for key, name in self.store.mask_targets(job["mask"].groups).items()
-                                     if key in keys})
+            self.store.apply_groups({
+                key: name for key, name in self.store.mask_targets(job["mask"].groups).items()
+                if key in keys and (overwrite or not self.store.is_masked(key))
+            })
         job["selected"] += len(keys)
         for rule_area, group, mode, query in job["rules"]:
             if mode == "正規表現":
@@ -1125,6 +1182,8 @@ class CellReview:
             matcher = query.__eq__ if mode == "完全一致" else lambda value, q=query: q in value
             matches = {}
             for key in keys:
+                if not overwrite and self.store.is_masked(key):
+                    continue
                 candidate = self.store.get(*key)
                 if (rule_area.contains(key) and candidate and candidate.value_type in ("string", "number")
                         and matcher(str(candidate.value))):
@@ -1175,7 +1234,11 @@ class CellReview:
                         detail = str(exc) if isinstance(exc, ValueError) else "仮名化条件を照合できませんでした．"
                         self.status.set(f"追加と仮名化を元に戻しました．{detail}")
                         return
-                    matches = {matched_keys[index]: name for index in indices}
+                    overwrite = current.get("overwrite_masks", True)
+                    matches = {
+                        matched_keys[index]: name for index in indices
+                        if overwrite or not self.store.is_masked(matched_keys[index])
+                    }
                     current["masked"] += sum(not self.store.is_masked(key) for key in matches)
                     self.store.apply_groups(matches)
                     current["timer"] = self.root.after(1, lambda: self._apply_regex_masks(current))
@@ -1229,9 +1292,10 @@ class CellReview:
         self._commit_undo()
         self.store.begin_change()
 
-    def _push_delta(self, stack: list, delta: dict) -> None:
+    def _push_delta(self, stack: list, delta) -> None:
         stack.append(delta)
-        while len(stack) > MAX_UNDO or (len(stack) > 1 and sum(len(d) for d in stack) > MAX_UNDO_ENTRIES):
+        size = lambda item: len(item[0]) if isinstance(item, tuple) else len(item)
+        while len(stack) > MAX_UNDO or (len(stack) > 1 and sum(size(d) for d in stack) > MAX_UNDO_ENTRIES):
             stack.pop(0)
 
     def _commit_undo(self) -> None:
@@ -1253,9 +1317,17 @@ class CellReview:
             return
         self._commit_undo()
         if source:
-            inverse = self.store.apply_delta(source.pop())
-            if inverse:
-                self._push_delta(destination, inverse)
+            entry = source.pop()
+            if isinstance(entry, tuple):
+                delta, prev_ignore = entry
+                inverse = self.store.apply_delta(delta) if delta else {}
+                cur_ignore = self.ignore_proposed_masks
+                self._set_ignore_proposed_masks(prev_ignore)
+                self._push_delta(destination, (inverse, cur_ignore))
+            else:
+                inverse = self.store.apply_delta(entry)
+                if inverse:
+                    self._push_delta(destination, inverse)
             self._sync_undo_buttons()
             self.refresh_selection()
             self.status.set(message)
@@ -1365,6 +1437,7 @@ class CellReview:
         self.loading_epoch = None
         self.store.reset(spreadsheet_id, [sheet.title for sheet in sheets], epoch=self.read_epoch,
                          sheet_ids={sheet.title: sheet.id for sheet in sheets if sheet.id >= 0})
+        self.ignore_proposed_masks = False
         self._undo_stack.clear()
         self._redo_stack.clear()
         self._sync_undo_buttons()

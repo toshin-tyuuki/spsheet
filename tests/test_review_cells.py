@@ -1421,22 +1421,56 @@ class ScreenTest(unittest.TestCase):
         self.assertEqual(self.app.store.masked_count, 6)
         self.assertEqual(self.app.store.sheet_count, 2)
         self.assertTrue(self.app.store.is_masked(("評価", 3, 1)))
-        # Ignoring proposed masks clears masks in proposed ranges and skips them on future additions.
+        # Ignoring proposed masks clears only AI-proposed group masks and syncs with Undo/Redo.
+        self.app.store.apply_groups({("名簿", 2, 1): "手動"})
         self.app.toggle_ignore_proposed_masks()
         self.assertTrue(self.app.ignore_proposed_masks)
         self.assertEqual(self.app.store.count, 12)
-        self.assertEqual(self.app.store.masked_count, 0)
+        self.assertEqual(self.app.store.masked_count, 1)
+        self.assertEqual(self.app.store.group_for(("名簿", 2, 1)), "手動")
         self.app.undo()
+        self.assertFalse(self.app.ignore_proposed_masks)
         self.assertEqual(self.app.store.masked_count, 6)
+        self.app.redo()
+        self.assertTrue(self.app.ignore_proposed_masks)
+        self.assertEqual(self.app.store.masked_count, 1)
+        self.app.undo()
         # Reversible with Undo
         self.app.undo()
         self.assertEqual(self.app.store.count, 0)
         self.assertEqual(self.app.store.masked_count, 0)
         # Adding while ignoring proposed masks keeps cells unmasked.
+        self.app.toggle_ignore_proposed_masks()
         self.app.approve_suggestion()
         self.settle()
         self.assertEqual(self.app.store.count, 12)
         self.assertEqual(self.app.store.masked_count, 0)
+
+    def test_approve_suggestion_prompts_when_existing_mask_conflicts(self):
+        area = parse_range("'名簿'!A2:B3")
+        self.make_suggested(rc.Suggestion(SID, (area,), groups=((parse_range("'名簿'!A2:A3"), "生徒"),)))
+        self.app.store.apply_groups({("名簿", 2, 1): "手動"})
+        # Cancel leaves selection and masks unchanged.
+        with mock.patch.object(rc.messagebox, "askyesnocancel", return_value=None) as prompt:
+            self.app.approve_suggestion()
+        prompt.assert_called_once()
+        self.assertEqual(self.app.store.count, 0)
+        self.assertEqual(self.app.store.group_for(("名簿", 2, 1)), "手動")
+        # No keeps existing manual mask while applying AI mask to unmasked cells.
+        with mock.patch.object(rc.messagebox, "askyesnocancel", return_value=False) as prompt:
+            self.app.approve_suggestion()
+        self.settle()
+        prompt.assert_called_once()
+        self.assertEqual(self.app.store.count, 4)
+        self.assertEqual(self.app.store.group_for(("名簿", 2, 1)), "手動")
+        self.assertEqual(self.app.store.group_for(("名簿", 3, 1)), "生徒")
+        # Yes overwrites existing manual mask with AI-proposed group.
+        with mock.patch.object(rc.messagebox, "askyesnocancel", return_value=True) as prompt:
+            self.app.approve_suggestion()
+        self.settle()
+        prompt.assert_called_once()
+        self.assertEqual(self.app.store.group_for(("名簿", 2, 1)), "生徒")
+        self.assertEqual(self.app.store.group_for(("名簿", 3, 1)), "生徒")
 
     def test_confirm_dialog_search_and_filter(self):
         self.load()
