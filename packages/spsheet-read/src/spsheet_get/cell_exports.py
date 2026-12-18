@@ -52,7 +52,9 @@ def _pseudonym_identity(db, project):
     """A stable, non-secret project ID kept inside the project folder, so renaming or moving the
     folder keeps the same key. Registry rows keyed by the old absolute path are adopted once."""
     root = projects.project(project.name)
-    marker = root / PROJECT_ID_FILE
+    marker = projects.direct(root / PROJECT_ID_FILE)
+    if marker.exists() and marker.stat().st_nlink != 1:
+        raise ValueError("仮名生成情報にハードリンクは使えません．")
     try:
         identity = marker.read_text(encoding="ascii").strip()
     except FileNotFoundError:
@@ -64,7 +66,7 @@ def _pseudonym_identity(db, project):
             for table in ("project_keys", "name_index"):
                 if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
                     db.execute(f"UPDATE {table} SET project=? WHERE project=?", (identity, legacy))
-        marker.write_text(identity + "\n", encoding="ascii")
+        projects.direct(marker).write_text(identity + "\n", encoding="ascii")
     return identity
 
 

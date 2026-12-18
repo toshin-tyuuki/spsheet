@@ -119,6 +119,25 @@ def private_root(project) -> Path:
     return projects.direct(projects.direct(home / "sources") / cell_exports.gas_project_id(project))
 
 
+def _drop_gas_folder(project, folder):
+    expected = projects.direct(private_root(project) / projects.component(Path(folder).name))
+    if not Path(folder).samefile(expected):
+        raise ValueError("GAS配置フォルダが変わりました．")
+    gas = projects.direct(expected / "gas")
+    gas.mkdir(mode=0o700, exist_ok=True)
+    return gas
+
+
+def _drop_target(destination, name):
+    parts = Path(name).parts
+    if not parts:
+        raise ValueError("GASファイル名を確認してください．")
+    target = destination
+    for part in parts:
+        target = projects.direct(target / projects.component(part))
+    return target
+
+
 def _metadata(folder):
     try:
         data = json.loads(projects.direct(folder / "spreadsheet.json").read_text(encoding="utf-8"))
@@ -1131,20 +1150,23 @@ class GasReview:
 
     def _copy_sources(self, paths, source_root=None):
         from tkinter import messagebox
-        destination = self.bundle.folder / "gas"
         copied = []
         try:
-            destination.mkdir(parents=True, exist_ok=True)
+            destination = _drop_gas_folder(self.project, self.bundle.folder)
             names = [Path(path).relative_to(source_root).as_posix() if source_root else Path(path).name
                      for path in paths]
-            targets = [destination / name for name in names]
+            targets = [_drop_target(destination, name) for name in names]
             if len(names) != len(set(names)) or any(target.exists() for target in targets):
                 raise FileExistsError
             for path, target in zip(paths, targets):
-                target.parent.mkdir(parents=True, exist_ok=True)
+                parent = destination
+                for part in target.relative_to(destination).parts[:-1]:
+                    parent = projects.direct(parent / part)
+                    parent.mkdir(mode=0o700, exist_ok=True)
                 copied.append(target)
-                shutil.copyfile(path, target)
-        except (OSError, FileExistsError):
+                with Path(path).open("rb") as source, private_open(target) as output:
+                    shutil.copyfileobj(source, output)
+        except (OSError, ValueError):
             for target in copied:  # All or nothing: a half-imported set would be shared as if complete.
                 target.unlink(missing_ok=True)
             messagebox.showerror("追加できません", "同名ファイルがあるか，ファイルを読み込めません．既存ファイルは上書きしていません．",
@@ -1170,15 +1192,19 @@ class GasReview:
                 messagebox.showerror("ファイル名を確認", ".gs，.js，.html，.htm のファイル名を入力してください．",
                                      parent=dialog)
                 return
-            path = self.bundle.folder / "gas" / filename
+            try:
+                path = _drop_target(_drop_gas_folder(self.project, self.bundle.folder), filename)
+            except (OSError, ValueError):
+                messagebox.showerror("追加できません", "配置先がリンクか，フォルダを確認できません．", parent=dialog)
+                return
             if path.exists():
                 messagebox.showerror("追加できません", "同名ファイルがあります．既存ファイルは上書きしていません．",
                                      parent=dialog)
                 return
             try:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(editor.get("1.0", "end-1c"), encoding="utf-8", newline="")
-            except OSError:
+                with private_open(path) as output:
+                    output.write(editor.get("1.0", "end-1c").encode("utf-8"))
+            except (OSError, ValueError):
                 messagebox.showerror("追加できません", "ソースを保存できませんでした．", parent=dialog)
                 return
             dialog.destroy()

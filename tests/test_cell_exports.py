@@ -1,5 +1,6 @@
 """No real keys, approval records, spreadsheets or project directories."""
 import json
+import os
 from unittest.mock import patch
 
 from offline import OfflineProject
@@ -78,6 +79,32 @@ class PublicationTest(OfflineProject):
                     broken, exported.replace(b"null", json.dumps(label).encode(), 1))
             with self.assertRaises(ValueError):
                 cell_exports.export_project_pseudonyms(broken)
+
+    def test_pseudonym_identity_rejects_link_without_overwriting_target(self):
+        target = self.folder / "linked-marker-target"
+        target.write_text("preserve this file", encoding="ascii")
+        marker = self.project / cell_exports.PROJECT_ID_FILE
+        try:
+            marker.symlink_to(target)
+        except OSError:
+            self.skipTest("file symlinks unavailable")
+
+        with self.assertRaises(ValueError):
+            cell_exports.project_pseudonyms(self.project)
+        self.assertEqual(target.read_text(encoding="ascii"), "preserve this file")
+
+    def test_pseudonym_identity_rejects_hardlink_without_overwriting_target(self):
+        target = self.folder / "hardlinked-marker-target"
+        target.write_text("preserve this file", encoding="ascii")
+        marker = self.project / cell_exports.PROJECT_ID_FILE
+        try:
+            os.link(target, marker)
+        except OSError:
+            self.skipTest("hard links unavailable")
+
+        with self.assertRaises(ValueError):
+            cell_exports.project_pseudonyms(self.project)
+        self.assertEqual(target.read_text(encoding="ascii"), "preserve this file")
 
     def test_pseudonym_bundle_rejects_malformed_input_without_partial_install(self):
         other = projects.project("malformed", create=True)

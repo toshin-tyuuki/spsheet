@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from offline import OfflineProject, text_request
@@ -388,6 +389,30 @@ class FolderTest(OfflineProject):
             path = folder / "gas" / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(body, encoding="utf-8")
+
+    def test_source_import_rejects_linked_destination_parent(self):
+        folder = gas.ensure_folder(self.project, BOUND, "Synthetic")
+        outside = self.folder / "outside"
+        outside.mkdir()
+        try:
+            (folder / "gas" / "nested").symlink_to(outside, target_is_directory=True)
+        except OSError:
+            self.skipTest("directory symlinks unavailable")
+        source_root = self.folder / "source"
+        nested = source_root / "nested"
+        nested.mkdir(parents=True)
+        source = nested / "new.gs"
+        source.write_text("synthetic", encoding="utf-8")
+        review = object.__new__(gas.GasReview)
+        review.project = self.project
+        review.bundle = SimpleNamespace(folder=folder)
+        review.root = None
+
+        with patch("tkinter.messagebox.showerror") as showerror:
+            review._copy_sources([source], source_root)
+
+        self.assertFalse((outside / "new.gs").exists())
+        showerror.assert_called_once()
 
     def test_folders_are_created_outside_the_workspace_and_found_by_id(self):
         folder = gas.ensure_folder(self.project, BOUND, "売上/管理:2026")

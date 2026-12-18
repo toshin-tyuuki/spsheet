@@ -1,5 +1,6 @@
 import io
 from contextlib import closing, redirect_stderr
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -36,6 +37,53 @@ class AccessTest(unittest.TestCase):
                     with self.assertRaises(access.UnsupportedHistory), access.read_history(None):
                         self.fail("unsupported history opened for reading")
                     self.assertEqual(self.path.read_bytes(), before)
+
+    def test_store_rejects_symlink_and_hardlink_without_changing_targets(self):
+        target = self.folder / "external.sqlite"
+        target.write_bytes(b"keep")
+        try:
+            self.path.symlink_to(target)
+        except OSError:
+            self.skipTest("file symlinks unavailable")
+        with self.assertRaises(ValueError):
+            self.store()
+        self.assertEqual(target.read_bytes(), b"keep")
+        self.path.unlink()
+
+        try:
+            os.link(target, self.path)
+        except OSError:
+            self.skipTest("hard links unavailable")
+        with self.assertRaises(ValueError):
+            self.store()
+        self.assertEqual(target.read_bytes(), b"keep")
+
+    def test_execution_refuses_linked_home_before_callback(self):
+        target = self.folder / "real-home"
+        target.mkdir()
+        linked = self.folder / "linked-home"
+        try:
+            linked.symlink_to(target, target_is_directory=True)
+        except OSError:
+            self.skipTest("directory symlinks unavailable")
+        self.home.return_value = linked
+        callback = Mock()
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(access.run(callback), 1)
+        callback.assert_not_called()
+        self.assertEqual(list(target.iterdir()), [])
+
+    def test_execution_refuses_linked_lock_file(self):
+        target = self.folder / "external-lock"
+        target.write_bytes(b"keep")
+        try:
+            (self.folder / "execution.lock").symlink_to(target)
+        except OSError:
+            self.skipTest("file symlinks unavailable")
+        with self.assertRaises(ValueError):
+            with access.exclusive(self.folder):
+                self.fail("linked lock accepted")
+        self.assertEqual(target.read_bytes(), b"keep")
 
     def test_schema_creation_is_atomic(self):
         def fail(store):

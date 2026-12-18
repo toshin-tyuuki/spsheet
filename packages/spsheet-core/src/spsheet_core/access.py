@@ -10,7 +10,7 @@ import sqlite3
 import sys
 import time
 
-from . import protection, outcome
+from . import protection, outcome, projects
 
 ACTIONS = {
     "create": "新しいタブの作成と初期設定",
@@ -110,6 +110,13 @@ def home():
     return Path.home() / ".spsheet-auto"
 
 
+def _private_file(path):
+    path = projects.direct(Path(path))
+    if path.exists() and path.stat().st_nlink != 1:
+        raise ValueError("保存先にハードリンクは使えません．")
+    return path
+
+
 HISTORY_VERSION = 7
 
 
@@ -131,7 +138,8 @@ def read_history(store):
     if store is not None:
         yield store.db
         return
-    uri = runtime_database(home()).absolute().as_uri() + "?mode=ro"
+    folder = projects.direct(home())
+    uri = _private_file(runtime_database(folder)).absolute().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as db:
         check_history(db)
         yield db
@@ -140,6 +148,8 @@ def read_history(store):
 class Store:
     def __init__(self, path):
         # The review window waits for its sender thread before reusing this connection.
+        if os.fspath(path) != ":memory:":
+            path = _private_file(path)
         self.db = sqlite3.connect(path, check_same_thread=False)
         try:
             with self.db:
@@ -718,11 +728,10 @@ def record_error(exc, *, stage=None, attempt_id=None):
             for frame in traceback.extract_tb(exc.__traceback__)[-12:]:
                 lines.append(f"    {Path(frame.filename).name}:{frame.lineno} {frame.name}")
             exc = exc.__cause__ or exc.__context__
-        folder = home()
+        folder = projects.direct(home())
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        path = folder / "errors.log"
-        if path.is_symlink() or folder.is_symlink():
-            return
+        folder = projects.direct(folder)
+        path = _private_file(folder / "errors.log")
         if path.exists() and path.stat().st_size > ERROR_LOG_LIMIT:
             path.replace(folder / "errors.log.1")
         descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0), 0o600)
@@ -740,7 +749,9 @@ class Busy(Exception):
 def exclusive(folder):
     # A separate empty SQLite file holds only the OS lock. Process death releases it.
     # No transaction on the actual history DB spans a dialog or a network call.
-    with closing(sqlite3.connect(folder / "execution.lock", timeout=0)) as lock:
+    folder = projects.direct(folder)
+    path = _private_file(folder / "execution.lock")
+    with closing(sqlite3.connect(path, timeout=0)) as lock:
         try:
             lock.execute("BEGIN EXCLUSIVE")
         except sqlite3.OperationalError as exc:
@@ -763,8 +774,9 @@ def run(callback, *, store_class=Store, manage=False, report=print):
         return verdict("rejected", reason="protection", stage="admission")
     callback_started = False
     try:
-        folder = home()
+        folder = projects.direct(home())
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        folder = projects.direct(folder)
         with nullcontext() if manage else exclusive(folder):
             store = store_class(runtime_database(folder))
             with closing(store.db):
