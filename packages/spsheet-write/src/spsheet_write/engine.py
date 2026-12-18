@@ -322,7 +322,7 @@ class Store(access.Store):
             (digest, digest)
         ).fetchall()
         retryable = {"見送り", "禁止", "適用前に停止", "送信拒否", "候補出力前に拒否", "候補出力前に停止",
-                     "確認中", "再確認中", "変更なし"}
+                     "確認中", "再確認中", "変更なし", "未適用を確認"}
         vetoes = {"却下", "却下済みの変更"}  # Unsent; retryable only after the human releases them.
         if any(status in vetoes for status, in statuses):
             if plan is None or self._vetoed(plan, book):
@@ -432,6 +432,41 @@ class Store(access.Store):
                     raise sqlite3.DatabaseError("試行状態を確定できません．")
                 if not self.db.execute("UPDATE jobs SET status=? WHERE digest=?", (status, digest)).rowcount:
                     raise sqlite3.DatabaseError("受付状態を確定できません．")
+            return True
+        except sqlite3.Error as exc:
+            access.record_error(exc)
+            return False
+
+    def resolve_write(self, attempt_id, current, *, applied):
+        """Commit a human-verified Sheets result to history and its reservations."""
+        if type(applied) is not bool or current not in ("UNKNOWN", "DISPATCHING"):
+            return False
+        state, effect = (("APPLIED", "applied") if applied
+                         else ("REJECTED_NOT_APPLIED", "none"))
+        status = "適用を確認" if applied else "未適用を確認"
+        try:
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                if not self.db.execute(
+                        "UPDATE attempts SET state=?,effect=?,resolution=? "
+                        "WHERE attempt_id=? AND state=? AND action='sheets_write'",
+                        (state, effect, "verified_applied" if applied else "verified_not_applied",
+                         attempt_id, current)).rowcount:
+                    return False
+                changed = self.db.execute(
+                    "UPDATE jobs SET status=? WHERE status=? AND digest IN "
+                    "(SELECT digest FROM reservation_owners WHERE owner_attempt=?)",
+                    (status, "結果未確認" if current == "UNKNOWN" else "送信中・結果未確認", attempt_id))
+                if changed.rowcount != 1:
+                    raise sqlite3.DatabaseError("受付状態を確定できません．")
+                self.release_append_reservation(attempt_id)
+                if not applied:
+                    # A retry also owns the original job. Only a partial selection has no job.
+                    partial = self.db.execute(
+                        "SELECT digest FROM reservation_owners WHERE owner_attempt=? "
+                        "AND digest NOT IN (SELECT digest FROM jobs)", (attempt_id,)).fetchall()
+                    for digest, in partial:
+                        self.release_owned_reservation(digest, attempt_id)
             return True
         except sqlite3.Error as exc:
             access.record_error(exc)

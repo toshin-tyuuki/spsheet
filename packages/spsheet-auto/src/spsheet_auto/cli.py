@@ -157,11 +157,8 @@ def record_resolution(store, attempt_id, current, *, applied):
 
     Applied keeps duplicate prevention; not applied makes the proposal re-reviewable by a person.
     """
-    if applied:
-        return store.transition_attempt(attempt_id, current, "APPLIED", effect="applied",
-                                        resolution="verified_applied")
-    return store.transition_attempt(attempt_id, current, "REJECTED_NOT_APPLIED", effect="none",
-                                    resolution="verified_not_applied")
+    with access.exclusive(access.home()):
+        return store.resolve_write(attempt_id, current, applied=applied)
 
 
 def diagnostic_text(attempt, *, version, platform_name, stage=None, reason=None):
@@ -1003,7 +1000,9 @@ def dashboard(store, *, auto_fetch=True):
         root.withdraw()
         try:
             from spsheet_write.cli import main as write_main
-            result = write_main(["retry", path])
+            if not row[2]:
+                raise ValueError("元の変更案を特定できません．")
+            result = write_main(["retry", str(path)], expected_ref=row[2])
         except SystemExit as exc:  # argparse refuses an unreadable or invalid file this way.
             result = exc.code if type(exc.code) is int else 1
         except Exception as exc:
@@ -1050,7 +1049,15 @@ def dashboard(store, *, auto_fetch=True):
             "キャンセル：記録しない", parent=root, default="cancel")
         if answer is None:
             return
-        if not record_resolution(store, attempt_id, row[6], applied=answer):
+        try:
+            recorded = record_resolution(store, attempt_id, row[6], applied=answer)
+        except access.Busy:
+            messagebox.showerror("記録できません", "別の依頼を処理中です．終了後に再度照合してください．", parent=root)
+            return
+        except (OSError, ValueError, sqlite3.Error):
+            messagebox.showerror("記録できません", "実行ロックと履歴の保存先を確認してください．", parent=root)
+            return
+        if not recorded:
             messagebox.showerror("記録できません", "状態が変わりました．履歴を読み込み直してください．", parent=root)
         load_history_page(reset=True)
 

@@ -627,14 +627,14 @@ def _plan_draft_hint(exc):
     return "下書きJSONの項目と値を確認してください．"
 
 
-def main(argv=None):
+def main(argv=None, *, expected_ref=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if results.json_requested(argv):
-        return results.run_json("write", lambda: _main(argv))
-    return _main(argv)
+        return results.run_json("write", lambda: _main(argv, expected_ref=expected_ref))
+    return _main(argv, expected_ref=expected_ref)
 
 
-def _main(argv):
+def _main(argv, *, expected_ref=None):
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
@@ -769,6 +769,10 @@ def _main(argv):
     if command == "apply":
         return send(proposal, require_review=True, project=projects.proposal_project(path))
     if command == "retry":
+        if expected_ref is not None:
+            from .engine import fingerprint
+            if fingerprint(proposal) != expected_ref:
+                parser.error("選択した履歴と変更案が一致しません．元の提案ファイルを選択してください．")
         new_append = args["new_append"]
         prior_attempt = args["after_attempt"]
         if new_append != (prior_attempt is not None):

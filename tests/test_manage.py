@@ -82,14 +82,66 @@ class ManageTest(unittest.TestCase):
             self.assertEqual(cli.find_proposal(fingerprint(plan), root).name, "change.plan.json")
             self.assertIsNone(cli.find_proposal("0" * 64, root))
 
+    def test_retry_checks_loaded_proposal_before_send(self):
+        from spsheet_write import cli as write_cli
+        plan = ChangePlan(SID, "合成", {"入力": 4},
+                          [{"op": "write", "sheet": "入力", "range": "A1", "values": [["x"]]}])
+        with tempfile.TemporaryDirectory() as folder, patch.object(write_cli, "send") as send:
+            path = Path(folder) / "proposal.json"
+            plan.save(path)
+            with self.assertRaises(SystemExit):
+                write_cli.main(["retry", str(path)], expected_ref="0" * 64)
+            send.assert_not_called()
+            write_cli.main(["retry", str(path)], expected_ref=fingerprint(plan))
+            send.assert_called_once()
+            self.assertTrue(send.call_args.kwargs["retry"])
+
     def test_recorded_resolution_never_sends_and_sets_retry_or_dedup(self):
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(access, "home", return_value=Path(folder)))
         for applied, state, retry in ((True, "APPLIED", False), (False, "REJECTED_NOT_APPLIED", True)):
-            attempt_id = self.store.create_attempt(SID, "sheets_write", state="UNKNOWN")
+            plan = ChangePlan(SID, "合成", {"入力": 4},
+                              [{"op": "write", "sheet": "入力", "range": "A1", "values": [[applied]]}])
+            digest = self.store.claim(plan)
+            attempt_id = self.store.attempt_for(digest)
+            self.store.transition_attempt(attempt_id, "PREPARED", "REVIEW")
+            self.store.start_send(digest, plan, attempt_id=attempt_id)
+            with access.exclusive(Path(folder)), self.assertRaises(access.Busy):
+                cli.record_resolution(self.store, attempt_id, "DISPATCHING", applied=False)
+            self.assertTrue(self.store.close_attempt(digest, attempt_id, "結果未確認", "UNKNOWN"))
+            with self.store.db:
+                self.store.db.execute("UPDATE jobs SET status='確認中' WHERE digest=?", (digest,))
+            self.assertFalse(cli.record_resolution(self.store, attempt_id, "UNKNOWN", applied=applied))
+            self.assertEqual(self.store.attempt(attempt_id)[6], "UNKNOWN")
+            with self.store.db:
+                self.store.db.execute("UPDATE jobs SET status='結果未確認' WHERE digest=?", (digest,))
             self.assertTrue(cli.record_resolution(self.store, attempt_id, "UNKNOWN", applied=applied))
             row = self.store.attempt(attempt_id)
             self.assertEqual((row[6], cli.retry_offered(row[5], row[6])), (state, retry))
             # A stale state is not overwritten.
             self.assertFalse(cli.record_resolution(self.store, attempt_id, "UNKNOWN", applied=applied))
+            self.assertEqual(bool(self.store.claim_retry(plan)), retry)
+
+    def test_partial_resolution_preserves_prior_jobs_and_releases_only_unsent_selection(self):
+        from spsheet_write.changes import approval_groups, selected_plan
+        plan = ChangePlan(SID, "合成", {"入力": 4}, [
+            {"op": "write", "sheet": "入力", "range": cell, "group": cell, "values": [[1]]}
+            for cell in ("A1", "C3")])
+        chosen = selected_plan(plan, approval_groups(plan), [True, False])
+        original = self.store.claim(plan)
+        digest = original
+        for applied in (False, True):
+            attempt = self.store.attempt_for(digest)
+            self.store.transition_attempt(attempt, "PREPARED", "REVIEW")
+            self.store.start_send(digest, chosen, attempt_id=attempt, total_count=2,
+                                  retry_of=original if applied else None)
+            self.assertTrue(self.store.resolve_write(attempt, "DISPATCHING", applied=applied))
+            self.assertEqual(self.store.attempt_for(original), attempt)
+            digest = self.store.claim_retry(plan)
+            self.assertEqual(bool(digest), not applied)
+        self.assertIsNone(self.store.claim(chosen))
+        self.assertEqual(self.store.db.execute("SELECT status FROM jobs WHERE digest=?",
+                                               (original,)).fetchone(), ("未適用を確認",))
 
     def test_read_only_comparison_checks_identity_and_selected_operations(self):
         plan = ChangePlan(SID, "合成比較", {"sheet_id:4": 4}, [
@@ -224,12 +276,13 @@ class ManageTest(unittest.TestCase):
             history.selection_set(iid)
             window.update()
             self.assertTrue(button(window, "変更案を人が再確認").instate(["!disabled"]))
-            with patch("tkinter.filedialog.askopenfilename", return_value="C:/synthetic/proposal.json"), \
+            path = Path("synthetic/proposal.json")
+            with patch.object(cli, "find_proposal", return_value=path), \
                  patch("spsheet_write.cli.main", return_value=0) as retry:
                 button(window, "変更案を人が再確認").invoke()
-                retry.assert_called_once_with(["retry", "C:/synthetic/proposal.json"])
+                retry.assert_called_once_with(["retry", str(path)], expected_ref="d" * 64)
 
-            def refuse(_argv):
+            def refuse(_argv, *, expected_ref):
                 # The nested review owns input; argparse refusal must not end the dashboard.
                 self.assertEqual(window.state(), "withdrawn")
                 raise SystemExit(2)
