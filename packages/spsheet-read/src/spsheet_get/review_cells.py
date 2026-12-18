@@ -597,6 +597,8 @@ class CommandDialog(tk.Toplevel):
 
 class CellReview:
     fetch_delay = 120  # ms to wait after the last scroll before reading the cells now in view
+    ignore_proposed_masks = False
+    ignore_masks_button: ttk.Button | None = None
 
     def __init__(self, root: tk.Tk | tk.Toplevel, client_factory=None, worker=None, suggestion: Suggestion | None = None,
                  share: bool = False, on_title=None, *, mask_sheet_names: bool = False, pseudonyms=None,
@@ -604,6 +606,8 @@ class CellReview:
         self.root = root
         self.suggestion = suggestion or Suggestion()
         self._resolved_suggestion: Suggestion | None = None
+        self.ignore_proposed_masks = False
+        self.ignore_masks_button: ttk.Button | None = None
         self.on_title = on_title
         self.mask_sheet_names = mask_sheet_names
         self.pseudonyms = pseudonyms
@@ -934,6 +938,7 @@ class CellReview:
     def refresh_suggestions(self) -> None:
         self.description_box = None
         self.reason_button = None
+        self.ignore_masks_button = None
         for child in self.proposal.winfo_children():
             child.destroy()
         s = self.active_suggestion()
@@ -966,8 +971,11 @@ class CellReview:
             ttk.Button(row, text="全提案を追加", style="Primary.TButton",
                        command=self.approve_suggestion).pack(side="right")
             if s.groups or s.mask_rules:
-                ttk.Button(row, text="提案どおり仮名化…", style="Soft.TButton",
-                           command=lambda: self.change_mask(proposed=True)).pack(side="right", padx=(0, 4))
+                label = "AIの仮名化を使う" if self.ignore_proposed_masks else "AIの仮名化を無視"
+                self.ignore_masks_button = ttk.Button(
+                    row, text=label, style="Soft.TButton", command=self.toggle_ignore_proposed_masks,
+                )
+                self.ignore_masks_button.pack(side="right", padx=(0, 4))
             ttk.Button(row, text="この範囲を追加", style="Soft.TButton",
                        command=select_one).pack(side="right", padx=(0, 4))
             ttk.Button(row, text="移動", width=5, command=go).pack(side="right", padx=(0, 4))
@@ -1020,10 +1028,46 @@ class CellReview:
             self.grid.move_to(requested.first_row, requested.first_col)
         self.range_text.set(requested.cells_a1)
 
+    def _active_mask_proposal(self) -> Suggestion | None:
+        if self.ignore_proposed_masks:
+            return None
+        suggestion = self.active_suggestion()
+        return suggestion if (suggestion.groups or suggestion.mask_rules) else None
+
+    def toggle_ignore_proposed_masks(self) -> None:
+        if self._batch_job or self._selection_job:
+            self.status.set("処理が完了するか，中止してから切り替えてください．")
+            return
+        self.ignore_proposed_masks = not self.ignore_proposed_masks
+        if self.ignore_masks_button is not None:
+            self.ignore_masks_button.configure(
+                text="AIの仮名化を使う" if self.ignore_proposed_masks else "AIの仮名化を無視"
+            )
+        if self.ignore_proposed_masks:
+            proposal = self.active_suggestion()
+            areas = [area for area, _ in proposal.groups] + [rule[0] for rule in proposal.mask_rules]
+            cleared = {
+                key: None
+                for key in self.store.mask_targets([(area, None) for area in dict.fromkeys(areas)])
+                if self.store.is_masked(key)
+            }
+            if cleared:
+                self._begin_undo()
+                self.store.apply_groups(cleared)
+                self._commit_undo()
+                self.refresh_selection()
+                self.status.set(
+                    f"AIの仮名化提案を無視します（{len(cleared)} 件の仮名化を解除．Ctrl+Z で元に戻せます）"
+                )
+            else:
+                self.status.set("AIの仮名化提案を無視します．提案を追加しても仮名化しません．")
+        else:
+            self.status.set("AIの仮名化提案を有効に戻しました．提案を追加すると仮名化も適用されます．")
+
     def select_suggested_range(self, area: CellRange) -> None:
         self.show_suggested(area)
         if area in self.active_suggestion().ranges and self._sheet_by_title(area.sheet):
-            self._add_ranges([area])
+            self._add_ranges([area], mask_proposal=self._active_mask_proposal())
 
     def approve_suggestion(self) -> None:
         """One explicit addition; do not replace choices outside the proposal."""
@@ -1032,7 +1076,7 @@ class CellReview:
         if not valid:
             self.status.set("追加できる提案範囲がありません．対象のシートを確認してください．")
             return
-        self._add_ranges(valid)
+        self._add_ranges(valid, mask_proposal=self._active_mask_proposal())
 
     def _add_ranges(self, areas, *, mask_proposal=None) -> None:
         def finish():
@@ -1053,12 +1097,12 @@ class CellReview:
                                    "rule_index": 0, "rule_chunk": 0, "timer": None}
             button = getattr(self, "cancel_load_button", None)
             if button is not None:
-                button.configure(text="仮名化中止" if mask_proposal else "追加中止")
+                button.configure(text="追加中止")
             self._show_cancel_load(True)
             self._add_next_selection_chunk()
 
         label = "，".join(a.a1 for a in areas[:2]) + (" ほか" if len(areas) > 2 else "")
-        self._load_ranges_then(areas, finish, label=label, action="仮名化" if mask_proposal else None)
+        self._load_ranges_then(areas, finish, label=label)
 
     def _add_next_selection_chunk(self) -> None:
         job = getattr(self, "_selection_job", None)
@@ -1068,31 +1112,28 @@ class CellReview:
             self._apply_regex_masks(job)
             return
         area = job["chunks"][job["index"]]
-        if not job["mask"]:
-            self.store.include_loaded_blanks(area)
+        self.store.include_loaded_blanks(area)
         keys = set(self.store.selectable_keys_in(area))
+        job["added"] += self.store.set_selected(keys, True)
         if job["mask"]:
             self.store.apply_groups({key: name for key, name in self.store.mask_targets(job["mask"].groups).items()
                                      if key in keys})
-        else:
-            job["added"] += self.store.set_selected(keys, True)
         job["selected"] += len(keys)
-        for area, group, mode, query in job["rules"]:
+        for rule_area, group, mode, query in job["rules"]:
             if mode == "正規表現":
                 continue
             matcher = query.__eq__ if mode == "完全一致" else lambda value, q=query: q in value
             matches = {}
             for key in keys:
                 candidate = self.store.get(*key)
-                if (area.contains(key) and candidate and candidate.value_type in ("string", "number")
+                if (rule_area.contains(key) and candidate and candidate.value_type in ("string", "number")
                         and matcher(str(candidate.value))):
                     matches[key] = group
             self.store.apply_groups(matches)
         job["masked"] += sum(self.store.is_masked(key) for key in keys)
         job["index"] += 1
         job["processed"] += area.size
-        action = "仮名化" if job["mask"] else "追加"
-        self.status.set(f"{job['label']} を{action}中…（{job['processed']:,}/{job['total']:,} セル）")
+        self.status.set(f"{job['label']} を追加中…（{job['processed']:,}/{job['total']:,} セル）")
         if job["index"] >= len(job["chunks"]):
             self._apply_regex_masks(job)
         else:
@@ -1132,7 +1173,7 @@ class CellReview:
                         self.cancel_batch_load(quiet=True)
                         self.refresh_selection()
                         detail = str(exc) if isinstance(exc, ValueError) else "仮名化条件を照合できませんでした．"
-                        self.status.set(f"仮名化を元に戻しました．{detail}")
+                        self.status.set(f"追加と仮名化を元に戻しました．{detail}")
                         return
                     matches = {matched_keys[index]: name for index in indices}
                     current["masked"] += sum(not self.store.is_masked(key) for key in matches)
@@ -1144,7 +1185,7 @@ class CellReview:
                 except Exception as exc:
                     self.cancel_batch_load(quiet=True)
                     self.refresh_selection()
-                    self.status.set("条件を照合できなかったため，仮名化を元に戻しました．")
+                    self.status.set("条件を照合できなかったため，追加と仮名化を元に戻しました．")
                 return
             job["rule_index"] += 1
             job["rule_chunk"] = 0
@@ -1161,9 +1202,6 @@ class CellReview:
                 button.configure(text="読み込み中止")
             self._show_cancel_load(False)
             self.refresh_selection()
-            if job["mask"]:
-                self.status.set(f"提案範囲の仮名化を完了しました．{self.target_label}は変わりません．Ctrl+Z で元に戻せます．")
-                return
             self.status.set(f"{job['label']}：{self.target_label}に {job['added']} 件追加．範囲内の対象は計 {job['selected']} 件"
                             f"（仮名 {job['masked']} 件）．Ctrl+Z で元に戻せます．")
 
@@ -1739,7 +1777,7 @@ class CellReview:
             ("列見出し境界ドラッグ", "その列の幅だけを変更（ダブルクリックで戻す）"),
             ("左上「全範囲」／Ctrl+A", "現在のシート全体を選択範囲にする"),
             ("Insert / Delete", "選択範囲を追加／除外（提案セルの見送り，表にフォーカス時）"),
-            ("Ctrl+Shift+A / Alt+A", "全提案の範囲を追加（仮名化は別操作）"),
+            ("Ctrl+Shift+A / Alt+A", "全提案を追加（AIの仮名化提案も適用）"),
             ("範囲入力 + Enter", "先頭へ移動．Shift+Enter は追加"),
             ("Ctrl+Z / Ctrl+Y", "選択・仮名化操作を元に戻す／やり直す"),
             ("右クリック", "列・行・シート選択や仮名化のメニューを表示"),
@@ -1930,16 +1968,9 @@ class CellReview:
         entry.focus_set()
         return "break"
 
-    def change_mask(self, *, clear=False, proposed=False, all_sheets=False) -> None:
+    def change_mask(self, *, clear=False, all_sheets=False) -> None:
         if self._batch_job or self._selection_job:
             self.status.set("処理が完了するか，中止してから仮名化してください．")
-            return
-        if proposed:
-            proposal = self.active_suggestion()
-            if messagebox.askokcancel("仮名化の確認", proposal.description() +
-                                      f"\n提案に沿って仮名化します．{self.target_label}は変わりません．", parent=self.root):
-                ranges = [area for area, _ in proposal.groups] + [rule[0] for rule in proposal.mask_rules]
-                self._add_ranges(list(dict.fromkeys(ranges)), mask_proposal=proposal)
             return
         try:
             name = None if clear else group_name(self.group.get())
@@ -2098,11 +2129,12 @@ class CellReview:
         mismatch = sum(self.store.is_selected(k) and self.store.group_for(k) != group
                        for k, group in expected.items())
         issues = self.store.warnings()
-        if any(not self.store.is_masked(k) and self.store.get(*k).value_type in ("string", "number")
-               for area, *_ in suggestion.mask_rules for k in self.store.selected_keys_in(area)):
-            issues.append("仮名化条件の提案範囲に元の値が残っています．条件と共有内容を確認してください．")
-        if mismatch:
-            issues.append(f"提案された仮名化と異なるセルが {mismatch} 件あります．真偽値・空欄は仮名化できません．")
+        if not self.ignore_proposed_masks:
+            if any(not self.store.is_masked(k) and self.store.get(*k).value_type in ("string", "number")
+                   for area, *_ in suggestion.mask_rules for k in self.store.selected_keys_in(area)):
+                issues.append("仮名化条件の提案範囲に元の値が残っています．条件と共有内容を確認してください．")
+            if mismatch:
+                issues.append(f"提案された仮名化と異なるセルが {mismatch} 件あります．真偽値・空欄は仮名化できません．")
         issues.extend(proposal_issues(self.store, suggestion.ranges, self._sheet_bounds()))
         proposed = proposal_keys(suggestion.ranges)
         inside = sum(map(self.store.is_selected, proposed))

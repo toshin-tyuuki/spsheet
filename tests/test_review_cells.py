@@ -1348,33 +1348,28 @@ class ScreenTest(unittest.TestCase):
         self.assertIsNone(self.app.store._pending_undo)
         self.assertEqual(self.app._undo_stack, [])
 
-    def test_conditional_mask_before_add_keeps_nonmatching_cells_plain(self):
+    def test_conditional_mask_applies_with_approve_and_keeps_nonmatching_cells_plain(self):
         area = parse_range("'名簿'!A2:A3")
         self.make_suggested(rc.Suggestion(SID, (area,), mask_rules=((area, "氏名", "正規表現", "^サンプル2$"),)))
-        with mock.patch.object(rc.messagebox, "askokcancel", return_value=True):
-            self.app.change_mask(proposed=True)
-        self.settle()
-        self.assertEqual(self.app.store.count, 0)
         self.app.approve_suggestion()
+        self.settle()
         self.assertEqual([c.value for c in self.app.store.selected_candidates()], ["〈仮名1〉", "サンプル3"])
         self.app.undo()
-        self.assertTrue(self.app.store.is_masked(("名簿", 2, 1)))
+        self.assertEqual(self.app.store.count, 0)
+        self.assertFalse(self.app.store.is_masked(("名簿", 2, 1)))
 
-    def test_regex_mask_failure_rolls_back_only_the_pending_masks(self):
+    def test_regex_mask_failure_rolls_back_pending_addition_and_masks(self):
         area = parse_range("'名簿'!A1:A2")
         self.make_suggested(rc.Suggestion(SID, (area,), mask_rules=((area, "受講者", "正規表現", "^N"),)))
         pending = []
         self.app.worker = SimpleNamespace(submit=lambda work, done: pending.append((work, done)))
-        self.app._add_ranges([area])
-        self.assertEqual(pending, [])
-        with mock.patch.object(rc.messagebox, "askokcancel", return_value=True):
-            self.app.change_mask(proposed=True)
+        self.app.approve_suggestion()
         self.assertEqual(self.app.store.count, 2)
         self.assertEqual(self.app.store.masked_count, 0)
         self.assertEqual(len(pending), 1)
         _work, done = pending.pop()
         done(None, ValueError("正規表現の照合を中止しました．検索する範囲または条件を絞ってください．"))
-        self.assertEqual(self.app.store.count, 2)
+        self.assertEqual(self.app.store.count, 0)
         self.assertEqual(self.app.store.masked_count, 0)
         self.assertIn("元に戻しました", self.app.status.get())
 
@@ -1414,25 +1409,34 @@ class ScreenTest(unittest.TestCase):
         self.app.clear_current_sheet()
         self.assertEqual(self.app.store.count, 34)
 
-    def test_proposed_selection_and_masking_are_independent_across_sheets(self):
+    def test_approve_suggestion_applies_selection_and_masks_across_sheets_and_can_ignore(self):
         areas = (parse_range("'名簿'!A2:B4"), parse_range("'評価'!A2:B4"))
         groups = tuple((parse_range(f"'{a.sheet}'!A2:A4"), "生徒") for a in areas)
         self.make_suggested(rc.Suggestion(SID, areas, groups=groups))
         # On launch, nothing is auto-selected.
         self.assertEqual(self.app.store.count, 0)
-        with mock.patch.object(rc.messagebox, "askokcancel", return_value=True):
-            self.app.change_mask(proposed=True)
-        self.settle()
-        self.assertEqual(self.app.store.count, 0)
-        self.assertTrue(self.app.store.is_masked(("評価", 3, 1)))
         self.app.approve_suggestion()
         self.settle()
         self.assertEqual(self.app.store.count, 12)
         self.assertEqual(self.app.store.masked_count, 6)
         self.assertEqual(self.app.store.sheet_count, 2)
+        self.assertTrue(self.app.store.is_masked(("評価", 3, 1)))
+        # Ignoring proposed masks clears masks in proposed ranges and skips them on future additions.
+        self.app.toggle_ignore_proposed_masks()
+        self.assertTrue(self.app.ignore_proposed_masks)
+        self.assertEqual(self.app.store.count, 12)
+        self.assertEqual(self.app.store.masked_count, 0)
+        self.app.undo()
+        self.assertEqual(self.app.store.masked_count, 6)
         # Reversible with Undo
         self.app.undo()
         self.assertEqual(self.app.store.count, 0)
+        self.assertEqual(self.app.store.masked_count, 0)
+        # Adding while ignoring proposed masks keeps cells unmasked.
+        self.app.approve_suggestion()
+        self.settle()
+        self.assertEqual(self.app.store.count, 12)
+        self.assertEqual(self.app.store.masked_count, 0)
 
     def test_confirm_dialog_search_and_filter(self):
         self.load()
@@ -1553,23 +1557,23 @@ class ScreenTest(unittest.TestCase):
             app.change_mask(all_sheets=True, clear=True)
         self.assertEqual((app.store.count, app.store.masked_count), (3, 0))
 
-    def test_proposed_group_never_selects_or_masks_other_cells(self):
+    def test_select_suggested_range_masks_only_that_range_and_respects_ignore(self):
         areas = (parse_range("'名簿'!A2:B4"), parse_range("'評価'!A2:B4"))
         groups = tuple((parse_range(f"'{a.sheet}'!A2:A4"), "生徒") for a in areas)
         self.make_suggested(rc.Suggestion(SID, areas, groups=groups))
         app = self.app
-        for area in areas:
-            app.show_suggested(area)
-            self.settle()
-            app.store.set_selected([(area.sheet, 2, 1), (area.sheet, 2, 2)], True)
-        with mock.patch.object(rc.messagebox, "askokcancel", return_value=False):
-            app.change_mask(proposed=True)
-        self.assertEqual(app.store.masked_count, 0)
-        with mock.patch.object(rc.messagebox, "askokcancel", return_value=True):
-            app.change_mask(proposed=True)
-        self.assertEqual([c.value for c in app.store.selected_candidates()], ["〈仮名1〉", 20, "〈仮名1〉", 20])
-        self.assertIn("2/6", app.range_choices.get())
+        app.select_suggested_range(areas[0])
+        self.settle()
+        self.assertEqual(app.store.count, 6)
+        self.assertEqual(app.store.masked_count, 3)
+        self.assertFalse(app.store.is_masked(("評価", 2, 1)))
+        self.assertIn("6/6", app.range_choices.get())
         self.assertEqual(app.grid.proposals, areas)
+        app.toggle_ignore_proposed_masks()
+        app.select_suggested_range(areas[1])
+        self.settle()
+        self.assertEqual(app.store.count, 12)
+        self.assertEqual(app.store.masked_count, 0)
 
     def test_mask_before_selection_exclusion_and_undo(self):
         self.load()
