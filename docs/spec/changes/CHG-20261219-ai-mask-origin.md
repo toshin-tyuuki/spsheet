@@ -3,9 +3,9 @@ generated_by: system-spec-writer
 doc_type: change
 id: CHG-20261219-ai-mask-origin
 title: "AI提案の無視で手動仮名化を解除しない"
-status: open
+status: done
 created: 2026-12-19
-closed:
+closed: 2026-12-19
 touches: [BR-007, screens, read-publication, read-tests]
 branch:
 released_in:

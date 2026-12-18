@@ -42,18 +42,18 @@ unit: core
 
 〔コード: core/access.py:364–419，core/access_scopes.py，core/projects.py，read/publication.py〕
 
-`projects.direct` は検査対象のシンボリックリンクとジャンクションを拒否する．`_private_file` は非メモリの履歴DB，`errors.log`，`execution.lock` について同じリンク検査に加え，既存ハードリンクも拒否する．`access.run` は保存領域の作成前後に検査する．〔コード: core/projects.py:24，core/access.py:113,731–779〕
+`projects.direct` は検査対象のシンボリックリンクとジャンクションを拒否する．`projects.component` は非文字列も拒否する．`_private_file` は非メモリの履歴DB，`errors.log`，`execution.lock` について同じリンク検査に加え，既存ハードリンクも拒否する．`exclusive` は拡張エラーコードを含めて `exc.sqlite_errorcode & 0xFF` を `SQLITE_BUSY`・`SQLITE_LOCKED` と照合する．`access.run` は保存領域の作成前後に検査する．〔コード: core/projects.py:11-24，core/access.py:113,755-779〕
 
 ## 3. 永続化と復旧
 <!-- section: core-ledger -->
 
-`Store` は空のDBを `BEGIN IMMEDIATE` で初期化し，SQLite の `user_version` を7に設定する．既存DBを開く場合は版7であることを確認する．形式が違う場合は変更せずに拒否し，初期化に失敗した場合は接続を閉じて例外を返す．v6（v0.6.0）からの更新には一度限りの移行スクリプトを使う．〔コード: core/access.py:113–152〕
+`Store` は接続時に `PRAGMA foreign_keys = ON` を有効化（`attempts(attempt_id)` への `REFERENCES` を宣言する `gas_candidate_intents`，`append_attempts`，`new_append_authorizations`，`publication_intents`，`attempt_reasons`，`attempt_stages` の6テーブルに適用）し，空のDBを `BEGIN IMMEDIATE` で初期化して SQLite の `user_version` を7に設定する．既存DBを開く場合は版7であることを確認する．形式が違う場合は変更せずに拒否し，初期化に失敗した場合は接続を閉じて例外を返す．`find_attempt` は同一秒の試行を安定して選ぶため `ORDER BY created DESC, attempt_id DESC` とする．v6（v0.6.0）からの更新には一度限りの移行スクリプトを使う．〔コード: core/access.py:148-163,261-284,592-596〕
 
 | 記録 | 対応関係 | 確認する記録 |
 |---|---|---|
 | `jobs`，`attempts` | 受付済みの変更と個々の試行．依頼，変更案，試行の識別子 | 再確認のたびに新しい試行を作る |
 | `reservation_owners`，`append_reservations` | 選択した操作や追記内容を，予約した試行に紐づける | 一部だけ適用した場合は元の変更案と選択した操作の両方を確認する |
-| `write_vetoes`，`write_veto_members`，`write_veto_labels` | 却下したSheetsの変更の組と各組に含まれる操作，GASの編集，管理画面に出す却下内容の要約（`write/engine.py` の派生 `Store` が管理） | 管理画面から解除するまで再依頼を止める．要約は人の画面だけに表示．v6→v7移行でも保持 |
+| `write_vetoes`，`write_veto_members`，`write_veto_labels` | 却下したSheetsの変更の組と各組に含まれる操作，GASの編集，読み取り却下（`read:structure`，`read:gas`），管理画面に出す却下内容の要約（`write_vetoes` と `write_veto_labels` のDDLは `access.Store._ensure_veto_tables()` で共有） | 管理画面から解除するまで再依頼を止める．要約は人の画面だけに表示．v6→v7移行でも保持 |
 | `publication_intents` | 案件識別子，種別，相対位置，ダイジェスト，判断根拠と状態 | 公開予定の記録と公開完了の記録を区別する |
 | `gas_candidate_intents` | 試行，候補識別子，候補ダイジェスト，元世代 | 配置処理が中断した場合の照合材料 |
 | `attempt_reasons`，`attempt_stages` | 試行と理由・処理段階 | 画面の説明と機械可読形式の結果を結ぶ |
@@ -62,7 +62,7 @@ unit: core
 
 ### 3.1 依頼者に返す情報
 
-`Outcome.project` は内部の試行記録から依頼者に返す項目（`spsheet.result/7`）を選ぶ．応答には依頼照合番号 `request_ref` を含める．内部の試行IDは返さない．`phase=terminal` は応答の終了を表す．変更や公開の結果は `effect`，履歴の確定状況は `history`，次の対応は `safe_next` で確認する．読み取りで共有しなかったセルの位置は `denied_cells` と `skipped_cells`，書き込みで却下した操作は `denied_ops` として返す．確認画面の任意の申し送りは [feedback.py](../../packages/spsheet-core/src/spsheet_core/feedback.py) で検証し（1件につき1行で500文字以内，合計4,000文字以内，`target` は全体 `0` または1始まりの個別番号），同じ `request_ref` の `feedback` だけで返して履歴DBには保存しない．BR-023 を参照．〔コード: core/outcome.py の Outcome.project，core/feedback.py〕
+`Outcome.project` は内部の試行記録から依頼者に返す項目（`spsheet.result/7`）を選ぶ．`json_requested` は `--` より前の `--result-format=json` または連続する `--result-format json` のみに反応する．応答には依頼照合番号 `request_ref` を含める．内部の試行IDは返さない．`phase=terminal` は応答の終了を表す．変更や公開の結果は `effect`，履歴の確定状況は `history`，次の対応は `safe_next` で確認する．読み取りで共有しなかったセルの位置は `denied_cells` と `skipped_cells`，書き込みで却下した操作は `denied_ops` として返す．確認画面の任意の申し送りは [feedback.py](../../packages/spsheet-core/src/spsheet_core/feedback.py) で検証し（1件につき1行で500文字以内，合計4,000文字以内，`target` は全体 `0` または1始まりの個別番号．`outcome.run_json` でも `notes.validate` を通す），同じ `request_ref` の `feedback` だけで返して履歴DBには保存しない．BR-023 を参照．〔コード: core/outcome.py の Outcome.project・json_requested・run_json，core/feedback.py〕
 
 | 状況 | 応答の例 | 解釈 |
 |---|---|---|
@@ -75,7 +75,7 @@ unit: core
 ## 4. 接続と回帰テスト
 <!-- section: core-tests -->
 
-[Google接続](../../packages/spsheet-core/src/spsheet_core/google.py)では，読み取り用の `RetryingReader` は，429・500・502 のAPIエラーを初回の後に最大5回再試行する．待機は指数増加に乱数を加え，上限64秒．グリッドの分割は [read](read.md) 側で別に行う．書き込み側は予約前に認証更新を済ませ，自動更新による再送とリダイレクトを抑止する．BR-018 を参照．〔コード: core/google.py:17,83,112,179,197〕
+[Google接続](../../packages/spsheet-core/src/spsheet_core/google.py)では，読み取り用の `RetryingReader` は，`exc.response.status_code`（取得できない場合のみ `exc.code`）で429・500・502のAPIエラーを判定し，初回の後に最大5回再試行する．待機は指数増加に乱数を加え，上限64秒．`_matches_batch_reply` は `duplicateSheet` のID・名前一致も検証し，条件付き書式の更新では `body.get("index")` を使う．グリッドの分割は [read](read.md) 側で別に行う．書き込み側は予約前に認証更新を済ませ，自動更新による再送とリダイレクトを抑止する．BR-018 を参照．〔コード: core/google.py:89-96,149-183〕
 
 | テスト | 変更後に確認する事象 |
 |---|---|
@@ -93,7 +93,7 @@ unit: core
 
 `guard.main` は標準入力のツールイベントを `read_event` で共通操作へ変換し，`decide` が保護方針を判定する．Codex・Claude Code形式とAntigravity形式を扱い，BashはTree-sitter，PowerShellは `pwsh` の構文解析器でコマンド列を取り出す．拒否時は各ハーネス形式の応答を返し，Antigravity形式では許可も明示する．対象コマンドを実行したり，指定ファイルの内容を開いたりはしない．〔コード: core/guard.py:294,1146–1204，core/guard_syntax.py:24–100〕
 
-認証情報，許可・履歴・個人保存領域，受け取った共有値の書き込み，Google APIへの直接通信，人が行う管理・適用操作を拒否する．通常モードではソース・フック本体の変更も拒否する．`SPSHEET_GUARD_DEV=1` の開発モードでは一部の開発操作を許可するが，人専用操作や認証情報の保護は残る．モードの切替は人が行う．〔コード: core/guard.py:1020–1143，core/protection.py:50〕
+認証情報，許可・履歴・個人保存領域，受け取った共有値の書き込み，Google APIへの直接通信，人が行う管理・適用操作を拒否する．`restricted()` は `spsheet_core.access_scopes` も制限対象とし，`ENV_PATH_COMMANDS`（`copy-item`・`move-item`・`new-item`・`add-content`・`out-file`・`rename-item`・`rni`・`test-path`・`select-string`・`sls` 等を含む）はいずれかの引数に `env:` を含む場合に全展開引数を検査する．通常モードではソース・フック本体の変更も拒否する．`SPSHEET_GUARD_DEV=1` の開発モードでは一部の開発操作を許可するが，人専用操作や認証情報の保護は残る．モードの切替は人が行う．〔コード: core/guard.py:1016-1120，core/protection.py:50〕
 
 イベント形式や構文を解釈できない場合と解析器が利用できない場合は拒否する．このフックは届いた操作イベントを検査する誤操作防止策であり，サンドボックスではない．設定が無効・未登録の環境や，ファイルへ保存後に実行する任意コードまでは検査できない．実ハーネスでの有効性は導入環境ごとに確認する．〔コード: core/guard.py:1176–1206，core/guard_syntax.py〕〔資料: docs/developer/hooks.md，判定の仕組み〕
 

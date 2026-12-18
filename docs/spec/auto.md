@@ -6,7 +6,7 @@ profile: system
 mode: analysis
 status: draft
 created: 2026-12-17
-updated: 2026-12-18
+updated: 2026-12-19
 settings: ../../spec-settings.yaml
 unit: auto
 ---
@@ -29,10 +29,10 @@ spsheet の `spsheet-auto` は人が用途別に起動する．管理画面と�
 
 管理画面の補助機能はいずれも自動送信や自動確定を行わない．〔コード: auto/cli.py の diagnostic_text・run_local_environment_checks・compare_unresolved_write・dashboard，auto/diagnostics.py，core/receiver.py，auto/server.py〕
 
-- **仮名の共有**: `cell_exports.export_project_pseudonyms` / `import_project_pseudonyms` で案件の仮名生成情報を書き出すか，取り込む．同じ鍵で対応が矛盾しなければ再度取り込める．
-- **結果不明の書き込みの照合**: `compare_unresolved_write` が `UNKNOWN` / `DISPATCHING` の `sheets_write` 試行に対し，提案参照，スプレッドシートID，送信した操作の番号が一致することを確認し，提案の値・数式をシートの現在値と比較する．一致だけで適用済みと判定せず，再送もしない．人が変更履歴を確認して適用の有無を記録する．
-- **復旧と却下解除**: 見送った試行や未適用を確認した試行などから，人が `spsheet-write retry` を起動できる（`retry_offered`）．`restore_veto` は選んだ却下記録だけを削除し，変更案は送信しない．
-- **診断と動作環境**: `diagnostic_text` は版とOSを出力し，試行を選んだ場合は試行ID，操作，状態，段階，理由，`effect`，`resolution` を加える．シートIDや本文は含めない．`run_local_environment_checks` は既存のTkルートを流用して `diagnostics.checks` を実行し，鍵・設定・履歴・実シート接続は検査しない．
+- **仮名の共有**: `cell_exports.export_project_pseudonyms` / `import_project_pseudonyms` で案件の仮名生成情報を書き出すか，16MB上限付きで取り込む．同じ鍵で対応が矛盾しなければ再度取り込める．
+- **結果不明の書き込みの照合**: `compare_unresolved_write` が `UNKNOWN` / `DISPATCHING` の `sheets_write` 試行に対し，提案参照，スプレッドシートID，送信した操作の番号が一致することを確認し，提案の値・数式をシートの現在値と比較する．一致だけで適用済みと判定せず，再送もしない．人が変更履歴を確認して適用の有無を `access.exclusive` 下の `store.resolve_write` で原子的に記録する．
+- **復旧と却下解除**: 見送った試行や未適用を確認した試行などから，人が `expected_ref` を伴って `spsheet-write retry` を起動できる（`retry_offered`）．`manage_vetoes` は履歴タブで未選択時に許可タブの選択へフォールバックせず，対象名とIDを表示・確認して `access.exclusive` 下で `restore_veto` を呼ぶ（変更案は送信しない）．`open_selected_sheet` は独立型スクリプトのキーを除外する．
+- **診断と動作環境**: `diagnostic_text` は版とOSを出力し，試行を選んだ場合は試行ID，操作，状態，段階，理由，`effect`，`resolution` を加える．シートIDや本文は含めない．`diagnostics.checks` は `try/finally` でTkウィンドウを破棄し，`run_local_environment_checks` は既存のTkルートを流用して実行する．鍵・設定・履歴・実シート接続は検査しない．
 
 ## 2. 転送プロトコル
 <!-- section: auto-wire -->
@@ -63,8 +63,8 @@ sequenceDiagram
 ```
 
 - `listen` はループバックアドレスでOSが割り当てたポートを使う．受信プロセスの多重起動を防ぐロックを取得し，セッション情報を一時ファイルに書いてから既存の情報と置き換える．終了時には削除を試みる．このロックは個々の依頼で使う実行ロックとは別である．〔コード: auto/server.py，core/access.py:707〕
-- `encode` は無限大とNaNを拒否する．`receive` は改行を含めて4,000,000バイト以内の1行を読む．チャレンジと乱数は各32バイト．HMAC-SHA256の入力にはサーバー確認，依頼，結果を区別する接頭辞を使う．〔コード: core/receiver.py:23–70，auto/server.py:82〕
-- `dispatch` は疎通・版照会と業務依頼を分離する．読み取りは `execution.read_request`，書き込みは案件名・確認フラグの検査と `changes.plan_from_obj` を経由する．再確認と追記の再入力は転送経路に載せない．〔コード: auto/server.py:21–80，write/cli.py:469〕
+- `encode` は無限大とNaNを拒否する．`receive` は改行を含めて4,000,000バイト以内の1行を読む．送信側も上限超過時は接続前に `not_sent`（終了コード1）で停止する．チャレンジと乱数は各32バイト．HMAC-SHA256の入力にはサーバー確認，依頼，結果を区別する接頭辞を使う．〔コード: core/receiver.py:23-70,120-121，auto/server.py:82〕
+- `dispatch` は疎通・版照会と業務依頼を分離し，`type(text) is not bool` と非空時の `feedback.validate` を検査する．読み取りは `execution.read_request`，書き込みは案件名・確認フラグの検査と `changes.plan_from_obj` を経由する．再確認と追記の再入力は転送経路に載せない．〔コード: auto/server.py:21-80，write/cli.py:469〕
 
 ## 3. 結果と障害の切り分け
 <!-- section: auto-result -->

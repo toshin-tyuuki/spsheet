@@ -3,9 +3,9 @@ generated_by: system-spec-writer
 doc_type: change
 id: CHG-20261219-new-tab-blank-write
 title: "新規タブの空セルを削除扱いしない"
-status: open
+status: done
 created: 2026-12-19
-closed:
+closed: 2026-12-19
 touches: [BR-014, screens, write-approval, write-tests]
 branch:
 released_in:
