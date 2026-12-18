@@ -33,7 +33,13 @@ def close_on_failure(root, errors, timeout_ms=15000):
             pass
 
     root.report_callback_exception = fail
-    root.after(timeout_ms, fail, TimeoutError, TimeoutError(f"Tk test window still open after {timeout_ms} ms"), None)
+    timer = root.after(timeout_ms, fail, TimeoutError, TimeoutError(f"Tk test window still open after {timeout_ms} ms"), None)
+
+    def cancel_timeout(event):
+        if event.widget is root:
+            root.after_cancel(timer)
+
+    root.bind("<Destroy>", cancel_timeout, add="+")
 
 
 def raise_first(errors):

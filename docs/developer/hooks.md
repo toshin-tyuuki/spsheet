@@ -2,6 +2,8 @@
 
 実行前フック（[guard.py](../../packages/spsheet-core/src/spsheet_core/guard.py)）は，AIのツール呼び出しを実行前に検査し，誤操作を拒否する．保護対象は [protection.py](../../packages/spsheet-core/src/spsheet_core/protection.py) に定義する．Codex，Claude Code，Antigravityで同じ判定を使う．
 
+履歴DBの移行（`scripts/migrate_v5_to_v6.py`，`scripts/migrate_v6_to_v7.py`）も人専用である．フックの判定にかかわらずAIは実行しない．
+
 ## 保護の分担
 
 | 手段 | 担うこと | 保証できないこと |

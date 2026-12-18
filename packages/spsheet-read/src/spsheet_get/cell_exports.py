@@ -128,7 +128,7 @@ def import_project_pseudonyms(project, raw):
                        for slot, entries in index.items())):
             raise ValueError
     except (ValueError, TypeError, KeyError, json.JSONDecodeError):
-        raise ValueError("仮名生成ファイルの形式が正しくありません．") from None
+        raise ValueError("仮名生成情報のファイル形式が正しくありません．") from None
 
     with _registry() as db, db:
         identity = _pseudonym_identity(db, project)
@@ -145,7 +145,7 @@ def import_project_pseudonyms(project, raw):
         for slot, entries in index.items():
             merged = dict(current.get(slot, {}))
             if any(digest in merged and merged[digest] != label for digest, label in entries.items()):
-                raise ValueError("取り込む仮名の対応が既存の対応と一致しません．")
+                raise ValueError("取り込むファイルとこの案件で，仮名の対応が一致しません．")
             merged.update(entries)
             db.execute("INSERT OR REPLACE INTO name_index VALUES (?,?,?)",
                        (identity, slot, json.dumps(merged, ensure_ascii=False)))

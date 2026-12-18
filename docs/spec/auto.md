@@ -22,17 +22,17 @@ spsheet の `spsheet-auto` は人が用途別に起動する．管理画面と�
 
 | コマンド | 実行する処理 | 結果の読み方 |
 |---|---|---|
-| `manage` | `access.run(dashboard, manage=True)` で管理画面を開く | 許可・履歴・仮名生成情報の移出入・却下解除・未確認書き込みの比較・ローカル動作環境確認・診断コピーを扱う．送信側では開始しない |
+| `manage` | `access.run(dashboard, manage=True)` で管理画面を開く | 許可と履歴を管理し，仮名生成情報の移出入，却下の解除，結果不明の書き込みの照合，動作環境の確認，診断情報のコピーができる．送信側では開始しない |
 | `start` | `listen` で接続を待ち受け，接続ごとに `serve_one` を呼ぶ | 一度に1接続を処理．処理中に停止した場合は照合が必要 |
 | `check` | 作業場所，Python，パッケージ，Tk，保護状態を検査 | ローカル環境の検査．Googleの接続成功は判定しない |
 | `check-receiver` | 受信側への疎通を検査 | 業務依頼の適用結果は判定しない |
 
 管理画面の補助機能はいずれも自動送信や自動確定を行わない．〔コード: auto/cli.py の diagnostic_text・run_local_environment_checks・compare_unresolved_write・dashboard，auto/diagnostics.py，core/receiver.py，auto/server.py〕
 
-- **仮名の共有**: `cell_exports.export_project_pseudonyms` / `import_project_pseudonyms` で案件の仮名生成情報を書き出し・取り込みする（既存鍵の上書き不可）．
-- **未確認書き込みの照合**: `compare_unresolved_write` が `UNKNOWN` / `DISPATCHING` の `sheets_write` 試行に対し，提案参照・スプレッドシートID・送信対象操作番号の一致を確認したうえで，値・数式を読み取り専用で現在値と比較する．一致を適用証明や再送に使わない．
-- **復旧と却下解除**: 未送信試行から `spsheet-write retry` を起動でき（`retry_offered`），`restore_veto` で選んだ却下記録だけを削除する（送信はしない）．
-- **診断と動作環境**: `diagnostic_text` は版・OS・試行ID・操作・状態・`effect`・`resolution` のみを出力し，シートIDや本文を含めない．`run_local_environment_checks` は既存のTkルートを流用して `diagnostics.checks` を実行し，鍵・設定・履歴・実シート接続は検査しない．
+- **仮名の共有**: `cell_exports.export_project_pseudonyms` / `import_project_pseudonyms` で案件の仮名生成情報を書き出すか，取り込む．同じ鍵で対応が矛盾しなければ再度取り込める．
+- **結果不明の書き込みの照合**: `compare_unresolved_write` が `UNKNOWN` / `DISPATCHING` の `sheets_write` 試行に対し，提案参照，スプレッドシートID，送信した操作の番号が一致することを確認し，提案の値・数式をシートの現在値と比較する．一致だけで適用済みと判定せず，再送もしない．人が変更履歴を確認して適用の有無を記録する．
+- **復旧と却下解除**: 見送った試行や未適用を確認した試行などから，人が `spsheet-write retry` を起動できる（`retry_offered`）．`restore_veto` は選んだ却下記録だけを削除し，変更案は送信しない．
+- **診断と動作環境**: `diagnostic_text` は版とOSを出力し，試行を選んだ場合は試行ID，操作，状態，段階，理由，`effect`，`resolution` を加える．シートIDや本文は含めない．`run_local_environment_checks` は既存のTkルートを流用して `diagnostics.checks` を実行し，鍵・設定・履歴・実シート接続は検査しない．
 
 ## 2. 転送プロトコル
 <!-- section: auto-wire -->
@@ -87,5 +87,5 @@ spsheet の受信側は，依頼ごとに照合番号と結果を管理し，人
 spsheet の受信機能では，入力を受信側でも検査することと，通信が切れた時点に応じて結果を区別できることを確認する．〔コード: tests/test_receiver.py，tests/test_manage.py，tests/test_diagnostics.py〕
 
 - [test_receiver.py](../../tests/test_receiver.py) で直接実行への切替防止，再確認の転送拒否，送信後切断を確認する．
-- [test_manage.py](../../tests/test_manage.py) で管理画面単独の起動，未確定証跡の扱い，未確認書き込みの読み取り専用比較，却下解除，診断出力を確認する．
+- [test_manage.py](../../tests/test_manage.py) で管理画面の単独起動，履歴が未確定の場合の表示，結果不明の書き込みの照合，却下の解除，診断情報の出力を確認する．
 - [test_diagnostics.py](../../tests/test_diagnostics.py) と [test_formatting_and_diagnostics.py](../../tests/test_formatting_and_diagnostics.py) で環境診断と管理画面からのローカル動作環境確認を検証する．OSユーザーが異なる構成では，本編 Q-001 の確認が別途必要になる．

@@ -291,11 +291,14 @@ class GridView(ttk.Frame):
                 else:
                     text = self.read_state((title, row, col))
                     fill, fg = (ERROR_BG, ERROR_FG) if text == "取得失敗" else (LOADING_BG, DISABLED_FG)
+                masked = self.group_for((title, row, col))
                 if selected:
-                    masked = self.group_for((title, row, col))
                     fill, fg = (MASKED_BG, MASKED_FG) if masked else (SELECTED_BG, SELECTED_FG)
                     alias = self.aliases.get((title, row, col))
-                    text = f"{alias} {text}" if alias else "✓ " + text
+                    text = f"✓ {alias} {text}" if alias else "✓ " + text
+                    anchor, tx = "w", x + pad
+                elif masked:
+                    fg, text = MASKED_FG, f"〈{masked}〉 {text}"
                     anchor, tx = "w", x + pad
                 self.body.create_rectangle(x, y, right, y + self.cell_h, fill=fill, outline=BORDER, tags="cell")
                 if (title, row, col) in self.matches:

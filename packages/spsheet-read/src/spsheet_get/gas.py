@@ -947,7 +947,7 @@ class GasReview:
         self.share_button.configure(state="disabled")
         self.files.delete(0, "end")
         self.show()
-        self.summary.configure(text="ソースを処理できませんでした．ファイルを確認して「再読み込み」を押してください．")
+        self.summary.configure(text="GASソースを処理できませんでした．ファイルを確認して「再読み込み」を押してください．")
 
     def reload(self):
         previous_name = None

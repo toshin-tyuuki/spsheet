@@ -15,7 +15,7 @@ from spsheet_core import access, extract_id, outcome
 RECOVERY = {
     "DISPATCHING": "処理が続いている可能性があります．再送せず，実行側で処理が終わったかを確認し，対象の状態を調べてください．",
     "UNKNOWN": "再送せず，照合番号で依頼を特定し，対象の変更履歴を確認してください．",
-    "HISTORY_PENDING": "処理は完了しましたが，履歴は未確定です．再実行せず，保存先と履歴DBの状態を確認してください．",
+    "HISTORY_PENDING": "履歴が確定していません．再実行せず，処理結果と保存先，履歴DBの状態を確認してください．",
     "VISIBLE_UNCONFIRMED": "すでに公開された可能性があります．再公開せず，公開先のファイルと共有記録を照合してください．",
 }
 # Display names for recorded codes. The code itself stays visible where people reconcile records.
@@ -1013,8 +1013,8 @@ def dashboard(store, *, auto_fetch=True):
         if isinstance(result, Exception):
             messagebox.showerror("再確認できません", f"変更案を再確認できませんでした．\n{type(result).__name__}", parent=root)
             return
-        footer_status.set("変更案の再確認が終了しました．結果を実行履歴で確認してください．" if result == 0
-                          else "再確認は完了しませんでした．実行履歴を確認してください．")
+        footer_status.set("変更案の再確認が終わりました．結果は「実行履歴」で確認してください．" if result == 0
+                          else "変更の適用や候補の出力を確認できません．再送せず「実行履歴」で結果を確認してください．")
         load_history_page(reset=True)
 
     def compare_selected_proposal():
@@ -1065,7 +1065,7 @@ def dashboard(store, *, auto_fetch=True):
             vetoes = store.list_vetoes(book)
             labels = store.veto_labels(book) if hasattr(store, "veto_labels") else {}
         except (sqlite3.Error, ValueError):
-            messagebox.showerror("却下を読み込めません", "履歴DBを確認してください．", parent=root)
+            messagebox.showerror("却下の記録を読み込めません", "履歴DBを確認してください．", parent=root)
             return
         if not vetoes:
             messagebox.showinfo("却下の解除", "このファイルに解除できる却下はありません．", parent=root)
@@ -1256,7 +1256,7 @@ def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
-    parser = argparse.ArgumentParser(prog="spsheet-auto", description="受信，許可管理，環境診断を行います．")
+    parser = argparse.ArgumentParser(prog="spsheet-auto", description="依頼を受信し，許可を管理します．動作環境も確認できます．")
     parser.add_argument("command", choices=["manage", "start", "check", "check-receiver"],
                         help="manage で許可と履歴を管理し，start で受信を開始します．check で実行環境を，check-receiver で受信側との通信を確認します．")
     args = parser.parse_args(argv)

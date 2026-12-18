@@ -72,7 +72,7 @@ class Feedback:
             try:
                 validate(items)
             except ValueError:
-                messagebox.showerror("AIへのメッセージ", "各500文字，合計4,000文字以内の1行で入力してください．",
+                messagebox.showerror("AIへのメッセージ", "メッセージは1件につき1行で500文字以内，合計4,000文字以内で入力してください．",
                                      parent=self.frame)
                 return False
         messages.set(items or None)

@@ -51,7 +51,7 @@ unit: core
 |---|---|---|
 | `jobs`，`attempts` | 受付済みの変更と個々の試行．依頼，変更案，試行の識別子 | 再確認のたびに新しい試行を作る |
 | `reservation_owners`，`append_reservations` | 選択した操作や追記内容を，予約した試行に紐づける | 一部だけ適用した場合は元の変更案と選択した操作の両方を確認する |
-| `write_vetoes`，`write_veto_members`，`write_veto_labels` | 却下したSheets変更の組・操作メンバーとGAS編集，管理画面に出す却下内容の要約（`write/engine.py` の派生 `Store` が管理） | 管理画面から解除するまで再依頼を止める．要約は人の画面だけに表示．v6→v7移行でも保持 |
+| `write_vetoes`，`write_veto_members`，`write_veto_labels` | 却下したSheetsの変更の組と各組に含まれる操作，GASの編集，管理画面に出す却下内容の要約（`write/engine.py` の派生 `Store` が管理） | 管理画面から解除するまで再依頼を止める．要約は人の画面だけに表示．v6→v7移行でも保持 |
 | `publication_intents` | 案件識別子，種別，相対位置，ダイジェスト，判断根拠と状態 | 公開予定の記録と公開完了の記録を区別する |
 | `gas_candidate_intents` | 試行，候補識別子，候補ダイジェスト，元世代 | 配置処理が中断した場合の照合材料 |
 | `attempt_reasons`，`attempt_stages` | 試行と理由・処理段階 | 画面の説明と機械可読形式の結果を結ぶ |
@@ -60,7 +60,7 @@ unit: core
 
 ### 3.1 依頼者に返す情報
 
-`Outcome.project` は内部の試行記録から依頼者に返す項目（`spsheet.result/7`）を選ぶ．応答には依頼照合番号 `request_ref` を含める．内部の試行IDは返さない．`phase=terminal` は応答の終了を表す．変更や公開の結果は `effect`，履歴の確定状況は `history`，次の対応は `safe_next` で確認する．読み取りの未共有位置は `denied_cells` と `skipped_cells`，書き込みの却下操作は `denied_ops` として返す．確認画面の任意の申し送りは [feedback.py](../../packages/spsheet-core/src/spsheet_core/feedback.py) で検証し（各500文字・合計4,000文字以内の1行，`target` は全体 `0` または1始まりの個別番号），同じ `request_ref` の `feedback` だけで返して履歴DBには保存しない．BR-023 を参照．〔コード: core/outcome.py の Outcome.project，core/feedback.py〕
+`Outcome.project` は内部の試行記録から依頼者に返す項目（`spsheet.result/7`）を選ぶ．応答には依頼照合番号 `request_ref` を含める．内部の試行IDは返さない．`phase=terminal` は応答の終了を表す．変更や公開の結果は `effect`，履歴の確定状況は `history`，次の対応は `safe_next` で確認する．読み取りで共有しなかったセルの位置は `denied_cells` と `skipped_cells`，書き込みで却下した操作は `denied_ops` として返す．確認画面の任意の申し送りは [feedback.py](../../packages/spsheet-core/src/spsheet_core/feedback.py) で検証し（1件につき1行で500文字以内，合計4,000文字以内，`target` は全体 `0` または1始まりの個別番号），同じ `request_ref` の `feedback` だけで返して履歴DBには保存しない．BR-023 を参照．〔コード: core/outcome.py の Outcome.project，core/feedback.py〕
 
 | 状況 | 応答の例 | 解釈 |
 |---|---|---|

@@ -330,6 +330,8 @@ class SelectionStoreTest(unittest.TestCase):
         store.set_selected([("S", i, 1) for i in range(1, 5)] + [("T", 1, 1)], True)
         hits = store.search_selected("^N[0-9]{7}$", "正規表現")
         self.assertEqual(hits, [("S", 2, 1), ("S", 4, 1), ("T", 1, 1)])
+        self.assertEqual(store.search_selected("N9999999", "完全一致", areas=[CellRange("S", 1, 1, 5, 1)]),
+                         [("S", 5, 1)])
         store.apply_groups(dict.fromkeys(hits, "ID"))
         self.assertEqual(store.search_selected("N0123456", "完全一致"), hits[:2])
         self.assertEqual(store.search_selected("N", "部分一致", sheet="T"), hits[-1:])
@@ -484,6 +486,23 @@ class SelectionStoreTest(unittest.TestCase):
         self.assertEqual(first["A1"], another.selected_candidates()[0].value)
         self.assertNotEqual(first["A1"], first["A2"])
 
+    def test_unselected_masks_never_enter_exports_or_survive_a_changed_value(self):
+        store = self.make()
+        key = ("名簿", 2, 2)
+        area = parse_range("'名簿'!B2")
+        matches = store.search_matches("山田", "完全一致", areas=[area])
+        store.apply_groups(dict.fromkeys(matches, "非公開グループ"))
+        store.set_selected([("評価", 1, 1)], True)
+        self.assertEqual(store.masked_metadata(), {})
+        self.assertEqual(store.masked_count, 0)
+        self.assertNotIn("非公開グループ", str(store.payload()))
+        store.set_selected([key], True)
+        self.assertEqual(store.deselect_sheet("名簿"), 1)
+        self.assertTrue(store.is_masked(key))
+        store.update(area, [string("名簿", "B2", "変更後")])
+        self.assertNotEqual(matches[key], store.get(*key))
+        self.assertFalse(store.is_masked(key))
+
     def test_removal_undo_and_refresh_include_the_exported_display_and_source(self):
         store = self.make()
         area, key = parse_range("'名簿'!B2"), ("名簿", 2, 2)
@@ -492,7 +511,7 @@ class SelectionStoreTest(unittest.TestCase):
         store.begin_change()
         store.set_selected([key], False)
         delta = store.end_change()
-        self.assertFalse(store.is_masked(key))
+        self.assertTrue(store.is_masked(key))
         store.apply_delta(delta)
         self.assertEqual(store.group_for(key), "生徒")
         for item in (Candidate("名簿", "B2", "input", "string", "山田", "別表示"),
@@ -1329,18 +1348,33 @@ class ScreenTest(unittest.TestCase):
         self.assertIsNone(self.app.store._pending_undo)
         self.assertEqual(self.app._undo_stack, [])
 
-    def test_regex_mask_failure_rolls_back_the_pending_add(self):
+    def test_conditional_mask_before_add_keeps_nonmatching_cells_plain(self):
+        area = parse_range("'名簿'!A2:A3")
+        self.make_suggested(rc.Suggestion(SID, (area,), mask_rules=((area, "氏名", "正規表現", "^サンプル2$"),)))
+        with mock.patch.object(rc.messagebox, "askokcancel", return_value=True):
+            self.app.change_mask(proposed=True)
+        self.settle()
+        self.assertEqual(self.app.store.count, 0)
+        self.app.approve_suggestion()
+        self.assertEqual([c.value for c in self.app.store.selected_candidates()], ["〈仮名1〉", "サンプル3"])
+        self.app.undo()
+        self.assertTrue(self.app.store.is_masked(("名簿", 2, 1)))
+
+    def test_regex_mask_failure_rolls_back_only_the_pending_masks(self):
         area = parse_range("'名簿'!A1:A2")
         self.make_suggested(rc.Suggestion(SID, (area,), mask_rules=((area, "受講者", "正規表現", "^N"),)))
         pending = []
         self.app.worker = SimpleNamespace(submit=lambda work, done: pending.append((work, done)))
         self.app._add_ranges([area])
+        self.assertEqual(pending, [])
+        with mock.patch.object(rc.messagebox, "askokcancel", return_value=True):
+            self.app.change_mask(proposed=True)
         self.assertEqual(self.app.store.count, 2)
         self.assertEqual(self.app.store.masked_count, 0)
         self.assertEqual(len(pending), 1)
         _work, done = pending.pop()
         done(None, ValueError("正規表現の照合を中止しました．検索する範囲または条件を絞ってください．"))
-        self.assertEqual(self.app.store.count, 0)
+        self.assertEqual(self.app.store.count, 2)
         self.assertEqual(self.app.store.masked_count, 0)
         self.assertIn("元に戻しました", self.app.status.get())
 
@@ -1380,13 +1414,17 @@ class ScreenTest(unittest.TestCase):
         self.app.clear_current_sheet()
         self.assertEqual(self.app.store.count, 34)
 
-    def test_approve_suggestion_shortcut_loads_selects_and_masks_across_sheets(self):
+    def test_proposed_selection_and_masking_are_independent_across_sheets(self):
         areas = (parse_range("'名簿'!A2:B4"), parse_range("'評価'!A2:B4"))
         groups = tuple((parse_range(f"'{a.sheet}'!A2:A4"), "生徒") for a in areas)
         self.make_suggested(rc.Suggestion(SID, areas, groups=groups))
         # On launch, nothing is auto-selected.
         self.assertEqual(self.app.store.count, 0)
-        # One-action adoption loads both sheets, selects all 12 cells, and applies the proposed masking (6 cells).
+        with mock.patch.object(rc.messagebox, "askokcancel", return_value=True):
+            self.app.change_mask(proposed=True)
+        self.settle()
+        self.assertEqual(self.app.store.count, 0)
+        self.assertTrue(self.app.store.is_masked(("評価", 3, 1)))
         self.app.approve_suggestion()
         self.settle()
         self.assertEqual(self.app.store.count, 12)
@@ -1496,7 +1534,7 @@ class ScreenTest(unittest.TestCase):
         self.assertEqual(self.app.store.sheet_count, 2)
         self.assertIn("✓1", self.app.sheet_list.get(0))
 
-    def test_mask_scope_limits_changes_to_selected_cells(self):
+    def test_mask_count_only_includes_selected_cells(self):
         self.load()
         app = self.app
         app.store.set_selected([("名簿", 2, 1), ("名簿", 2, 2), ("名簿", 3, 1)], True)
@@ -1533,12 +1571,36 @@ class ScreenTest(unittest.TestCase):
         self.assertIn("2/6", app.range_choices.get())
         self.assertEqual(app.grid.proposals, areas)
 
+    def test_mask_before_selection_exclusion_and_undo(self):
+        self.load()
+        app = self.app
+        key = ("名簿", 95, 1)
+        app.range_text.set("A95:A96")
+        app.group.set("氏名")
+        app.change_mask()
+        self.settle()
+        self.assertEqual(app.store.group_for(key), "氏名")
+        self.assertEqual(app.store.selected_candidates(), [])
+        app.undo()
+        self.assertFalse(app.store.is_masked(key))
+        app.redo()
+        app.range_text.set("A95")
+        app.select_range_input()
+        self.assertEqual([c.value for c in app.store.selected_candidates()], ["〈仮名1〉"])
+        app.clear_all()
+        self.assertTrue(app.store.is_masked(key))
+        self.assertEqual(app.store.aliases(), {})
+        app.select_range_input()
+        self.assertEqual([c["cell"] for c in app.store.payload()["cells"]], ["A95"])
+        app.change_mask(clear=True)
+        self.assertEqual([c.value for c in app.store.selected_candidates()], ["サンプル95"])
+
     def test_mask_existing_strings_then_add_header(self):
         self.load()
         self.add_cell(2, 1)
         self.add_cell(2, 2)
         with mock.patch.object(rc.messagebox, "askokcancel", return_value=True):
-            self.app.range_text.set("A")
+            self.app.range_text.set("A2:A100")
             self.app.change_mask()
         self.add_cell(1, 1)
         self.assertEqual(self.app.store.masked_count, 1)

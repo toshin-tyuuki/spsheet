@@ -1,6 +1,6 @@
 # 書式・罫線・入力規則・条件付き書式の指定
 
-スプレッドシートの変更案（`changes` 配列）で使う `format`・`validation`・`conditional` の詳細仕様と例を示す．全体の手順は[変更案を作成・送信する](write.md)を参照する．
+変更案の `changes` 配列には，書式を `format`，入力規則を `validation`，条件付き書式を `conditional` で指定する．全体の手順は[変更案を作成・送信する](write.md)を参照する．
 
 ## 書式（`format`）
 

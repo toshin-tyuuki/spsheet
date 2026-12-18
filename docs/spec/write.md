@@ -59,8 +59,8 @@ spsheet は変更案全体，今回選択した操作，追記する行の内容
 |---|---|---|
 | 一括更新の応答確認 | `sent` が管理タブ情報と適用結果を更新 |〔コード: write/engine.py:353〕|
 | 明示拒否 | `rejected` が未適用を記録し，該当する選択・追記予約を解放 |〔コード: write/engine.py:335〕|
-| 結果判明後の記録失敗 | `mark_unrecorded` は適用済みと拒否を `effect` で区別 |〔コード: write/engine.py:372〕|
-| 送信後のタイムアウト等 | `UNKNOWN`．手動再確認と適用済み追記の再入力はそれぞれ別経路 |〔コード: write/engine.py:523,575，tests/test_auto.py〕|
+| 結果が判明した後に記録に失敗 | `mark_unrecorded` は適用済みと拒否を `effect` で区別 |〔コード: write/engine.py:372〕|
+| 送信後のタイムアウト等 | `UNKNOWN`．成否が分かるまで再送しない．人による変更案の再確認と，適用済みの追記を再び入力する操作は別の手順を使う |〔コード: write/engine.py:523,575，tests/test_auto.py〕|
 
 ## 4. GASと回帰テスト
 <!-- section: write-gas -->

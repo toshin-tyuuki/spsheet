@@ -342,10 +342,9 @@ class SelectionStore:
         self._pending_undo = None
 
     def _cell_state(self, key: tuple[str, int, int]) -> tuple[bool, str | None, Candidate | None]:
-        cand = self._selected.get(key)
-        if cand is None:
-            return False, None, None
-        return True, self._masked.get(key), cand
+        group = self._masked.get(key)
+        selected = key in self._selected
+        return selected, group, self._cells.get(key) if selected or group else None
 
     def _touch(self, key: tuple[str, int, int]) -> None:
         if self._pending_undo is not None and key not in self._pending_undo:
@@ -370,7 +369,7 @@ class SelectionStore:
         inverse: dict[tuple[str, int, int], tuple[bool, str | None, Candidate | None]] = {}
         for key, (want_selected, want_group, want_sig) in delta.items():
             before = self._cell_state(key)
-            if want_selected:
+            if want_selected or want_group:
                 cand = self._cells.get(key)
                 if (cand is None and want_sig is not None and want_sig.value_type == "blank"
                         and want_sig.source == "blank" and want_sig.selectable
@@ -380,7 +379,10 @@ class SelectionStore:
                     self._cells[key] = cand
                 if cand is None or not cand.selectable or cand != want_sig:
                     continue
-                self._selected[key] = cand
+                if want_selected:
+                    self._selected[key] = cand
+                else:
+                    self._selected.pop(key, None)
                 if want_group and cand.value_type in ("number", "string"):
                     self._masked[key] = want_group
                 else:
@@ -559,6 +561,7 @@ class SelectionStore:
                 and requested.first_row <= key[1] <= requested.last_row
                 and requested.first_col <= key[2] <= requested.last_col
             ]
+        masked_before = {k: self._cells[k] for k in inside if k in self._masked}
         for key in inside:
             del self._cells[key]
         loaded_keys = []
@@ -578,8 +581,9 @@ class SelectionStore:
         for key in touched:
             if key in self._selected and self._selected[key] != self._cells.get(key):
                 del self._selected[key]
-                self._masked.pop(key, None)
                 dropped += 1
+            if key in masked_before and masked_before[key] != self._cells.get(key):
+                self._masked.pop(key, None)
         return dropped
 
     def include_loaded_blanks(self, area: CellRange) -> None:
@@ -629,7 +633,6 @@ class SelectionStore:
                 if key in self._selected:
                     self._touch(key)
                     del self._selected[key]
-                    self._masked.pop(key, None)
                     changed += 1
                 continue
             candidate = self._cells.get(key)
@@ -646,22 +649,21 @@ class SelectionStore:
         for k in keys:
             self._touch(k)
             del self._selected[k]
-            self._masked.pop(k, None)
         return len(keys)
 
     def group_for(self, key):
         return self._masked.get(key)
 
     def mask_targets(self, areas):
-        """Return only selected cells. A None area means the entire selection."""
+        """Explicit ranges include unselected cells. Global removal clears all groups."""
         targets = {}
         for area, name in areas:
-            if area is not None and area.size < self.count:
-                keys = self.selectable_keys_in(area)
+            if name is None:
+                keys = (k for k in self._masked if area is None or area.contains(k))
             else:
-                keys = (k for k in self._selected if area is None or area.contains(k))
+                keys = self._selected if area is None else self.selectable_keys_in(area)
             for key in keys:
-                if key in self._selected and self._selected[key].value_type in ("number", "string"):
+                if self._cells[key].value_type in ("number", "string"):
                     targets[key] = name
         return targets
 
@@ -671,7 +673,7 @@ class SelectionStore:
                 if key in self._masked:
                     self._touch(key)
                     self._masked.pop(key, None)
-            elif key in self._selected and self._selected[key].value_type in ("number", "string"):
+            elif key in self._cells and self._cells[key].selectable and self._cells[key].value_type in ("number", "string"):
                 if self._masked.get(key) != name:
                     self._touch(key)
                     self._masked[key] = name
@@ -689,7 +691,6 @@ class SelectionStore:
         for k in list(self._selected):
             self._touch(k)
         self._selected.clear()
-        self._masked.clear()
 
     @property
     def count(self) -> int:
@@ -697,7 +698,7 @@ class SelectionStore:
 
     @property
     def masked_count(self) -> int:
-        return len(self._masked)
+        return sum(key in self._selected for key in self._masked)
 
     def counts_by_sheet(self) -> dict[str, int]:
         counts: dict[str, int] = {}
@@ -721,24 +722,29 @@ class SelectionStore:
         return [self._selected[key] for key in self._ordered(self._selected)]
 
     def search_selected(self, query, mode, *, sheet=None, areas=None):
-        """Search the original, maskable values without extending the selection."""
+        return list(self.search_matches(query, mode, sheet=sheet, areas=areas))
+
+    def search_matches(self, query, mode, *, sheet=None, areas=None):
+        """Keep the values actually matched so a later refresh cannot change the result."""
         if not query:
-            return []
-        eligible = []
-        for key, item in self._selected.items():
-            if item.value_type not in ("string", "number") or (sheet is not None and key[0] != sheet):
+            return {}
+        eligible = {}
+        cells = self._selected if areas is None else self._cells
+        for key, item in cells.items():
+            if not item.selectable or item.value_type not in ("string", "number") or (sheet is not None and key[0] != sheet):
                 continue
             if areas is not None and not any(area.contains(key) for area in areas):
                 continue
-            eligible.append((key, str(item.value)))
+            eligible[key] = item
         if mode == "正規表現":
             from .regex_search import match_indices
-            indices = match_indices(query, [value for _, value in eligible])
-            found = [eligible[index][0] for index in indices]
+            indices = match_indices(query, [str(item.value) for item in eligible.values()])
+            keys = list(eligible)
+            found = [keys[index] for index in indices]
         else:
             matches = query.__eq__ if mode == "完全一致" else lambda value: query in value
-            found = [key for key, value in eligible if matches(value)]
-        return self._ordered(found)
+            found = [key for key, item in eligible.items() if matches(str(item.value))]
+        return {key: eligible[key] for key in self._ordered(found)}
 
     def aliases(self) -> dict:
         """Use project-keyed labels so equal typed values match across releases and books."""
@@ -747,12 +753,12 @@ class SelectionStore:
         if self.pseudonyms is not None:
             return {
                 key: f"〈{self.pseudonyms.cell_value(self._masked[key], self._selected[key].value_type, self._selected[key].value)}〉"
-                for key in self._masked
+                for key in self._masked if key in self._selected
             }
         aliases, pseudonyms = {}, {}
         reserved = {item.value for item in self._selected.values() if item.value_type == "string"}
         next_label = 1
-        for key in self._ordered(self._masked):
+        for key in self._ordered(self._masked.keys() & self._selected.keys()):
             candidate = self._selected[key]
             identity = (self._masked[key], candidate.value_type, candidate.value)
             if identity not in pseudonyms:

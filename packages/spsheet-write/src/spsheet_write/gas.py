@@ -617,7 +617,7 @@ def review(change, on_export, on_failure=None):
         ("候補の保存先　実行側の非公開フォルダ．原本への取り込みと公開は別の操作です．", "CardHint.TLabel"),
     ])
     frame = layout.body
-    status = tk.StringVar(root, value="候補に含める変更を選んでください．原本と共有済み内容は変更しません．")
+    status = tk.StringVar(root, value="候補に含める変更を選んでください．原本と共有済みの内容は変わりません．")
     status_label = ttk.Label(frame, textvariable=status, wraplength=1000)
     status_label.pack(side="bottom", anchor="w", pady=(6, 0))
     ui.wrap_to(status_label, frame, 40)
@@ -706,7 +706,7 @@ def review(change, on_export, on_failure=None):
         change.composed = None
         merged.pack_forget()
         if not numbers:
-            status.set("候補に含める変更を選んでください．原本と共有済み内容は変更しません．")
+            status.set("候補に含める変更を選んでください．原本と共有済みの内容は変わりません．")
             return
         try:
             changed = change.compose(numbers)
@@ -725,18 +725,18 @@ def review(change, on_export, on_failure=None):
             merged.pack(side="bottom", fill="both", expand=True, pady=(8, 0), before=details)
         files = "，".join(f"{name}（{encoding_label(data)}）" for name, data in changed.files)
         status.set(f"選択 {len(numbers)} / {len(change.edits)} 件　{files}．"
-                   "選択分すべてを非公開候補に出力します．原本と共有済み内容は変更しません．")
+                   "選んだ変更をすべて非公開の候補に反映します．原本と共有済みの内容は変わりません．")
         apply_button.configure(state="normal")
 
     def submit():
         changed, numbers = change.composed, chosen()
         if changed is None or changed.selection != tuple(sorted(n - 1 for n in numbers)):
-            status.set("選択が変わったため出力しませんでした．表示を確認し直してください．")
+            status.set("選択が変わったため，候補を出力しませんでした．選んだ変更と差分をもう一度確認してください．")
             return
         if not feedback.commit():
             return
         apply_button.configure(state="disabled")
-        status.set("候補を出力しています．そのままお待ちください．")
+        status.set("候補を出力しています…")
         root.update_idletasks()
         finish(on_export(changed, len(numbers)))
         folder = getattr(change, "exported_folder", None)

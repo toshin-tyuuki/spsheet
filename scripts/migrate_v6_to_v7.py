@@ -88,7 +88,7 @@ def validate_v7(db):
 if __name__ == "__main__":
     if len(sys.argv) != 1 or not sys.stdin.isatty():
         sys.exit("引数を付けずに対話端末から実行してください．")
-    if input("管理画面・受信プロセス・依頼をすべて停止済みで，v6からv7に移行する場合は yes を入力してください． ") != "yes":
+    if input("管理画面を閉じ，受信プロセスとすべての依頼が停止していることを確認してください．履歴DBをv6からv7へ移行するには yes と入力してください． ") != "yes":
         sys.exit("移行を中止しました．")
     try:
         saved = migrate(access.home())

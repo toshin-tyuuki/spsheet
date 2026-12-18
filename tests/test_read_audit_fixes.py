@@ -175,6 +175,7 @@ class CellSelectionAndGridFixesTest(unittest.TestCase):
             Candidate("S", "B1", "input", "string", "val", "val"),
         ]
         app = review_cells.CellReview(root, worker=ImmediateWorker())
+        self.addCleanup(app._cancel_timers)
         app._sheets_loaded(app._next_request(), SID, ("Book", sheets), None)
         app.id_text.set(SID)
         app.store.reset(SID, ["S"], epoch="1", sheet_ids={"S": 7})
