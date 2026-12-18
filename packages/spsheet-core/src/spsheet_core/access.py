@@ -152,6 +152,7 @@ class Store:
             path = _private_file(path)
         self.db = sqlite3.connect(path, check_same_thread=False)
         try:
+            self.db.execute("PRAGMA foreign_keys = ON")
             with self.db:
                 self.db.execute("BEGIN IMMEDIATE")
                 if not check_history(self.db, initialize=True):

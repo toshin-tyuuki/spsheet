@@ -366,3 +366,17 @@ with exclusive(Path(sys.argv[1])):
         self.assertEqual(store.attempt(attempt)[6], "READY")
         self.assertEqual(store.db.execute("SELECT status FROM jobs WHERE digest=?", (key,)).fetchone(),
                          ("候補準備",))
+
+    def test_foreign_keys_are_enforced_on_store_connection(self):
+        store = self.store()
+        with self.assertRaises(sqlite3.IntegrityError):
+            store.db.execute(
+                "INSERT INTO publication_intents VALUES('missing-attempt', 'p', 'demo', 'cells', 'loc', 'd', '{}', 'PENDING')"
+            )
+        attempt = store.create_attempt("book", "read", state="PREPARED")
+        store.db.execute(
+            "INSERT INTO publication_intents VALUES(?, 'p', 'demo', 'cells', 'loc', 'd', '{}', 'PENDING')",
+            (attempt,),
+        )
+        with self.assertRaises(sqlite3.IntegrityError):
+            store.db.execute("DELETE FROM attempts WHERE attempt_id=?", (attempt,))
