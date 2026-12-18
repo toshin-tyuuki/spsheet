@@ -1107,7 +1107,7 @@ class GasReview:
         self._copy_sources(paths)
 
     def add_folder(self):
-        from tkinter import filedialog
+        from tkinter import filedialog, messagebox
         folder = filedialog.askdirectory(parent=self.root, title="GASソースのフォルダを選択")
         if not folder:
             return
@@ -1116,7 +1116,6 @@ class GasReview:
                  and (p.suffix.lower() in SOURCE_SUFFIXES or p.name == MANIFEST)
                  and len(p.relative_to(root).parts) <= MAX_DEPTH]
         if not paths:
-            from tkinter import messagebox
             messagebox.showinfo("対象ファイルなし", ".gs，.js，.html，.htm のファイルがありません．", parent=self.root)
             return
         if len(paths) > MAX_FILES:
@@ -1127,6 +1126,7 @@ class GasReview:
     def _copy_sources(self, paths, source_root=None):
         from tkinter import messagebox
         destination = self.bundle.folder / "gas"
+        copied = []
         try:
             destination.mkdir(parents=True, exist_ok=True)
             names = [Path(path).relative_to(source_root).as_posix() if source_root else Path(path).name
@@ -1136,8 +1136,11 @@ class GasReview:
                 raise FileExistsError
             for path, target in zip(paths, targets):
                 target.parent.mkdir(parents=True, exist_ok=True)
+                copied.append(target)
                 shutil.copyfile(path, target)
         except (OSError, FileExistsError):
+            for target in copied:  # All or nothing: a half-imported set would be shared as if complete.
+                target.unlink(missing_ok=True)
             messagebox.showerror("追加できません", "同名ファイルがあるか，ファイルを読み込めません．既存ファイルは上書きしていません．",
                                  parent=self.root)
             return

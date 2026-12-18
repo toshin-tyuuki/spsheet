@@ -67,6 +67,29 @@ class ManageTest(unittest.TestCase):
         self.assertNotIn("sensitive-book-id", text)
         self.assertNotIn("R-" + "a" * 32, text)
         self.assertNotIn("b" * 64, text)
+        text = cli.diagnostic_text(row, version="0.7.0", platform_name="win32", stage="dispatch", reason="connection")
+        self.assertIn("stage=dispatch", text)
+        self.assertIn("reason=connection", text)
+
+    def test_proposal_is_found_by_fingerprint_not_by_name(self):
+        plan = ChangePlan(SID, "合成", {"sheet_id:4": 4},
+                          [{"op": "write", "sheet": "sheet_id:4", "range": "A1", "values": [["x"]]}])
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "demo" / "changes").mkdir(parents=True)
+            (root / "demo" / "changes" / "draft.json").write_text("{}", encoding="utf-8")
+            plan.save(root / "demo" / "changes" / "change.plan.json")
+            self.assertEqual(cli.find_proposal(fingerprint(plan), root).name, "change.plan.json")
+            self.assertIsNone(cli.find_proposal("0" * 64, root))
+
+    def test_recorded_resolution_never_sends_and_sets_retry_or_dedup(self):
+        for applied, state, retry in ((True, "APPLIED", False), (False, "REJECTED_NOT_APPLIED", True)):
+            attempt_id = self.store.create_attempt(SID, "sheets_write", state="UNKNOWN")
+            self.assertTrue(cli.record_resolution(self.store, attempt_id, "UNKNOWN", applied=applied))
+            row = self.store.attempt(attempt_id)
+            self.assertEqual((row[6], cli.retry_offered(row[5], row[6])), (state, retry))
+            # A stale state is not overwritten.
+            self.assertFalse(cli.record_resolution(self.store, attempt_id, "UNKNOWN", applied=applied))
 
     def test_read_only_comparison_checks_identity_and_selected_operations(self):
         plan = ChangePlan(SID, "合成比較", {"sheet_id:4": 4}, [

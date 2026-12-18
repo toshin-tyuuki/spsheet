@@ -446,9 +446,11 @@ class GridView(ttk.Frame):
         self._schedule()
 
     def _clear_target(self, _event):
+        had_target = self.anchor is not None
         self._shift_anchor = self._header_anchor = self.anchor = None
         self.on_target("")
-        return "break"
+        # With nothing selected, Esc goes on to the window (close as 見送り).
+        return "break" if had_target else None
 
     def _combine(self, base, text, toggle=None):
         parts = []

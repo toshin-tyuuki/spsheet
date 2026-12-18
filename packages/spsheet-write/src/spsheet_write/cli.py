@@ -280,7 +280,8 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
             child.destroy()
         session.collect = None
         shown = current.approvable()
-        update_permission_caption("")
+        # The choice belonged to the previous selection; say so instead of resetting silently.
+        update_permission_caption("（選択が変わったため今回のみに戻しました）" if perm_summary else "")
         if shown:
             session.options(perm_host, *shown, on_choice=update_permission_caption)
 

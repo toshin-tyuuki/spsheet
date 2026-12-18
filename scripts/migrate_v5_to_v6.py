@@ -20,7 +20,7 @@ def tables(db):
     return {name for name, in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
 
 
-POST_V5_TABLES = frozenset({"write_vetoes", "write_veto_members"})
+POST_V5_TABLES = frozenset({"write_vetoes", "write_veto_members", "write_veto_labels"})
 
 
 def validate(old, template):

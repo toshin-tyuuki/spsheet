@@ -1284,7 +1284,7 @@ def omit_unchanged(plan, batch, previous):
 def destructive(item):
     return (item["op"] in ("delete", "remove", "unname")
             or item.get("action") == "delete" or item.get("clear") is True
-            or (item["op"] == "write" and any(None in row for row in item["values"])))
+            or (item["op"] == "write" and any(v is None or v == "" for row in item["values"] for v in row)))
 
 
 def approval_groups(plan, *, _analysis_cache=None):

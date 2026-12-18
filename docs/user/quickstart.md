@@ -13,7 +13,7 @@
 
 手元のパソコンでCodex，Claude Code，Antigravityを使う．導入を担当するAIが現在の環境からOSとAI製品を判断し，製品固有の設定手順を調べる．spsheet本体による自動判別機能は必要ない．確認画面はspsheetを動かすパソコンに開く．
 
-初回導入は[AI向けセットアップ手順](../../SETUP.md)に従う．既に導入済みなら，`README.md`，`AGENTS.md`，`pyproject.toml` が並ぶspsheetフォルダを使う．新しい会話でスキルが読み込まれ，実行前フックが動作確認済みであることを確かめる．製品固有の設定画面は利用中のAIが公式資料から案内する．
+初回導入は[AI向けセットアップ手順](../../SETUP.md)に従う．AIを使わずに導入する場合は，[Git](https://git-scm.com/downloads)と[uv](https://docs.astral.sh/uv/getting-started/installation/)を入れ，`git clone https://github.com/toshin-tyuuki/spsheet` で取得したフォルダをAIアプリで開いてから，下の2行を実行する．既に導入済みなら，`README.md`，`AGENTS.md`，`pyproject.toml` が並ぶspsheetフォルダを使う．新しい会話でスキルが読み込まれ，実行前フックが動作確認済みであることを確かめる．製品固有の設定画面は利用中のAIが公式資料から案内する．
 
 環境を自分で診断する場合は，リポジトリのルートで次を実行する．
 

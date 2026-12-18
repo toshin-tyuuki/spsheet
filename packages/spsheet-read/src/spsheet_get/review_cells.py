@@ -818,6 +818,7 @@ class CellReview:
         root.bind("<Control-F>", self.search_cells)
         root.bind("<F1>", lambda _e: self.show_shortcuts() or "break")
         root.protocol("WM_DELETE_WINDOW", self.on_close)
+        root.bind("<Escape>", lambda _e: self.on_close())
 
         if self.suggestion.spreadsheet_id:
             self.id_text.set(self.suggestion.spreadsheet_id)
@@ -870,6 +871,7 @@ class CellReview:
         if self.store.spreadsheet_id:
             self.id_text.set(self.store.spreadsheet_id)
             self.on_id_submit()
+        return "break"
 
     def show_source(self):
         self.source_label.configure(text="スプレッドシート", style="Hint.TLabel")
@@ -2165,6 +2167,9 @@ class CellReview:
                     messagebox.showerror("保存できません", "個人用フォルダの権限と空き容量を確認してください．", parent=self.root)
                     return
                 self._record_save(spreadsheet_id, selected_keys)
+                feedback = getattr(self, "review_feedback", None)
+                if feedback and not feedback.discard():
+                    return  # Saved; the person keeps the window to send the typed message another way.
                 messagebox.showinfo("保存のみ", f"AIには共有していません．個人用の保存先\n{saved}", parent=self.root)
                 self._cancel_timers()
                 self.root.destroy()

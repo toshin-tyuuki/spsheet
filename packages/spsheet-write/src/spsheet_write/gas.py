@@ -156,8 +156,11 @@ def locate(plan, texts, names):
                   f"変更{number}：同じ箇所を変更する別の変更と重なっています．")
             spans.setdefault(name, []).append((start, end))
         else:
-            check(name not in names and name not in spans and not any(n.startswith(name + "/") for n in names),
+            check(name not in texts and name not in spans and not any(n.startswith(name + "/") for n in texts),
                   f"変更{number}：{name} は既にあります．", "gas_patch_mismatch")
+            # A file the person did not share must not be confirmed by name to the AI.
+            check(name not in names and not any(n.startswith(name + "/") for n in names),
+                  f"変更{number}：このファイル名では追加できません．", "gas_patch_mismatch")
             start = end = 0
         located.append((name, start, end, edit["new"]))
     return located
@@ -869,6 +872,8 @@ def process(store, plan, project, *, retry=False):
         if reason:
             at = at or stage
             store.set_attempt_reason(attempt_id, reason, at)
+        if status == "declined" and 0 < len(vetoed_numbers) < total:
+            status = "mixed"
         terminal = outcome.Outcome(status, message, selected_count=selected,
                                    unselected_count=total - selected, proposed_count=total,
                                    attempt_id=attempt_id, backend="gas", reason=reason, stage=at,

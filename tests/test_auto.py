@@ -9,7 +9,7 @@ from contextlib import redirect_stderr
 from unittest.mock import Mock, patch
 
 from spsheet_write import engine, sheet_review
-from spsheet_core import access
+from spsheet_core import access, outcome
 from spsheet_write import cli
 from spsheet_write.changes import ChangePlan, ReviewError, SendRejected, approval_groups, selected_plan
 from test_changes import ADD, op, plan, existing
@@ -49,8 +49,13 @@ class AutoTest(unittest.TestCase):
         self.assertEqual(self.store.blocked_groups(renamed), [(1, (1,))])
         allowed, denied = self.store.without_vetoed_groups(renamed)
         self.assertEqual((len(allowed.changes), denied), (1, [1]))
+        self.assertEqual(list(self.store.veto_labels(SID).values()), ["入力：add"])  # For the person's release list.
         self.store.restore_groups(renamed, [1])
         self.assertEqual(self.store.blocked_groups(renamed), [])
+        self.assertEqual(self.store.veto_labels(SID), {})
+
+    def test_writing_empty_text_counts_as_clearing(self):
+        self.assertTrue(engine.destructive(op("write", "明細", range="A1", values=[[""]])))
 
     def test_veto_survives_regrouping_and_keeps_other_books_separate(self):
         a = op("add", "入力", rows=10, cols=2, group="together")
@@ -113,6 +118,23 @@ class AutoTest(unittest.TestCase):
             self.assertEqual(self.process(proposal).status, "declined")
         self.assertEqual(review.call_count, 2)
         self.http.batch_update.assert_not_called()
+
+    def test_partial_rejection_then_close_is_mixed(self):
+        proposal = plan(op("add", "設定", rows=10, cols=2), ADD)
+
+        def reject_first(chosen, http, *, session, project=None):
+            # What the review's per-group "却下" records before the person closes the window.
+            session.store.reject_groups(chosen, [1])
+            session.denied_ops, session.decline_veto = [1], True
+            return 1
+
+        with patch.object(cli, "review", reject_first):
+            result = self.process(proposal)
+        public = result.project("write", "R-" + "1" * 32)
+        self.assertEqual((public["status"], public["effect"], public["denied_ops"]), ("mixed", "none", [1]))
+        self.http.batch_update.assert_not_called()
+        with self.assertRaises(ValueError):  # Every operation rejected is not mixed.
+            outcome.Outcome("mixed", proposed_count=1, denied_ops=[1])
 
     @staticmethod
     def send_selected(proposal, http, session):

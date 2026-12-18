@@ -26,6 +26,8 @@ def close_on_failure(root, errors, timeout_ms=15000):
     def fail(_type, exc, _traceback):
         errors.append(exc)
         try:
+            # Destroy alone leaves mainloop running while another hidden Tk window exists.
+            root.quit()
             root.destroy()
         except tk.TclError:
             pass

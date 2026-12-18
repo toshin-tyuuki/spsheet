@@ -45,17 +45,39 @@ def _identity(path, book):
     return os.path.normcase(str(path.absolute())), book
 
 
+PROJECT_ID_FILE = ".spsheet-project-id"
+
+
+def _pseudonym_identity(db, project):
+    """A stable, non-secret project ID kept inside the project folder, so renaming or moving the
+    folder keeps the same key. Registry rows keyed by the old absolute path are adopted once."""
+    root = projects.project(project.name)
+    marker = root / PROJECT_ID_FILE
+    try:
+        identity = marker.read_text(encoding="ascii").strip()
+    except FileNotFoundError:
+        identity = ""
+    if not identity.startswith("project-") or not identity[8:].isalnum():
+        identity = "project-" + secrets.token_hex(16)
+        legacy = os.path.normcase(str(root.absolute()))
+        with db:
+            for table in ("project_keys", "name_index"):
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+                    db.execute(f"UPDATE {table} SET project=? WHERE project=?", (identity, legacy))
+        marker.write_text(identity + "\n", encoding="ascii")
+    return identity
+
+
 def project_pseudonyms(project):
     """The labels used for this project's limited structures and shared Apps Script sources.
 
     The key stays with the executor: AI tools cannot read it, so a label cannot be matched against a
-    guessed name. Each project, identified by its folder, has its own key.
+    guessed name. Each project, identified by the ID in its folder, has its own key.
     """
     from .redact import Pseudonyms
 
-    root = projects.project(project.name)
-    identity = os.path.normcase(str(root.absolute()))
     with _registry() as db:
+        identity = _pseudonym_identity(db, project)
         with db:
             db.execute("CREATE TABLE IF NOT EXISTS project_keys (project TEXT PRIMARY KEY, key BLOB NOT NULL)")
             db.execute("INSERT OR IGNORE INTO project_keys VALUES (?,?)", (identity, secrets.token_bytes(32)))
@@ -68,16 +90,16 @@ def project_pseudonyms(project):
 
 
 def save_index(project, names):
-    identity = os.path.normcase(str(projects.project(project.name).absolute()))
     with _registry() as db, db:
+        identity = _pseudonym_identity(db, project)
         db.executemany("INSERT OR REPLACE INTO name_index VALUES (?,?,?)",
                        ((identity, slot, json.dumps(names.index[slot])) for slot in names.updated))
 
 
 def export_project_pseudonyms(project):
     """Export only the secret key and hashed lookup index needed to reproduce labels."""
-    identity = os.path.normcase(str(projects.project(project.name).absolute()))
     with _registry() as db:
+        identity = _pseudonym_identity(db, project)
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_keys'").fetchone():
             raise ValueError("この案件には仮名生成情報がありません．")
         row = db.execute("SELECT key FROM project_keys WHERE project=?", (identity,)).fetchone()
@@ -108,16 +130,25 @@ def import_project_pseudonyms(project, raw):
     except (ValueError, TypeError, KeyError, json.JSONDecodeError):
         raise ValueError("仮名生成ファイルの形式が正しくありません．") from None
 
-    identity = os.path.normcase(str(projects.project(project.name).absolute()))
     with _registry() as db, db:
+        identity = _pseudonym_identity(db, project)
         db.execute("CREATE TABLE IF NOT EXISTS project_keys (project TEXT PRIMARY KEY, key BLOB NOT NULL)")
-        if db.execute("SELECT 1 FROM project_keys WHERE project=?", (identity,)).fetchone():
-            raise ValueError("この案件には仮名生成情報があり，上書きできません．")
         db.execute("CREATE TABLE IF NOT EXISTS name_index (project TEXT, slot TEXT, entries TEXT, PRIMARY KEY(project, slot))")
-        db.execute("INSERT INTO project_keys VALUES (?,?)", (identity, key))
-        db.executemany("INSERT INTO name_index VALUES (?,?,?)",
-                       ((identity, slot, json.dumps(entries, ensure_ascii=False))
-                        for slot, entries in index.items()))
+        existing = db.execute("SELECT key FROM project_keys WHERE project=?", (identity,)).fetchone()
+        if existing and existing[0] != key:
+            raise ValueError("この案件には別の仮名生成情報があり，上書きできません．")
+        if not existing:
+            db.execute("INSERT INTO project_keys VALUES (?,?)", (identity, key))
+        # The same key again: merge the lookup index, refusing any entry that disagrees.
+        current = {slot: json.loads(entries) for slot, entries in db.execute(
+            "SELECT slot, entries FROM name_index WHERE project=?", (identity,))}
+        for slot, entries in index.items():
+            merged = dict(current.get(slot, {}))
+            if any(digest in merged and merged[digest] != label for digest, label in entries.items()):
+                raise ValueError("取り込む仮名の対応が既存の対応と一致しません．")
+            merged.update(entries)
+            db.execute("INSERT OR REPLACE INTO name_index VALUES (?,?,?)",
+                       (identity, slot, json.dumps(merged, ensure_ascii=False)))
 
 
 

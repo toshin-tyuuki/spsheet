@@ -43,8 +43,19 @@ class PublicationTest(OfflineProject):
         cell_exports.import_project_pseudonyms(other, exported)
         restored = cell_exports.project_pseudonyms(other)
         self.assertEqual(names.sheet(SID, "Synthetic tab"), restored.sheet(SID, "Synthetic tab"))
+        cell_exports.import_project_pseudonyms(other, exported)  # The same scheme again is harmless.
+        different = projects.project("different", create=True)
+        cell_exports.project_pseudonyms(different)  # A key of its own, created on first use.
         with self.assertRaises(ValueError):
-            cell_exports.import_project_pseudonyms(other, exported)
+            cell_exports.import_project_pseudonyms(different, exported)
+
+    def test_pseudonyms_survive_renaming_the_project_folder(self):
+        names = cell_exports.project_pseudonyms(self.project)
+        label = names.cell_value("ID", "string", "synthetic")
+        renamed = self.project.with_name("renamed-project")
+        self.project.rename(renamed)
+        moved = projects.project("renamed-project")
+        self.assertEqual(cell_exports.project_pseudonyms(moved).cell_value("ID", "string", "synthetic"), label)
 
     def test_pseudonym_bundle_keeps_folded_name_collisions_ambiguous(self):
         names = cell_exports.project_pseudonyms(self.project)

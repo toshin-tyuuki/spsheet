@@ -17,7 +17,7 @@ RESULTS = {
     "applied_subset": (0, "applied"), "no_change": (0, "none"),
     "gas_candidate_exported": (0, "exported"), "artifact_released": (0, "published"),
     "verified": (0, "none"), "duplicate": (1, "none"), "declined": (1, "none"),
-    "rejected": (1, "none"), "unsupported": (1, "none"), "invalid": (2, "none"),
+    "rejected": (1, "none"), "mixed": (1, "none"), "unsupported": (1, "none"), "invalid": (2, "none"),
     "unknown": (3, "unknown"), "applied_unrecorded": (3, "applied"),
     "exported_unrecorded": (3, "exported"), "published_unrecorded": (3, "published"),
     "publication_unknown": (3, "possibly_visible"), "busy": (4, "none"),
@@ -105,7 +105,7 @@ def reason_for(exc):
 
 READ_ONLY = {"verified", "artifact_released", "published_unrecorded", "publication_unknown"}
 WRITE_ONLY = {"proposal_saved", "applied", "applied_subset", "no_change", "gas_candidate_exported",
-              "applied_unrecorded", "exported_unrecorded", "duplicate"}
+              "applied_unrecorded", "exported_unrecorded", "duplicate", "mixed"}
 
 
 def validate_public_artifact_ref(public_artifact_ref):
@@ -158,6 +158,9 @@ class Outcome:
                 not isinstance(denied_ops, list) or not denied_ops or proposed_count is None
                 or any(type(i) is not int or not 1 <= i <= proposed_count for i in denied_ops)
                 or denied_ops != sorted(set(denied_ops))):
+            raise ValueError
+        # mixed: some operations were rejected and the rest were closed unsent.
+        if status == "mixed" and not (denied_ops and len(denied_ops) < proposed_count):
             raise ValueError
         self.denied_ops = denied_ops
         self.skipped_cells = skipped_cells

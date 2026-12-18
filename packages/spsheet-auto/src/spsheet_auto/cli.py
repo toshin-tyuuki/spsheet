@@ -137,12 +137,41 @@ def attempt_evidence(store, attempt_id, state):
     return ""
 
 
-def diagnostic_text(attempt, *, version, platform_name):
+def find_proposal(proposal_ref, root=Path("projects")):
+    """The proposal file the AI saved under projects/*/changes whose fingerprint matches the attempt."""
+    if not proposal_ref:
+        return None
+    from spsheet_write.changes import load_plan
+    from spsheet_write.engine import fingerprint
+    for path in sorted(root.glob("*/changes/*.json")):
+        try:
+            if fingerprint(load_plan(path)) == proposal_ref:
+                return path
+        except Exception:  # Drafts and unrelated JSON are simply not the proposal.
+            continue
+    return None
+
+
+def record_resolution(store, attempt_id, current, *, applied):
+    """Record what the person verified for an unknown result. Never sends anything.
+
+    Applied keeps duplicate prevention; not applied makes the proposal re-reviewable by a person.
+    """
+    if applied:
+        return store.transition_attempt(attempt_id, current, "APPLIED", effect="applied",
+                                        resolution="verified_applied")
+    return store.transition_attempt(attempt_id, current, "REJECTED_NOT_APPLIED", effect="none",
+                                    resolution="verified_not_applied")
+
+
+def diagnostic_text(attempt, *, version, platform_name, stage=None, reason=None):
     """Return a deliberately small diagnostic without workbook or user data."""
     if not attempt:
         return f"spsheet-auto {version}\nOS {platform_name}"
+    # stage and reason are fixed codes (outcome.STAGES / REASONS), never free text.
     return (f"spsheet-auto {version}\nOS {platform_name}\n"
             f"attempt={attempt[0]}\naction={attempt[5]}\nstate={attempt[6]}\n"
+            f"stage={stage or '-'}\nreason={reason or '-'}\n"
             f"effect={attempt[9] or '未確定'}\nresolution={attempt[10] or 'unresolved'}")
 
 
@@ -494,6 +523,22 @@ def dashboard(store, *, auto_fetch=True):
     fetch_meta_button = ttk.Button(meta_bar, text="ファイル名・タブを再取得", state="disabled")
     fetch_meta_button.pack(side="right")
 
+    def copy_book_of_editor():
+        if state["selected_book"]:
+            root.clipboard_clear()
+            root.clipboard_append(state["selected_book"])
+            meta_status.set("スプレッドシートIDをコピーしました．")
+
+    def open_book_of_editor():
+        book = state["selected_book"]
+        if book and not book.startswith(STANDALONE_GAS):
+            webbrowser.open(f"https://docs.google.com/spreadsheets/d/{book}/edit")
+
+    veto_from_files = ttk.Button(meta_bar, text="このファイルの却下")
+    veto_from_files.pack(side="right", padx=(0, 6))
+    ttk.Button(meta_bar, text="ブラウザで開く", command=open_book_of_editor).pack(side="right", padx=(0, 6))
+    ttk.Button(meta_bar, text="ファイルIDをコピー", command=copy_book_of_editor).pack(side="right", padx=(0, 6))
+
     editor_host = ttk.Frame(right)
     editor_host.pack(fill="both", expand=True)
     # Tk's ttk.PanedWindow orientation is immutable. Keep both drafts alive on resize.
@@ -547,7 +592,7 @@ def dashboard(store, *, auto_fetch=True):
     open_from_hist.pack(side="right", padx=(6, 0))
     attempt_details = ttk.Button(hist_refs, text="試行の詳細", state="disabled")
     attempt_details.pack(side="right")
-    copy_diagnostic = ttk.Button(hist_ids, text="診断情報をコピー", state="disabled")
+    copy_diagnostic = ttk.Button(hist_ids, text="診断情報をコピー")
     copy_diagnostic.pack(side="left", padx=(6, 0))
     copy_book_id = ttk.Button(hist_ids, text="IDをコピー", state="disabled")
     copy_book_id.pack(side="left", padx=(6, 0))
@@ -568,6 +613,9 @@ def dashboard(store, *, auto_fetch=True):
         ("name", "ファイル名", 155, True),
         ("id", "スプレッドシートID", 190, True),
     ), minwidth=80)
+    # IDs and reference numbers stay in the row (copy, details) but not in the default view.
+    hist_table.configure(displaycolumns=("date", "status", "ops", "name"))
+    hist_table.tag_configure("attention", foreground="#b00020")
 
     state = {"selected_book": None, "switching_book": False, "editor": None, "summaries": []}
     history_rows, row_actions = [], {}
@@ -793,7 +841,9 @@ def dashboard(store, *, auto_fetch=True):
             if query and query not in haystack:
                 continue
             stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(created))
-            iid = hist_table.insert("", "end", values=(stamp, status_text, ops, reference, title or "—", book))
+            attention = raw_state in access.ATTEMPT_HISTORY["unresolved"]
+            iid = hist_table.insert("", "end", values=(stamp, status_text, ops, reference, title or "—", book),
+                                    tags=("attention",) if attention else ())
             row_actions[iid] = (attempt_id, copy_refs)
         on_hist_select()
 
@@ -899,7 +949,6 @@ def dashboard(store, *, auto_fetch=True):
         open_from_hist.configure(state="normal" if refs else "disabled")
         attempt_details.configure(state="normal" if attempt_id else "disabled")
         copy_reference.configure(state="normal" if refs else "disabled")
-        copy_diagnostic.configure(state="normal" if attempt_id else "disabled")
         sheet = book if book and not book.startswith(STANDALONE_GAS) else None
         copy_book_id.configure(state="normal" if sheet else "disabled")
         open_sheet.configure(state="normal" if sheet else "disabled")
@@ -927,24 +976,26 @@ def dashboard(store, *, auto_fetch=True):
     def copy_selected_diagnostic():
         attempt_id, _ = selected_history()
         row = store.attempt(attempt_id) if attempt_id else None
-        if row:
-            try:
-                from importlib.metadata import version
-                app_version = version("spsheet-auto")
-            except Exception:
-                app_version = "unknown"
-            report = diagnostic_text(row, version=app_version, platform_name=sys.platform)
-            root.clipboard_clear()
-            root.clipboard_append(report)
-            footer_status.set("シート内容やファイルパスを含まない診断情報をコピーしました．")
+        try:
+            from importlib.metadata import version
+            app_version = version("spsheet-auto")
+        except Exception:
+            app_version = "unknown"
+        report = diagnostic_text(row, version=app_version, platform_name=sys.platform,
+                                 stage=row and store.attempt_stage(attempt_id),
+                                 reason=row and store.attempt_reason(attempt_id))
+        root.clipboard_clear()
+        root.clipboard_append(report)
+        footer_status.set("シート内容やファイルパスを含まない診断情報をコピーしました．")
 
     def review_selected_proposal():
         attempt_id, _ = selected_history()
         row = store.attempt(attempt_id) if attempt_id else None
         if not row:
             return
-        path = filedialog.askopenfilename(parent=root, title="人が再確認する変更案を選択",
-                                          filetypes=[("JSON", "*.json"), ("すべてのファイル", "*.*")])
+        path = find_proposal(row[2]) or filedialog.askopenfilename(
+            parent=root, title="人が再確認する変更案を選択",
+            filetypes=[("JSON", "*.json"), ("すべてのファイル", "*.*")])
         if not path:
             return
         # The retry opens its own Tk root and loop; hide this one so it cannot be re-entered or closed meanwhile.
@@ -969,8 +1020,10 @@ def dashboard(store, *, auto_fetch=True):
         attempt_id, _ = selected_history()
         if not attempt_id:
             return
-        path = filedialog.askopenfilename(parent=root, title="照合する元の変更案を選択",
-                                          filetypes=[("JSON", "*.json"), ("すべてのファイル", "*.*")])
+        attempt = store.attempt(attempt_id)
+        path = find_proposal(attempt[2] if attempt else None) or filedialog.askopenfilename(
+            parent=root, title="照合する元の変更案を選択",
+            filetypes=[("JSON", "*.json"), ("すべてのファイル", "*.*")])
         if not path:
             return
         try:
@@ -986,15 +1039,30 @@ def dashboard(store, *, auto_fetch=True):
         lines.extend(("", "現在値と提案値の比較です．元の値を保存していないため，"
                       "変更が適用されたかは判定できません．自動で再送しません．"))
         messagebox.showinfo("現在値と提案値の照合", "\n".join(lines), parent=root)
+        row = store.attempt(attempt_id)
+        if not row or row[6] not in ("UNKNOWN", "DISPATCHING"):
+            return
+        answer = messagebox.askyesnocancel(
+            "照合結果を記録",
+            "スプレッドシートの変更履歴で確かめた結果を記録します．送信や再送はしません．\n\n"
+            "はい　　　：適用されていた\nいいえ　　：適用されていなかった（人が再確認できるようになります）\n"
+            "キャンセル：記録しない", parent=root, default="cancel")
+        if answer is None:
+            return
+        if not record_resolution(store, attempt_id, row[6], applied=answer):
+            messagebox.showerror("記録できません", "状態が変わりました．履歴を読み込み直してください．", parent=root)
+        load_history_page(reset=True)
 
     def manage_vetoes():
         attempt_id, _ = selected_history()
         row = next((row for row in history_rows if row[0] == attempt_id), None)
-        if not row or not hasattr(store, "list_vetoes"):
+        # From the permissions tab the selected file is used; from history, the selected row's file.
+        book = row[3] if row and notebook.select() == str(hist_tab) else state["selected_book"]
+        if not book or not hasattr(store, "list_vetoes"):
             return
-        book = row[3]
         try:
             vetoes = store.list_vetoes(book)
+            labels = store.veto_labels(book) if hasattr(store, "veto_labels") else {}
         except (sqlite3.Error, ValueError):
             messagebox.showerror("却下を読み込めません", "履歴DBを確認してください．", parent=root)
             return
@@ -1015,7 +1083,7 @@ def dashboard(store, *, auto_fetch=True):
         tree.column("created", width=140)
         tree.pack(fill="both", expand=True)
         for digest, created in vetoes:
-            tree.insert("", "end", iid=digest, values=(digest, time.strftime("%Y-%m-%d %H:%M", time.localtime(created))))
+            tree.insert("", "end", iid=digest, values=(labels.get(digest, f"記録なし（{digest[:12]}）"), time.strftime("%Y-%m-%d %H:%M", time.localtime(created))))
         buttons = ttk.Frame(body)
         buttons.pack(fill="x", pady=(10, 0))
         ttk.Button(buttons, text="閉じる", command=dialog.destroy).pack(side="right")
@@ -1025,7 +1093,7 @@ def dashboard(store, *, auto_fetch=True):
             if not selected:
                 return
             digest = selected[0]
-            if not messagebox.askyesno("却下を解除", f"この却下を解除しますか？\n変更案 {digest}\n\n解除後は人の確認を経て再送できます．",
+            if not messagebox.askyesno("却下を解除", f"この却下を解除しますか？\n{labels.get(digest, digest)}\n\n解除後は人の確認を経て再送できます．",
                                        parent=dialog, default="no"):
                 return
             try:
@@ -1149,6 +1217,7 @@ def dashboard(store, *, auto_fetch=True):
     review_again.configure(command=review_selected_proposal)
     compare_result.configure(command=compare_selected_proposal)
     restore_veto.configure(command=manage_vetoes)
+    veto_from_files.configure(command=manage_vetoes)
     hist_table.bind("<Double-1>", open_selected_history_book)
     open_from_hist.configure(command=open_selected_history_book)
 

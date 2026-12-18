@@ -89,6 +89,11 @@ class Store(access.Store):
                 book TEXT NOT NULL, digest TEXT NOT NULL, member TEXT NOT NULL,
                 PRIMARY KEY(book, digest, member)
             )""")
+            # What the person rejected, shown only in the human dashboard when releasing it.
+            self.db.execute("""CREATE TABLE IF NOT EXISTS write_veto_labels (
+                book TEXT NOT NULL, digest TEXT NOT NULL, summary TEXT NOT NULL,
+                PRIMARY KEY(book, digest)
+            )""")
 
     def blocked_groups(self, plan):
         """Return vetoed approval groups and original 1-based operation IDs."""
@@ -140,6 +145,11 @@ class Store(access.Store):
             self.db.executemany("INSERT OR IGNORE INTO write_veto_members VALUES(?,?,?)",
                                 [(plan.spreadsheet_id, digest, member)
                                  for digest, members in rejected for member in members])
+            self.db.executemany("INSERT OR IGNORE INTO write_veto_labels VALUES(?,?,?)",
+                                [(plan.spreadsheet_id, digest,
+                                  "，".join(f"{plan.changes[i]['sheet']}：{plan.changes[i]['op']}"
+                                           for i in groups[number - 1]))
+                                 for (digest, _), number in zip(rejected, sorted(set(group_numbers)))])
 
     def restore_groups(self, plan, group_numbers):
         """Remove explicit group rejections without sending the change."""
@@ -152,6 +162,7 @@ class Store(access.Store):
                    for number in sorted(set(group_numbers))]
         keys = [(plan.spreadsheet_id, digest) for digest in digests]
         with self.db:
+            self.db.executemany("DELETE FROM write_veto_labels WHERE book=? AND digest=?", keys)
             self.db.executemany("DELETE FROM write_veto_members WHERE book=? AND digest=?", keys)
             self.db.executemany("DELETE FROM write_vetoes WHERE book=? AND digest=?", keys)
 
@@ -163,6 +174,7 @@ class Store(access.Store):
     def restore_veto(self, book, digest):
         """Release exactly the chosen rejection, without sending any operation."""
         with self.db:
+            self.db.execute("DELETE FROM write_veto_labels WHERE book=? AND digest=?", (book, digest))
             self.db.execute("DELETE FROM write_veto_members WHERE book=? AND digest=?", (book, digest))
             return bool(self.db.execute("DELETE FROM write_vetoes WHERE book=? AND digest=?",
                                         (book, digest)).rowcount)
@@ -178,6 +190,12 @@ class Store(access.Store):
             self.db.executemany("INSERT OR IGNORE INTO write_vetoes VALUES(?,?,?)",
                                 [(book, _digest(["gas-edit", edits[i - 1]]), int(time.time()))
                                  for i in sorted(set(numbers))])
+            self.db.executemany("INSERT OR IGNORE INTO write_veto_labels VALUES(?,?,?)",
+                                [(book, _digest(["gas-edit", edits[i - 1]]), f"GAS：{edits[i - 1]['file']}")
+                                 for i in sorted(set(numbers))])
+
+    def veto_labels(self, book):
+        return dict(self.db.execute("SELECT digest,summary FROM write_veto_labels WHERE book=?", (book,)))
 
     def required(self, plan):
         managed = set(self.db.execute("SELECT gid,name FROM managed WHERE book=?", (plan.spreadsheet_id,)))
@@ -713,6 +731,9 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
 
     def result(status, message, reason=None, stage=None):
         selected = session.approved_count
+        denied = sorted(set(denied_ops + session.denied_ops)) or None
+        if status == "declined" and denied and len(denied) < original_count:
+            status = "mixed"
         if reason is not None:
             stage = stage or session.stage
             store.set_attempt_reason(attempt_id, reason, stage)
@@ -720,7 +741,7 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
                                applied_ops=([int(i) + 1 for i in selected_op_ids(session.submitted[0])]
                                             if status == "applied_subset" else None),
                                proposed_count=original_count,
-                               denied_ops=sorted(set(denied_ops + session.denied_ops)) or None,
+                               denied_ops=denied,
                                grant_result=session.grant_result,
                                attempt_id=attempt_id, backend="sheets", reason=reason, stage=stage)
 

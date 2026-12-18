@@ -28,8 +28,11 @@ def table_counts(db):
 
 
 def validate(db):
-    if access.HISTORY_VERSION != 7 or db.execute("PRAGMA user_version").fetchone() != (6,):
-        raise ValueError("移行元はv6，移行先はv7に限ります．")
+    version, = db.execute("PRAGMA user_version").fetchone()
+    if access.HISTORY_VERSION == 7 and version == 5:
+        raise ValueError("このDBはv5です．先に scripts/migrate_v5_to_v6.py で移行してから実行してください．")
+    if access.HISTORY_VERSION != 7 or version != 6:
+        raise ValueError("移行元はv6，移行先はv7に限ります．v5より前は版を順に更新してください．")
     check(db)
     actual = tables(db)
     required = {

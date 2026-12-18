@@ -49,7 +49,7 @@ uv run --locked --no-sync spsheet-write plan --project "案件名" --changes dra
 
 確認中はバックグラウンドに移っても同じ実行の終了を待つ．終了コード0だけで全件の適用・共有と判断しない．別の依頼を重ねない．[結果仕様](../../../docs/operator/results.md)で標準エラーの照合番号と `request_ref`，`command`（`read` / `write`），`schema`（`spsheet.result/7`）と既知の `status` を照合する．成果物は `project` と `scope` も照合する．未知の値や不一致があれば再実行せず人に確認する．一致した場合だけ `safe_next` に従う．
 
-- `proposal_saved` は保存のみ．`applied_subset` は `applied_ops` の原案番号だけが適用済み．残りを送らない．成果物は `public_artifact_ref` の範囲に限る．
+- `proposal_saved` は保存のみ．`applied_subset` は `applied_ops` の原案番号だけが適用済み．残りを送らない．`mixed` は `denied_ops` が却下，残りは見送りで未送信．成果物は `public_artifact_ref` の範囲に限る．
 - `correct_arguments` は送信前の不備を直して新規依頼にできる．見送りや禁止を迂回しない．失敗時は `reason` と `stage` を確認して伝える．
 - 終了コード3・4，打ち切り，応答途絶，番号の不一致では再送しない．自分の処理が実行中なら待ち，結果が不明なら人に履歴と対象の照合を頼む．
 - [フックの拒否](../../../AGENTS.md#実行前フックが操作を拒否したとき)は引数エラーと区別する．拒否された操作と依存作業を止め，理由を伝える．規定の構文エラー以外では再試行しない．
