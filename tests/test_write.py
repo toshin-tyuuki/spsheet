@@ -316,6 +316,12 @@ class WriteTest(unittest.TestCase):
         with patch.object(google.HTTPClient, "request", side_effect=[error(429), error(500), "ok"]) as send:
             self.assertEqual(reader.request("get", "u"), "ok")
             self.assertEqual(send.call_count, 3)
+        # Non-JSON 502 sets APIError.code = -1 in gspread; retry must inspect response.status_code.
+        html_502 = Mock(status_code=502, text="<html>502 Bad Gateway</html>")
+        html_502.json.side_effect = ValueError("not json")
+        with patch.object(google.HTTPClient, "request", side_effect=[APIError(html_502), "ok"]) as send:
+            self.assertEqual(reader.request("get", "u"), "ok")
+            self.assertEqual(send.call_count, 2)
         waits = [call.args[0] for call in reader.sleep.call_args_list]
         self.assertTrue(2 <= waits[0] < 3 and 4 <= waits[1] < 5)
         for code in (503, 403):

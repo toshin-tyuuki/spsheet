@@ -456,6 +456,27 @@ class StructureTest(unittest.TestCase):
         self.assertNotIn(sid, masked)
         self.assertIn("<spreadsheet-1>", masked)
 
+    def test_id_mask_handles_overlapping_prefixes_and_none(self):
+        short_id = "1234567890abcdefghij"
+        long_id = short_id + "XYZ999"
+        result = {
+            "spreadsheets": [
+                {"spreadsheet_id": short_id, "formula": f'=IMPORTRANGE("{long_id}","A1")'},
+                {"spreadsheet_id": None},
+            ],
+            "unfollowed_import_ids": [long_id, None],
+            "failed_imports": [{"spreadsheet_id": long_id, "error": "secret-detail"}],
+        }
+        masked = s.mask_ids(result)
+        self.assertEqual(masked["spreadsheets"][0]["formula"], '=IMPORTRANGE("<spreadsheet-2>","A1")')
+        self.assertEqual(masked["unfollowed_import_ids"][0], "<spreadsheet-2>")
+        from spsheet_get import redact
+        limited_doc = redact.limited({
+            "spreadsheets": [{"spreadsheet_id": short_id, "sheets": []}],
+            "failed_imports": [{"spreadsheet_id": long_id, "error": "secret-detail"}],
+        })
+        self.assertEqual(limited_doc["failed_imports"], [{"spreadsheet_id": "<spreadsheet-2>", "error": "unavailable"}])
+
     def test_validation_condition_values_are_retained_by_default(self):
         http = FakeHTTP()
         original = http.fetch_sheet_metadata

@@ -173,17 +173,20 @@ class Store:
             raise ValueError("却下する取得の種類を確認してください．")
         digest = f"read:{kind}"
         with self.db:
-            self.db.execute("""CREATE TABLE IF NOT EXISTS write_vetoes (
-                book TEXT NOT NULL, digest TEXT NOT NULL, created INTEGER NOT NULL,
-                PRIMARY KEY(book, digest)
-            )""")
-            self.db.execute("""CREATE TABLE IF NOT EXISTS write_veto_labels (
-                book TEXT NOT NULL, digest TEXT NOT NULL, summary TEXT NOT NULL,
-                PRIMARY KEY(book, digest)
-            )""")
+            self._ensure_veto_tables()
             self.db.execute("INSERT OR IGNORE INTO write_vetoes VALUES(?,?,?)", (book, digest, int(time.time())))
             self.db.execute("INSERT OR IGNORE INTO write_veto_labels VALUES(?,?,?)",
                             (book, digest, self.READ_VETOES[kind]))
+
+    def _ensure_veto_tables(self):
+        self.db.execute("""CREATE TABLE IF NOT EXISTS write_vetoes (
+            book TEXT NOT NULL, digest TEXT NOT NULL, created INTEGER NOT NULL,
+            PRIMARY KEY(book, digest)
+        )""")
+        self.db.execute("""CREATE TABLE IF NOT EXISTS write_veto_labels (
+            book TEXT NOT NULL, digest TEXT NOT NULL, summary TEXT NOT NULL,
+            PRIMARY KEY(book, digest)
+        )""")
 
     def read_vetoed(self, book, kind):
         if not self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='write_vetoes'").fetchone():
@@ -586,8 +589,10 @@ class Store:
         return self.db.execute(sql + " ORDER BY created DESC,attempt_id DESC LIMIT ?", params).fetchall()
 
     def find_attempt(self, reference):
-        return self.db.execute(ATTEMPTS + " WHERE attempt_id=? OR request_ref=? ORDER BY created DESC LIMIT 1",
-                               (reference, reference)).fetchone()
+        return self.db.execute(
+            ATTEMPTS + " WHERE attempt_id=? OR request_ref=? ORDER BY created DESC,attempt_id DESC LIMIT 1",
+            (reference, reference),
+        ).fetchone()
 
     def reserve_owned(self, digest, owner_attempt, proposal_ref, selected_op_ids,
                       append_key=None, *, book=None):
@@ -755,7 +760,7 @@ def exclusive(folder):
         try:
             lock.execute("BEGIN EXCLUSIVE")
         except sqlite3.OperationalError as exc:
-            if exc.sqlite_errorcode in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            if (exc.sqlite_errorcode & 0xFF) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
                 raise Busy from None
             raise
         yield

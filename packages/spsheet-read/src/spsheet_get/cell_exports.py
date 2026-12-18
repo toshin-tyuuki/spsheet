@@ -60,13 +60,20 @@ def _pseudonym_identity(db, project):
     except FileNotFoundError:
         identity = ""
     if not identity.startswith("project-") or not identity[8:].isalnum():
-        identity = "project-" + secrets.token_hex(16)
+        candidate = "project-" + secrets.token_hex(16)
+        try:
+            with open(projects.direct(marker), "x", encoding="ascii", newline="\n") as out:
+                out.write(candidate + "\n")
+            identity = candidate
+        except FileExistsError:
+            identity = projects.direct(marker).read_text(encoding="ascii").strip()
+            if not identity.startswith("project-") or not identity[8:].isalnum():
+                raise ValueError("仮名生成情報のIDファイル形式が正しくありません．") from None
         legacy = os.path.normcase(str(root.absolute()))
         with db:
             for table in ("project_keys", "name_index"):
                 if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
                     db.execute(f"UPDATE {table} SET project=? WHERE project=?", (identity, legacy))
-        projects.direct(marker).write_text(identity + "\n", encoding="ascii")
     return identity
 
 
@@ -273,7 +280,7 @@ def active_gas_release(project, label):
     return projects.direct(Path(row[0])), row[1]
 
 
-def publish_bytes(path, raw, publisher):
+def publish_bytes(path, raw, publisher, *, _state=None):
     """Finish expensive work privately. Link is atomic, same-volume and never overwrites."""
     folder = projects.direct(_home() / "release-staging")
     folder.mkdir(mode=0o700, exist_ok=True)
@@ -291,7 +298,11 @@ def publish_bytes(path, raw, publisher):
             staged.unlink(missing_ok=True)
             raise
     try:
-        expose = lambda: os.link(staged, path)
+        def expose():
+            if _state is not None:
+                _state["exposure_started"] = True
+            os.link(staged, path)
+
         if publisher:
             publisher(path, digest, expose)
         else:
@@ -312,7 +323,7 @@ def publish(project, payload, *, name=None, prefix="cells", publisher=None):
             db.execute("CREATE TABLE IF NOT EXISTS releases (path TEXT PRIMARY KEY, book TEXT, digest TEXT)")
             identity = _identity(path, payload["spreadsheet_id"])
             db.execute("BEGIN IMMEDIATE")
-            if path.exists() or db.execute("SELECT 1 FROM releases WHERE path=?", identity[:1]).fetchone():
+            if os.path.lexists(path) or db.execute("SELECT 1 FROM releases WHERE path=?", identity[:1]).fetchone():
                 raise FileExistsError
             db.execute("CREATE TABLE IF NOT EXISTS pending_cells(path TEXT PRIMARY KEY)")
             try:
@@ -320,13 +331,16 @@ def publish(project, payload, *, name=None, prefix="cells", publisher=None):
             except sqlite3.IntegrityError:
                 raise FileExistsError from None
             db.commit()
+            state = {"exposure_started": False}
             try:
-                publish_bytes(path, raw, publisher)
-            except Exception:
-                # A confirmed pre-visibility cancellation does not consume a requested name.
-                if (publisher is not None and not publisher.visible
-                        and not getattr(publisher, "exposure_started", False)
-                        and not os.path.lexists(path)):
+                publish_bytes(path, raw, publisher, _state=state)
+            except BaseException:
+                # A confirmed pre-visibility failure or abort does not consume a requested name.
+                started = state["exposure_started"] or (
+                    publisher is not None
+                    and (getattr(publisher, "visible", False) or getattr(publisher, "exposure_started", False))
+                )
+                if not started and not os.path.lexists(path):
                     db.execute("DELETE FROM pending_cells WHERE path=?", identity[:1])
                     db.commit()
                 raise

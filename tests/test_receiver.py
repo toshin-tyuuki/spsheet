@@ -44,6 +44,21 @@ class ReceiverTest(unittest.TestCase):
             for connect in (google.reader, google.writer):
                 with self.assertRaises(RuntimeError):
                     connect()
+        # Non-boolean text flag is rejected, and non-json --result-format does not enable JSON mode.
+        with self.assertRaises(ValueError):
+            server.dispatch({
+                "schema": outcome.SCHEMA,
+                "request_ref": "R-" + "0" * 32,
+                "text": 1,
+                "payload": {"read": "structure", "args": {}},
+            })
+        self.assertFalse(outcome.json_requested(["--result-format", "text"]))
+        self.assertTrue(outcome.json_requested(["--result-format", "json"]))
+        self.assertTrue(outcome.json_requested(["--result-format=json"]))
+        # Oversized payloads report not_sent before opening any connection.
+        oversized = {"x": "a" * (receiver.LIMIT + 10)}
+        with patch.object(receiver, "_session", side_effect=AssertionError("must not connect")):
+            self.assertEqual(receiver.submit(oversized), 1)
         self.auth.assert_not_called()
 
     def test_sender_protection_and_manual_apply(self):

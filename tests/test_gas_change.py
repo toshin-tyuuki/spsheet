@@ -118,6 +118,30 @@ class GasChangeTest(OfflineProject):
         self.assertEqual(len(opened), 1)  # Released: the human review opens again.
         self.assertEqual(self.candidates(), [])
 
+    def test_gas_plan_save_enforces_size_limit(self):
+        from spsheet_write import changes
+
+        oversized = gas.GasPlan(self.label, "巨大テスト", [{"file": "lib/Util.gs", "old": "return 1;", "new": "x" * (changes.LIMIT + 1)}])
+        target = self.project / "changes" / "too-big.plan.json"
+        with self.assertRaises(changes.ReviewError):
+            oversized.save(target)
+        self.assertFalse(target.exists())
+
+    def test_rejecting_and_closing_gas_review_records_vetoed_status(self):
+        path = self.util_plan()
+
+        def reject_then_close(change, _on_export, _on_failure):
+            change.on_reject([1])
+
+        with patch.object(gas, "review", side_effect=reject_then_close):
+            code = write.main(["apply", str(path)])
+        self.assertNotEqual(code, 0)
+        store = self.history(engine.Store)
+        digest = engine.fingerprint(write.load_plan(path))
+        row = store.db.execute("SELECT status FROM jobs WHERE digest=?", (digest,)).fetchone()
+        self.assertEqual(row[0], "却下")
+        self.assertEqual(len(store.list_vetoes(BOUND)), 1)
+
     def shared_text(self, name="Code.gs"):
         return (self.shared / name).read_text(encoding="utf-8")
 

@@ -1,6 +1,7 @@
 """No real keys, approval records, spreadsheets or project directories."""
 import json
 import os
+from pathlib import Path
 from unittest.mock import patch
 
 from offline import OfflineProject
@@ -112,6 +113,35 @@ class PublicationTest(OfflineProject):
             cell_exports.import_project_pseudonyms(other, b'{"format_version":1}')
         with self.assertRaises(ValueError):
             cell_exports.export_project_pseudonyms(other)
+
+    def test_publish_clears_pending_name_when_pre_exposure_fails_without_publisher(self):
+        with patch.object(cell_exports, "publish_bytes", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                cell_exports.publish(self.project, self.payload, name="retryable.json")
+        # Name must remain available because nothing was exposed.
+        path = cell_exports.publish(self.project, self.payload, name="retryable.json")
+        self.assertEqual(path.name, "retryable.json")
+        self.assertTrue(path.exists())
+
+    def test_pseudonym_identity_does_not_migrate_db_if_marker_creation_fails(self):
+        other = projects.project("marker-fail", create=True)
+        legacy = os.path.normcase(str(other.absolute()))
+        with cell_exports._registry() as db, db:
+            db.execute("CREATE TABLE IF NOT EXISTS project_keys (project TEXT PRIMARY KEY, key BLOB NOT NULL)")
+            db.execute("INSERT INTO project_keys VALUES (?, ?)", (legacy, b"k" * 32))
+        marker = other / cell_exports.PROJECT_ID_FILE
+        real_open = open
+
+        def fail_marker(path, mode="r", *args, **kwargs):
+            if Path(path) == marker and "x" in mode:
+                raise OSError("cannot create marker")
+            return real_open(path, mode, *args, **kwargs)
+
+        with patch("builtins.open", side_effect=fail_marker):
+            with self.assertRaises(OSError):
+                cell_exports.project_pseudonyms(other)
+        with cell_exports._registry() as db:
+            self.assertIsNotNone(db.execute("SELECT 1 FROM project_keys WHERE project=?", (legacy,)).fetchone())
 
     def test_confirmed_release_is_bound_to_file_project_and_book(self):
         with patch.object(execution, "_review_cells", return_value=self.review):

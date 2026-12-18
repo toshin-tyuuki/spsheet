@@ -300,6 +300,13 @@ class FormulaBindingTest(unittest.TestCase):
         # Ambiguous syntax must not be reported as a runtime-dynamic reference.
         self.assertEqual(formula.derive(column_name)["dynamic_references"], [])
         self.assertIsNone(column_name.normal_form)
+        # Sheet-qualified column range is unambiguously a column reference, not the named range "A".
+        qualified_catalog = formula.workbook_catalog({
+            "sheets": [{"properties": {"sheetId": 1, "title": "Sheet1"}}],
+            "namedRanges": [{"namedRangeId": "col-a", "name": "A", "range": {"sheetId": 1}}],
+        })
+        qualified = formula.bind("=SUM(Sheet1!A:B)", catalog=qualified_catalog)
+        self.assertEqual(qualified.resolution, formula.Resolution.RESOLVED)
 
     def test_parse_results_keep_invalid_unsupported_and_ambiguous_distinct(self):
         self.assertEqual(formula.analyze("=SUM(A1+)").status, "invalid")

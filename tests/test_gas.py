@@ -1004,6 +1004,33 @@ class HookTest(unittest.TestCase):
             private = {"tool_name": "Read", "tool_input": {"file_path": str(Path.home() / ".spsheet-auto/sources/a/gas/Code.gs")}}
             self.assertIsNotNone(guard.inspect_event(private))
 
+    def test_copy_sources_preserves_existing_file_on_create_race(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            proj = root / "demo"
+            drop = root / "drop"
+            gas_dir = drop / "gas"
+            src_dir = root / "src"
+            gas_dir.mkdir(parents=True)
+            src_dir.mkdir()
+            source = src_dir / "Code.gs"
+            source.write_text("new", encoding="utf-8")
+            existing = gas_dir / "Code.gs"
+            existing.write_text("existing", encoding="utf-8")
+            review = gas.GasReview.__new__(gas.GasReview)
+            review.project = proj
+            review.bundle = SimpleNamespace(folder=drop)
+            review.root = None
+            review.reload = lambda: None
+            with (
+                patch.object(gas, "_drop_gas_folder", return_value=gas_dir),
+                patch.object(gas, "_drop_target", return_value=existing),
+                patch.object(Path, "exists", return_value=False),  # simulate race past pre-check
+                patch("tkinter.messagebox.showerror"),
+            ):
+                review._copy_sources([source])
+            self.assertEqual(existing.read_text(encoding="utf-8"), "existing")
+
 
 if __name__ == "__main__":
     unittest.main()

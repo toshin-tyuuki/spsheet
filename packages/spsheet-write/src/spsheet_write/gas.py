@@ -32,7 +32,7 @@ import sqlite3
 from spsheet_core import access, outcome, projects, receiver
 from spsheet_get import cell_exports, execution, gas as share, gas_redact
 
-from .changes import ReviewError, check, show
+from .changes import LIMIT, ReviewError, check, show
 from .plan import label
 
 EDITABLE = (".gs", ".js")
@@ -116,6 +116,7 @@ class GasPlan:
 
     def save(self, path):
         data = show(vars(self)).encode("utf-8")
+        check(len(data) <= LIMIT, "変更案が大きすぎます．")
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("xb") as f:
             f.write(data)
@@ -784,7 +785,12 @@ def review(change, on_export, on_failure=None):
         if not messagebox.askyesno("変更案を却下", f"変更{labels}を却下しますか？\n却下した変更は再依頼できません．",
                                   parent=root, default="no"):
             return
-        on_reject(numbers)
+        try:
+            on_reject(numbers)
+        except (sqlite3.Error, ValueError) as exc:
+            access.record_error(exc)
+            messagebox.showerror("却下できません", "履歴の保存先を確認して，もう一度お試しください．", parent=root)
+            return
         vetoed.update(numbers)
         for number in numbers:
             selected[number].set(False)
@@ -929,13 +935,15 @@ def process(store, plan, project, *, retry=False):
             effect = "exported" if placed else (
                 _candidate_effect(root, candidate_id, candidate_digest) if exporting else "none")
             if effect == "exported":
-                store.close_attempt(digest, attempt_id, "候補出力済み・履歴未確定", "HISTORY_PENDING")
+                closed = store.close_attempt(digest, attempt_id, "候補出力済み・履歴未確定", "HISTORY_PENDING")
+                note = "" if closed else "履歴状態の更新にも失敗しました．"
                 return result("exported_unrecorded",
-                              "候補は配置されましたが，照合または履歴の確認に失敗しました．再出力せず履歴を確認してください．",
+                              f"候補は配置されましたが，照合または履歴の確認に失敗しました．{note}再出力せず履歴を確認してください．",
                               reason, at="reconcile").message
             if effect == "unknown":
-                store.close_attempt(digest, attempt_id, "結果未確認", "UNKNOWN")
-                return result("unknown", "候補の配置状態を照合できません．再出力せず履歴を確認してください．",
+                closed = store.close_attempt(digest, attempt_id, "結果未確認", "UNKNOWN")
+                note = "" if closed else "履歴状態の更新にも失敗しました（送信中の記録が残っています）．"
+                return result("unknown", f"候補の配置状態を照合できません．{note}再出力せず履歴を確認してください．",
                               reason, at="reconcile").message
             # A failed intent commit can leave a durable INTENT even before export.
             # Abort only after excluding placement; otherwise leave it unresolved.
@@ -994,6 +1002,10 @@ def process(store, plan, project, *, retry=False):
         return stopped("候補出力前に停止", outcome.reason_for(exc))
     if terminal is not None:
         return terminal
+    if vetoed_numbers:
+        if not store.close_attempt(digest, attempt_id, "却下", "DECLINED"):
+            return result("declined", "却下しましたが，履歴を確認してください．", "history_db", at="reconcile")
+        return result("declined", "却下しました．原本と共有済み内容は変更していません．", "vetoed")
     if not store.close_attempt(digest, attempt_id, "見送り", "DECLINED"):
         return result("declined", "見送りました．履歴を確認してください．", "history_db", at="reconcile")
     return result("declined", "見送りました．原本と共有済み内容は変更していません．")

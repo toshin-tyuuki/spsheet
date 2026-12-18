@@ -394,7 +394,9 @@ def bind(source, row=1, col=1, *, sheet_id=None, names=None,
             pending_sheet = None
             pending_sheet_end = None
             continue
+        qualified_col = pending_sheet_end is not None and pending_sheet_end == start
         named_column = (role != "variable" and token.type in {"COL", "COL_START"} and not token.startswith("$")
+                        and not qualified_col
                         and any(normalized_name(token) in lookup for lookup in named_indexes))
         if token.type == "CELL" or (token.type in {"COL", "COL_START", "ROW", "ROW_START"}
                                      and role != "variable" and not named_column):

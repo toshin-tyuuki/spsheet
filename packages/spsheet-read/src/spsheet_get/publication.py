@@ -61,7 +61,7 @@ class Publication:
             db.execute("BEGIN IMMEDIATE")
             if self._validate(path) != locator or not os.path.samestat(path.parent.stat(), parent):
                 raise ValueError("公開先が変わりました．")
-            if path.exists():
+            if os.path.lexists(path):
                 raise FileExistsError
             self.check()
             self.exposure_started = True

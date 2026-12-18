@@ -116,7 +116,9 @@ def submit(request, *, proposals=()):
                     "payload": request, **({} if ref else {"text": True})}
         raw = encode(envelope)
         if len(raw) + 1 > LIMIT:
-            raise ValueError
+            if not ref:
+                print("依頼が大きすぎるため送っていません．範囲を分けて依頼してください．", file=sys.stderr)
+            return fail("not_sent")
         port, key = _session()
         # A receiver from another version must refuse before the request is disclosed.
         if _probe(port, key, {"capabilities": True}) != (0, outcome.SCHEMA):

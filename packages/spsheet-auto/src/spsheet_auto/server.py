@@ -35,7 +35,7 @@ def dispatch(request):
     if keys not in ({"schema", "request_ref", "payload"}, {"schema", "request_ref", "payload", "text"}):
         raise ValueError
     ref, payload, text = request["request_ref"], request["payload"], request.get("text", False)
-    if (request["schema"] != outcome.SCHEMA or text not in (True, False) or type(payload) is not dict
+    if (request["schema"] != outcome.SCHEMA or type(text) is not bool or type(payload) is not dict
             or payload.keys() not in ({"read", "args"}, {"write", "review", "project"})):
         raise ValueError
     command = "read" if "read" in payload else "write"
@@ -52,7 +52,10 @@ def dispatch(request):
             access.record_error(exc, stage="execute")
             result = outcome.Outcome("unknown", reason=outcome.reason_for(exc), stage="execute")
             messages[:] = [TEXT_UNKNOWN]
-        result.feedback = feedback.messages.get()
+        items = feedback.messages.get()
+        if items:
+            feedback.validate(items)
+            result.feedback = items
     # Display text goes to a person's terminal only when asked; the AI's channel gets the projection.
     return result.code, "\n".join(messages) if text else receiver.encode(result.project(command, ref)).decode()
 

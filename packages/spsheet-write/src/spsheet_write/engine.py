@@ -80,19 +80,10 @@ class Store(access.Store):
             self.db.execute("""CREATE TABLE IF NOT EXISTS retry_attempts (
                 digest TEXT PRIMARY KEY, proposal_digest TEXT NOT NULL, created INTEGER NOT NULL
             )""")
-            self.db.execute("""CREATE TABLE IF NOT EXISTS write_vetoes (
-                book TEXT NOT NULL, digest TEXT NOT NULL, created INTEGER NOT NULL,
-                PRIMARY KEY(book, digest)
-            )""")
-
+            self._ensure_veto_tables()
             self.db.execute("""CREATE TABLE IF NOT EXISTS write_veto_members (
                 book TEXT NOT NULL, digest TEXT NOT NULL, member TEXT NOT NULL,
                 PRIMARY KEY(book, digest, member)
-            )""")
-            # What the person rejected, shown only in the human dashboard when releasing it.
-            self.db.execute("""CREATE TABLE IF NOT EXISTS write_veto_labels (
-                book TEXT NOT NULL, digest TEXT NOT NULL, summary TEXT NOT NULL,
-                PRIMARY KEY(book, digest)
             )""")
 
     def blocked_groups(self, plan):
@@ -100,10 +91,15 @@ class Store(access.Store):
         if not isinstance(plan, ChangePlan):
             return []
         groups = approval_groups(plan)
-        vetoed = {row[0] for row in self.db.execute(
-            "SELECT digest FROM write_vetoes WHERE book=?", (plan.spreadsheet_id,))}
+        veto_rows = self.db.execute(
+            "SELECT v.digest, EXISTS(SELECT 1 FROM write_veto_members m "
+            "WHERE m.book=v.book AND m.digest=v.digest) FROM write_vetoes v WHERE v.book=?",
+            (plan.spreadsheet_id,),
+        ).fetchall()
+        vetoed = {digest for digest, _ in veto_rows}
         if not vetoed:
             return []
+        legacy_vetoes = any(not has_members for _, has_members in veto_rows)
         members = {row[0] for row in self.db.execute(
             "SELECT m.member FROM write_veto_members m JOIN write_vetoes v "
             "ON v.book=m.book AND v.digest=m.digest WHERE m.book=?", (plan.spreadsheet_id,))}
@@ -112,7 +108,7 @@ class Store(access.Store):
         return [(number, tuple(int(ids[i]) + 1 for i in group))
                 for number, group in enumerate(groups, 1)
                 if any(keys[i] in members for i in group)
-                or fingerprint(selected_plan(plan, groups, [j == number - 1 for j in range(len(groups))])) in vetoed]
+                or (legacy_vetoes and fingerprint(selected_plan(plan, groups, [j == number - 1 for j in range(len(groups))])) in vetoed)]
 
     def without_vetoed_groups(self, plan):
         blocked = self.blocked_groups(plan)

@@ -24,9 +24,14 @@ def checks(*, root=ROOT, python_version=None, find_spec=None, tk=None):
         if tk is None:
             import tkinter as tk
         window = tk.Tk()
-        window.withdraw()
-        window.update_idletasks()
-        window.destroy()
+        try:
+            window.withdraw()
+            window.update_idletasks()
+        finally:
+            try:
+                window.destroy()
+            except Exception:
+                pass
         gui_ok = True
     except Exception:
         gui_ok = False

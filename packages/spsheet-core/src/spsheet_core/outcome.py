@@ -276,7 +276,9 @@ def resolved(code):
 def json_requested(argv):
     options = argv[:argv.index("--")] if "--" in argv else argv
     return not {"-h", "--help"}.intersection(options) and any(
-        option in ("--result-format", "--result-format=json") for option in options)
+        option == "--result-format=json"
+        or (option == "--result-format" and i + 1 < len(options) and options[i + 1] == "json")
+        for i, option in enumerate(options))
 
 
 def run_json(command, invoke):
@@ -297,8 +299,10 @@ def run_json(command, invoke):
                 result = current.get()
                 if result is None:
                     result = Outcome("unknown", reason=reason_for(exc), stage="execute")
-        if notes.messages.get():
-            result.feedback = notes.messages.get()
+        items = notes.messages.get()
+        if items:
+            notes.validate(items)
+            result.feedback = items
         if result.status == "invalid":
             # Never echo argparse stderr: it may include paths, proposal text or values.
             hint = result.project(command, ref).get("hint")

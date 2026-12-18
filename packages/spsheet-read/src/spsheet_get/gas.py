@@ -887,6 +887,20 @@ class GasReview:
         root.report_callback_exception = self.failed
         self.reload()
 
+    @staticmethod
+    def _iter_safe_files(root):
+        """Walk root without following symlinks or Windows directory junctions."""
+        for current, dirnames, filenames in os.walk(root, followlinks=False):
+            current_path = Path(current)
+            dirnames[:] = sorted(
+                d for d in dirnames
+                if not (current_path / d).is_symlink() and not (current_path / d).is_junction()
+            )
+            for name in sorted(filenames):
+                candidate = current_path / name
+                if candidate.is_file() and not candidate.is_symlink() and not candidate.is_junction():
+                    yield candidate
+
     def _folder_signature(self):
         if not self.bundle:
             return None
@@ -895,10 +909,9 @@ class GasReview:
             return ()
         sig = []
         try:
-            for p in sorted(gas_dir.rglob("*")):
-                if p.is_file() and not p.is_symlink():
-                    st = p.stat()
-                    sig.append((p.relative_to(gas_dir).as_posix(), st.st_size, st.st_mtime_ns))
+            for p in self._iter_safe_files(gas_dir):
+                st = p.stat()
+                sig.append((p.relative_to(gas_dir).as_posix(), st.st_size, st.st_mtime_ns))
         except OSError:
             return None
         return tuple(sig)
@@ -1137,8 +1150,8 @@ class GasReview:
         if not folder:
             return
         root = Path(folder)
-        paths = [p for p in root.rglob("*") if p.is_file() and not p.is_symlink()
-                 and (p.suffix.lower() in SOURCE_SUFFIXES or p.name == MANIFEST)
+        paths = [p for p in self._iter_safe_files(root)
+                 if (p.suffix.lower() in SOURCE_SUFFIXES or p.name == MANIFEST)
                  and len(p.relative_to(root).parts) <= MAX_DEPTH]
         if not paths:
             messagebox.showinfo("対象ファイルなし", ".gs，.js，.html，.htm のファイルがありません．", parent=self.root)
@@ -1155,16 +1168,17 @@ class GasReview:
             destination = _drop_gas_folder(self.project, self.bundle.folder)
             names = [Path(path).relative_to(source_root).as_posix() if source_root else Path(path).name
                      for path in paths]
+            validate_relative_names(names)
             targets = [_drop_target(destination, name) for name in names]
-            if len(names) != len(set(names)) or any(target.exists() for target in targets):
+            if any(target.exists() for target in targets):
                 raise FileExistsError
             for path, target in zip(paths, targets):
                 parent = destination
                 for part in target.relative_to(destination).parts[:-1]:
                     parent = projects.direct(parent / part)
                     parent.mkdir(mode=0o700, exist_ok=True)
-                copied.append(target)
                 with Path(path).open("rb") as source, private_open(target) as output:
+                    copied.append(target)
                     shutil.copyfileobj(source, output)
         except (OSError, ValueError):
             for target in copied:  # All or nothing: a half-imported set would be shared as if complete.

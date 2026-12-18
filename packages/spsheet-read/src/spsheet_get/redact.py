@@ -135,7 +135,9 @@ def _formula(value, sheets, names, decimal_comma=False, aliases=None):
         if role == "syntax":
             label = None
             if token.type in {"COL", "COL_START"}:
-                label = names.get(str(token) if isinstance(names, ReferenceNames) else token.casefold())
+                prev_char = value[:token.start_pos].rstrip()[-1:]
+                if prev_char != "!":
+                    label = names.get(str(token) if isinstance(names, ReferenceNames) else formula.normalized_name(token))
             if label and not token.startswith("$"):
                 replacement = label
             else:
@@ -163,7 +165,7 @@ def _ranges(value, sheets):
         return (sheets.get(parsed[0]) or "sheet_ref") if parsed is not None else "range_ref"
     if isinstance(value, str):
         coord = value.rsplit("!", 1)[-1]
-        if re.fullmatch(r"[A-Z0-9]+(?::[A-Z0-9]+)?", coord):
+        if re.fullmatch(r"[A-Z]{1,3}[1-9][0-9]*(?::[A-Z]{1,3}[1-9][0-9]*)?|[A-Z]{1,3}:[A-Z]{1,3}|[1-9][0-9]*:[1-9][0-9]*", coord):
             if coord == value:
                 return coord
             parsed = syntax.parse_sheet_prefix(value[:-len(coord)])
@@ -321,8 +323,17 @@ def limited(document: dict, dialects=(), pseudonyms: Pseudonyms | None = None) -
         else:
             sheet_names = {s["name"]: f"シート{i}" for i, s in enumerate(sheets, 1)
                            if isinstance(s, dict) and isinstance(s.get("name"), str)}
-            named = {n["name"].casefold(): f"名前付き範囲{i}" for i, n in enumerate(ranges, 1)
-                     if isinstance(n.get("name"), str)}
+            named = {}
+            collisions = set()
+            for i, n in enumerate(ranges, 1):
+                if isinstance(n.get("name"), str):
+                    key = formula.normalized_name(n["name"])
+                    if key in named:
+                        collisions.add(key)
+                    else:
+                        named[key] = f"名前付き範囲{i}"
+            for key in collisions:
+                named.pop(key, None)
         range_labels = [named.get(n.get("name")) if keyed else None for n in ranges]
         aliases = Aliases()
         out = {"spreadsheet_id": spreadsheet.get("spreadsheet_id"), "title": "スプレッドシート"}
@@ -520,6 +531,15 @@ def limited(document: dict, dialects=(), pseudonyms: Pseudonyms | None = None) -
     safe_result["spreadsheets"] = spreadsheets
     if result.get("unfollowed_import_ids"):
         safe_result["unfollowed_import_ids"] = result["unfollowed_import_ids"]
+    if isinstance(result.get("failed_imports"), list):
+        safe_failed = [
+            {"spreadsheet_id": item["spreadsheet_id"], "error": "unavailable"}
+            for item in result["failed_imports"]
+            if isinstance(item, dict) and isinstance(item.get("spreadsheet_id"), str)
+            and re.fullmatch(r"<spreadsheet-[0-9a-f]+>", item["spreadsheet_id"])
+        ]
+        if safe_failed:
+            safe_result["failed_imports"] = safe_failed
     if isinstance(result.get("reviewed_cells"), list):
         safe_result["reviewed_cells"] = result["reviewed_cells"]
     if isinstance(result.get("reviewed_cells_meta"), dict):

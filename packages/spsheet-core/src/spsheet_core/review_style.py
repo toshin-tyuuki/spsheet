@@ -46,7 +46,6 @@ def configure(root):
     style.configure("CardRow.TFrame", background=SUBTLE, relief="flat", borderwidth=0)
     style.configure("Warn.TFrame", background=WARN_BG, relief="solid", borderwidth=1, bordercolor=WARN_BORDER)
     style.configure("Danger.TFrame", background=DANGER_BG, relief="solid", borderwidth=1, bordercolor=DANGER_BORDER)
-    style.configure("Ok.TFrame", background=OK_BG, relief="solid", borderwidth=1, bordercolor=OK_BORDER)
 
     style.configure("TLabelframe", background=PAPER, bordercolor=LINE, relief="solid", borderwidth=1)
     style.configure("TLabelframe.Label", background=PAPER, foreground=INK, font=(family, 10, "bold"))
@@ -64,7 +63,6 @@ def configure(root):
     style.configure("CardHint.TLabel", background=SUBTLE, foreground=MUTED, font=(family, 9))
     style.configure("Warn.TLabel", background=WARN_BG, foreground=WARN_FG, font=(family, 9))
     style.configure("WarnStrong.TLabel", background=WARN_BG, foreground=WARN_FG, font=(family, 10, "bold"))
-    style.configure("Danger.TLabel", background=DANGER_BG, foreground=DANGER_FG, font=(family, 9))
     style.configure("DangerStrong.TLabel", background=DANGER_BG, foreground=DANGER_FG, font=(family, 10, "bold"))
     style.configure("Ok.TLabel", background=OK_BG, foreground=OK_FG, font=(family, 9))
     style.configure("ExpiryWarn.TLabel", foreground=WARN_FG, font=(family, 9, "bold"))

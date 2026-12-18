@@ -471,17 +471,19 @@ def mask_ids(result, label=None):
     """Replace spreadsheet IDs. label(id) gives a stable label; by default they are numbered in this result."""
     text = json.dumps(result, ensure_ascii=False)
     found = set(URL_ID.findall(text))
-    found.update(s["spreadsheet_id"] for s in result["spreadsheets"])
-    found.update(result["unfollowed_import_ids"])
-    found.update(item["spreadsheet_id"] for item in result.get("failed_imports", []))
+    found.update(s.get("spreadsheet_id") for s in result.get("spreadsheets") or ()
+                 if isinstance(s, dict) and isinstance(s.get("spreadsheet_id"), str))
+    found.update(item for item in (result.get("unfollowed_import_ids") or ()) if isinstance(item, str))
+    found.update(item.get("spreadsheet_id") for item in (result.get("failed_imports") or ())
+                 if isinstance(item, dict) and isinstance(item.get("spreadsheet_id"), str))
     replacements = {value: label(value) if label else f"<spreadsheet-{i}>"
                     for i, value in enumerate(sorted(found), 1)}
+    pattern = (re.compile("|".join(re.escape(value) for value in sorted(replacements, key=len, reverse=True)))
+               if replacements else None)
 
     def replace(value):
         if isinstance(value, str):
-            for old, new in replacements.items():
-                value = value.replace(old, new)
-            return value
+            return pattern.sub(lambda match: replacements[match.group(0)], value) if pattern else value
         if isinstance(value, list):
             return [replace(item) for item in value]
         if isinstance(value, dict):

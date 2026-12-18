@@ -86,9 +86,11 @@ class FormattingAndRulesTest(unittest.TestCase):
         # Mixing range borders with other cell style attributes must be split.
         with self.assertRaisesRegex(ReviewError, "別の format 操作"):
             plan(op("format", range="A1:C5", style={"bold": True, "borders": {"outer": {"style": "SOLID"}}}))
-        # Empty range border spec is rejected.
+        # Empty range border spec and null scope are rejected.
         with self.assertRaises(ReviewError):
             plan(op("format", range="A1:C5", style={"borders": {"scope": "range"}}))
+        with self.assertRaises(ReviewError):
+            plan(op("format", range="A1:C5", style={"borders": {"scope": None, "top": {"style": "SOLID"}}}))
 
     def test_validation_boolean_one_of_range_clear_and_filtered_rows(self):
         b_req = compile_changes(

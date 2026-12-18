@@ -160,7 +160,7 @@ def compile_format(grid, options):
     if isinstance(borders, dict) and (set(borders) & RANGE_ONLY_BORDER_KEYS or "scope" in borders):
         check(set(borders) <= RANGE_BORDER_KEYS, "罫線の指定項目を確認してください．")
         scope = borders.get("scope")
-        if scope is not None:
+        if "scope" in borders:
             check(scope in ("cells", "range"), "borders.scope は cells または range で指定してください．")
         if scope == "cells":
             check(not (set(borders) & RANGE_ONLY_BORDER_KEYS),

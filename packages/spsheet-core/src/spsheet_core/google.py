@@ -89,7 +89,9 @@ class RetryingReader(HTTPClient):
             try:
                 return super().request(*args, **kwargs)
             except APIError as exc:
-                if exc.code not in TRANSIENT or attempt == RETRIES:
+                status = getattr(getattr(exc, "response", None), "status_code", None)
+                code = status if type(status) is int else exc.code
+                if code not in TRANSIENT or attempt == RETRIES:
                     raise
             self.sleep(min(2 ** (attempt + 1) + random.random(), MAX_WAIT))
 
@@ -176,7 +178,8 @@ def _matches_batch_reply(request, reply):
         if request_type == "deleteConditionalFormatRule":
             return isinstance(result.get("rule"), dict) and bool(result["rule"])
         index = result.get("newIndex", 0)
-        return (type(index) is int and index == body["index"] and "oldIndex" not in result
+        expected = body.get("index")
+        return (type(index) is int and type(expected) is int and index == expected and "oldIndex" not in result
                 and all(isinstance(result.get(k), dict) and result[k] for k in ("newRule", "oldRule")))
     no_response = {"updateBorders", "deleteSheet", "updateSheetProperties", "appendDimension", "insertDimension",
                    "deleteDimension", "moveDimension", "sortRange", "appendCells", "updateCells",

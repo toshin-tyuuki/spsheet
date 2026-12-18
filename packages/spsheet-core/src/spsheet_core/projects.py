@@ -9,7 +9,7 @@ FOLDERS = ("notes", "data", "reviewed", "changes")
 
 
 def component(name):
-    if (not re.fullmatch(r"[\w .・（）()「」【】、。-]+", name) or name != name.strip()
+    if (not isinstance(name, str) or not re.fullmatch(r"[\w .・（）()「」【】、。-]+", name) or name != name.strip()
             or name.startswith((".", "-")) or name.endswith(".") or ntpath.isreserved(name)):
         raise ValueError("名前には文字・数字・空白と . - _ ・（）()「」【】、。 が使えます．先頭の . と -，末尾の .，前後の空白，予約名は使えません．")
     return name

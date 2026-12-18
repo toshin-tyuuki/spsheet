@@ -531,7 +531,8 @@ def _review_cells(suggestion, *, on_title=None, mask_sheet_names=False, pseudony
         failure = getattr(app, "load_failure_reason", None)
         if failure is not None and not app.saves:
             raise Rejected("セルを読み込めなかったため，共有は行っていません．", failure, "review")
-        return {"ok": False, "declined": True, "status": "保存のみ" if app.saves else "見送り"}
+        return {"ok": False, "declined": True, "status": "保存のみ" if app.saves else "見送り",
+                "resolved_ranges": resolved_ranges}
     finally:
         shell.destroy()
 
