@@ -31,7 +31,7 @@ unit: core
 ## 2. 設定の読み取りと更新
 <!-- section: core-policy -->
 
-ブック別と全体の設定を同じ時点で読み取り，有効な許可を判定する．BR-001～BR-003，BR-009，BR-017 に関係する．〔コード: core/access.py:58,364〕
+ブック別と全体の設定を同じ時点で読み取り，有効な許可を判定する．期限の選択肢は1日・7日・30日（1日＝86,400秒）と無期限（`expires=0`）で，`expires` が0以外かつ現在のUNIX時刻（秒）以下なら確認へ戻す．BR-001～BR-003，BR-009，BR-017 に関係する．〔コード: core/access.py:45-58,364，core/permissions.py:16〕
 
 | 要素 | 入力から出力への変換 | 変更時に維持する点 |
 |---|---|---|
@@ -62,7 +62,7 @@ unit: core
 
 ### 3.1 依頼者に返す情報
 
-`Outcome.project` は内部の試行記録から依頼者に返す項目（`spsheet.result/7`）を選ぶ．`json_requested` は `--` より前の `--result-format=json` または連続する `--result-format json` のみに反応する．応答には依頼照合番号 `request_ref` を含める．内部の試行IDは返さない．`phase=terminal` は応答の終了を表す．変更や公開の結果は `effect`，履歴の確定状況は `history`，次の対応は `safe_next` で確認する．読み取りで共有しなかったセルの位置は `denied_cells` と `skipped_cells`，書き込みで却下した操作は `denied_ops` として返す．確認画面の任意の申し送りは [feedback.py](../../packages/spsheet-core/src/spsheet_core/feedback.py) で検証し（1件につき1行で500文字以内，合計4,000文字以内，`target` は全体 `0` または1始まりの個別番号．`outcome.run_json` でも `notes.validate` を通す），同じ `request_ref` の `feedback` だけで返して履歴DBには保存しない．BR-023 を参照．〔コード: core/outcome.py の Outcome.project・json_requested・run_json，core/feedback.py〕
+`Outcome.project` は内部の試行記録から依頼者に返す項目（`spsheet.result/7`）を選ぶ．`json_requested` は `--` より前の `--result-format=json` または連続する `--result-format json` のみに反応する．応答には依頼照合番号 `request_ref` を含める．内部の試行IDは返さない．`phase=terminal` は応答の終了を表す．変更や公開の結果は `effect`，履歴の確定状況は `history`，次の対応は `safe_next` で確認する．読み取りで共有しなかったセルの位置は `denied_cells` と `skipped_cells`，書き込みで却下した操作は `denied_ops` として返す．確認画面の任意の申し送り（旧BR 023 仕様）は [feedback.py](../../packages/spsheet-core/src/spsheet_core/feedback.py) で検証する（1件につき1行で500文字以内，合計4,000文字以内，`target` は全体 `0` または1始まりの個別番号．Sheets変更では組にかかわらず操作単位）．`outcome.run_json` でも `notes.validate` を通し，共有・承認・見送り・却下を明示した同一 `request_ref` の `feedback` だけで返して履歴DBには保存しない（`Esc`/×は破棄確認のみ）．〔コード: core/outcome.py の Outcome.project・json_requested・run_json，core/feedback.py〕
 
 | 状況 | 応答の例 | 解釈 |
 |---|---|---|
@@ -75,7 +75,7 @@ unit: core
 ## 4. 接続と回帰テスト
 <!-- section: core-tests -->
 
-[Google接続](../../packages/spsheet-core/src/spsheet_core/google.py)では，読み取り用の `RetryingReader` は，`exc.response.status_code`（取得できない場合のみ `exc.code`）で429・500・502のAPIエラーを判定し，初回の後に最大5回再試行する．待機は指数増加に乱数を加え，上限64秒．`_matches_batch_reply` は `duplicateSheet` のID・名前一致も検証し，条件付き書式の更新では `body.get("index")` を使う．グリッドの分割は [read](read.md) 側で別に行う．書き込み側は予約前に認証更新を済ませ，自動更新による再送とリダイレクトを抑止する．BR-018 を参照．〔コード: core/google.py:89-96,149-183〕
+[Google接続](../../packages/spsheet-core/src/spsheet_core/google.py)では，読み取り用の `RetryingReader` は，`exc.response.status_code`（取得できない場合のみ `exc.code`）で429・500・502のAPIエラーを判定し，初回の後に最大5回再試行する．待機は指数増加に乱数を加え，上限64秒．`_matches_batch_reply` は `duplicateSheet` のID・名前一致も検証し，条件付き書式の更新では `body.get("index")` を使う．書き込み側で未適用と断定する `APIError` は HTTP 400・401・403・404・429 のみとする．グリッドの分割は [read](read.md) 側で別に行う．書き込み側は予約前に認証更新を済ませ，自動更新による再送とリダイレクトを抑止する．BR-018 を参照．〔コード: core/google.py:89-96,101,149-183〕
 
 | テスト | 変更後に確認する事象 |
 |---|---|

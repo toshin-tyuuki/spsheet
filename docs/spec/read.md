@@ -24,7 +24,7 @@ unit: read
 
 - `GridReadSpec` はブック，タブIDと名前，半開区間の矩形，取得項目，観測単位を保持する．応答に対象ブックの GRID タブが一つ，データブロックが一つだけ含まれることを確認する．開始位置が指定と一致し，右端・下端を超えていなければ，末尾のセルが省略されていても受け付ける．〔コード: read/grid_read.py:15,40〕
 - `grid_payloads` は行数の指定があればその単位で分割し，指定がなければ全行を一括取得する．500行を超えるタブで分割対象のエラーが起きた場合は500行ずつ取得する．ただし HTTP 503 では分割前にもう一度一括取得を試し，再び分割対象のエラーが出た場合に限って分割する．〔コード: read/structure.py:181〕
-- `compact.to_v2` は従来形式の構造を版2へ変換する．`show.render_sheet` はタブ色（`tab_color`）がある場合に `タブ色` を表示する．`structure.mask_ids` は非辞書・非文字列を安全に飛ばし，長さ降順の単一正規表現で置換する．`review_output` は共有前の確認，`check` は既定形式の判定を担当する．形式検査だけでは公開証跡を確認できない．セル依頼の `--mask-if` は `cell_args.py` で検証し，正規表現の照合は `regex_search.py` の期限付き別プロセスで行う．〔コード: read/compact.py:433，read/show.py:105-106，read/structure.py:471-486，read/check.py，read/cell_args.py，read/regex_search.py，read/cell_exports.py:325〕
+- `compact.to_v2` は従来形式の構造を版2へ変換する．`show.render_sheet` はタブ色（`tab_color`）がある場合に `タブ色` を表示する．`structure.mask_ids` は非辞書・非文字列を安全に飛ばし，長さ降順の単一正規表現で置換する．`review_output` は共有前の確認，`check` は既定形式の判定を担当する．形式検査だけでは公開証跡を確認できない．構造の詳細依頼 `--request-detail` は印字可能な1〜200文字（空白のみ不可），見出し依頼の各範囲は1行に制限する．セル依頼（旧BR 006 仕様）では `--suggest` 最大12件・1件200セル以下・理由600文字以下，`--mask-if` 最大12件（部分一致・完全一致・正規表現，同一セルへの異グループ指定不可）を `cell_args.py` で検証し，正規表現の照合は `regex_search.py` の期限付き別プロセスで行う．〔コード: read/compact.py:433，read/show.py:105-106，read/structure.py:471-486，read/execution.py:61,106，read/check.py，read/cell_args.py，read/regex_search.py，read/cell_exports.py:325〕
 
 ## 2. 数式の解析と集約
 <!-- section: read-formula -->
@@ -45,7 +45,7 @@ spsheet は数式を実行せずに構文を解析し，参照先と依存関係
 ## 3. 公開ファイルの生成と照合
 <!-- section: read-publication -->
 
-公開するデータは種別ごとに保存先と利用方法が異なる．以下のパスは案件フォルダからの相対位置である．BR-004～BR-010 を参照する．〔コード: read/publication.py:26〕
+公開するデータは種別ごとに保存先と利用方法が異なる．以下のパスは案件フォルダからの相対位置である．BR-004，BR-005，BR-007～BR-010 を参照する．〔コード: read/publication.py:26〕
 
 | 種別 | 位置・形式 | 作成と利用 |
 |---|---|---|
