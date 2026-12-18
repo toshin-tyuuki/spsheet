@@ -49,7 +49,9 @@ def labelled(names, code):
     return f"{names[code]}（{code}）" if code in names else code
 
 
-def attempt_state(state, effect, action=None):
+def attempt_state(state, effect, action=None, reason=None):
+    if state == "DECLINED" and reason == "vetoed":
+        return "却下"
     if state == "HISTORY_PENDING":
         if effect == "exported":
             return "候補出力済み・履歴未確定"
@@ -830,7 +832,8 @@ def dashboard(store, *, auto_fetch=True):
         row_actions.clear()
         for row in history_rows:
             attempt_id, request_ref, proposal, book, created, action, raw_state, selected, unselected, effect, _ = row
-            status_text = attempt_state(raw_state, effect, action)
+            reason = store.attempt_reason(attempt_id) if raw_state == "DECLINED" else None
+            status_text = attempt_state(raw_state, effect, action, reason)
             count = attempt_counts(selected, unselected)
             ops = ATTEMPT_ACTIONS.get(action, "操作")
             if count:
@@ -1152,9 +1155,10 @@ def dashboard(store, *, auto_fetch=True):
         row = store.attempt(attempt_id) if attempt_id else None
         if row:
             evidence = attempt_evidence(store, attempt_id, row[6])
+            reason = store.attempt_reason(attempt_id) if row[6] == "DECLINED" else None
             messagebox.showinfo(
                 "試行の詳細",
-                f"状態　{attempt_state(row[6], row[9], row[5])}（{row[6]}）\n照合番号　{row[1] or '未設定'}\n"
+                f"状態　{attempt_state(row[6], row[9], row[5], reason)}（{row[6]}）\n照合番号　{row[1] or '未設定'}\n"
                 f"試行ID　{row[0]}\n操作　{labelled(ATTEMPT_ACTIONS, row[5])}"
                 f"{attempt_notes(store, attempt_id)}\n"
                 f"{attempt_counts(row[7], row[8], detail=True)}"

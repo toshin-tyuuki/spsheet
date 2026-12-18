@@ -737,6 +737,35 @@ class ManageTest(unittest.TestCase):
             root.destroy()
         self.assertEqual(len(ui.ScrollableFrame._instances), 0)
 
+    def test_declined_veto_reason_and_history_status_display(self):
+        from spsheet_core import outcome
+
+        self.assertEqual(outcome.REASONS["vetoed"], "却下された操作または取得が含まれています")
+        self.assertEqual(cli.attempt_state("DECLINED", "none", "sheets_write"), "見送り")
+        self.assertEqual(cli.attempt_state("DECLINED", "none", "sheets_write", "vetoed"), "却下")
+        root = tk_root()
+        self.addCleanup(root.destroy)
+        book = "synthetic-book"
+        self.store.register_book(book, "合成台帳")
+        vetoed_id = self.store.create_attempt(book, "sheets_write", state="DECLINED")
+        self.store.set_attempt_reason(vetoed_id, "vetoed", "review")
+        plain_id = self.store.create_attempt(book, "sheets_write", state="DECLINED")
+
+        def mainloop(window):
+            notebook = next(w for w in widgets(window) if isinstance(w, ttk.Notebook))
+            notebook.select(1)
+            window.update()
+            history = next(w for w in widgets(window) if isinstance(w, ttk.Treeview)
+                           and "reference" in w.cget("columns"))
+            rows = {history.item(iid, "values")[3]: history.item(iid, "values")[1]
+                    for iid in history.get_children()}
+            self.assertEqual(rows[cli._short_id(vetoed_id)], "却下")
+            self.assertEqual(rows[cli._short_id(plain_id)], "見送り")
+            window.destroy()
+
+        with patch.object(tk.Tk, "mainloop", mainloop):
+            cli.dashboard(self.store, auto_fetch=False)
+
 
 if __name__ == "__main__":
     unittest.main()

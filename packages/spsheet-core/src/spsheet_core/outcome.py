@@ -27,7 +27,7 @@ RESULTS = {
 
 # Why a request stopped. Fixed codes only: exception messages can contain cell values or names.
 REASONS = {
-    "vetoed": "却下された変更が含まれています．",
+    "vetoed": "却下された操作または取得が含まれています",
     "forbidden": "許可設定で禁止されています",
     "google_bad_request": "Google APIが要求を受け付けませんでした（HTTP 400）",
     "google_auth": "Googleの認証に失敗しました（HTTP 401）",
