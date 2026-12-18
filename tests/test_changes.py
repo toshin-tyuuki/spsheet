@@ -451,6 +451,40 @@ class ChangesTest(unittest.TestCase):
         requests = http.batch_update.call_args.args[1]["requests"]
         self.assertEqual([next(iter(r)) for r in requests], ["addSheet", "updateCells"])
 
+    def test_feedback_keeps_original_operation_ids_across_group_selection(self):
+        original = plan(WRITE, ADD, op("write", "入力", range="A1", values=[[1]]))
+        remaining = selected_plan(original, cli.approval_groups(original), [False, True])
+        groups = cli.approval_groups(remaining)
+        self.assertEqual(groups, [[0, 1]])
+        current = sheet_review.ReviewSelection(remaining, groups, [True])
+        self.assertEqual(list(current.feedback_labels()), [2, 3])
+        current.select([False])
+        numbers = [row.op_id + 1 for row in current.rows() if row.role == "operation"]
+        self.assertEqual(numbers, list(current.feedback_labels()))
+        self.assertEqual(sheet_review.ReviewSelection(original, [], []).feedback_labels(), {})
+        meta = metadata()
+        meta["sheets"].append({"properties": {"title": "入力", "sheetId": 7}})
+        with self.assertRaisesRegex(ReviewError, "^2 件目"):
+            compile_changes(remaining, meta)
+
+    def test_feedback_returns_each_original_number_in_one_group(self):
+        from spsheet_core import feedback
+        from tk_support import tk_root
+        root = tk_root()
+        self.addCleanup(root.destroy)
+        self.addCleanup(feedback.messages.reset, feedback.messages.set(None))
+        original = plan(WRITE, ADD, op("write", "入力", range="A1", values=[[1]]))
+        remaining = selected_plan(original, cli.approval_groups(original), [False, True])
+        current = sheet_review.ReviewSelection(remaining, cli.approval_groups(remaining), [True])
+        notes = feedback.Feedback(root, current.feedback_labels())
+        for index, text in enumerate(("全体", "作成", "入力")):
+            notes.selector.current(index)
+            notes._select(None)
+            notes.entry.insert(0, text)
+        self.assertTrue(notes.commit())
+        self.assertEqual(feedback.messages.get(), [
+            {"target": 0, "text": "全体"}, {"target": 2, "text": "作成"}, {"target": 3, "text": "入力"}])
+
     def test_selected_diff_and_approval_share_the_current_observation(self):
         proposal = plan(WRITE, ADD)
         groups = cli.approval_groups(proposal)

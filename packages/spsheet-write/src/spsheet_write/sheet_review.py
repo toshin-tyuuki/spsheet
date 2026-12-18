@@ -112,6 +112,9 @@ class ReviewSelection:
             return None
         return self.chosen, self.reviewed
 
+    def feedback_labels(self):
+        return {i + 1: f"変更 {i + 1}" for i in self.op_ids}
+
     def tab_title(self, name):
         """The live title for a `sheet_id:` key once a read has seen it; other names as given."""
         if name.startswith("sheet_id:"):

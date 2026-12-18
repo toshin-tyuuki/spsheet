@@ -239,17 +239,13 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
             caption = "・".join(labels + names)
             caption = (caption[:31] + "…" if len(caption) > 32 else caption) + f"（{len(group)}）"
             prefix = "【却下済み】" if index in rejected_groups else "【削除・消去】" if danger else ""
-            box.configure(text=prefix + caption)
+            numbers = [str(current.op_ids[i] + 1) for i in group]
+            ids = "・".join(numbers[:3]) + ("…" if len(numbers) > 3 else "")
+            box.configure(text=f"{prefix}{ids}. {caption}")
 
     captions()
     from spsheet_core.feedback import Feedback
-    feedback_labels = {
-        int(current.op_ids[group[0]]) + 1: box.cget("text") for box, group, _ in boxes
-    }
-    if session and not feedback_labels and current.op_ids:
-        number = int(current.op_ids[0]) + 1
-        feedback_labels[number] = f"変更 {number}"
-    feedback = Feedback(layout.options, feedback_labels)
+    feedback = Feedback(layout.options, current.feedback_labels()) if session else None
     details = tk.Text(body, width=84, height=16, font="TkTextFont", wrap="none",
                       relief="flat", background=ui.SUBTLE, foreground=ui.INK,
                       padx=12, pady=10, spacing3=4,

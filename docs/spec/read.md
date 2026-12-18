@@ -55,7 +55,7 @@ spsheet は数式を実行せずに構文を解析し，参照先と依存関係
 
 〔コード: read/redact.py の Pseudonyms.cell_value，read/cell_selection.py の SelectionStore.aliases，read/gas_redact.py，read/gas.py の GasReview・publish・verified_contents〕
 
-AI提案の範囲を追加すると共有対象の選択と提案仮名化を同時に適用する．「AIの仮名化を無視」では選択を保ったまま，AI提案で設定した仮名化だけを解除する．手動で同じグループを設定した場合は，提案の適用前後を問わず手動設定を保つ．設定元はUndo/Redoで復元し，共有結果や仮名の生成には含めない．既存の別グループと競合するセルがあれば上書き・既存維持・取消を確認し，正規表現の照合に失敗した場合は範囲追加と仮名化をまとめて戻す．無視中は仮名化提案との不一致警告を表示しない．〔コード: read/review_cells.py の approve_suggestion・toggle_ignore_proposed_masks・_existing_mask_conflicts・_apply_regex_masks〕
+提案一覧と申し送り先には原案順の番号を使い，同じ範囲が複数あっても選択した番号を保つ．AI提案の範囲を追加すると共有対象の選択と提案仮名化を同時に適用する．「AIの仮名化を無視」では選択を保ったまま，AI提案で設定した仮名化だけを解除する．手動で同じグループを設定した場合は，提案の適用前後を問わず手動設定を保つ．設定元はUndo/Redoで復元し，共有結果や仮名の生成には含めない．既存の別グループと競合するセルがあれば上書き・既存維持・取消を確認し，正規表現の照合に失敗した場合は範囲追加と仮名化をまとめて戻す．無視中は仮名化提案との不一致警告を表示しない．〔コード: read/review_cells.py の approve_suggestion・toggle_ignore_proposed_masks・_existing_mask_conflicts・_apply_regex_masks〕
 
 GASの貼り付け・ファイル・フォルダ取り込みでは，案件に紐づく配置フォルダと保存先の各パス要素を検査し，新規ファイルを排他的に作成するため既存ファイルを上書きしない．案件識別用の `.spsheet-project-id` もシンボリックリンク・ジャンクションとハードリンクを拒否する．〔コード: read/gas.py の private_open・_drop_gas_folder・_drop_target・_copy_sources，read/cell_exports.py の _pseudonym_identity〕
 

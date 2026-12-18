@@ -37,7 +37,7 @@ spsheet が Sheets に変更を送るとき，一つの操作が複数のAPIリ�
    同じ変更案で作成するタブへの `write` に含まれる `null` と空文字列は削除権限を必要とせず，消去として警告しない．同じ組に既存タブの消去などがあれば組全体を初期選択から外す．〔コード: write/changes.py の destructive・default_choices・review_rows，write/engine.py の classify〕
 3. `snapshot` はメタデータと変更対象・照合範囲の現在値を取得し，操作をAPI形式に変換する．削除の影響も調べ，`omit_unchanged` で変更のない部分を除く．`checks` で指定した範囲は照合し，変更しない．〔コード: write/changes.py:791,1027,1119〕
 4. [approval.issue](../../packages/spsheet-write/src/spsheet_write/approval.py) が `ReviewTicket` を作る．`Approved` は承認元と追加の影響確認を持つ．削除の影響を人が追加確認したときも，同じチケットを使う．〔コード: write/approval.py:17–85〕
-5. 変更を選ぶ画面で差分と組ごとの却下・申し送りを確認できる．書式変更はセルごとに変わる項目を変更前後で示す．[ReviewSelection](../../packages/spsheet-write/src/spsheet_write/sheet_review.py) は，選択した操作の差分と承認対象に同じ取得結果を使う．選択を変えると直前の差分を取り消し，新しい差分を取得するまで適用できない．未選択の操作には変更案だけを表示する．〔コード: write/cli.py，write/formatting.py，write/sheet_review.py:85,101,107〕
+5. 変更を選ぶ画面で差分と組ごとの却下・申し送りを確認できる．書式変更はセルごとに変わる項目を変更前後で示す．[ReviewSelection](../../packages/spsheet-write/src/spsheet_write/sheet_review.py) は，選択した操作の差分と承認対象に同じ取得結果を使う．選択を変えると直前の差分を取り消し，新しい差分を取得するまで適用できない．未選択の操作には変更案だけを表示する．申し送り先は詳細と同じ原案の操作番号を使い，選択やタブ名の更新で変えない．プレビューでは申し送りを受け付けない．〔コード: write/cli.py，write/formatting.py，write/sheet_review.py:85,101,107〕
 6. `apply_once` は空の送信内容なら終了する．最新の取得結果から作り直したチケットを `validate` に渡し，通過した場合に承認時のバイト列を受け取る．差異は `selection_changed`，`observation_changed`，`payload_mismatch`，`approval_mismatch` に分類する．〔コード: write/sheet_review.py:29，write/approval.py:86〕
 7. 送信結果は画面の更新前に一度だけ処理する．送信中に画面の処理が終了しても，送信の完了を待って結果を記録する．〔コード: write/cli.py:418，write/sheet_review.py:131〕
 

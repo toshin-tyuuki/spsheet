@@ -193,7 +193,9 @@ def compile_changes(plan, meta=None, *, allocations=None, titles=None):
     append_only = {}
     cond_state = {}
     allocated = {s.get("sheetId", 0) for s in live.values()} | set(ids.values())
+    op_ids = getattr(plan, "_op_ids", None)
     for index, item in enumerate(changes, 1):
+        number = op_ids[index - 1] + 1 if op_ids else index
         try:
             check(isinstance(item, dict))
             op, name = item["op"], item["sheet"]
@@ -230,8 +232,6 @@ def compile_changes(plan, meta=None, *, allocations=None, titles=None):
                 structural.add(name)
             touched.add(name)
             options = {k: item[k] for k in option_keys}
-            op_ids = getattr(plan, "_op_ids", None)
-            number = op_ids[index - 1] + 1 if op_ids else index
             if op == "conditional":
                 desc = {"add": "条件付き書式を先頭に追加", "update": "条件付き書式を更新",
                         "delete": "条件付き書式を削除"}[item.get("action", "add")]
@@ -388,7 +388,7 @@ def compile_changes(plan, meta=None, *, allocations=None, titles=None):
             batch.requests.append(request)
         except (ValueError, TypeError, KeyError, OverflowError) as exc:
             text = str(exc) if isinstance(exc, ReviewError) else "変更の種類と指定値を確認してください．"
-            raise ReviewError(f"{index} 件目：{text}", reason=getattr(exc, "reason", "request_invalid")) from None
+            raise ReviewError(f"{number} 件目：{text}", reason=getattr(exc, "reason", "request_invalid")) from None
     check(sum((g["endRowIndex"] - g["startRowIndex"]) * (g["endColumnIndex"] - g["startColumnIndex"])
               for _, _, g, _ in batch.observations) <= 5000,
           "照合・設定・並べ替えは合計5,000セル以内に分割してください．")

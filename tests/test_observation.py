@@ -142,6 +142,14 @@ class Observation(OfflineProject):
             cli.apply_once(self.http, proposal, reviewed)
         self.http.batch_update.assert_not_called()
 
+    def test_offline_preview_cannot_collect_feedback(self):
+        from tk_support import tk_root
+        import tkinter as tk
+        tk_root().destroy()
+        with patch.object(tk.Tk, "mainloop", return_value=None), patch("spsheet_core.feedback.Feedback") as feedback:
+            cli.review(plan(op("write", range="A1", values=[[1]])))
+        feedback.assert_not_called()
+
     def test_native_review_shows_direct_format_before_and_after(self):
         from tk_support import tk_root, widgets
         tk_root().destroy()

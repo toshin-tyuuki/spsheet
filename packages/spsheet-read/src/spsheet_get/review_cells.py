@@ -956,9 +956,9 @@ class CellReview:
             row.pack(fill="x")
             ttk.Label(row, text="AIの提案", style="Proposal.TLabel",
                       background=ui.SUBTLE).pack(side="left", padx=(0, 8))
-            choices = ttk.Combobox(row, state="readonly", width=10, values=[r.a1 for r in s.ranges])
+            choices = ttk.Combobox(row, state="readonly", width=10)
             self.range_choices = choices
-            choices.current(0)
+            self.update_proposal_counts()
 
             def go(_event=None):
                 if choices.current() >= 0:
@@ -1003,10 +1003,20 @@ class CellReview:
             return
         index = self.range_choices.current()
         self.range_choices.configure(values=[
-            f"{area.a1}　{self.target_label} {sum(map(self.store.is_selected, proposal_keys((area,))))}/{area.size} 件"
-            for area in ranges
+            f"{i}. {area.a1}　{self.target_label} {sum(map(self.store.is_selected, proposal_keys((area,))))}/{area.size} 件"
+            for i, area in enumerate(ranges, 1)
         ])
         self.range_choices.current(max(0, index))
+
+    def _sync_proposal_choice(self, area):
+        if area not in self.grid.proposals or not hasattr(self, "range_choices"):
+            return
+        ranges = self.grid.proposals
+        index = self.range_choices.current()
+        # Identical ranges can be separate feedback targets.
+        if 0 <= index < len(ranges) and ranges[index] == area:
+            return
+        self.range_choices.current(ranges.index(area))
 
     def show_suggested(self, requested: CellRange) -> None:
         if self.suggestion.spreadsheet_id not in (None, self.store.spreadsheet_id):
@@ -1023,8 +1033,7 @@ class CellReview:
             self._open_sheet(sheet, (requested.first_row, requested.first_col), requested)
         else:
             self.grid.highlight = requested
-            if requested in self.grid.proposals:
-                self.range_choices.current(self.grid.proposals.index(requested))
+            self._sync_proposal_choice(requested)
             self.grid.move_to(requested.first_row, requested.first_col)
         self.range_text.set(requested.cells_a1)
 
@@ -1264,8 +1273,7 @@ class CellReview:
         self.grid.proposals = self.active_suggestion().ranges
         if not highlight:
             highlight = next((a for a in self.grid.proposals if a.sheet == sheet.title), None)
-        if highlight in self.grid.proposals and hasattr(self, "range_choices"):
-            self.range_choices.current(self.grid.proposals.index(highlight))
+        self._sync_proposal_choice(highlight)
         self.grid.set_sheet(sheet, start, highlight)
         self.range_text.set(cell(*self.grid.focus_pos))
 

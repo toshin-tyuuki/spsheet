@@ -1622,6 +1622,20 @@ class ScreenTest(unittest.TestCase):
             app.change_mask(all_sheets=True, clear=True)
         self.assertEqual((app.store.count, app.store.masked_count), (3, 0))
 
+    def test_duplicate_proposals_keep_the_selected_feedback_number(self):
+        other = parse_range("'評価'!A2")
+        area = parse_range("'名簿'!A2")
+        self.make_suggested(rc.Suggestion(SID, (other, area, area)))
+        app = self.app
+        app.range_choices.current(2)
+        app.show_suggested(area)
+        self.assertEqual(app.range_choices.current(), 2)
+        app.select_suggested_range(area)
+        self.settle()
+        self.assertEqual(app.range_choices.current(), 2)
+        self.assertEqual(app.store.count, 1)
+        self.assertEqual(len(set(app.range_choices.cget("values"))), 3)
+
     def test_select_suggested_range_masks_only_that_range_and_respects_ignore(self):
         areas = (parse_range("'名簿'!A2:B4"), parse_range("'評価'!A2:B4"))
         groups = tuple((parse_range(f"'{a.sheet}'!A2:A4"), "生徒") for a in areas)
