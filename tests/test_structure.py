@@ -7,6 +7,7 @@ import unittest
 
 from spsheet_get import structure as s
 from spsheet_get import formula
+from spsheet_get import compact, show
 from spsheet_get.grid_read import GridReadSpec, metadata_sheets, validate_grid_response
 
 
@@ -252,6 +253,16 @@ class StructureTest(unittest.TestCase):
         text = show.render_sheet(safe["spreadsheets"][0]["sheets"][0])
         for token in ("Arial", "bold", "ACCENT2", "C1:C2"):
             self.assertIn(token, text)
+
+    def test_sheet_visibility_and_tab_color_are_extracted_and_rendered(self):
+        props = {"sheetId": 10, "title": "明細", "sheetType": "GRID", "hidden": True,
+                 "tabColorStyle": {"rgbColor": {"red": 1, "green": 0, "blue": 0}}}
+        sheet = compact._sheet_properties(props)
+        self.assertTrue(sheet["hidden"])
+        self.assertEqual(sheet["tab_color"], props["tabColorStyle"])
+        text = show.render_sheet(sheet)
+        self.assertIn("非表示", text)
+        self.assertIn('"red":1', text)
 
     def test_validation_message_requires_explicit_full_projection(self):
         class HelpHTTP(FakeHTTP):

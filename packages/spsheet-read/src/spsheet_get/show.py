@@ -102,6 +102,8 @@ def render_sheet(sheet: dict, page: dict | None = None, searched: bool = False) 
         meta_parts.append("枠線非表示")
     if sheet.get("right_to_left"):
         meta_parts.append("右から左")
+    if sheet.get("tab_color"):
+        meta_parts.append("タブ色 " + json.dumps(sheet["tab_color"], ensure_ascii=False, separators=(",", ":")))
     if meta_parts:
         lines.append("  " + "  |  ".join(meta_parts))
     if "format_ranges" in sheet:
