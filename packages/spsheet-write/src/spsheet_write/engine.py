@@ -473,7 +473,7 @@ class Store(access.Store):
             return False
 
     def start_send(self, digest, plan, *, attempt_id, automatic=False, retry_of=None,
-                   total_count=None, policy_snapshot=None, new_append_after=None):
+                   total_count=None, policy_snapshot=None, new_append_after=None, backup=False):
         selected = fingerprint(plan)
         with self.db:
             # A manager can change grants during a review or a network read.
@@ -489,6 +489,8 @@ class Store(access.Store):
             ):
                 raise ReviewError("確認中に許可設定が更新されました．自動適用を中止しました．", reason="policy_changed")
             verdict = self.decide(plan)
+            if backup and (automatic or self.mode(plan.spreadsheet_id, "create") == "禁止"):
+                raise ReviewError("タブの作成が禁止されているため，バックアップを追加できません．", reason="forbidden")
             if verdict == "禁止" or (automatic and verdict != "許可"):
                 raise ReviewError("許可が変更されたか期限が切れました．適用を中止しました．",
                                   reason="forbidden" if verdict == "禁止" else "policy_changed")
@@ -725,6 +727,7 @@ class Session:
         if not 0 < count <= self.total or (self.approved_count and count != self.approved_count):
             raise ReviewError(outcome.REASONS["selection_changed"], reason="selection_changed")
         self.store.start_send(self.digest, plan, automatic=self.automatic,
+                              backup=bool(reviewed.ticket.backups),
                               retry_of=self.retry_of, attempt_id=self.attempt_id,
                               total_count=self.total, policy_snapshot=self.policy_snapshot,
                               new_append_after=self.new_append_after)

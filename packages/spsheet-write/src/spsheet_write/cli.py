@@ -9,6 +9,7 @@ import sqlite3
 
 from spsheet_core import access, google, outcome as results, projects
 from . import gas
+from .approval import backup_sources
 from .gas import GasPlan
 from .changes import ChangePlan, ReviewError, ReviewRow, approval_groups, default_choices, destructive, load_plan
 from .sheet_review import ReviewSelection, apply_once, settle_review, target
@@ -200,6 +201,13 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
     body = ttk.Frame(frame)
     body.pack(side="top", fill="both", expand=True, pady=(10, 4))
     controls, boxes, deny_buttons = [], [], []
+    backup = tk.BooleanVar(root)
+    backup_box = None
+    if http is not None and any(item["sheet"] in plan.tabs for item in plan.changes):
+        backup_box = ttk.Checkbutton(warn_anchor, text="バックアップを追加（選択した既存タブを変更前に複製し，非表示で保存）",
+                                     variable=backup, command=lambda: toggle_backup())
+        backup_box.pack(anchor="w")
+        controls.append(backup_box)
     rejected_groups = set()
     if choosable:
         picker = ttk.Frame(body)
@@ -307,6 +315,9 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
             warn_banner.pack(fill="x", pady=(8, 0), after=warn_anchor)
         if pending is not None:
             return
+        if backup_box is not None:
+            eligible = current.chosen and backup_sources(current.chosen)
+            backup_box.configure(state="normal" if eligible else "disabled")
         if current.problem:
             notice = "選択した変更を確認できません　" + current.problem + "　選択を見直してください．"
         elif current.waiting():
@@ -324,6 +335,8 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         close.configure(text="今回は見送る" if session and not no_change else "閉じる")
         if create is not None:
             removal = batch is not None and bool(batch.deletions)
+            create.configure(text=f"バックアップ {len(ticket.backups)} 枚を追加して適用"
+                             if ticket and ticket.backups else "適用する")
             create.configure(style="Danger.TButton" if removal else "Primary.TButton",
                              state="normal" if shown and (batch is None or batch.requests) else "disabled")
 
@@ -389,6 +402,13 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         else:
             render_page()
 
+    def toggle_backup():
+        nonlocal page_index
+        page_index = 0
+        query.set("")
+        issues_only.set(False)
+        changed()
+
     def changed(index=None):
         nonlocal focus_group
         if index is not None:
@@ -405,7 +425,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         # One read runs at a time. Selections made meanwhile collapse into the latest one,
         # which starts when the running read ends; closing waits for at most that one read.
         nonlocal reading
-        reading = pool.submit(target, http, current.chosen)
+        reading = pool.submit(target, http, current.chosen, backup=backup.get())
         root.after(50, finished, reading, current.generation)
 
     def finished(future, generation):

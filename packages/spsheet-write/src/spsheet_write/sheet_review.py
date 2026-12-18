@@ -7,9 +7,9 @@ from .changes import ReviewError, ReviewRow, SendRejected, compile_changes, sele
 UNSENT = "適用直前の照合または送信の準備に失敗しました．変更は送信していません．通信と履歴の保存先を確認してください．"
 
 
-def target(http, plan, *, allocations=None):
+def target(http, plan, *, allocations=None, backup=False):
     reviewed = snapshot(http, plan, allocations=allocations)
-    return reviewed._replace(ticket=issue(plan, reviewed))
+    return reviewed._replace(ticket=issue(plan, reviewed, backup=backup))
 
 
 def send_batch(http, spreadsheet_id, body):

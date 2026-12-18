@@ -35,6 +35,43 @@ class AutoTest(unittest.TestCase):
     def process(self, proposal, **options):
         return engine.process(self.store, proposal, self.connect, **options)
 
+    def test_review_backup_is_frozen_hidden_and_precedes_only_selected_changes(self):
+        from spsheet_write.approval import approve
+        proposal = plan(op("tabColor", color="ACCENT1"), op("visibility", hidden=False), ADD)
+        chosen = selected_plan(proposal, approval_groups(proposal), [True, False])
+        reviewed = cli.target(self.http, chosen, backup=True)
+        ticket = reviewed.ticket
+        self.assertEqual(ticket.ordered_op_ids, (0, 1))
+        (name, gid), = ticket.backups
+        self.assertRegex(name, r"^_BACKUP_\d{8}_\d{6}_明細$")
+        self.assertTrue(any(name in row.text for row in ticket.render_model))
+        with self.assertRaises(ReviewError):
+            approve(ticket, "policy")
+        cli.apply_once(self.http, chosen, reviewed)
+        copy, hide, color, show = self.http.batch_update.call_args.args[1]["requests"]
+        self.assertEqual(copy["duplicateSheet"], dict(sourceSheetId=0, newSheetId=gid,
+                                                       newSheetName=name, insertSheetIndex=1))
+        self.assertEqual(hide["updateSheetProperties"]["properties"], dict(sheetId=gid, hidden=True))
+        self.assertEqual(color["updateSheetProperties"]["properties"]["sheetId"], 0)
+        self.assertFalse(show["updateSheetProperties"]["properties"]["hidden"])
+        self.assertFalse(cli.target(self.http, chosen).ticket.backups)
+        self.assertFalse(cli.target(self.http, plan(ADD), backup=True).ticket.backups)
+
+    def test_backup_respects_create_ban_and_existing_backup(self):
+        edit = op("tabColor", color=None)
+        existing_copy = op("duplicate", "_BACKUP_明細", source="明細", hidden=True)
+        self.assertFalse(cli.target(self.http, plan(existing_copy, edit), backup=True).ticket.backups)
+        proposal = plan(edit)
+        reviewed = cli.target(self.http, proposal, backup=True)
+        digest = self.store.claim(proposal)
+        attempt = self.store.attempt_for(digest)
+        self.store.transition_attempt(attempt, "PREPARED", "REVIEW")
+        self.store.update(SID, {"create": ("禁止", 0)})
+        session = engine.Session(self.store, digest, attempt_id=attempt, proposal=proposal)
+        with self.assertRaisesRegex(ReviewError, "禁止"):
+            cli.apply_once(self.http, proposal, reviewed, before_send=session.before_send)
+        self.http.batch_update.assert_not_called()
+
     def test_group_veto_matches_renamed_tab_and_can_be_restored(self):
         original = ChangePlan(SID, "説明A", {"明細": 0, "別": 1}, [
             op("add", "入力", rows=10, cols=2, group="first"),
