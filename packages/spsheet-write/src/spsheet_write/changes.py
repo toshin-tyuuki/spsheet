@@ -100,6 +100,7 @@ class Batch:
     writes: list = field(default_factory=list)
     rich: list = field(default_factory=list)
     removals: list = field(default_factory=list)
+    unchanged: set = field(default_factory=set)  # write indices that omit_unchanged dropped
     overwrites: int = 0
     formulas: bool = False
     gid: int | None = None
@@ -1327,13 +1328,16 @@ def changed_runs(update, previous, name, batch):
 def omit_unchanged(plan, batch, previous):
     requests = []
     batch.formulas = False
-    for item, request in zip(plan.changes, batch.requests, strict=True):
+    batch.unchanged = set()
+    for index, (item, request) in enumerate(zip(plan.changes, batch.requests, strict=True)):
         if item["op"] == "write":
             update = request["updateCells"]
             if item["sheet"] in plan.tabs:
                 active = {}
                 current_row = None
+                batch.unchanged.add(index)
                 for part in changed_runs(update, previous, item["sheet"], batch):
+                    batch.unchanged.discard(index)
                     current = part["updateCells"]
                     bounds = current["range"]
                     row = bounds["startRowIndex"]

@@ -202,9 +202,12 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
     body.pack(side="top", fill="both", expand=True, pady=(10, 4))
     controls, boxes, deny_buttons = [], [], []
     backup = tk.BooleanVar(root)
-    backup_box = None
+    backup_box = backup_banned = None
     if http is not None and any(item["sheet"] in plan.tabs for item in plan.changes):
-        backup_box = ttk.Checkbutton(warn_anchor, text="バックアップを追加（選択した既存タブを変更前に複製し，非表示で保存）",
+        # Display only: start_send checks the live rule again before sending.
+        backup_banned = session is not None and session.store.mode(plan.spreadsheet_id, "create") == "禁止"
+        backup_box = ttk.Checkbutton(warn_anchor, text="バックアップを追加（タブの作成が禁止されているため使えません）"
+                                     if backup_banned else "バックアップを追加（選択した既存タブを変更前に複製し，非表示で保存）",
                                      variable=backup, command=lambda: toggle_backup())
         backup_box.pack(anchor="w")
         controls.append(backup_box)
@@ -316,7 +319,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         if pending is not None:
             return
         if backup_box is not None:
-            eligible = current.chosen and backup_sources(current.chosen)
+            eligible = not backup_banned and current.chosen and backup_sources(current.chosen)
             backup_box.configure(state="normal" if eligible else "disabled")
         if current.problem:
             notice = "選択した変更を確認できません　" + current.problem + "　選択を見直してください．"

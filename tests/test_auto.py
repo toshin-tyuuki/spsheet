@@ -57,6 +57,15 @@ class AutoTest(unittest.TestCase):
         self.assertFalse(cli.target(self.http, chosen).ticket.backups)
         self.assertFalse(cli.target(self.http, plan(ADD), backup=True).ticket.backups)
 
+    def test_backup_skips_tab_whose_writes_are_all_unchanged(self):
+        from spsheet_write.approval import backup_sources
+        from spsheet_write.changes import compile_changes, entered, omit_unchanged
+        same = plan(op("write", range="A1", values=[[1]]))
+        batch = compile_changes(same, metadata())
+        omit_unchanged(same, batch, {(0, 0, 0): {"userEnteredValue": entered(1)}})
+        self.assertEqual(batch.unchanged, {0})
+        self.assertEqual(backup_sources(same, batch.unchanged), [])
+
     def test_backup_respects_create_ban_and_existing_backup(self):
         edit = op("tabColor", color=None)
         existing_copy = op("duplicate", "_BACKUP_明細", source="明細", hidden=True)

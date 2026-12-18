@@ -44,11 +44,13 @@ class Approved:
             raise ReviewError("現在の削除対象と影響先への追加承認が必要です．", reason="manual_review_required")
 
 
-def backup_sources(plan):
+def backup_sources(plan, unchanged=()):
+    """Existing tabs the selection changes; `unchanged` holds change indices that send nothing."""
     covered = {item["source"] for item in plan.changes if item["op"] == "duplicate"
                and item.get("hidden") and item["sheet"].startswith("_BACKUP_")}
-    return list(dict.fromkeys(item["sheet"] for item in plan.changes
-                              if item["sheet"] in plan.tabs and item["sheet"] not in covered))
+    return list(dict.fromkeys(item["sheet"] for index, item in enumerate(plan.changes)
+                              if item["sheet"] in plan.tabs and item["sheet"] not in covered
+                              and index not in unchanged))
 
 
 def issue(plan, reviewed, *, backup=False, previous_ticket=None):
@@ -86,7 +88,7 @@ def issue(plan, reviewed, *, backup=False, previous_ticket=None):
     ) if active)
     payload = reviewed.batch.payload
     stamp, backups = "", ()
-    if backup and requests and (sources := backup_sources(plan)):
+    if backup and requests and (sources := backup_sources(plan, reviewed.batch.unchanged)):
         stamp = previous_ticket.backup_stamp if previous_ticket else datetime.now().strftime("%Y%m%d_%H%M%S")
         prefix = f"_BACKUP_{stamp}_"
         copies = [dict(op="duplicate", source=key, hidden=True,
