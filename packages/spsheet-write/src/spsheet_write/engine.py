@@ -271,11 +271,17 @@ class Store(access.Store):
                 return digest
         return None
 
-    def _retry_history(self, digest):
+    def _vetoed(self, plan, book=None):
+        if isinstance(plan, ChangePlan):
+            return bool(self.blocked_groups(plan))
+        return not book or bool(self.gas_vetoes(book, plan.edits))
+
+    def _retry_history(self, digest, plan=None, book=None):
         """Read-only decision shared by duplicate guidance and the locked human retry.
 
         The caller holds the execution lock. A previous review left unfinished
-        by an interrupted process did not cross the dispatch boundary.
+        by an interrupted process did not cross the dispatch boundary. A human
+        rejection stops retries until every rejection on the plan is released.
         """
         owner = self.db.execute(
             "SELECT owner_attempt FROM reservation_owners WHERE digest=?", (digest,)
@@ -299,6 +305,11 @@ class Store(access.Store):
         ).fetchall()
         retryable = {"見送り", "禁止", "適用前に停止", "送信拒否", "候補出力前に拒否", "候補出力前に停止",
                      "確認中", "再確認中", "変更なし"}
+        vetoes = {"却下", "却下済みの変更"}  # Unsent; retryable only after the human releases them.
+        if any(status in vetoes for status, in statuses):
+            if plan is None or self._vetoed(plan, book):
+                return False
+            retryable |= vetoes
         return all(status in retryable for status, in statuses)
 
     def _only_declined(self, plan):
@@ -308,10 +319,10 @@ class Store(access.Store):
         ).fetchall()
         return bool(attempts) and all((state, effect) == ("DECLINED", "none") for state, effect in attempts)
 
-    def duplicate(self, plan, *, retry=False, new_append_after=None):
+    def duplicate(self, plan, *, retry=False, new_append_after=None, book=None):
         """This request has no selection, no effect and no new attempt."""
         digest = fingerprint(plan)
-        review = not retry and new_append_after is None and self._retry_history(digest)
+        review = not retry and new_append_after is None and self._retry_history(digest, plan, book)
         if review and (keys := append_keys(plan)):
             # A numerically equivalent append may already have succeeded or be
             # unresolved even when this exact proposal failed before sending.
@@ -330,7 +341,7 @@ class Store(access.Store):
         digest = fingerprint(plan)
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            if not self._retry_history(digest):
+            if not self._retry_history(digest, plan, book):
                 return None
             attempt = "retry-" + secrets.token_hex(24)
             attempt_id = self._reserve_job(plan, book or plan.spreadsheet_id, attempt, digest, "再確認中")

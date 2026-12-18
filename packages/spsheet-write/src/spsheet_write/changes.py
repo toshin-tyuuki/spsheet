@@ -597,19 +597,73 @@ def _format_value(value):
     return show(value)
 
 
+def _border_value(border):
+    """One edge as style and color. Width is deprecated and follows the style; colorStyle wins over color."""
+    if not isinstance(border, dict) or border.get("style", "NONE") == "NONE":
+        return "なし"
+    color = border.get("colorStyle") or ({"rgbColor": border["color"]} if "color" in border else None)
+    text = _format_value(color) if color else "#000000"
+    # An edge without a color is drawn black, so the two spellings are the same line.
+    return show(border["style"]) + ("" if text == "#000000" else " " + text)
+
+
 def format_diff(before, after, fields):
     """Changed direct-format items of one cell: `label before → after`, only for the masked fields."""
     parts = []
     for path in fields.split(","):
         path = path.removeprefix("userEnteredFormat.")
-        old, new = before, after
-        for key in path.split("."):
-            old = old.get(key) if isinstance(old, dict) else None
-            new = new.get(key) if isinstance(new, dict) else None
-        old, new = _format_value(old), _format_value(new)
-        if old != new:
-            parts.append(f"{FORMAT_LABELS.get(path, path)} {old} → {new}")
+        for path in ([f"borders.{edge}" for edge in formatting.CELL_BORDER_EDGES] if path == "borders" else [path]):
+            old, new = before, after
+            for key in path.split("."):
+                old = old.get(key) if isinstance(old, dict) else None
+                new = new.get(key) if isinstance(new, dict) else None
+            value = _border_value if path.startswith("borders.") else _format_value
+            old, new = value(old), value(new)
+            if old != new:
+                parts.append(f"{FORMAT_LABELS.get(path, path)} {old} → {new}")
     return "　".join(parts) or "変更なし"
+
+
+def border_diff(previous, request, y, x):
+    """Edges one updateBorders request gives this cell. Each inner line is shown once, on the cell above or left.
+
+    An inner line may be read back on either neighbour, so both are compared. Cells outside the range
+    are not read: the API defines the edges only as those of the range.
+    """
+    grid = request["range"]
+    gid = grid["sheetId"]
+    edges = []
+    if y == grid["startRowIndex"]:
+        edges.append(("top", "top", None))
+    if x == grid["startColumnIndex"]:
+        edges.append(("left", "left", None))
+    last_row, last_col = y + 1 == grid["endRowIndex"], x + 1 == grid["endColumnIndex"]
+    edges.append(("bottom", "bottom" if last_row else "innerHorizontal", None if last_row else ((y + 1, x), "top")))
+    edges.append(("right", "right" if last_col else "innerVertical", None if last_col else ((y, x + 1), "left")))
+
+    def borders(pos):
+        return previous.get((gid, *pos), {}).get("userEnteredFormat", {}).get("borders", {})
+
+    parts = []
+    for edge, source, neighbour in edges:
+        if source not in request:
+            continue
+        old = _border_value(borders((y, x)).get(edge))
+        if old == "なし" and neighbour:
+            old = _border_value(borders(neighbour[0]).get(neighbour[1]))
+        new = _border_value(request[source])
+        if old != new:
+            parts.append(f"{FORMAT_LABELS['borders.' + edge]} {old} → {new}")
+    return "　".join(parts) or "変更なし"
+
+
+def _rule_text(rule, names):
+    if not isinstance(rule, dict):
+        return show(rule)
+    from spsheet_get.compact import grid_range_a1
+
+    ranges = [grid_range_a1(r, names) or show(r) for r in rule.get("ranges", [])]
+    return "範囲 " + "，".join(ranges) + "　" + show({k: v for k, v in rule.items() if k != "ranges"})
 
 
 def observed_rows(plan, batch, previous):
@@ -627,14 +681,14 @@ def observed_rows(plan, batch, previous):
             shared = artifacts[key]
             caption += "　共有記録一致 " + ref["locator"]
         top, left = grid["startRowIndex"], grid["startColumnIndex"]
-        after = repeat = None
+        after = repeat = borders = rule = None
         if op == "format":
             request = formatting.compile_format(grid, item["style"])
-            repeat = request.get("repeatCell")
+            repeat, borders = request.get("repeatCell"), request.get("updateBorders")
             after = ("指定の項目を反映 " + show(repeat["cell"]["userEnteredFormat"]) if repeat
-                     else "範囲の罫線を設定 " + show({k: v for k, v in request["updateBorders"].items() if k != "range"}))
-            if repeat:
-                caption = caption.replace("変更前の直接書式", "直接書式の変更（変更前 → 変更後）")
+                     else "範囲の罫線を設定 " + show({k: v for k, v in borders.items() if k != "range"}))
+            caption = caption.replace("変更前の直接書式", "直接書式の変更（変更前 → 変更後）" if repeat else
+                                      "罫線の変更（変更前 → 変更後．範囲外の隣接セルは取得していません）")
         elif op == "validation":
             request, _ = formatting.compile_validation(grid, item)
             rule = request["setDataValidation"].get("rule")
@@ -646,10 +700,11 @@ def observed_rows(plan, batch, previous):
                 if repeat:
                     text = format_diff(data.get("userEnteredFormat", {}), repeat["cell"]["userEnteredFormat"],
                                        repeat["fields"])
-                elif op in ("format", "validation"):
-                    key = "userEnteredFormat" if op == "format" else "dataValidation"
-                    before = show(data[key]) if key in data else "設定なし"
-                    text = f"{before} → {after}" if op == "validation" else before
+                elif borders:
+                    text = border_diff(previous, borders, y, x)
+                elif op == "validation":
+                    before = show(data["dataValidation"]) if "dataValidation" in data else "設定なし"
+                    text = "変更なし　" + before if data.get("dataValidation") == rule else f"{before} → {after}"
                 else:
                     raw, effective = data.get("userEnteredValue"), data.get("effectiveValue")
                     if "artifact" in item:
@@ -667,6 +722,21 @@ def observed_rows(plan, batch, previous):
         if op == "format":
             yield number, f"変更を指定した書式　{after}"
     for number, rules in batch.rules.items():
+        item = plan.changes[number - 1]
+        action = item.get("action", "add")
+        gid = plan.tabs[item["sheet"]]
+        if action == "delete":
+            yield number, f"削除するルール　[{item['index']}] {_rule_text(rules[item['index']], batch.names)}"
+        else:
+            # Tab size was checked when compiling; only the rule body is rebuilt here.
+            grid = area(gid, item["range"], (LOCAL_TAB_CELLS, 18278))
+            request, _ = formatting.compile_conditional(gid, grid, item, {})
+            new = _rule_text(next(iter(request.values()))["rule"], batch.names)
+            if action == "update":
+                yield number, f"更新するルール　[{item['index']}]　変更前 {_rule_text(rules[item['index']], batch.names)}"
+                yield number, f"    変更後 {new}"
+            else:
+                yield number, f"追加するルール　[0] {new}"
         yield number, "変更前の条件付き書式（優先順，先頭追加は既存ルールより優先）"
         if not rules:
             yield number, "    設定なし"

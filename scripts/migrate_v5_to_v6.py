@@ -20,19 +20,27 @@ def tables(db):
     return {name for name, in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
 
 
+POST_V5_TABLES = frozenset({"write_vetoes", "write_veto_members"})
+
+
 def validate(old, template):
-    # The current schema template remains compatible with v6. Keep the older
-    # staged path available; it leaves the database at v6 for migrate_v6_to_v7.
+    # The current schema template adds write_vetoes and write_veto_members on top
+    # of v0.5.1/v0.6.0 tables. Validate against the v0.5.1 table set, then leave
+    # the rebuilt database at v6 for migrate_v6_to_v7.
     if access.HISTORY_VERSION != 7 or old.execute("PRAGMA user_version").fetchone() != (5,):
         raise ValueError("移行元はv5，移行先はv6に限ります．")
-    expected = tables(template) | {"legacy_job_aliases"}
+    template_tables = tables(template)
+    if not POST_V5_TABLES <= template_tables:
+        raise ValueError("現行の履歴DBテンプレートの構成を確認できません．")
+    v5_shared = template_tables - POST_V5_TABLES
+    expected = v5_shared | {"legacy_job_aliases"}
     actual = tables(old)
     if actual not in (expected, expected - {"retry_attempts"}) or old.execute("""
         SELECT 1 FROM sqlite_schema WHERE type='view'
             OR (type='trigger' AND name NOT GLOB 'guard_v4_*')
     """).fetchone():
         raise ValueError("v0.5.1の履歴DBとテーブル構成が異なります．")
-    for name in tables(template) & actual:
+    for name in v5_shared & actual:
         sql = f'PRAGMA table_info("{name}")'
         if old.execute(sql).fetchall() != template.execute(sql).fetchall():
             raise ValueError(f"{name} の列定義が異なります．")
@@ -76,7 +84,8 @@ def rebuild(db, backup, template):
 
 def migrate(folder):
     path = access.runtime_database(folder)
-    if folder.is_symlink() or path.is_symlink() or not path.is_file():
+    if (folder.is_symlink() or folder.is_junction() or path.is_symlink()
+            or not path.is_file() or path.stat().st_nlink != 1):
         raise ValueError("移行元の history.sqlite が見つからないか，リンクになっています．")
     uri = path.absolute().as_uri()
     with access.exclusive(folder), closing(Store(":memory:").db) as template, closing(

@@ -7,6 +7,7 @@ sources/ folder, under the spreadsheet's project label. Nothing here contacts Go
 """
 from __future__ import annotations
 
+import bisect
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -23,6 +24,8 @@ import subprocess
 import sys
 import unicodedata
 
+from pygments.lexers import get_lexer_by_name
+from pygments.token import Comment, Keyword, Name, Number, String
 from spsheet_core import access, outcome, projects
 from . import cell_exports, gas_redact
 
@@ -655,6 +658,28 @@ _PREVIEW_PATTERNS = (
 
 _FIND_LIMIT = 1000
 
+# Syntax colours are only display hints on the shared text; a lexing mistake never changes what is shared.
+_LEXERS = {"gs": "javascript", "js": "javascript", "html": "html", "htm": "html", "json": "json"}
+# Pygments token types -> preview tags; first match wins, so scriptlets (<? ?>) colour as tags, not comments.
+_SYNTAX_TOKENS = ((Comment.Preproc, "syn_tag"), (Comment, "syn_comment"), (String, "syn_string"),
+                  (Keyword, "syn_keyword"), (Number, "syn_number"), (Name.Attribute, "syn_name"),
+                  (Name.Tag, "syn_tag"))
+SYNTAX_TAGS = ("syn_comment", "syn_string", "syn_keyword", "syn_number", "syn_name", "syn_tag")
+
+
+def syntax_spans(name, text):
+    """(tag, start, end) colour spans for a disclosed .gs/.js, .html or .json body, by file extension."""
+    alias = _LEXERS.get(name.lower().rsplit(".", 1)[-1])
+    if alias is None:
+        return []
+    spans = []
+    # get_tokens_unprocessed keeps offsets into the original text (get_tokens would normalise newlines and tabs).
+    for start, token, value in get_lexer_by_name(alias).get_tokens_unprocessed(text):
+        tag = next((tag for kind, tag in _SYNTAX_TOKENS if token in kind), None)
+        if tag:
+            spans.append((tag, start, start + len(value)))
+    return spans
+
 
 def preview_body(result, included):
     """Text for one entry and whether it is disclosed: only a shared file's body is ever shown."""
@@ -823,6 +848,9 @@ class GasReview:
         # The gutter follows the preview; wheel over it scrolls the preview instead.
         ui.bind_wheel(self.gutter, lambda e: (self.preview.yview_scroll(ui.wheel_step(e) * 4, "units"), "break")[1])
         self.preview.pack(side="left", fill="both", expand=True)
+        # Configured first so the redaction markers and search hits created later draw over them.
+        for tag, colour in zip(SYNTAX_TAGS, (ui.MUTED, ui.WARN_FG, ui.FOCUS, ui.BLUE, ui.BLUE, ui.FOCUS)):
+            self.preview.tag_configure(tag, foreground=colour)
         self.preview.tag_configure("secret", background=ui.DANGER_BG, foreground=ui.DANGER_FG)
         self.preview.tag_configure("warn", background=ui.WARN_BG, foreground=ui.WARN_FG)
         self.preview.tag_configure("pseudonym", background=ui.TINT, foreground=ui.BLUE)
@@ -974,9 +1002,20 @@ class GasReview:
             text, self._disclosed = preview_body(result, self.included)
             self.preview.insert("1.0", text)
             if self._disclosed:
-                for tag, pattern in _PREVIEW_PATTERNS:
-                    for match in pattern.finditer(text):
-                        self.preview.tag_add(tag, f"1.0+{match.start()}c", f"1.0+{match.end()}c")
+                # Only the shared body reaches here; withheld and excluded files are never lexed or coloured.
+                spans = syntax_spans(result.name, text)
+                spans += ((tag, m.start(), m.end()) for tag, pattern in _PREVIEW_PATTERNS for m in pattern.finditer(text))
+                starts = [0, *(m.end() for m in re.finditer("\n", text))]
+
+                def index(offset):  # line.column: "1.0+Nc" makes Tk walk from the top for every tag on a large file
+                    line = bisect.bisect_right(starts, offset)
+                    return f"{line}.{offset - starts[line - 1]}"
+                ranges = {}
+                for tag, start, end in spans:
+                    if end > start:
+                        ranges.setdefault(tag, []).extend((index(start), index(end)))
+                for tag, indices in ranges.items():
+                    self.preview.tag_add(tag, *indices)
         self.preview.configure(state="disabled")
         lines = int(self.preview.index("end-1c").split(".")[0]) if self._disclosed else 0
         self.gutter.configure(width=self._gutter_font.measure("0" * max(3, len(str(lines)))) + 12)

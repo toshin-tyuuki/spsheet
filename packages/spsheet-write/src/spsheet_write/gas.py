@@ -858,7 +858,7 @@ def process(store, plan, project, *, retry=False):
     retry = retry or store._only_declined(plan)
     digest = store.claim_retry(plan, book) if retry else store.claim(plan, book)
     if not digest:
-        return store.duplicate(plan, retry=retry)
+        return store.duplicate(plan, retry=retry, book=book)
     attempt_id = store.attempt_for(digest)
     selected, terminal = 0, None
     vetoed_numbers = set()

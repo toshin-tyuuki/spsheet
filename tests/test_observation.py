@@ -178,3 +178,54 @@ class Observation(OfflineProject):
         fields = "userEnteredFormat.backgroundColorStyle,userEnteredFormat.textFormat.bold"
         self.assertEqual(format_diff(before, after, fields), "太字 なし → true")
         self.assertEqual(format_diff(after, after, fields), "変更なし")
+        # Read-back borders carry the deprecated width and color; only style and the drawn color count.
+        read = {"borders": {"top": {"style": "SOLID", "width": 1, "color": {"blue": 1},
+                                    "colorStyle": {"rgbColor": {}}}}}
+        self.assertEqual(format_diff(read, {"borders": {"top": {"style": "SOLID"}}},
+                                     "userEnteredFormat.borders.top"), "変更なし")
+        self.assertEqual(format_diff(read, {}, "userEnteredFormat.borders"), '上罫線 "SOLID" → なし')
+
+    def test_range_borders_show_each_cell_edge_and_nothing_else(self):
+        from spsheet_write.changes import border_diff
+        from spsheet_write.formatting import compile_format
+        grid = dict(sheetId=0, startRowIndex=0, endRowIndex=2, startColumnIndex=0, endColumnIndex=1)
+        request = compile_format(grid, {"borders": {"outer": {"style": "SOLID"},
+                                                    "innerHorizontal": {"style": "DASHED", "color": "#ff0000"}}})
+        request = request["updateBorders"]
+        solid = {"style": "SOLID", "width": 1, "colorStyle": {"rgbColor": {}}}
+        previous = {
+            (0, 0, 0): {"userEnteredFormat": {"backgroundColorStyle": {"rgbColor": {"red": 1}},
+                                              "numberFormat": {"type": "DATE"},
+                                              "borders": {"top": solid, "left": solid}}},
+            # The inner line is read back on the lower cell only.
+            (0, 1, 0): {"userEnteredFormat": {"borders": {
+                "top": {"style": "DASHED", "colorStyle": {"rgbColor": {"red": 1}}}, "left": solid}}},
+        }
+        self.assertEqual(border_diff(previous, request, 0, 0), '右罫線 なし → "SOLID"')
+        self.assertEqual(border_diff(previous, request, 1, 0), '下罫線 なし → "SOLID"　右罫線 なし → "SOLID"')
+        previous[0, 1, 0]["userEnteredFormat"]["borders"]["top"]["style"] = "SOLID"
+        self.assertEqual(border_diff(previous, request, 0, 0),
+                         '下罫線 "SOLID" #ff0000 → "DASHED" #ff0000　右罫線 なし → "SOLID"')
+
+    def test_conditional_and_validation_review_name_the_target(self):
+        self.rules[:] = [{"ranges": [{"sheetId": 0, "startRowIndex": 1, "endRowIndex": 2,
+                                      "startColumnIndex": 1, "endColumnIndex": 2}],
+                          "booleanRule": {"condition": {"type": "CUSTOM_FORMULA",
+                                                        "values": [{"userEnteredValue": "=OLD"}]}}}]
+        for action, expected in (("update", ("更新するルール　[0]　変更前 範囲 '明細'!B2", "=OLD", "変更後 範囲 '明細'!B2", "=NEW")),
+                                 ("delete", ("削除するルール　[0] 範囲 '明細'!B2", "=OLD")),
+                                 ("add", ("追加するルール　[0] 範囲 '明細'!B2", "=NEW"))):
+            with self.subTest(action):
+                extra = {} if action == "delete" else {"formula": "=NEW", "style": {"bold": True}}
+                if action != "add":
+                    extra |= {"action": action, "index": 0}
+                reviewed = cli.target(self.http, plan(op("conditional", range="B2") | extra))
+                text = "\n".join(r.text for r in reviewed.ticket.render_model)
+                for part in expected:
+                    self.assertIn(part, text)
+        self.required = "dataValidation"
+        self.cells["B2"] = {"dataValidation": {"showCustomUi": True, "strict": True, "condition": {
+            "type": "ONE_OF_LIST", "values": [{"userEnteredValue": "a"}]}}}
+        reviewed = cli.target(self.http, plan(op("validation", range="B2", choices=["a"])))
+        self.assertIn("B2　変更なし　", "\n".join(r.text for r in reviewed.ticket.render_model))
+        self.http.batch_update.assert_not_called()

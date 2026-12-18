@@ -14,7 +14,7 @@ from spsheet_write import cli
 from spsheet_write.changes import ChangePlan, ReviewError, SendRejected, approval_groups, selected_plan
 from test_changes import ADD, op, plan, existing
 from test_write import PLAN, SID, metadata
-from tk_support import tk_root, widgets
+from tk_support import close_on_failure, raise_first, tk_root, widgets
 
 
 class AutoTest(unittest.TestCase):
@@ -88,6 +88,31 @@ class AutoTest(unittest.TestCase):
         [(digest, _)] = self.store.list_vetoes(SID)
         self.assertTrue(self.store.restore_veto(SID, digest))
         self.assertEqual(self.store.gas_vetoes(SID, [b]), [])
+
+    def test_rejection_blocks_retry_until_released_then_requires_review(self):
+        proposal = plan(op("add", "設定", rows=10, cols=2), ADD)
+
+        def reject_all(chosen, http, *, session, project=None):
+            # What the review's "案を却下" records before closing the window.
+            session.store.reject_groups(chosen, range(1, len(approval_groups(chosen)) + 1))
+            session.decline_veto = True
+            return 1
+
+        with patch.object(cli, "review", reject_all):
+            self.assertEqual(self.process(proposal).status, "declined")
+        self.assertEqual([row[2] for row in self.store.history()], ["却下"])
+        review = Mock(return_value=1)
+        with patch.object(cli, "review", review):
+            for retry in (False, True):
+                self.assertEqual(self.process(proposal, retry=retry).reason, "vetoed")
+            self.assertIsNone(self.store.claim_retry(proposal))  # Even without the admission filter.
+            for digest, _ in self.store.list_vetoes(SID):
+                self.store.restore_veto(SID, digest)
+            self.allow("create")  # A grant never skips the review a rejected plan now needs.
+            self.assertEqual(self.process(proposal, retry=True).status, "declined")
+            self.assertEqual(self.process(proposal).status, "declined")
+        self.assertEqual(review.call_count, 2)
+        self.http.batch_update.assert_not_called()
 
     @staticmethod
     def send_selected(proposal, http, session):
@@ -894,6 +919,8 @@ class AutoTest(unittest.TestCase):
             return next(w for w in widgets(root) if isinstance(w, ttk.Button)
                         and w.cget("text") == text and not w.instate(["disabled"]))
 
+        errors = []
+
         def drive(root):
             def apply():
                 if clicks == "見送る":
@@ -906,13 +933,9 @@ class AutoTest(unittest.TestCase):
                     busy_close_disabled.append(bool(close_buttons) and
                                                all(w.instate(["disabled"]) for w in close_buttons))
 
+            close_on_failure(root, errors)
             root.after(20, apply)
-            timeout = root.after(10000, root.destroy)
             original(root)
-            try:
-                root.after_cancel(timeout)
-            except tk.TclError:
-                pass
 
         def capture_before_finish(shell, value):
             shown.extend(str(w.cget("text")) for w in widgets(shell.root) if isinstance(w, ttk.Label))
@@ -930,6 +953,7 @@ class AutoTest(unittest.TestCase):
                 with self.subTest(clicks=clicks):
                     shown.clear()
                     busy_close_disabled.clear()
+                    errors.clear()
                     # Keep the whole ledger isolated, including reservation owners.
                     store = engine.Store(self.home / f"{clicks}.sqlite")
                     self.addCleanup(store.db.close)
@@ -941,6 +965,8 @@ class AutoTest(unittest.TestCase):
                     with patch.object(access, "run", side_effect=lambda callback, **kw: callback(store)), \
                             patch("spsheet_core.google.writer", self.connect):
                         code = cli.execute_local(PLAN, require_review=True, project=None, report=reports.append)
+                    raise_first(errors)
+                    self.assertTrue(shown, "確認画面が操作結果を表示して終了する")
                     self.assertIn(label, reports[-1])
                     self.assertEqual(store.history()[0][2], label)
                     self.assertEqual(store.db.execute("SELECT state FROM attempts").fetchall(), [(state,)])
@@ -989,24 +1015,25 @@ class AutoTest(unittest.TestCase):
         outer.withdraw()
         self.addCleanup(outer.destroy)
         original = tk.Tk.mainloop
+        errors = []
+        applied = []
 
         def choose(root):
-            buttons = list(widgets(root))
-            next(b for b in buttons if isinstance(b, ttk.Radiobutton) and b.cget("value") == "always").invoke()
-            next(b for b in buttons if isinstance(b, ttk.Button) and b.cget("text") == "確認して適用").invoke()
-            def close():
-                button = next(b for b in buttons if isinstance(b, ttk.Button) and b.winfo_exists() and b.cget("text") == "閉じる")
-                if button.instate(["disabled"]):
-                    root.after(20, close)
-                else:
-                    root.after_cancel(timeout)
-                    button.invoke()
-            root.after(30, close)
-            timeout = root.after(3000, root.destroy)
+            def apply():
+                buttons = list(widgets(root))
+                next(b for b in buttons if isinstance(b, ttk.Radiobutton) and b.cget("value") == "always").invoke()
+                next(b for b in buttons if isinstance(b, ttk.Button) and b.cget("text") == "確認して適用").invoke()
+                applied.append(True)
+
+            close_on_failure(root, errors)
+            root.after_idle(apply)
             original(root)
 
         with patch.object(tk.Tk, "mainloop", choose):
-            self.assertEqual(self.process(PLAN).status, "applied")
+            outcome = self.process(PLAN)
+        raise_first(errors)
+        self.assertEqual(applied, [True], "試験が確認して適用ボタンを操作する")
+        self.assertEqual(outcome.status, "applied")
         self.assertEqual(self.store.decide(PLAN), "許可")
         self.assertEqual(self.process(plan(ADD)).status, "applied")
         self.assertEqual(self.http.batch_update.call_count, 2)

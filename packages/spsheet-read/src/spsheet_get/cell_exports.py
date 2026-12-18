@@ -100,7 +100,8 @@ def import_project_pseudonyms(project, raw):
         if (set(data) != {"format_version", "key", "index"} or data["format_version"] != 1
                 or len(key) != 32 or not isinstance(index, dict)
                 or any(not isinstance(slot, str) or not isinstance(entries, dict)
-                       or any(not isinstance(digest, str) or not isinstance(label, str)
+                       # None marks a folded name shared by several entries (see Pseudonyms.remember).
+                       or any(not isinstance(digest, str) or not (label is None or isinstance(label, str))
                               for digest, label in entries.items())
                        for slot, entries in index.items())):
             raise ValueError

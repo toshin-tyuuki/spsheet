@@ -11,7 +11,7 @@ from spsheet_get import execution, review_cells
 from spsheet_write import cli as write, engine
 from test_changes import ADD, plan, op
 from test_write import PLAN, SID, metadata
-from tk_support import tk_root, widgets
+from tk_support import close_on_failure, raise_first, tk_root, widgets
 
 
 class OnDemandTest(OfflineProject):
@@ -271,21 +271,26 @@ class OnDemandTest(OfflineProject):
         self.addCleanup(other.destroy)
         original = review_cells.CellReview
         observed = []
+        errors = []
 
         def build(root, **kwargs):
             app = original(root, **kwargs)
-            def dismiss(remaining=80):
-                if not app.sheets and remaining:
-                    root.after(25, dismiss, remaining - 1)
+            close_on_failure(root, errors)
+            def dismiss():
+                if not app.sheets:
+                    root.after(25, dismiss)  # close_on_failure bounds the wait
                     return
                 observed.append((app.id_entry.get(), app.id_entry.instate(["readonly"]), len(app.sheets)))
                 app.on_close()
             root.after(25, dismiss)
             return app
 
-        with patch.object(review_cells, "CellReview", build):
-            self.assertEqual(read.main(["request", "cells", "--project", "demo",
-                                        "--id", SID, "--suggest", "Tab!A1"]), 1)
+        try:
+            with patch.object(review_cells, "CellReview", build):
+                code = read.main(["request", "cells", "--project", "demo", "--id", SID, "--suggest", "Tab!A1"])
+        finally:
+            raise_first(errors)
+        self.assertEqual(code, 1)
         self.assertEqual(observed, [(SID, True, 1)])
         self.reader.assert_called()
         self.assertEqual(self.store.history()[0][2], "見送り")

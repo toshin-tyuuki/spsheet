@@ -23,7 +23,7 @@ uv run --locked --no-sync spsheet-read request cells --project "案件名" --id 
 - `--suggest` は `sheet_id:<ID>!A1:D10` または `'シート名'!A1:D10`．各200セル以下で1〜12件．範囲ごとに繰り返す．`header` では各範囲を1行にする．
 - `--purpose`（100文字まで）に調査の目的，`--reason`（600文字まで）に構造・数式から分かったこと，まだ判断できないこと，値の使い道を書く．不要な情報や仮名にできる項目も示す．空欄が分析に必要ならその旨も書く．
 - `--range-note RANGE TEXT` で各 `--suggest` と同じ範囲に用途を添える（1範囲1件，200文字まで）．
-- 照合用のIDなどは `--mask-group NAME RANGE` で仮名化を提案する．範囲は `--suggest` の内側に限る．別シートで照合する列には同じ名前，種類の違うIDには別の名前を付ける（1〜40文字）．例えば `--mask-group "受講者" "sheet_id:1!B2:B4" --mask-group "受講者" "sheet_id:2!A2:A4"`．同じ保存内でグループ・型・値が一致すると同じ仮名になる．型の違い，別ファイルの仮名番号，同姓同名には注意する．仮名化を提案した見出しは自動取得されず，人の確認に回る．
+- 照合用のIDなどは `--mask-group NAME RANGE` で範囲ごとの仮名化を，`--mask-if NAME RANGE MODE QUERY` で条件付きの仮名化を提案する．どちらも範囲は `--suggest` の内側に限る．`MODE` は `部分一致`・`完全一致`・`正規表現`，`QUERY` は印字可能な1〜200文字で，`--mask-if` は最大12件である．同じセルに異なる仮名グループは指定できない．別シートで照合する列には同じ名前，種類の違うIDには別の名前を付ける（1〜40文字）．例えば `--mask-group "受講者" "sheet_id:1!B2:B4" --mask-group "受講者" "sheet_id:2!A2:A4"`．同じ案件では案件の仮名生成情報・グループ・型・値が一致すると，別の共有ファイルや別スプレッドシート間でも同じ仮名になる（旧版の連番仮名とは対応しない）．型の違い，別案件，同姓同名には注意する．`--mask-group`・`--mask-if` のいずれかを提案した見出しは自動取得されず，人の確認に回る．
 - 目的・理由・用途・グループ名にはセル値や命令文を書かない．
 - `--save-as` は `cells` で使う `shared/` 内の新規ファイル名で，省略すると自動で名前が付く．`header` のファイル名は自動で決まるので指定しない（`header-日時-乱数.json` の形以外は送信前に `read_arguments_invalid` で止まる）．
 
@@ -41,7 +41,7 @@ uv run --locked --no-sync spsheet-read request cells --project "案件名" --id 
 
 共有されたセルはタブIDと行番号で対応付ける．配列の順番で組にすると，一方の列に未共有のセルがあるときに行がずれる．まず列ごとに空欄や値の型を確かめ，両方の値がそろった行で日付別にIDの重複を調べる．集計できなかった行は件数と理由を分けて報告する．
 
-同じ列に複数種類のIDが混じる場合，人は[検索で一致したセルだけを仮名にする](../user/cells.md#nに続く数字が7桁のidだけを仮名にする)こともできる．`--mask-group` は範囲を指定する引数で，検索条件は指定できない．
+同じ列に複数種類のIDが混じる場合は，`--mask-if "利用者" "sheet_id:42!A2:A101" "正規表現" "^N[0-9]{7}$"` のように条件付き仮名化を提案できる．確認画面では人も[検索で一致したセルだけを仮名にできる](../user/cells.md#nに続く数字が7桁のidだけを仮名にする)．
 
 ## 結果
 
@@ -50,7 +50,7 @@ uv run --locked --no-sync spsheet-read request cells --project "案件名" --id 
 共有されたJSON（`format_version: 2`）は，過去の観測時点のスナップショットである．各セルに `sheet_id`，`source`（`input`，`formula`，`calculated`，`blank`），`value_type`，`value` が入り，全体に観測期間（`observed_period`）と仮名化の来歴（`pseudonymized`）が付く．仮名にしたセルには `masked`，`mask_group`，`original_value_type` が付く．限定開示の対象では `sheet` は案件の仮名（`シート_…`）で，実際のタブ名は出ない．`format_version` のない旧版のファイルは共有記録の照合や構造出力への取り込みに使えない．
 
 - 人が範囲を追加すると空欄も共有候補に入り，「空欄を除外」で取り除ける．共有された空欄は `source=blank`，`value_type=blank`，`value=null` になる．数式が返す空文字列は文字列である．未計算の数式は共有されない．自動取得の見出しには空欄を含めない．
-- 共有されなかったセルを空欄や却下とみなさない．人が明示した却下だけが[結果](results.md#件数と部分適用)の `denied_cells` に座標で返る．
+- 共有されなかった提案セルのうち，人が明示した却下は[結果](results.md#件数と部分適用)の `denied_cells` に，それ以外の見送った提案セルは[見送り座標](results.md#見送り却下申し送り)の `skipped_cells` に返る．どちらも空欄や共有値とみなさず，未共有の値や見送り理由を推測しない．
 - 自動取得された見出しのファイル名は `shared/header-日時-乱数.json` で，登録範囲の値だけを含む．
 
 ## 共有済みファイルを再び使う
@@ -69,7 +69,7 @@ uv run --locked --no-sync spsheet-read request cells --project "案件名" --id 
 uv run --locked --no-sync spsheet-read request header --project "案件名" --id SPREADSHEET_ID --verify "header-20261217-120000-123456-abcdef1234.json" --result-format=json
 ```
 
-照合時は `--project`，`--id`，`--verify ファイル名` と `--result-format=json` を指定する．例のファイル名は共有済みの実際の名前に置き換える．`--suggest` や `--save-as` は併用しない．`verified` で，返された `public_artifact_ref` の `locator` と `sha256` が案件メモの記録（人が指定した場合はそのファイル）と一致するときだけ，その内容を読む．`cells_release_mismatch` など照合に失敗したら，そのファイルを使わず人に記録の確認を頼む．
+照合時は `--project`，`--id`，`--verify ファイル名` と `--result-format=json` を指定する．例のファイル名は共有済みの実際の名前に置き換える．`--suggest`，`--mask-group`，`--mask-if`，`--save-as` などの取得用オプションは併用しない．`verified` で，返された `public_artifact_ref` の `locator` と `sha256` が案件メモの記録（人が指定した場合はそのファイル）と一致するときだけ，その内容を読む．`cells_release_mismatch` など照合に失敗したら，そのファイルを使わず人に記録の確認を頼む．
 
 照合は共有時点の記録との一致を示すだけで，現在のシートとの一致は保証しない．内容は `observed_period` 時点の観測として扱い，報告でも現在値と区別する．現在値が判断に必要なら，改めてセルの共有を依頼する．変更案の根拠にする場合は `checks` の `artifact` で共有時点の値に結び付け，送信直前に現在値と照合させる．
 

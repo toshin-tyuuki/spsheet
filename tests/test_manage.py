@@ -1,17 +1,20 @@
 import json
+import tempfile
 import tkinter as tk
 import unittest
+from contextlib import chdir
+from pathlib import Path
 from tkinter import ttk
 from unittest.mock import Mock, patch
 
-from spsheet_auto import cli
+from spsheet_auto import cli, diagnostics
 from spsheet_core import access, access_scopes, outcome, permissions, review_style
 from spsheet_write.engine import Store as WriteStore
 from spsheet_write import engine
 from spsheet_write.engine import fingerprint
 from spsheet_write.changes import ChangePlan
 from test_write import SID
-from tk_support import tk_root, widgets
+from tk_support import close_on_failure, raise_first, tk_root, widgets
 
 
 def button(parent, label):
@@ -202,10 +205,35 @@ class ManageTest(unittest.TestCase):
                  patch("spsheet_write.cli.main", return_value=0) as retry:
                 button(window, "変更案を人が再確認").invoke()
                 retry.assert_called_once_with(["retry", "C:/synthetic/proposal.json"])
+
+            def refuse(_argv):
+                # The nested review owns input; argparse refusal must not end the dashboard.
+                self.assertEqual(window.state(), "withdrawn")
+                raise SystemExit(2)
+
+            iid = next(i for i in history.get_children() if history.item(i, "values")[5] == book)
+            history.selection_set(iid)  # The history reloads after each retry.
+            window.update()
+            with patch("tkinter.filedialog.askopenfilename", return_value="C:/synthetic/missing.json"), \
+                 patch("spsheet_write.cli.main", side_effect=refuse) as retry:
+                button(window, "変更案を人が再確認").invoke()
+                retry.assert_called_once()
+            self.assertNotEqual(window.state(), "withdrawn")
             window.destroy()
 
         with patch.object(tk.Tk, "mainloop", mainloop):
             cli.dashboard(self.store, auto_fetch=False)
+
+    def test_retry_is_offered_only_for_unsent_sheets_and_gas_outcomes(self):
+        for state in ("DECLINED", "ABORTED_PRE_SEND", "REVIEW"):
+            for action in ("sheets_write", "gas"):
+                self.assertTrue(cli.retry_offered(action, state), (action, state))
+        self.assertTrue(cli.retry_offered("sheets_write", "REJECTED_NOT_APPLIED"))
+        for state in ("APPLIED", "UNKNOWN", "DISPATCHING", "HISTORY_PENDING", "EXPORTED"):
+            self.assertFalse(cli.retry_offered("sheets_write", state), state)
+            self.assertFalse(cli.retry_offered("gas", state), state)
+        self.assertFalse(cli.retry_offered("read", "DECLINED"))
+        self.assertFalse(cli.retry_offered("release", "READY"))
 
     def test_a1_header_ranges_resolve_to_stable_column_numbers(self):
         self.assertEqual(access_scopes.parse_header_range("B1:D1"), (1, 2, 4))
@@ -327,7 +355,11 @@ class ManageTest(unittest.TestCase):
         self.store.db.execute("INSERT INTO jobs VALUES(?,?,?,?,?)",
                               (proposal_ref, "synthetic-id", 1, "自動適用", "Sheets変更"))
 
+        errors = []
+
         def mainloop(root):
+            # The draft dialogs below run a real wait_window; a failed scripted click must close it.
+            close_on_failure(root, errors)
             root.geometry("680x440")
             root.update()
             notebook = next(w for w in widgets(root) if isinstance(w, ttk.Notebook))
@@ -463,8 +495,135 @@ class ManageTest(unittest.TestCase):
                 {"id": 0, "name": "明細", "rows": 50, "columns": 10}])), \
              patch.object(tk.Tk, "mainloop", mainloop), \
              patch("tkinter.messagebox.askyesno", return_value=True):
-            cli.dashboard(self.store)
+            try:
+                cli.dashboard(self.store)
+            finally:
+                raise_first(errors)
         self.assertTrue(self.store.paused())
+
+    def test_environment_check_summary_reports_status_guidance_and_boundary(self):
+        ok_badge, ok_report, ok_state = cli.environment_check_summary([
+            ("作業フォルダ", True, "unused-guidance"),
+            ("確認画面", True, "unused-tk-guidance"),
+        ])
+        self.assertTrue(ok_state)
+        self.assertEqual(ok_badge, "環境: OK（2/2）")
+        self.assertIn("OK　作業フォルダ", ok_report)
+        self.assertNotIn("unused-guidance", ok_report)
+        self.assertIn("鍵，ユーザー設定，許可履歴，実シートへの接続は検査していません．", ok_report)
+
+        warn_badge, warn_report, warn_state = cli.environment_check_summary([
+            ("作業フォルダ", True, "unused-guidance"),
+            ("実行前フックの保護対象", False, "保護対象を確認してください．"),
+        ])
+        self.assertFalse(warn_state)
+        self.assertEqual(warn_badge, "環境: 要対応 1件（1/2）")
+        self.assertIn("要対応　実行前フックの保護対象", warn_report)
+        self.assertIn("保護対象を確認してください．", warn_report)
+        self.assertIn("鍵，ユーザー設定，許可履歴，実シートへの接続は検査していません．", warn_report)
+
+        empty_badge, empty_report, empty_state = cli.environment_check_summary([])
+        self.assertFalse(empty_state)
+        self.assertIn("確認項目なし", empty_badge)
+        self.assertIn("実シートへの接続は検査していません", empty_report)
+
+    def test_run_local_environment_checks_probes_active_root_without_nested_tk(self):
+        fake_root = Mock()
+        fake_root.winfo_exists.return_value = True
+        with patch("tkinter.Tk", side_effect=AssertionError("nested Tk root must not be created")), \
+             patch.object(diagnostics.protection, "warning", return_value=None):
+            rows = cli.run_local_environment_checks(
+                fake_root,
+                checks_fn=lambda *, tk: diagnostics.checks(
+                    python_version=(3, 14), find_spec=lambda _: object(), tk=tk,
+                ),
+            )
+        gui_row = next(row for row in rows if row[0] == "確認画面")
+        self.assertTrue(gui_row[1])
+        fake_root.winfo_exists.assert_called_once_with()
+        fake_root.update_idletasks.assert_called_once_with()
+        fake_root.destroy.assert_not_called()
+
+        closed_root = Mock()
+        closed_root.winfo_exists.return_value = False
+        with patch.object(diagnostics.protection, "warning", return_value=None):
+            closed_rows = cli.run_local_environment_checks(
+                closed_root,
+                checks_fn=lambda *, tk: diagnostics.checks(
+                    python_version=(3, 14), find_spec=lambda _: object(), tk=tk,
+                ),
+            )
+        self.assertFalse(next(row for row in closed_rows if row[0] == "確認画面")[1])
+
+    def test_dashboard_runs_local_environment_check_on_demand_and_handles_failures(self):
+        tk_root().destroy()
+        with tempfile.TemporaryDirectory(prefix="spsheet-manage-env-") as tmp:
+            temp_path = Path(tmp)
+            store = WriteStore(temp_path / "history.sqlite")
+            try:
+                store.register_book("synthetic-env-book", "合成 環境台帳")
+
+                ok_rows = [
+                    ("作業フォルダ", True, "リポジトリのルートでコマンドを実行してください．"),
+                    ("Python 3.14 以降", True, "uv sync --locked を実行してから uv run を使ってください．"),
+                    ("spsheet共通パッケージ", True, "uv sync --locked を実行してください．"),
+                    ("Google Sheets接続ライブラリ", True, "uv sync --locked を実行してください．"),
+                    ("確認画面", True, "Tkを確認してください．"),
+                    ("実行前フックの保護対象", True, "保護対象を確認してください．"),
+                ]
+                warn_rows = ok_rows[:-1] + [
+                    ("実行前フックの保護対象", False, "保護対象を確認してください．"),
+                ]
+                checks_mock = Mock(side_effect=[ok_rows, warn_rows, RuntimeError("private-canary")])
+
+                def mainloop(window):
+                    window.geometry("680x440")
+                    window.update()
+                    checks_mock.assert_not_called()
+                    trigger = button(window, "動作環境を確認")
+                    self.assertTrue(trigger.winfo_ismapped())
+                    self.assertGreaterEqual(trigger.winfo_width(), trigger.winfo_reqwidth())
+
+                    with patch("tkinter.messagebox.showinfo") as info:
+                        trigger.invoke()
+                        window.update()
+                    self.assertEqual(checks_mock.call_count, 1)
+                    self.assertIn("tk", checks_mock.call_args.kwargs)
+                    info.assert_called_once()
+                    self.assertIn("すべてOK（6/6）", info.call_args.args[1])
+                    self.assertIn("実シートへの接続は検査していません", info.call_args.args[1])
+                    status_label = next(
+                        w for w in widgets(window)
+                        if isinstance(w, ttk.Label) and w.cget("text") == "環境: OK（6/6）"
+                    )
+                    self.assertTrue(status_label.winfo_ismapped())
+                    self.assertGreaterEqual(status_label.winfo_width(), status_label.winfo_reqwidth())
+
+                    with patch("tkinter.messagebox.showinfo") as info:
+                        trigger.invoke()
+                        window.update()
+                    info.assert_called_once()
+                    self.assertIn("要対応　実行前フックの保護対象", info.call_args.args[1])
+                    self.assertIn("保護対象を確認してください．", info.call_args.args[1])
+                    self.assertEqual(status_label.cget("text"), "環境: 要対応 1件（5/6）")
+                    self.assertGreaterEqual(status_label.winfo_width(), status_label.winfo_reqwidth())
+                    self.assertGreaterEqual(trigger.winfo_width(), trigger.winfo_reqwidth())
+
+                    with patch("tkinter.messagebox.showerror") as err:
+                        trigger.invoke()
+                        window.update()
+                    err.assert_called_once()
+                    self.assertNotIn("private-canary", err.call_args.args[1])
+                    self.assertEqual(status_label.cget("text"), "環境: 確認失敗")
+                    window.destroy()
+
+                with chdir(temp_path), \
+                     patch.object(access, "home", return_value=temp_path / "private"), \
+                     patch.object(diagnostics, "checks", checks_mock), \
+                     patch.object(tk.Tk, "mainloop", mainloop):
+                    cli.dashboard(store, auto_fetch=False)
+            finally:
+                store.db.close()
 
     def test_scrollable_frame_wheel_dispatch_and_destroy_are_safe(self):
         from spsheet_core import review_style as ui

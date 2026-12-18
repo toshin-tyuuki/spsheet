@@ -836,6 +836,9 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
         # Highlight tags mark redacted secrets and business text.
         self.assertTrue(app.preview.tag_ranges("secret"))
         self.assertTrue(app.preview.tag_ranges("redacted"))
+        self.assertTrue(app.preview.tag_ranges("syn_keyword"))
+        # A redacted marker inside a coloured string keeps the marker's colours.
+        self.assertEqual(app.preview.tag_names(app.preview.tag_ranges("redacted")[0])[-1], "redacted")
         # Find searches only the disclosed body; an excluded file shows its state, not its body.
         app.find_text.set("SLACK_TOKEN")
         self.assertTrue(app.preview.tag_ranges("found"))
@@ -843,6 +846,7 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
         self.assertNotIn("SLACK_TOKEN", app.preview.get("1.0", "end"))
         self.assertIn("除外", app.preview.get("1.0", "end"))
         self.assertFalse(app.preview.tag_ranges("found"))
+        self.assertFalse(any(app.preview.tag_ranges(tag) for tag in gas.SYNTAX_TAGS))
         app.toggle_included()
         app.find_text.set("")
         # Can raise to full disclosure in place via callback and lower back to limited.
@@ -867,6 +871,32 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
             text, disclosed = gas.preview_body(result, included)
             self.assertFalse(disclosed)
             self.assertNotIn("body", text)
+
+    def test_syntax_spans_by_file_type(self):
+        def spans(name, text):
+            return {(tag, text[start:end]) for tag, start, end in gas.syntax_spans(name, text)}
+
+        # Offsets index the original text, CRLF and non-ASCII included.
+        js = spans("Code.GS", "// メモ\r\nconst ifx = \"a // b\"; return 0x1F;")
+        self.assertLessEqual({("syn_keyword", "const"), ("syn_keyword", "return"), ("syn_string", "\"a // b\""),
+                              ("syn_number", "0x1F")}, js)
+        self.assertTrue(any(tag == "syn_comment" and value.startswith("// メモ") for tag, value in js))
+        self.assertNotIn(("syn_keyword", "if"), js)  # keywords inside names stay plain
+        page = spans("Page.htm", "<!-- c --><div class=\"x\"><?= f(1) ?><script>var a = 'b';</script>"
+                                 "<p>if return</p>")
+        self.assertLessEqual({("syn_comment", "<!-- c -->"), ("syn_tag", "div"), ("syn_name", "class"),
+                              ("syn_string", "\"x\""), ("syn_tag", "<?= f(1) ?>"), ("syn_keyword", "var"),
+                              ("syn_string", "'b'")}, page)
+        self.assertNotIn(("syn_keyword", "return"), page)  # page text is not script
+        manifest = spans("appsscript.json", '{"timeZone": "Asia/Tokyo", "x": [1, true]}')
+        self.assertLessEqual({("syn_string", '"Asia/Tokyo"'), ("syn_number", "1"), ("syn_keyword", "true")},
+                             manifest)
+        self.assertEqual(gas.syntax_spans("notes.txt", "if"), [])
+        # Unterminated constructs stay within the text instead of failing.
+        for name in ("a.gs", "a.html", "a.json"):
+            for text in ("/* open", "\"open", "<!-- open", "<? open", "<script>var", '{"a": '):
+                spans_ = gas.syntax_spans(name, text)
+                self.assertTrue(all(0 <= s < e <= len(text) and tag in gas.SYNTAX_TAGS for tag, s, e in spans_))
 
     def test_full_disclosure_block_comment_preserves_delimiters_and_uppercase_ext(self):
         names = Pseudonyms(b"k" * 32)

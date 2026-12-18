@@ -6,7 +6,7 @@ profile: system
 mode: analysis
 status: draft
 created: 2026-12-17
-updated: 2026-12-17
+updated: 2026-12-18
 settings: ../../spec-settings.yaml
 unit: read
 ---
@@ -24,7 +24,7 @@ unit: read
 
 - `GridReadSpec` はブック，タブIDと名前，半開区間の矩形，取得項目，観測単位を保持する．応答に対象ブックの GRID タブが一つ，データブロックが一つだけ含まれることを確認する．開始位置が指定と一致し，右端・下端を超えていなければ，末尾のセルが省略されていても受け付ける．〔コード: read/grid_read.py:15,40〕
 - `grid_payloads` は行数の指定があればその単位で分割し，指定がなければ全行を一括取得する．500行を超えるタブで分割対象のエラーが起きた場合は500行ずつ取得する．ただし HTTP 503 では分割前にもう一度一括取得を試し，再び分割対象のエラーが出た場合に限って分割する．〔コード: read/structure.py:181〕
-- `compact.to_v2` は従来形式の構造を版2へ変換する．`show` は表示，`review_output` は共有前の確認，`check` は既定形式の判定を担当する．形式検査だけでは公開証跡を確認できない．〔コード: read/compact.py:433，read/cli.py，read/check.py，read/cell_exports.py:278〕
+- `compact.to_v2` は従来形式の構造を版2へ変換する．`show` は表示，`review_output` は共有前の確認，`check` は既定形式の判定を担当する．形式検査だけでは公開証跡を確認できない．セル依頼の `--mask-if` は `cell_args.py` で検証し，正規表現の照合は `regex_search.py` の期限付き別プロセスで行う．〔コード: read/compact.py:433，read/cli.py，read/check.py，read/cell_args.py，read/regex_search.py，read/cell_exports.py:325〕
 
 ## 2. 数式の解析と集約
 <!-- section: read-formula -->
@@ -50,17 +50,19 @@ spsheet は数式を実行せずに構文を解析し，参照先と依存関係
 | 種別 | 位置・形式 | 作成と利用 |
 |---|---|---|
 | 構造 | `data/` の構造JSON | 開示水準に応じて `redact` が変換．同一案件で仮名を共有 |
-| 見出し・セル | `shared/` の選択結果 | 値の型，値，表示値，出所，座標を区別．版2のみ受け付け，観測期間や仮名化情報を格納可能 |
-| GAS | `sources/対象/releases/世代` | JavaScript，マニフェスト，HTMLを区別して処理．共有世代のファイル集合とダイジェストを検証 |
+| 見出し・セル | `shared/` の選択結果 | 値の型，値，表示値，出所，座標を区別．版2のみ受け付け，観測期間と案件単位の決定的仮名（`Pseudonyms.cell_value`）を格納可能．未共有位置は `denied_cells`・`skipped_cells` で返す |
+| GAS | `sources/対象/releases/世代` | 貼り付け・ファイル・フォルダから取り込み，ファイル単位の部分共有に対応（除外分は件数のみ公開）．JavaScript，マニフェスト，HTMLを区別して処理し，共有世代のファイル集合とダイジェストを検証 |
 
-〔コード: read/redact.py，read/cell_selection.py:255，read/gas_redact.py:983，read/gas.py:515,566〕
+〔コード: read/redact.py の Pseudonyms.cell_value，read/cell_selection.py の SelectionStore.aliases，read/gas_redact.py，read/gas.py の GasReview・publish・verified_contents〕
 
 [Publication](../../packages/spsheet-read/src/spsheet_get/publication.py) は次の順で永続化する．この順序がファイルとDBの間で障害が起きた場合の照合点になる．〔コード: read/publication.py:42–88，read/execution.py:791〕
 
 1. 公開先と内容のSHA-256を含む参照を検査し，公開予定の記録 `PENDING` と試行 `VISIBLE_UNCONFIRMED` を同一トランザクションで確定する．
 2. 次の書込トランザクションで保存先と権限を再検査してから公開処理を呼び出す．公開開始と完了は別のフラグで記録する．
 3. `complete` で試行と公開記録を更新する．公開済みで記録に失敗した場合は `published_unrecorded`，公開されたか確認できない場合は `publication_unknown` を返すことがある．
-4. `verify_shared` は登録済みのファイルを読み，ブックと形式を検査し，案件・位置に対応する単一の確定記録と内容・種別を照合する．形式は `format_version: 2` に限る．〔コード: read/cell_exports.py:278〕
+4. `verify_shared` は登録済みのファイルを読み，ブックと形式を検査し，案件・位置に対応する単一の確定記録と内容・種別を照合する．形式は `format_version: 2` に限る．〔コード: read/cell_exports.py:325〕
+
+案件の仮名生成情報（`releases.sqlite` の `project_keys` と `name_index`）は `cell_exports.export_project_pseudonyms`・`import_project_pseudonyms` で形式版1のJSONとして移出入できる．元の値や平文名は含めず，既に鍵を持つ案件への上書きを拒否する．案件を指定せずに直接起動した `review-cells` のみ，保存ファイルごとの連番仮名を使う．〔コード: read/cell_exports.py:48–121，read/review_cells.py:2365〕
 
 構造を限定開示するときは，許可された項目だけで出力を組み立てる．項目を追加した場合は，抽出処理と限定開示処理の両方を確認する．共有済みセルを取り込む際は観測期間などを引き継ぐため，構造の取得日時と値の観測日時が異なることがある．構造の公開後に仮名索引の保存が失敗すると部分成功になる．〔コード: read/redact.py の limited，read/execution.py:142〕
 
@@ -72,6 +74,6 @@ GASの世代記録と共通の試行記録は別である．非公開の作業�
 spsheet の読み取り変更は保存後の利用先まで確認する．各リンクが対象テストの出所である．〔コード: tests/test_publication.py，tests/test_gas.py，tests/test_formula.py，tests/test_typed_results.py〕
 
 - [数式](../../tests/test_formula.py)と[構文](../../tests/test_sheets_syntax.py)で，引用文字列，動的参照，不完全な式を確認する．
-- [セル出力](../../tests/test_cell_exports.py)と[機械向け結果](../../tests/test_typed_results.py)で，人が選んだ範囲と返却参照を確認する．
+- [セル出力](../../tests/test_cell_exports.py)，[セル確認](../../tests/test_review_cells.py)，[正規表現検索](../../tests/test_regex_search.py)，[機械向け結果](../../tests/test_typed_results.py)で，決定的仮名と移出入，条件付き仮名化，選択範囲，見送り・却下位置と返却参照を確認する．
 - [公開](../../tests/test_publication.py)で，非公開準備中の許可取消しと公開後の記録失敗を分ける．
-- [GAS](../../tests/test_gas.py)で，解析不能なファイルの除外，詳細開示でも機密情報を伏せる処理，世代とファイルの照合を確認する．
+- [GAS](../../tests/test_gas.py)で，取り込み・部分共有，解析不能なファイルの除外，詳細開示でも機密情報を伏せる処理，世代とファイルの照合を確認する．

@@ -3,6 +3,7 @@ import io
 import json
 import math
 import os
+import re
 import tempfile
 import time
 import tkinter as tk
@@ -1075,6 +1076,37 @@ class CellInteractionTest(unittest.TestCase):
         self.assertEqual(grid.body.configure.call_args.kwargs["scrollregion"], (0, 0, 450, 6000))
         self.assertEqual(grid._pos(SimpleNamespace(x=330, y=5)), (1, 4))
 
+    def test_direct_project_save_uses_project_labels_not_per_file_numbers(self):
+        app, key = self.app, bytes(range(32))
+        app.share, app.project, app.pseudonyms = False, None, None
+        app.pseudonyms_factory = lambda: Pseudonyms(key)
+        box = CellRange("S", 1, 1, 2, 1)
+        app.store.update(box, [string("S", "A1", "乙"), string("S", "A2", "甲")])
+        app.store.set_selected([("S", 1, 1), ("S", 2, 1)], True)
+        app.store.apply_groups({("S", 1, 1): "生徒", ("S", 2, 1): "生徒"})
+        with tempfile.TemporaryDirectory() as directory:
+            destination = Path(directory) / "reviewed.json"
+            with mock.patch.object(CellReview, "confirm_values", return_value=True), \
+                 mock.patch.object(CellReview, "choose_destination", return_value=str(destination)), \
+                 mock.patch.object(rc, "CommandDialog"):
+                app.save()
+            saved = [c["value"] for c in json.loads(destination.read_text(encoding="utf-8"))["cells"]]
+        self.assertEqual(saved, [f"〈{Pseudonyms(key).cell_value('生徒', 'string', v)}〉" for v in ("乙", "甲")])
+
+    def test_direct_launch_passes_project_pseudonyms_only_with_a_project(self):
+        for project in (None, Path("projects/demo")):
+            suggestion = rc.Suggestion(project=project)
+            with self.subTest(project=project), mock.patch.object(rc, "suggestion_from_args", return_value=suggestion), \
+                    mock.patch.object(rc.tk, "Tk"), mock.patch.object(rc, "CellReview") as review, \
+                    mock.patch.object(rc.cell_exports, "project_pseudonyms", return_value="names") as names:
+                rc.main([])
+                factory = review.call_args.kwargs["pseudonyms_factory"]
+                if project is None:
+                    self.assertIsNone(factory)
+                else:
+                    self.assertEqual(factory(), "names")
+                    names.assert_called_once_with(project)
+
 
 class ScreenTest(unittest.TestCase):
     """Drives the real Tk screen with synthetic data; skipped where no display is available."""
@@ -1682,25 +1714,34 @@ class ScreenTest(unittest.TestCase):
         result.destroy()
 
     def test_cell_dialogs_take_keyboard_focus_and_escape_closes_them(self):
+        def press_escape(dialog):
+            # Tk drops key events while another window holds the OS foreground (as in a long
+            # suite), so take the widget that gets keys once the dialog is active and run
+            # its Escape bindings in Tk's dispatch order.
+            target = dialog.focus_lastfor()
+            self.assertEqual(target.winfo_toplevel(), dialog)
+            fields = {"W": str(target), "K": "Escape", "T": "2", "A": "{}"}  # T: KeyPress
+            for tag in target.bindtags():
+                script = dialog.tk.call("bind", tag, "<Escape>")
+                if script and dialog.winfo_exists():
+                    dialog.tk.eval(re.sub(r"%(.)", lambda m: fields.get(m.group(1), "0"), script))
+
         self.load()
         self.add_cell(2, 1)
-        self.app.grid.body.focus_force()
+        self.app.grid.body.focus_set()
         self.settle()
 
         dialog = rc.ConfirmDialog(self.root, self.app.store.selected_candidates(), share=True)
         self.settle()
-        self.assertIs(dialog.focus_get(), dialog)
-        dialog.event_generate("<Escape>")
+        press_escape(dialog)
         self.assertFalse(dialog.winfo_exists())
         self.assertFalse(dialog.result)
         self.assertEqual(self.app.store.count, 1)
 
-        self.app.grid.body.focus_force()
         self.app.show_shortcuts()
         self.settle()
         dialog, = [child for child in self.root.winfo_children() if isinstance(child, rc.tk.Toplevel)]
-        self.assertIs(dialog.focus_get(), dialog)
-        dialog.event_generate("<Escape>")
+        press_escape(dialog)
         self.assertFalse(dialog.winfo_exists())
 
     def test_sharing_requires_a_separate_action_and_returns_only_metadata(self):

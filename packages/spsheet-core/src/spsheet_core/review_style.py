@@ -93,7 +93,7 @@ def configure(root):
 
     for name, bg, fg, hover in (
         ("TButton", SUBTLE, INK, "#e5ebf1"),
-        ("Plain.TButton", PAPER, MUTED, SUBTLE),
+        ("Plain.TButton", SUBTLE, INK, "#e5ebf1"),
         ("Primary.TButton", BLUE, PAPER, "#00473f"),
         ("Soft.TButton", TINT, BLUE, "#c2e4d9"),
         ("Danger.TButton", DANGER_BG, DANGER_FG, "#f9d6d6"),

@@ -109,6 +109,14 @@ class GasChangeTest(OfflineProject):
         self.assertEqual(opened, [])
         self.assertIn("却下済みの変更は再依頼できません", self.out.getvalue())
         self.assertEqual(self.candidates(), [])
+        with patch.object(gas, "review", side_effect=lambda *args: opened.append(args)):
+            self.assertNotEqual(write.main(["retry", str(path)]), 0)  # Still rejected.
+            self.assertEqual(opened, [])
+            [(digest, _)] = store.list_vetoes(BOUND)
+            self.assertTrue(store.restore_veto(BOUND, digest))
+            write.main(["retry", str(path)])
+        self.assertEqual(len(opened), 1)  # Released: the human review opens again.
+        self.assertEqual(self.candidates(), [])
 
     def shared_text(self, name="Code.gs"):
         return (self.shared / name).read_text(encoding="utf-8")

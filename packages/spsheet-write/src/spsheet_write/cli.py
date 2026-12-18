@@ -260,7 +260,9 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
 
     review_lines = []
     pager = ttk.Frame(frame)
-    pager.pack(fill="x", pady=(8, 0))
+    # Packed ahead of the expanding body so a short window shrinks the text, not these controls.
+    pager.pack(side="bottom", fill="x", pady=(8, 0), before=body)
+    feedback.frame.pack_configure(side="bottom", before=body)
     query = tk.StringVar(root)
     ttk.Label(pager, text="変更内容を検索").pack(side="left")
     search = ttk.Entry(pager, textvariable=query, width=16)

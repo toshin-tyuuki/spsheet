@@ -15,6 +15,30 @@ def tk_root():
         raise unittest.SkipTest("no display") from exc
 
 
+def close_on_failure(root, errors, timeout_ms=15000):
+    """Destroy a test-driven window when a Tk callback raises or the test overruns.
+
+    Tk only prints callback errors, so a failing scripted step would leave the window open
+    and the suite waiting for a person. The caller passes *errors* to raise_first afterwards.
+    """
+    import tkinter as tk
+
+    def fail(_type, exc, _traceback):
+        errors.append(exc)
+        try:
+            root.destroy()
+        except tk.TclError:
+            pass
+
+    root.report_callback_exception = fail
+    root.after(timeout_ms, fail, TimeoutError, TimeoutError(f"Tk test window still open after {timeout_ms} ms"), None)
+
+
+def raise_first(errors):
+    if errors:
+        raise errors[0]
+
+
 def widgets(parent):
     yield parent
     for child in parent.winfo_children():

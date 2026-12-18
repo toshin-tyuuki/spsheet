@@ -2123,7 +2123,7 @@ class CellReview:
             self.status.set(f"{self.target_label}にセルを追加してください．")
             return
         pseudonyms = getattr(self, "pseudonyms", None)
-        if self.share and self.store.masked_count and pseudonyms is None and getattr(self, "pseudonyms_factory", None):
+        if self.store.masked_count and pseudonyms is None and getattr(self, "pseudonyms_factory", None):
             pseudonyms = self.pseudonyms = self.pseudonyms_factory()
         self.store.pseudonyms = pseudonyms
         spreadsheet_id = self.store.spreadsheet_id
@@ -2362,7 +2362,9 @@ def main(argv=None, prog=None) -> None:
     parser = build_parser(prog)
     suggestion = suggestion_from_args(parser, parser.parse_args(argv))
     root = tk.Tk()
-    app = CellReview(root, suggestion=suggestion)
+    # A project keeps one label per typed value across saves; without one, labels are per file.
+    factory = (lambda: cell_exports.project_pseudonyms(suggestion.project)) if suggestion.project else None
+    app = CellReview(root, suggestion=suggestion, pseudonyms_factory=factory)
     root.mainloop()
     if suggestion != Suggestion():
         print(outcome_report(suggestion, app.saves, app.unsaved_at_close))

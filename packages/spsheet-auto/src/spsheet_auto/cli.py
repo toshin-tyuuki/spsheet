@@ -26,6 +26,15 @@ ATTEMPT_STATES = {
     "PRIVATE_STAGE": "非公開で準備中", "READY": "公開準備済み", "PUBLISHED": "公開済み",
     "PREPARED": "準備中", "REVIEW": "確認中",
 }
+STANDALONE_GAS = "gas-standalone:"  # History key of a standalone script, not a spreadsheet ID.
+# Unsent outcomes that `spsheet-write retry` may reopen; the engine decides again under the execution lock.
+RETRYABLE_STATES = frozenset({"DECLINED", "ABORTED_PRE_SEND", "REJECTED_NOT_APPLIED", "PREPARED", "REVIEW", "READY"})
+
+
+def retry_offered(action, state):
+    return action in ("sheets_write", "gas") and state in RETRYABLE_STATES
+
+
 ATTEMPT_ACTIONS = {"sheets_write": "Sheets変更", "pivot_create": "ピボット作成",
                    "read": "データ取得", "gas": "GAS候補", "release": "公開"}
 EFFECTS = {"none": "反映なし", "applied": "適用済み", "unknown": "不明", "exported": "候補出力済み",
@@ -135,6 +144,60 @@ def diagnostic_text(attempt, *, version, platform_name):
     return (f"spsheet-auto {version}\nOS {platform_name}\n"
             f"attempt={attempt[0]}\naction={attempt[5]}\nstate={attempt[6]}\n"
             f"effect={attempt[9] or '未確定'}\nresolution={attempt[10] or 'unresolved'}")
+
+
+class _ActiveTkProbe:
+    """Check that the active Tk root responds without creating a second Tk root."""
+
+    def __init__(self, root):
+        self._root = root
+
+    def Tk(self):
+        return self
+
+    def withdraw(self):
+        if not self._root.winfo_exists():
+            raise RuntimeError("window closed")
+
+    def update_idletasks(self):
+        self._root.update_idletasks()
+
+    def destroy(self):
+        pass
+
+
+def run_local_environment_checks(root=None, *, checks_fn=None):
+    """Run existing local environment checks without spawning a nested Tk root."""
+    if checks_fn is None:
+        from . import diagnostics
+        checks_fn = diagnostics.checks
+    kwargs = {"tk": _ActiveTkProbe(root)} if root is not None else {}
+    return checks_fn(**kwargs)
+
+
+def environment_check_summary(rows):
+    """Format local environment diagnostics into a short badge, report text, and status."""
+    items = list(rows)
+    notice = "鍵，ユーザー設定，許可履歴，実シートへの接続は検査していません．"
+    if not items:
+        return (
+            "環境: 確認項目なし",
+            f"確認項目を取得できませんでした．\n\n{notice}",
+            False,
+        )
+    passed = sum(1 for _, ok, _ in items if ok)
+    total = len(items)
+    failed = total - passed
+    all_ok = failed == 0
+    badge = f"環境: OK（{passed}/{total}）" if all_ok else f"環境: 要対応 {failed}件（{passed}/{total}）"
+    header = f"結果　すべてOK（{passed}/{total}）" if all_ok else f"結果　要対応 {failed}件（{passed}/{total}）"
+    lines = [header, ""]
+    for label, ok, guidance in items:
+        lines.append(f"{'OK' if ok else '要対応'}　{label}")
+        if not ok and guidance:
+            lines.append(f"  {guidance}")
+    lines.extend(("", notice))
+    return badge, "\n".join(lines), all_ok
 
 
 def compare_unresolved_write(store, attempt_id, plan, http):
@@ -318,6 +381,10 @@ def dashboard(store, *, auto_fetch=True):
     top = ttk.Frame(outer)
     top.pack(fill="x", pady=(0, 8))
     ttk.Label(top, text="権限と開示の管理", style="Title.TLabel").pack(side="left")
+    env_check_button = ttk.Button(top, text="動作環境を確認")
+    env_check_button.pack(side="right")
+    env_status = tk.StringVar(root)
+    env_status_label = ttk.Label(top, textvariable=env_status, style="Hint.TLabel", padding=(6, 3))
 
     banner = ttk.Frame(outer, style="Card.TFrame", padding=(10, 6))
     banner.pack(fill="x", pady=(0, 10))
@@ -833,11 +900,11 @@ def dashboard(store, *, auto_fetch=True):
         attempt_details.configure(state="normal" if attempt_id else "disabled")
         copy_reference.configure(state="normal" if refs else "disabled")
         copy_diagnostic.configure(state="normal" if attempt_id else "disabled")
-        copy_book_id.configure(state="normal" if book else "disabled")
-        open_sheet.configure(state="normal" if book else "disabled")
-        review_again.configure(state="normal" if attempt_id and selected_row and selected_row[5] == "sheets_write"
-                                and selected_row[6] in ("DECLINED", "ABORTED_PRE_SEND")
-                                else "disabled")
+        sheet = book if book and not book.startswith(STANDALONE_GAS) else None
+        copy_book_id.configure(state="normal" if sheet else "disabled")
+        open_sheet.configure(state="normal" if sheet else "disabled")
+        review_again.configure(state="normal" if attempt_id and selected_row
+                                and retry_offered(selected_row[5], selected_row[6]) else "disabled")
         compare_result.configure(state="normal" if attempt_id and selected_row
                                  and selected_row[5] == "sheets_write"
                                  and selected_row[6] in ("UNKNOWN", "DISPATCHING") else "disabled")
@@ -880,11 +947,19 @@ def dashboard(store, *, auto_fetch=True):
                                           filetypes=[("JSON", "*.json"), ("すべてのファイル", "*.*")])
         if not path:
             return
+        # The retry opens its own Tk root and loop; hide this one so it cannot be re-entered or closed meanwhile.
+        root.withdraw()
         try:
             from spsheet_write.cli import main as write_main
             result = write_main(["retry", path])
+        except SystemExit as exc:  # argparse refuses an unreadable or invalid file this way.
+            result = exc.code if type(exc.code) is int else 1
         except Exception as exc:
-            messagebox.showerror("再確認できません", f"変更案を再確認できませんでした．\n{type(exc).__name__}", parent=root)
+            result = exc
+        finally:
+            root.deiconify()
+        if isinstance(result, Exception):
+            messagebox.showerror("再確認できません", f"変更案を再確認できませんでした．\n{type(result).__name__}", parent=root)
             return
         footer_status.set("変更案の再確認が終了しました．結果を実行履歴で確認してください．" if result == 0
                           else "再確認は完了しませんでした．実行履歴を確認してください．")
@@ -1006,6 +1081,35 @@ def dashboard(store, *, auto_fetch=True):
         book_filter.set("")
         refresh(select_book=book)
 
+    def check_environment():
+        try:
+            rows = list(run_local_environment_checks(root))
+        except Exception:
+            env_status.set("環境: 確認失敗")
+            env_status_label.configure(style="Warn.TLabel")
+            if not env_status_label.winfo_manager():
+                env_status_label.pack(side="right", padx=(0, 8))
+            footer_status.set("動作環境を確認できませんでした．")
+            messagebox.showerror(
+                "動作環境の確認",
+                "動作環境を確認できませんでした．\n作業フォルダと実行環境を確認して再試行してください．",
+                parent=root,
+            )
+            return
+        badge, report, all_ok = environment_check_summary(rows)
+        env_status.set(badge)
+        env_status_label.configure(style="Ok.TLabel" if all_ok else "Warn.TLabel")
+        if not env_status_label.winfo_manager():
+            env_status_label.pack(side="right", padx=(0, 8))
+        if all_ok:
+            footer_status.set("動作環境を確認しました．すべてOKです．")
+        elif rows:
+            failed = sum(1 for _, ok, _ in rows if not ok)
+            footer_status.set(f"動作環境を確認しました．要対応が {failed}件あります．")
+        else:
+            footer_status.set("動作環境の確認項目を取得できませんでした．")
+        messagebox.showinfo("動作環境の確認", report, parent=root)
+
     def toggle_pause():
         if not resolve_editor_draft("自動実行の一時停止・再開"):
             return
@@ -1048,6 +1152,7 @@ def dashboard(store, *, auto_fetch=True):
     hist_table.bind("<Double-1>", open_selected_history_book)
     open_from_hist.configure(command=open_selected_history_book)
 
+    env_check_button.configure(command=check_environment)
     pause_button.configure(command=toggle_pause)
     refresh_button.configure(command=refresh)
     root.bind("<F5>", lambda _e: refresh())

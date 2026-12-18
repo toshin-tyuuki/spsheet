@@ -22,7 +22,7 @@ AIが調査を進め，何を共有するか，何を変更するかは人が確
 
 ![セル共有の確認画面](docs/user/images/cells-review.png)
 
-![GAS共有の確認画面](docs/user/images/gas-review.png)
+![GAS共有の確認画面](docs/user/images/gas-share-review.png)
 
 ![変更案の確認画面](docs/user/images/write-review.png)
 

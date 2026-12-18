@@ -1,4 +1,5 @@
 """No real keys, approval records, spreadsheets or project directories."""
+import json
 from unittest.mock import patch
 
 from offline import OfflineProject
@@ -44,6 +45,28 @@ class PublicationTest(OfflineProject):
         self.assertEqual(names.sheet(SID, "Synthetic tab"), restored.sheet(SID, "Synthetic tab"))
         with self.assertRaises(ValueError):
             cell_exports.import_project_pseudonyms(other, exported)
+
+    def test_pseudonym_bundle_keeps_folded_name_collisions_ambiguous(self):
+        names = cell_exports.project_pseudonyms(self.project)
+        names.remember(SID, {"sheets": [{"name": "Tab", "sheet_id": 1}, {"name": "TAB", "sheet_id": 2}],
+                             "named_ranges": []})
+        cell_exports.save_index(self.project, names)
+        exported = cell_exports.export_project_pseudonyms(self.project)
+        self.assertIn(b"null", exported)
+        other = projects.project("collaborator", create=True)
+        cell_exports.import_project_pseudonyms(other, exported)
+        restored = cell_exports.project_pseudonyms(other)
+        for title in ("Tab", "TAB", "tab"):
+            self.assertEqual(names.sheet(SID, title), restored.sheet(SID, title))
+        self.assertNotEqual(restored.sheet(SID, "Tab"), restored.sheet(SID, "TAB"))
+        self.assertTrue(restored.sheet(SID, "tab").startswith("〈未解決シート_"))
+        for number, label in enumerate((1, [], {})):
+            broken = projects.project(f"broken{number}", create=True)
+            with self.subTest(label=label), self.assertRaises(ValueError):
+                cell_exports.import_project_pseudonyms(
+                    broken, exported.replace(b"null", json.dumps(label).encode(), 1))
+            with self.assertRaises(ValueError):
+                cell_exports.export_project_pseudonyms(broken)
 
     def test_pseudonym_bundle_rejects_malformed_input_without_partial_install(self):
         other = projects.project("malformed", create=True)

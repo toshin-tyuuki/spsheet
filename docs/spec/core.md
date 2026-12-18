@@ -6,7 +6,7 @@ profile: system
 mode: analysis
 status: draft
 created: 2026-12-17
-updated: 2026-12-17
+updated: 2026-12-18
 settings: ../../spec-settings.yaml
 unit: core
 ---
@@ -45,21 +45,22 @@ unit: core
 ## 3. 永続化と復旧
 <!-- section: core-ledger -->
 
-`Store` は空のDBを `BEGIN IMMEDIATE` で初期化し，SQLite の `user_version` を6に設定する．既存DBを開く場合は版6であることを確認する．形式が違う場合は変更せずに拒否し，初期化に失敗した場合は接続を閉じて例外を返す．〔コード: core/access.py:120–152〕
+`Store` は空のDBを `BEGIN IMMEDIATE` で初期化し，SQLite の `user_version` を7に設定する．既存DBを開く場合は版7であることを確認する．形式が違う場合は変更せずに拒否し，初期化に失敗した場合は接続を閉じて例外を返す．v6（v0.6.0）からの更新には一度限りの移行スクリプトを使う．〔コード: core/access.py:113–152〕
 
 | 記録 | 対応関係 | 確認する記録 |
 |---|---|---|
 | `jobs`，`attempts` | 受付済みの変更と個々の試行．依頼，変更案，試行の識別子 | 再確認のたびに新しい試行を作る |
 | `reservation_owners`，`append_reservations` | 選択した操作や追記内容を，予約した試行に紐づける | 一部だけ適用した場合は元の変更案と選択した操作の両方を確認する |
+| `write_vetoes`，`write_veto_members` | 却下したSheets変更の組・操作メンバーとGAS編集（`write/engine.py` の派生 `Store` が管理） | 管理画面から解除するまで再依頼を止める．v6→v7移行でも保持 |
 | `publication_intents` | 案件識別子，種別，相対位置，ダイジェスト，判断根拠と状態 | 公開予定の記録と公開完了の記録を区別する |
 | `gas_candidate_intents` | 試行，候補識別子，候補ダイジェスト，元世代 | 配置処理が中断した場合の照合材料 |
 | `attempt_reasons`，`attempt_stages` | 試行と理由・処理段階 | 画面の説明と機械可読形式の結果を結ぶ |
 
-〔コード: core/access.py:181,210,420,459,549，write/engine.py:70，read/publication.py〕
+〔コード: core/access.py:181,210,420,459,549，write/engine.py:76–91，read/publication.py〕
 
 ### 3.1 依頼者に返す情報
 
-`Outcome.project` は内部の試行記録から依頼者に返す項目を選ぶ．応答には依頼照合番号 `request_ref` を含める．内部の試行IDは返さない．`phase=terminal` は応答の終了を表す．変更や公開の結果は `effect`，履歴の確定状況は `history`，次の対応は `safe_next` で確認する．〔コード: core/outcome.py の Outcome.project〕
+`Outcome.project` は内部の試行記録から依頼者に返す項目（`spsheet.result/7`）を選ぶ．応答には依頼照合番号 `request_ref` を含める．内部の試行IDは返さない．`phase=terminal` は応答の終了を表す．変更や公開の結果は `effect`，履歴の確定状況は `history`，次の対応は `safe_next` で確認する．読み取りの未共有位置は `denied_cells` と `skipped_cells`，書き込みの却下操作は `denied_ops` として返す．確認画面の任意の申し送りは [feedback.py](../../packages/spsheet-core/src/spsheet_core/feedback.py) で検証し（各500文字・合計4,000文字以内の1行，`target` は全体 `0` または1始まりの個別番号），同じ `request_ref` の `feedback` だけで返して履歴DBには保存しない．BR-023 を参照．〔コード: core/outcome.py の Outcome.project，core/feedback.py〕
 
 | 状況 | 応答の例 | 解釈 |
 |---|---|---|
@@ -77,8 +78,9 @@ unit: core
 | テスト | 変更後に確認する事象 |
 |---|---|
 | [test_access.py](../../tests/test_access.py) | 旧DBの保全と初期化失敗時のロールバック，処理開始後の例外分類 |
+| [test_migrate_v6_to_v7.py](../../tests/test_migrate_v6_to_v7.py) | v6→v7移行での設定・履歴・却下記録の保持とバックアップ |
 | [test_policy_snapshot.py](../../tests/test_policy_snapshot.py) | 版と設定の同時取得，未編集の期限切れ設定の保持 |
 | [test_sheets_contract.py](../../tests/test_sheets_contract.py) | 応答不一致時の非成功，送信回数 |
-| [test_typed_results.py](../../tests/test_typed_results.py) | 公開結果と機械応答の整合 |
+| [test_typed_results.py](../../tests/test_typed_results.py) | 公開結果・見送り/却下位置・申し送りと機械応答の整合 |
 
-〔コード: tests/test_access.py，tests/test_policy_snapshot.py，tests/test_sheets_contract.py，tests/test_typed_results.py〕
+〔コード: tests/test_access.py，tests/test_migrate_v6_to_v7.py，tests/test_policy_snapshot.py，tests/test_sheets_contract.py，tests/test_typed_results.py〕

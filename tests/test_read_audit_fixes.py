@@ -32,7 +32,7 @@ from spsheet_get.cell_selection import (
     parse_range,
 )
 from spsheet_get.grid_read import GridReadSpec, validate_grid_response
-from tk_support import tk_root
+from tk_support import close_on_failure, raise_first, tk_root
 
 SID = "abcdefghijklmnopqrstuvwxyz0123456789ABCD"
 
@@ -333,12 +333,14 @@ class ProvenanceVerifyAndSheetIdTest(OfflineProject):
         # 3) Real Tk CellReview with sheet_id:42!A1:B1 under limited disclosure.
         fetch.side_effect = [metadata, values]
         original = review_cells.CellReview
+        errors = []
 
         def drive(root, **kwargs):
             app = original(root, **kwargs)
-            def step(remaining=80):
-                if (not app.sheets or not app.store.is_loaded(secret_title, 1, 1)) and remaining:
-                    root.after(25, step, remaining - 1)
+            close_on_failure(root, errors)
+            def step():
+                if not app.sheets or not app.store.is_loaded(secret_title, 1, 1):
+                    root.after(25, step)  # close_on_failure bounds the wait
                     return
                 app.approve_suggestion()
                 with patch.object(app, "confirm_values", return_value="share"):
@@ -350,9 +352,12 @@ class ProvenanceVerifyAndSheetIdTest(OfflineProject):
         self.out.truncate(0)
         self.err.seek(0)
         self.err.truncate(0)
-        with patch.object(review_cells, "CellReview", drive):
-            code = cli.main(["request", "cells", "--project", "demo", "--id", SID,
-                             "--suggest", "sheet_id:42!A1:B1", "--result-format=json"])
+        try:
+            with patch.object(review_cells, "CellReview", drive):
+                code = cli.main(["request", "cells", "--project", "demo", "--id", SID,
+                                 "--suggest", "sheet_id:42!A1:B1", "--result-format=json"])
+        finally:
+            raise_first(errors)
         self.assertEqual(code, 0)
         self.assertNotIn(secret_title, self.out.getvalue() + self.err.getvalue())
         cres = json.loads(self.out.getvalue().strip().splitlines()[-1])
