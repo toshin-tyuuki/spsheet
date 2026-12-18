@@ -14,8 +14,10 @@ class TaskReviewShell:
         self._value = None
         self._cancel = lambda: self.finish(1)
 
-    def screen(self, title, width, height, *, min_width, min_height):
+    def screen(self, title, width, height, *, min_width, min_height, heading):
+        """Clear the window and lay out the common confirmation frame (see review_frame)."""
         from tkinter import ttk
+        from spsheet_core import review_frame
 
         for child in self.root.winfo_children():
             child.destroy()
@@ -26,11 +28,8 @@ class TaskReviewShell:
         self._style.fit_window(self.root, width, height, min_width=min_width, min_height=min_height)
         frame = ttk.Frame(self.root, padding=(20, 14))
         frame.pack(fill="both", expand=True)
-        footer = ttk.Frame(frame)
-        footer.pack(side="bottom", fill="x", pady=(10, 0))
-        self._style.divider(frame, side="bottom", pady=(8, 0))
         self._cancel = lambda: self.finish(1)
-        return frame, footer
+        return review_frame.build(frame, heading)
 
     def finish(self, value):
         self._value = value

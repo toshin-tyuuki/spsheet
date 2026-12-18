@@ -148,13 +148,17 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         if session:
             session.stage = "review"
 
-    frame, footer = shell.screen("変更内容の確認  |  spsheet", 1000 if choosable else 900, 700,
-                                 min_width=720 if choosable else 660, min_height=480)
-    permission_panel = ttk.Frame(frame)
-    permission_panel.pack(side="bottom", fill="x")
+    from spsheet_core import review_frame
+
+    layout = shell.screen("変更内容の確認  |  spsheet", 1000 if choosable else 900, 700,
+                          min_width=720 if choosable else 660, min_height=480,
+                          heading="変更内容を確認" if http is not None else "提案のプレビュー（未接続）")
+    frame, footer = layout.body, layout.footer
+    permission_panel = ttk.Frame(layout.options)
+    permission_panel.pack(fill="x")
     perm_visible = tk.BooleanVar(root, value=False)
     perm_summary = ""
-    perm_toggle = ttk.Button(permission_panel, text="▸ 次回以降の設定", style="Plain.TButton",
+    perm_toggle = ttk.Button(permission_panel, text="▸ 次回以降の設定",
                              command=lambda: toggle_permissions())
     perm_toggle.pack(anchor="w")
     perm_host = ttk.Frame(permission_panel)
@@ -178,9 +182,9 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
     status.pack(side="bottom", anchor="w", pady=(6, 8))
     ui.wrap_to(status, frame)
 
-    ttk.Label(frame, text="変更内容を確認" if http is not None else "提案のプレビュー（未接続）",
-              style="Title.TLabel").pack(anchor="w")
-    book = target_label(frame, plan, project, current.title, connected=http is not None)
+    book = target_label(layout.card, plan, project, current.title, connected=http is not None)
+    book.configure(style="CardStrong.TLabel")
+    book.pack_configure(pady=0)
     if getattr(session, "legacy_append_review", False):
         warning = ttk.Label(frame, style="WarnStrong.TLabel", wraplength=820,
                             text="旧版で複数のタブに追記した可能性があります．履歴と各タブの末尾を照合し，重複がないか確認してください．")
@@ -205,7 +209,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         bulk = ttk.Frame(picker)
         bulk.pack(fill="x", pady=(4, 6))
         for text, mode in (("すべて", "all"), ("削除・消去を除く", "safe"), ("解除", "none")):
-            button = ttk.Button(bulk, text=text, style="Plain.TButton", command=lambda m=mode: set_all(m))
+            button = ttk.Button(bulk, text=text, command=lambda m=mode: set_all(m))
             button.pack(side="left", padx=(0, 4))
             controls.append(button)
         cards = ui.ScrollableFrame(picker)
@@ -221,7 +225,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
             controls.append(box)
             boxes.append((box, group, danger))
             if session:
-                deny = ttk.Button(row, text="却下", style="Plain.TButton",
+                deny = ttk.Button(row, text="却下",
                                   command=lambda k=index: reject_groups([k]))
                 deny.pack(side="right")
                 controls.append(deny)
@@ -245,7 +249,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
     if session and not feedback_labels and current.op_ids:
         number = int(current.op_ids[0]) + 1
         feedback_labels[number] = f"変更 {number}"
-    feedback = Feedback(frame, feedback_labels)
+    feedback = Feedback(layout.options, feedback_labels)
     details = tk.Text(body, width=84, height=16, font="TkTextFont", wrap="none",
                       relief="flat", background=ui.SUBTLE, foreground=ui.INK,
                       padx=12, pady=10, spacing3=4,
@@ -262,7 +266,6 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
     pager = ttk.Frame(frame)
     # Packed ahead of the expanding body so a short window shrinks the text, not these controls.
     pager.pack(side="bottom", fill="x", pady=(8, 0), before=body)
-    feedback.frame.pack_configure(side="bottom", before=body)
     query = tk.StringVar(root)
     ttk.Label(pager, text="変更内容を検索").pack(side="left")
     search = ttk.Entry(pager, textvariable=query, width=16)
@@ -325,12 +328,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         close.configure(text="今回は見送る" if session and not no_change else "閉じる")
         if create is not None:
             removal = batch is not None and bool(batch.deletions)
-            label = "削除・消去を含めて適用" if removal else "確認して適用"
-            if ticket and ticket.impacts:
-                label = "削除の影響を確認する"
-            if choosable and ticket is not None:
-                label += f"（{len(ticket.ordered_op_ids)} 操作）"
-            create.configure(text=label, style="Danger.TButton" if removal else "Primary.TButton",
+            create.configure(style="Danger.TButton" if removal else "Primary.TButton",
                              state="normal" if shown and (batch is None or batch.requests) else "disabled")
 
     def render_page():
@@ -433,9 +431,9 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
     ttk.Checkbutton(pager, text="注意だけ表示", variable=issues_only, command=schedule_render).pack(side="left")
     query.trace_add("write", schedule_render)
     root.bind("<Control-f>", lambda _: search.focus_set())
-    following = ttk.Button(pager, text="次へ", command=lambda: move_page(1), style="Plain.TButton")
+    following = ttk.Button(pager, text="次へ", command=lambda: move_page(1))
     following.pack(side="right")
-    previous = ttk.Button(pager, text="前へ", command=lambda: move_page(-1), style="Plain.TButton")
+    previous = ttk.Button(pager, text="前へ", command=lambda: move_page(-1))
     previous.pack(side="right", padx=(0, 6))
     page_label.pack(side="left", expand=True, anchor="w")
 
@@ -477,13 +475,6 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
             deny_buttons[index].configure(state="disabled", text="却下済み")
         changed()
 
-    close = ttk.Button(footer, text="今回は見送る" if session else "閉じる",
-                       command=lambda: close_review(explicit=bool(session)))
-    close.pack(side="left")
-    if session and groups:
-        deny_all = ttk.Button(footer, text="案を却下", command=lambda: reject_groups(range(len(groups))))
-        deny_all.pack(side="left", padx=(6, 0))
-        controls.append(deny_all)
     result = 1 if http is not None else 0
 
     def submit():
@@ -536,8 +527,16 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
 
     create = None
     if http is not None:
-        create = ttk.Button(footer, style="Primary.TButton", command=submit)
-        create.pack(side="right")
+        # refresh() turns the decline into 「閉じる」 when there is nothing to decline.
+        buttons = review_frame.decisions(
+            layout, on_decline=lambda: close_review(explicit=bool(session)), on_execute=submit, execute_label="適用する",
+            on_reject=(lambda: reject_groups(range(len(groups)))) if session and groups else None)
+        close, create = buttons["decline"], buttons["execute"]
+        if "reject" in buttons:
+            controls.append(buttons["reject"])
+    else:
+        close = ttk.Button(footer, text="閉じる", command=lambda: close_review(explicit=bool(session)))
+        close.pack(side="left")
     show()
     shell._cancel = lambda: None if pending is not None else close_review()
     try:

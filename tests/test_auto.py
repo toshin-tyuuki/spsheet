@@ -1,5 +1,6 @@
 import io
 import json
+import os
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -98,7 +99,7 @@ class AutoTest(unittest.TestCase):
         proposal = plan(op("add", "設定", rows=10, cols=2), ADD)
 
         def reject_all(chosen, http, *, session, project=None):
-            # What the review's "案を却下" records before closing the window.
+            # What the review's "却下" records before closing the window.
             session.store.reject_groups(chosen, range(1, len(approval_groups(chosen)) + 1))
             session.decline_veto = True
             return 1
@@ -948,7 +949,7 @@ class AutoTest(unittest.TestCase):
                 if clicks == "見送る":
                     button(root, "今回は見送る").invoke()
                 else:
-                    button(root, "確認して適用").invoke()
+                    button(root, "適用する").invoke()
                     close_buttons = [w for w in widgets(root)
                                      if isinstance(w, ttk.Button) and w.cget("text") == "閉じる"]
                     # The request is still running until the worker result callback fires.
@@ -956,7 +957,15 @@ class AutoTest(unittest.TestCase):
                                                all(w.instate(["disabled"]) for w in close_buttons))
 
             close_on_failure(root, errors)
-            root.after(20, apply)
+            if clicks == "見送る" and os.environ.get("SPSHEET_CAPTURE_TK") == "1" and os.name == "nt":
+                def capture():
+                    from tk_screenshot import capture_tk_window
+                    root.title("spsheet-test-write-review")
+                    capture_tk_window(root, "write-review.png")
+                    apply()
+                root.after(800, capture)  # After the synthetic current values are shown.
+            else:
+                root.after(20, apply)
             original(root)
 
         def capture_before_finish(shell, value):
@@ -1044,7 +1053,7 @@ class AutoTest(unittest.TestCase):
             def apply():
                 buttons = list(widgets(root))
                 next(b for b in buttons if isinstance(b, ttk.Radiobutton) and b.cget("value") == "always").invoke()
-                next(b for b in buttons if isinstance(b, ttk.Button) and b.cget("text") == "確認して適用").invoke()
+                next(b for b in buttons if isinstance(b, ttk.Button) and b.cget("text") == "適用する").invoke()
                 applied.append(True)
 
             close_on_failure(root, errors)
@@ -1054,7 +1063,7 @@ class AutoTest(unittest.TestCase):
         with patch.object(tk.Tk, "mainloop", choose):
             outcome = self.process(PLAN)
         raise_first(errors)
-        self.assertEqual(applied, [True], "試験が確認して適用ボタンを操作する")
+        self.assertEqual(applied, [True], "試験が適用するボタンを操作する")
         self.assertEqual(outcome.status, "applied")
         self.assertEqual(self.store.decide(PLAN), "許可")
         self.assertEqual(self.process(plan(ADD)).status, "applied")

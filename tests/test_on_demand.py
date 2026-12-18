@@ -1,5 +1,6 @@
 """Exercise the real command dispatch and persistence with isolated clients."""
 import json
+import os
 from pathlib import Path
 import sqlite3
 from unittest.mock import patch
@@ -317,6 +318,18 @@ class OnDemandTest(OfflineProject):
                 self.assertEqual(self.store.disclosure(SID), ceiling)
                 self.assertEqual(self.store.book_title(SID), "合成ブック")
 
+    def test_rejected_structure_read_blocks_the_ai_until_released(self):
+        with patch.object(execution, "_choose_structure_disclosure", return_value={"rejected": True}), \
+                patch.object(execution.structure, "extract") as fetch:
+            self.assertNotEqual(read.main(self.request), 0)
+        with patch.object(execution, "_choose_structure_disclosure") as dialog, \
+                patch.object(execution.structure, "extract") as again:
+            self.assertNotEqual(read.main(self.request), 0)
+            dialog.assert_not_called()  # Stopped at admission: the person is not asked again.
+        fetch.assert_not_called()
+        again.assert_not_called()
+        self.assertTrue(self.store.read_vetoed(SID, "structure"))
+
     def test_structure_dialog_distinguishes_this_read_ceiling_and_future_grant(self):
         import tkinter as tk
         from tkinter import ttk
@@ -335,7 +348,13 @@ class OnDemandTest(OfflineProject):
             if grant:
                 radios["allow"].invoke()
                 root.update()
-            next(w for w in widgets(root) if isinstance(w, ttk.Button) and w.cget("text") == "この範囲で取得").invoke()
+            if not (save_limit or grant) and os.environ.get("SPSHEET_CAPTURE_TK") == "1" and os.name == "nt":
+                from tk_screenshot import capture_tk_window
+                radios["limited"].invoke()
+                root.title("spsheet-test-structure-review")
+                capture_tk_window(root, "structure-review.png")
+                radios["full"].invoke()
+            next(w for w in widgets(root) if isinstance(w, ttk.Button) and w.cget("text") == "取得する").invoke()
 
         for save_limit, grant in ((False, False), (True, False), (False, True)):
             with self.subTest(save_limit=save_limit, grant=grant), patch.object(tk.Tk, "mainloop", drive):

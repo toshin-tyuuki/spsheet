@@ -710,6 +710,17 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
         with self.assertRaises(ValueError):
             store.update(BOUND, {"gas": ("許可", 0)})
 
+    def test_rejected_gas_share_blocks_the_ai_until_released(self):
+        folder = gas.ensure_folder(self.project, BOUND, "売上")
+        self.place(folder, {"Code.gs": CODE})
+        self.assertEqual(self.request("--id", BOUND, review=lambda *a, **k: gas.REJECTED)[0], 1)
+        with patch.object(gas, "review") as screen:
+            self.assertEqual(read.main(["request", "gas", "--project", self.project.name, "--id", BOUND]), 1)
+        screen.assert_not_called()  # Stopped at admission: the person is not asked again.
+        store = self.history()
+        self.assertTrue(store.read_vetoed(BOUND, "gas"))
+        self.assertFalse((self.project / "sources").exists())
+
     def test_full_disclosure_needs_the_stored_limit(self):
         folder = gas.ensure_folder(self.project, BOUND, "売上")
         self.place(folder, {"Code.gs": CODE})
@@ -833,6 +844,11 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
         self.assertEqual(str(app.share_button.cget("state")), "disabled")
         self.assertNotIn(SLACK, stderr.getvalue() + (self.home / "errors.log").read_text(encoding="utf-8"))
         app.reload()
+        if os.environ.get("SPSHEET_CAPTURE_TK") == "1" and os.name == "nt":
+            from tk_screenshot import capture_tk_window
+            root.deiconify()
+            root.title("spsheet-test-gas-share-review")
+            capture_tk_window(root, "gas-share-review.png")
         # Highlight tags mark redacted secrets and business text.
         self.assertTrue(app.preview.tag_ranges("secret"))
         self.assertTrue(app.preview.tag_ranges("redacted"))

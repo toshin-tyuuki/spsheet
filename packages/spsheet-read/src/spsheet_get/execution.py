@@ -198,24 +198,13 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
     ui.configure(root)
     ui.fit_window(root, 720, 660, min_width=540, min_height=460)
 
+    from spsheet_core import review_frame
+
     outer = ttk.Frame(root, padding=20)
     outer.pack(fill="both", expand=True)
-
-    # Pack footer first so action buttons remain visible at minimum size.
-    footer = ttk.Frame(outer)
-    footer.pack(side="bottom", fill="x", pady=(10, 0))
-    ui.divider(outer, side="bottom", pady=(8, 0))
-
-    scroller = ui.ScrollableFrame(outer)
-    scroller.pack(side="top", fill="both", expand=True)
-    frame = scroller.inner
-
-    ttk.Label(frame, text="AIに渡す数式・設定を確認", style="Title.TLabel").pack(anchor="w")
-
-    # Target summary card
-    card = ttk.Frame(frame, style="Card.TFrame", padding=(12, 10))
-    card.pack(fill="x", pady=(10, 12))
-    ttk.Label(card, text=f"案件　{project}", style="CardStrong.TLabel", wraplength=540).pack(anchor="w")
+    layout = review_frame.build(outer, "AIに渡す数式・設定を確認",
+                                [(f"案件　{project}", "CardStrong.TLabel")], scroll=True)
+    footer, frame, card, options = layout.footer, layout.body, layout.card, layout.options
     title_var = tk.StringVar(
         root,
         value=f"ファイル名　{title}" if title else (
@@ -279,9 +268,9 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
                 policy_box.pack(fill="x", pady=(0, 6), after=toggle)
             sync_ui()
 
-        toggle = ttk.Button(frame, command=toggle_policy)
+        toggle = ttk.Button(options, command=toggle_policy)
         toggle.pack(anchor="w", pady=(0, 4))
-        policy_box = ttk.LabelFrame(frame, text="このファイルの今後の設定", padding=(12, 8))
+        policy_box = ttk.LabelFrame(options, text="このファイルの今後の設定", padding=(12, 8))
 
         limit_check = ttk.Checkbutton(policy_box, variable=update_limit_var)
         limit_check.pack(anchor="w")
@@ -311,7 +300,7 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
         auto_default_combo.pack(side="left")
 
     from spsheet_core.feedback import Feedback
-    feedback = Feedback(frame)
+    feedback = Feedback(options)
 
     def sync_ui(*_args):
         selected = choice.get()
@@ -396,7 +385,9 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
         nonlocal result
         if not (feedback.discard() if accepted is None else feedback.commit()):
             return
-        if accepted:
+        if accepted == "reject":
+            result = {"rejected": True}
+        elif accepted:
             selected = choice.get()
             grant = None
             auto_pref = None
@@ -417,9 +408,8 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
             }
         root.destroy()
 
-    ttk.Button(footer, text="今回は見送る", command=lambda: finish(False)).pack(side="left")
-    ttk.Button(footer, text="この範囲で取得", style="Primary.TButton",
-               command=lambda: finish(True)).pack(side="right")
+    review_frame.decisions(layout, on_decline=lambda: finish(False), on_reject=lambda: finish("reject"),
+                           on_execute=lambda: finish(True), execute_label="取得する")
     root.bind("<Escape>", lambda _e: finish())
     root.protocol("WM_DELETE_WINDOW", finish)
     try:
@@ -598,6 +588,10 @@ def _perform(store, kind, args, mode, before_publish, policy):
         if kind == "gas":
             full_books.check(set(bundle.revealed) - {sid})
 
+    # Verifying an earlier release discloses nothing new, so a rejection does not block it.
+    if sid and kind in store.READ_VETOES and not getattr(args, "verify", False) and store.read_vetoed(sid, kind):
+        raise Rejected("このファイルの取得は却下されています．管理画面で解除されるまで依頼できません．",
+                       "vetoed", "admission")
     before_publish.check = fence
     before_publish.basis["global_rev"] = store.global_revision()
     if policy:
@@ -616,6 +610,9 @@ def _perform(store, kind, args, mode, before_publish, policy):
                 reviewed_cells=args.reviewed_cells, allow_manage=not detail_reason, detail_reason=detail_reason)
             if decision is None:
                 return {"ok": False, "declined": True, "status": "見送り"}
+            if decision.get("rejected"):
+                store.reject_read(sid, "structure")
+                raise Rejected("却下されました．管理画面で解除されるまで同じ取得は依頼できません．", "vetoed", "review")
             args.disclosure = decision["disclosure"]
             if decision.get("title"):
                 store.set_book_title(sid, decision["title"])
@@ -708,6 +705,9 @@ def _perform(store, kind, args, mode, before_publish, policy):
             raise Rejected("GASの確認画面で処理を継続できませんでした．", "review_ui", "review") from None
         if bundle is None:
             return {"ok": False, "declined": True, "status": "見送り"}
+        if bundle == gas.REJECTED:  # Offered only for a spreadsheet's script (sid is set).
+            store.reject_read(sid, "gas")
+            raise Rejected("却下されました．管理画面で解除されるまで同じ取得は依頼できません．", "vetoed", "review")
         if bundle.spreadsheet_id != sid or (sid is None and bundle.label != args.standalone):
             raise Rejected("確認したGASと依頼の対象が一致しません．", "gas_release_mismatch", "review")
         if policy:

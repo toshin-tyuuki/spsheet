@@ -151,6 +151,36 @@ class Store:
             self.db.close()
             raise
 
+    READ_VETOES = {"structure": "数式・設定の取得", "gas": "GASの共有"}
+
+    def reject_read(self, book, kind):
+        """A person rejected this kind of read for this file; the AI may not ask again until released.
+
+        Kept with the change rejections (same tables as spsheet_write.engine.Store) so the
+        dashboard lists and releases both the same way.
+        """
+        if kind not in self.READ_VETOES:
+            raise ValueError("却下する取得の種類を確認してください．")
+        digest = f"read:{kind}"
+        with self.db:
+            self.db.execute("""CREATE TABLE IF NOT EXISTS write_vetoes (
+                book TEXT NOT NULL, digest TEXT NOT NULL, created INTEGER NOT NULL,
+                PRIMARY KEY(book, digest)
+            )""")
+            self.db.execute("""CREATE TABLE IF NOT EXISTS write_veto_labels (
+                book TEXT NOT NULL, digest TEXT NOT NULL, summary TEXT NOT NULL,
+                PRIMARY KEY(book, digest)
+            )""")
+            self.db.execute("INSERT OR IGNORE INTO write_vetoes VALUES(?,?,?)", (book, digest, int(time.time())))
+            self.db.execute("INSERT OR IGNORE INTO write_veto_labels VALUES(?,?,?)",
+                            (book, digest, self.READ_VETOES[kind]))
+
+    def read_vetoed(self, book, kind):
+        if not self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='write_vetoes'").fetchone():
+            return False
+        return bool(self.db.execute("SELECT 1 FROM write_vetoes WHERE book=? AND digest=?",
+                                    (book, f"read:{kind}")).fetchone())
+
     def set_attempt_reason(self, attempt_id, reason, stage=None):
         """Best effort: a missing explanation must never change the result."""
         if reason not in outcome.REASONS or (stage is not None and stage not in outcome.STAGES):

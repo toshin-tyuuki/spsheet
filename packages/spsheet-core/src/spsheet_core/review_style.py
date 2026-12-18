@@ -91,15 +91,17 @@ def configure(root):
     style.map("Card.TCheckbutton", background=[("active", SUBTLE)])
     style.map("Danger.TCheckbutton", background=[("active", DANGER_BG)])
 
+    # The only button styles. TButton: every ordinary action. Primary: the screen's one execute
+    # action. Soft: adding to the selection. Danger: an action that deletes or clears.
     for name, bg, fg, hover in (
         ("TButton", SUBTLE, INK, "#e5ebf1"),
-        ("Plain.TButton", SUBTLE, INK, "#e5ebf1"),
         ("Primary.TButton", BLUE, PAPER, "#00473f"),
         ("Soft.TButton", TINT, BLUE, "#c2e4d9"),
         ("Danger.TButton", DANGER_BG, DANGER_FG, "#f9d6d6"),
     ):
-        style.configure(name, background=bg, foreground=fg, relief="flat", borderwidth=0,
-                        padding=(12, 6), width=0, bordercolor=BORDER,
+        # A 1px border keeps every button visible on cards, whose fill matches the button's.
+        style.configure(name, background=bg, foreground=fg, relief="solid", borderwidth=1,
+                        padding=(12, 6), width=0, bordercolor=LINE, lightcolor=bg, darkcolor=bg,
                         font=(family, 10, "bold" if name in ("Primary.TButton", "Danger.TButton") else "normal"))
         style.map(name, background=[("disabled", SUBTLE), ("pressed", hover), ("active", hover)],
                   foreground=[("disabled", "#788493")], focuscolor=[("focus", PAPER if name == "Primary.TButton" else FOCUS)])

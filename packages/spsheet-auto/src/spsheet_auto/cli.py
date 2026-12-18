@@ -387,7 +387,8 @@ def dashboard(store, *, auto_fetch=True):
     root = tk.Tk()
     root.title("spsheet  |  権限と開示の管理")
     ui.configure(root)
-    ui.fit_window(root, 1120, 720, min_width=680, min_height=440)
+    # fit_window caps both sizes to the screen, so a small or scaled display still fits.
+    ui.fit_window(root, 1120, 720, min_width=900, min_height=560)
 
     outer = ttk.Frame(root, padding=(16, 12))
     outer.pack(fill="both", expand=True)

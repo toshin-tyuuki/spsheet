@@ -592,7 +592,7 @@ def review(change, on_export, on_failure=None):
         apply_button.destroy()
         reject_button.destroy()
         status.set(message)
-        close.configure(text="閉じる", command=root.destroy)
+        decline.configure(text="閉じる", command=root.destroy)
         root.bind("<Escape>", lambda _e: root.destroy())
         root.protocol("WM_DELETE_WINDOW", root.destroy)
 
@@ -606,29 +606,22 @@ def review(change, on_export, on_failure=None):
             on_failure()
 
     root.report_callback_exception = failed
-    frame = ttk.Frame(root, padding=(18, 14))
-    frame.pack(fill="both", expand=True)
+    from spsheet_core import review_frame
 
-    footer = ttk.Frame(frame)
-    footer.pack(side="bottom", fill="x", pady=(10, 0))
+    outer = ttk.Frame(root, padding=(18, 14))
+    outer.pack(fill="both", expand=True)
+    target = f"{change.title or 'スプレッドシート'}（{change.sid}）" if change.sid else change.plan.gas
+    layout = review_frame.build(outer, "GAS変更候補を確認", [
+        (f"案件　{change.project.name}　｜　対象　{target}", "CardStrong.TLabel"),
+        (f"提案の目的　{change.plan.purpose}", "Card.TLabel"),
+        ("候補の保存先　実行側の非公開フォルダ．原本への取り込みと公開は別の操作です．", "CardHint.TLabel"),
+    ])
+    frame = layout.body
     status = tk.StringVar(root, value="候補に含める変更を選んでください．原本と共有済み内容は変更しません．")
     status_label = ttk.Label(frame, textvariable=status, wraplength=1000)
     status_label.pack(side="bottom", anchor="w", pady=(6, 0))
     ui.wrap_to(status_label, frame, 40)
-    ui.divider(frame, side="bottom", pady=(8, 0))
-
-    ttk.Label(frame, text="GAS変更候補を確認", style="Title.TLabel").pack(anchor="w")
-    card = ttk.Frame(frame, style="Card.TFrame", padding=(12, 8))
-    card.pack(fill="x", pady=(8, 8))
-    target = f"{change.title or 'スプレッドシート'}（{change.sid}）" if change.sid else change.plan.gas
-    ttk.Label(card, text=f"案件　{change.project.name}　｜　対象　{target}", style="CardStrong.TLabel",
-              wraplength=1000).pack(anchor="w")
-    ttk.Label(card, text=f"提案の目的　{change.plan.purpose}", style="Card.TLabel", wraplength=1000).pack(anchor="w")
-    ttk.Label(card, text="候補の保存先　実行側の非公開フォルダ．原本への取り込みと公開は別の操作です．",
-              style="CardHint.TLabel", wraplength=1000).pack(anchor="w")
-    for label in card.winfo_children():
-        ui.wrap_to(label, card, 28)
-    feedback = Feedback(frame, [f"変更{edit.number}" for edit in change.edits])
+    feedback = Feedback(layout.options, [f"変更{edit.number}" for edit in change.edits])
 
     body = ttk.PanedWindow(frame, orient="horizontal")
     body.pack(fill="both", expand=True)
@@ -708,7 +701,7 @@ def review(change, on_export, on_failure=None):
         for edit, start, end in zip(change.edits, marks, marks[1:]):
             if edit.number not in numbers:
                 details.tag_add("excluded", start, end)
-        apply_button.configure(state="disabled", text=f"この内容を候補に出力（{len(numbers)} 件）")
+        apply_button.configure(state="disabled")
         reject_button.configure(state="normal" if numbers and on_reject is not None else "disabled")
         change.composed = None
         merged.pack_forget()
@@ -805,12 +798,10 @@ def review(change, on_export, on_failure=None):
         if feedback.discard():
             root.destroy()
 
-    close = ttk.Button(footer, text="候補出力を見送る…", command=cancel)
-    close.pack(side="left")
-    reject_button = ttk.Button(footer, text="選択を却下…", command=reject_selected, state="disabled")
-    reject_button.pack(side="left", padx=(8, 0))
-    apply_button = ttk.Button(footer, style="Primary.TButton", command=submit)
-    apply_button.pack(side="right")
+    buttons = review_frame.decisions(layout, on_decline=cancel, on_reject=reject_selected,
+                                     on_execute=submit, execute_label="候補を出力する")
+    decline, reject_button, apply_button = buttons["decline"], buttons["reject"], buttons["execute"]
+    reject_button.configure(state="disabled")
     root.after_idle(refresh)  # as a Tk callback, so an unexpected error reaches failed()
     root.bind("<Escape>", lambda _e: close())
     root.protocol("WM_DELETE_WINDOW", close)

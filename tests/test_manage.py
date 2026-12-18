@@ -383,7 +383,7 @@ class ManageTest(unittest.TestCase):
         def mainloop(root):
             # The draft dialogs below run a real wait_window; a failed scripted click must close it.
             close_on_failure(root, errors)
-            root.geometry("680x440")
+            root.geometry("{}x{}".format(*root.minsize()))
             root.update()
             notebook = next(w for w in widgets(root) if isinstance(w, ttk.Notebook))
             # Footer and active tab buttons must be mapped and wide enough at minimum size.
@@ -600,7 +600,7 @@ class ManageTest(unittest.TestCase):
                 checks_mock = Mock(side_effect=[ok_rows, warn_rows, RuntimeError("private-canary")])
 
                 def mainloop(window):
-                    window.geometry("680x440")
+                    window.geometry("{}x{}".format(*window.minsize()))
                     window.update()
                     checks_mock.assert_not_called()
                     trigger = button(window, "動作環境を確認")

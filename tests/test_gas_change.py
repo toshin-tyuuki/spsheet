@@ -726,7 +726,7 @@ class GasChangeTest(OfflineProject):
 
         def operate(root):
             root.update()  # composing the initial selection fails inside the window
-            self.assertFalse(any(w.winfo_class() == "TButton" and "候補に出力" in w.cget("text")
+            self.assertFalse(any(w.winfo_class() == "TButton" and "候補を出力" in w.cget("text")
                                  for w in widgets(root)))
             root.destroy()
 

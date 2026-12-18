@@ -694,6 +694,9 @@ class ReviewFailed(RuntimeError):
     """The person closed a broken preview, not a successful review."""
 
 
+REJECTED = "rejected"  # review(): the person rejected this read; None is a decline.
+
+
 class GasReview:
     """The person checks what will be shared and confirms it. Closing the window shares nothing."""
 
@@ -721,40 +724,36 @@ class GasReview:
         ui.configure(root)
         ui.fit_window(root, 1060, 680, min_width=760, min_height=500)
 
-        frame = ttk.Frame(root, padding=(18, 14))
-        frame.pack(fill="both", expand=True)
+        from spsheet_core import review_frame
 
-        # Pack bottom footer first so action buttons never get clipped.
-        buttons = ttk.Frame(frame)
-        buttons.pack(side="bottom", fill="x", pady=(10, 0))
-        ui.divider(frame, side="bottom", pady=(8, 0))
+        outer = ttk.Frame(root, padding=(18, 14))
+        outer.pack(fill="both", expand=True)
+        layout = review_frame.build(outer, "AIに渡すGASソースを確認")
+        frame, top_card = layout.body, layout.card
         self.summary = ttk.Label(frame, wraplength=960)
         self.summary.pack(side="bottom", anchor="w", pady=(6, 0))
         ui.wrap_to(self.summary, frame, 40)
 
-        ttk.Button(buttons, text="共有を見送る…", command=self.cancel).pack(side="left")
-        self.share_button = ttk.Button(buttons, text="この内容をAIに共有", style="Primary.TButton", command=self.share)
-        self.share_button.pack(side="right")
-        self.feedback = Feedback(frame)
-
-        ttk.Label(frame, text="AIに渡すGASソースを確認", style="Title.TLabel").pack(anchor="w")
+        # A standalone script has no file to keep the rejection against.
+        self.share_button = review_frame.decisions(
+            layout, on_decline=self.cancel, on_reject=self.reject if spreadsheet_id else None,
+            on_execute=self.share, execute_label="共有する")["execute"]
+        self.feedback = Feedback(layout.options)
 
         # Target & folder card
-        top_card = ttk.Frame(frame, style="Card.TFrame", padding=(12, 8))
-        top_card.pack(fill="x", pady=(8, 8))
         self.target = ttk.Label(top_card, style="CardStrong.TLabel", wraplength=960)
         self.target.pack(anchor="w")
         ui.wrap_to(self.target, top_card, 28)
+        # The path gets its own wrapped line; the buttons a row of their own, so neither clips the other.
+        self.folder = ttk.Label(top_card, style="CardHint.TLabel", wraplength=960)
+        self.folder.pack(anchor="w", pady=(4, 0))
+        ui.wrap_to(self.folder, top_card, 28)
         folder_row = ttk.Frame(top_card, style="CardRow.TFrame")
-        folder_row.pack(fill="x", pady=(4, 0))
-        ttk.Button(folder_row, text="コードを貼り付け", command=self.paste_source).pack(side="right", padx=(6, 0))
-        ttk.Button(folder_row, text="ファイルを追加", command=self.add_files).pack(side="right", padx=(6, 0))
-        ttk.Button(folder_row, text="フォルダを追加", command=self.add_folder).pack(side="right", padx=(6, 0))
-        ttk.Button(folder_row, text="再読み込み", command=self.reload).pack(side="right", padx=(6, 0))
-        ttk.Button(folder_row, text="パスをコピー", command=self.copy_folder_path).pack(side="right", padx=(6, 0))
-        ttk.Button(folder_row, text="フォルダを開く", command=self.open).pack(side="right", padx=(8, 0))
-        self.folder = ttk.Label(folder_row, style="CardHint.TLabel", wraplength=540)
-        self.folder.pack(side="left", fill="x", expand=True)
+        folder_row.pack(fill="x", pady=(6, 0))
+        for text, command in (("コードを貼り付け", self.paste_source), ("ファイルを追加", self.add_files),
+                              ("フォルダを追加", self.add_folder), ("再読み込み", self.reload),
+                              ("フォルダを開く", self.open), ("パスをコピー", self.copy_folder_path)):
+            ttk.Button(folder_row, text=text, command=command).pack(side="left", padx=(0, 6))
 
         # Disclosure level switcher (supports switching between limited and full in place)
         # The ceiling permits a choice; it is not consent to the detailed preview.
@@ -769,7 +768,7 @@ class GasReview:
         ).pack(side="left")
         if spreadsheet_id:
             self.lower_limit_button = ttk.Button(
-                row_limited, text="開示上限を「限定」に戻す", style="Plain.TButton",
+                row_limited, text="開示上限を「限定」に戻す",
                 command=self._lower_limit,
             )
             if self.maximum == "full" and self.on_update_disclosure is not None:
@@ -806,12 +805,13 @@ class GasReview:
             selectforeground=ui.BLUE, borderwidth=0, highlightthickness=1,
             highlightbackground=ui.LINE, highlightcolor=ui.BLUE,
         )
+        # Packed before the list so it sits under the list, not in a column of its own beside it.
+        self.toggle_file = ttk.Button(list_frame, text="このファイルを共有しない", command=self.toggle_included)
+        self.toggle_file.pack(side="bottom", fill="x", pady=(4, 0))
         ui.scroll_when_needed(self.files)
         ui.scroll_when_needed(self.files, "x")
         self.files.pack(side="left", fill="both", expand=True)
         self.files.bind("<<ListboxSelect>>", lambda _e: self.show())
-        self.toggle_file = ttk.Button(list_frame, text="このファイルを共有しない", command=self.toggle_included)
-        self.toggle_file.pack(side="bottom", fill="x")
         body.add(list_frame, weight=0)
 
         preview_frame = ttk.Frame(body)
@@ -960,7 +960,12 @@ class GasReview:
         bundle = self.bundle
         what = f"対象　{bundle.title or 'スプレッドシート'}（{self.spreadsheet_id}）" if self.spreadsheet_id else f"対象　{self.standalone}"
         self.target.configure(text=f"案件　{self.project.name}　｜　{what}")
-        self.folder.configure(text=f"配置フォルダ　{bundle.folder / 'gas'}（ファイルを配置して戻ると自動で再読み込みします）")
+        folder = bundle.folder / "gas"
+        try:  # Shown to the person only; 「パスをコピー」 still gives the full path.
+            folder = Path("~") / folder.absolute().relative_to(Path.home())
+        except ValueError:
+            pass
+        self.folder.configure(text=f"配置フォルダ　{folder}（ファイルを配置して戻ると自動で再読み込みします）")
         self.files.delete(0, "end")
         self.entries = [*bundle.results, *(gas_redact.Result(name, None, reason) for name, reason in bundle.skipped)]
         current_names = {r.name for r in bundle.shared}
@@ -979,7 +984,8 @@ class GasReview:
         hidden, secrets_found = sum(counts.values()), counts["secret"]
         withheld = len(self.entries) - len(bundle.shared)
         self.summary.configure(text=(
-            f"共有 {len(self.included)} ファイル，共有しない項目 {withheld + len(current_names - self.included)} 件．伏せた箇所 {hidden}（うち認証情報 {secrets_found}）．"
+            f"共有 {len(self.included)} ファイル，共有しない項目 {withheld + len(current_names - self.included)} 件．伏せた箇所 {hidden}（うち認証情報 {secrets_found}）．\n"
+            # Tk wraps only at spaces; break at the sentence, not inside 「認証情報 N」.
             "伏せ字の漏れがないか確認してください．ファイル名・関数名・変数名は原本のまま残ります．"
             if bundle.results or bundle.skipped else "配置フォルダにGASのファイルがありません．「フォルダを開く」から .gs / .js / .html / appsscript.json を配置してください．"))
         self.share_button.configure(state="normal" if self.included else "disabled")
@@ -1192,6 +1198,11 @@ class GasReview:
                 return
             self.root.destroy()
 
+    def reject(self):
+        if self.feedback.commit():
+            self.result = REJECTED
+            self.root.destroy()
+
     def close(self):
         if self.feedback.discard():
             self.root.destroy()
@@ -1226,6 +1237,8 @@ def review(project, spreadsheet_id, maximum, pseudonyms, full_books=None, *, on_
         app = GasReview(root, project, spreadsheet_id, maximum, pseudonyms, full_books,
                         on_update_disclosure=on_update_disclosure, standalone=standalone)
         root.wait_window(root)
+        if app.result is REJECTED:
+            return REJECTED
         if app.bundle is None:
             raise ReviewFailed()
         return app.result

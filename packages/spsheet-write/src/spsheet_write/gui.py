@@ -33,7 +33,7 @@ def permission_options(frame, plan, reviewed, store, *, on_choice=None):
 
     custom = ttk.Radiobutton(custom_row, variable=option, value="custom", text="詳細を設定する…", command=edit)
     custom.pack(side="left")
-    edit_btn = ttk.Button(custom_row, text="設定を開く…", style="Plain.TButton", command=edit)
+    edit_btn = ttk.Button(custom_row, text="設定を開く…", command=edit)
     edit_btn.pack(side="left", padx=(8, 0))
 
     if on_choice:

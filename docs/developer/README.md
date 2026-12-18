@@ -23,7 +23,10 @@ GUIテストにはTkとデスクトップ環境が必要である．通常のテ
 uv run --locked --no-sync python tests/test_review_cells.py
 uv run --locked --no-sync python tests/test_policy_ui.py
 uv run --locked --no-sync python tests/_manage_ui_probe.py
+uv run --locked --no-sync python -m unittest discover -s tests -k test_structure_dialog_distinguishes -k test_review_window_outcomes_match
 ```
+
+後の2つは数式・設定の取得画面（`structure-review.png`）と変更確認画面（`write-review.png`）を撮る．
 
 性能測定は[数式解析と合成ベンチマーク](formula.md)，構文の根拠は[Google Sheets数式の公開資料](sheets-syntax.md)を参照する．
 

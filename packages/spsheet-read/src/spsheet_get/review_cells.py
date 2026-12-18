@@ -555,7 +555,7 @@ class CommandDialog(tk.Toplevel):
         buttons = ttk.Frame(frame)
         buttons.pack(side="bottom", fill="x")
         ttk.Button(buttons, text="閉じる", command=self.destroy).pack(side="right")
-        self.more = ttk.Button(frame, text="＋  構造の取得結果と統合する手順", style="Plain.TButton",
+        self.more = ttk.Button(frame, text="＋  構造の取得結果と統合する手順",
                                command=self.toggle_commands)
         self.more.pack(anchor="w")
         self.commands = ttk.Frame(frame)
@@ -659,52 +659,62 @@ class CellReview:
         outer = ttk.Frame(root, padding=(16, 10))
         outer.pack(fill="both", expand=True)
         outer.bind("<Destroy>", lambda event: self._screen_destroyed() if event.widget is outer else None)
+        # Sharing is a confirmation screen: the common header, options and decisions frame the cell picker.
+        layout = None
+        strong = "Strong.TLabel"
+        if self.share:
+            from spsheet_core import review_frame
+            layout = review_frame.build(outer, "AIに共有するセルを確認",
+                                        [(f"案件　{self.project.name}", "CardStrong.TLabel")] if self.project else ())
+            outer, strong = layout.body, "CardStrong.TLabel"
 
         step_labels = ("セルを選択", "共有内容を確認", "完了") if self.share else ("セルを選択", "保存内容を確認", "結果")
         ui.steps(outer, 1, labels=step_labels)
 
         # Source bar
-        self.source = ttk.Frame(outer)
-        self.source.pack(fill="x", pady=(0, 8))
-        if self.project:
+        self.source = ttk.Frame(layout.card, style="CardRow.TFrame") if layout else ttk.Frame(outer)
+        self.source.pack(fill="x", pady=(2, 0) if layout else (0, 8))
+        if self.project and not layout:
             ttk.Label(self.source, text=f"案件　{self.project.name}", style="Strong.TLabel",
                       wraplength=220).pack(side="left", padx=(0, 12))
-        self.source_label = ttk.Label(self.source, text="URL または ID", style="Strong.TLabel")
+        self.source_label = ttk.Label(self.source, text="URL または ID", style=strong)
         self.source_label.pack(side="left", padx=(0, 8))
-        self.book_title_label = ttk.Label(self.source, text="", style="Strong.TLabel")
+        self.book_title_label = ttk.Label(self.source, text="", style=strong)
         self.id_entry = ttk.Entry(self.source, textvariable=self.id_text)
         self.id_entry.pack(side="left", fill="x", expand=True)
         self.source_button = ttk.Button(self.source, text="開く", style="Primary.TButton", command=self.on_id_submit)
         self.source_button.pack(side="right", padx=(8, 0))
 
         # Pack footer and notices first so a short window can never squeeze them out.
-        footer = ttk.Frame(outer)
-        footer.pack(side="bottom", fill="x", pady=(6, 0))
-        ui.divider(outer, side="bottom", pady=(5, 0))
-        confirm_label = "共有内容を確認 (Ctrl+Enter)" if self.share else "保存内容を確認 (Ctrl+Enter)"
-        self.save_button = ttk.Button(footer, text=confirm_label, style="Primary.TButton",
-                                      command=self.save, state="disabled")
-        self.save_button.pack(side="right")
+        if layout:
+            footer = layout.footer
+            self.save_button = review_frame.decisions(
+                layout, on_decline=lambda: self.on_close(explicit=True),
+                on_reject=self.choose_denials if self.suggestion.ranges else None,
+                on_execute=self.save, execute_label="共有する")["execute"]
+            self.save_button.configure(state="disabled")
+        else:
+            footer = ttk.Frame(outer)
+            footer.pack(side="bottom", fill="x", pady=(6, 0))
+            ui.divider(outer, side="bottom", pady=(5, 0))
+            self.save_button = ttk.Button(footer, text="保存内容を確認 (Ctrl+Enter)", style="Primary.TButton",
+                                          command=self.save, state="disabled")
+            self.save_button.pack(side="right")
         choices = ttk.Frame(outer)
         choices.pack(side="bottom", fill="x")
         ttk.Button(choices, text="検索 (Ctrl+F)", command=self.search_cells).pack(side="left", padx=(0, 6))
         ttk.Button(choices, text="空欄を除外",
                    command=lambda: self.select_range_input(select=False, blanks_only=True)).pack(side="right")
-        if self.share and self.suggestion.ranges:
-            ttk.Button(choices, text="却下を指定…", command=self.choose_denials).pack(side="right")
         ttk.Label(choices, text="追加は空欄を含みます．空欄の除外は橙枠内のみです．",
                   style="Hint.TLabel").pack(side="left")
-        ttk.Button(footer, text="全件除外", style="Plain.TButton", command=self.clear_all).pack(side="right", padx=(0, 6))
-        ttk.Button(footer, text="操作一覧 (F1)", style="Plain.TButton",
+        ttk.Button(footer, text="全件除外", command=self.clear_all).pack(side="right", padx=(0, 6))
+        ttk.Button(footer, text="操作一覧 (F1)",
                    command=self.show_shortcuts).pack(side="right", padx=(0, 6))
-        if self.share:
+        if layout:
             from spsheet_core.feedback import Feedback
-            message_bar = ttk.Frame(outer)
-            message_bar.pack(side="bottom", fill="x")
-            self.review_feedback = Feedback(message_bar, [f"提案 {i}" for i in range(1, len(self.suggestion.ranges) + 1)])
-            ttk.Button(footer, text="今回は見送る", style="Plain.TButton",
-                       command=lambda: self.on_close(explicit=True)).pack(side="left", padx=(0, 10))
-        ttk.Label(footer, textvariable=self.count_text, style="Strong.TLabel").pack(side="left")
+            self.review_feedback = Feedback(layout.options,
+                                            [f"提案 {i}" for i in range(1, len(self.suggestion.ranges) + 1)])
+        ttk.Label(footer, textvariable=self.count_text, style="Strong.TLabel").pack(side="left", padx=(10, 0) if layout else 0)
 
         notices = ttk.Frame(outer)
         notices.pack(side="bottom", fill="x")
@@ -752,9 +762,9 @@ class CellReview:
         menu.add_command(label="全シートの仮名化を解除…", command=lambda: self.change_mask(all_sheets=True, clear=True))
         others.configure(menu=menu)
         others.pack(side="left", padx=2)
-        self.redo_button = ttk.Button(mode, text="やり直し", width=8, style="Plain.TButton", command=self.redo, state="disabled")
+        self.redo_button = ttk.Button(mode, text="やり直し", width=8, command=self.redo, state="disabled")
         self.redo_button.pack(side="right", padx=2)
-        self.undo_button = ttk.Button(mode, text="戻す", width=5, style="Plain.TButton", command=self.undo, state="disabled")
+        self.undo_button = ttk.Button(mode, text="戻す", width=5, command=self.undo, state="disabled")
         self.undo_button.pack(side="right", padx=2)
 
         # Main body: sheet list (left) + grid (right)
@@ -825,7 +835,7 @@ class CellReview:
             if self.share:
                 self.id_entry.configure(state="readonly")
                 self.source_label.configure(text="対象ID")
-                self.source_button.configure(text="対象固定", state="disabled", style="Plain.TButton")
+                self.source_button.configure(text="対象固定", state="disabled")
                 self.status.set("シート情報を自動で読み込んでいます…")
             self.submit_timer = self.root.after_idle(self.on_id_submit)
         else:
@@ -874,7 +884,7 @@ class CellReview:
         return "break"
 
     def show_source(self):
-        self.source_label.configure(text="スプレッドシート", style="Hint.TLabel")
+        self.source_label.configure(text="スプレッドシート", style="CardHint.TLabel" if self.share else "Hint.TLabel")
         if self.book_title:
             self.book_title_label.configure(text=f"「{self.book_title}」")
             if not self.book_title_label.winfo_manager():
@@ -883,9 +893,9 @@ class CellReview:
             self.book_title_label.pack_forget()
         self.id_entry.configure(state="readonly", style="Loaded.TEntry")
         if self.share:
-            self.source_button.configure(text="対象固定", state="disabled", style="Plain.TButton")
+            self.source_button.configure(text="対象固定", state="disabled")
         else:
-            self.source_button.configure(text="切り替え", command=self.edit_source, style="Plain.TButton")
+            self.source_button.configure(text="切り替え", command=self.edit_source)
 
     def edit_source(self):
         if self.book_title_label.winfo_manager():
@@ -2319,7 +2329,7 @@ class CellReview:
     def on_close(self, *, explicit=False) -> None:
         if self.share and self.store.count and getattr(self, "load_failure_reason", None) is None:
             discard = f"選択中の {self.store.count} 件は破棄されます．\n"
-            denial = ("一部のセルだけを断る場合は，閉じずに「却下を指定…」を使います．"
+            denial = ("一部のセルだけを断る場合は，閉じずに「却下」を使います．"
                       if self.suggestion.ranges else "")
             if not messagebox.askokcancel(
                 "今回は見送る",
