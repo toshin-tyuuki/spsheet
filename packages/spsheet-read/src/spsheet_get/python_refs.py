@@ -796,7 +796,7 @@ class _Analyzer:
                      created_sheet=method in _SHEET_CREATE)
             elif method in {"get", "batchGet", "update", "batchUpdate", "append",
                             "clear", "batchClear"} and (
-                    kind in {"api", "spreadsheets", "values"} or (kind is None and re.search(
+                    kind in {"spreadsheets", "values"} or (kind is None and re.search(
                         r"(^|\.)spreadsheets(\.|$)",
                         self._dotted(node.func).lower()))):
                 api_book = self._arg(node, 0, "spreadsheet_id", "spreadsheetid")
