@@ -41,6 +41,12 @@ _CRED_QUALIFIERS = {"api", "key", "private", "service", "account", "access",
 _PSEUDONYM_BOOK = re.compile(r"^<spreadsheet-[0-9a-f]+>$")
 _PSEUDONYM_SHEET = re.compile(r"^シート(?:_.+|\d+)$")
 _PSEUDONYM_NAMED = re.compile(r"^名前付き範囲(?:_.+|\d+)$")
+# The shapes the mask actually generates (redact.Pseudonyms): a 10-hex-digit
+# book label and 24-hex-digit sheet/named-range labels. A real tab that
+# merely starts with ``シート_`` (say ``シート_売上``) is not masked.
+_KEYED_BOOK = re.compile(r"^<spreadsheet-[0-9a-f]{10}>$")
+_KEYED_SHEET = re.compile(r"^シート_[0-9a-f]{24}$")
+_KEYED_NAMED = re.compile(r"^名前付き範囲_[0-9a-f]{24}$")
 _UNCONFIRMED_SHEETS = {"sheet_ref", "range_ref"}
 # Target kinds follow gas_redact.FIRST_ARGUMENT / structural(): the manifest
 # target is a sheet label for sheet/range APIs, a named-range label for
@@ -351,6 +357,8 @@ def read_python_repo(given, source_id=None):
                     kept = [item for item in env_names if isinstance(item, str)]
                     if kept:
                         detail["env_names"] = kept
+                if ref.get("created_sheet") is True:
+                    detail["created_sheet"] = True
                 book = ref["book"]
                 invalid_id = bool(book) and not _is_real_id(book) and not _is_pseudonym_book(book)
                 if invalid_id:
@@ -536,6 +544,7 @@ def _structure_sheet_entries(source_id, book_id, sheet, sheet_ids):
         if isinstance(issue, dict) and isinstance(issue.get("cell"), str):
             issues_by_cell.setdefault(issue["cell"], issue)
     unresolved_import_ranges = []
+    unresolved_import_entries = []
 
     for dep in sheet.get("dependencies", []) if isinstance(sheet.get("dependencies"), list) else []:
         if not isinstance(dep, dict):
@@ -550,41 +559,76 @@ def _structure_sheet_entries(source_id, book_id, sheet, sheet_ids):
             target_id = ref.get("spreadsheet_id") if isinstance(ref.get("spreadsheet_id"), str) else None
             detail["category"] = "import"
             resolved = _id_resolved(target_id, ref.get("resolved"))
-            entries.append(_entry("structure", source_id, None, "IMPORTRANGE", "reference",
+            import_entry = _entry("structure", source_id, None, "IMPORTRANGE", "reference",
                                   target_id, None, None, resolved,
-                                  f"構造 {name} のIMPORTRANGE参照", detail=detail, source_id=source_id))
+                                  f"構造 {name} のIMPORTRANGE参照", detail=detail, source_id=source_id)
+            entries.append(import_entry)
             if not resolved:
                 unresolved_import_ranges.extend(detail["ranges"])
+                unresolved_import_entries.append(import_entry)
     # Generated dynamic_references are cell strings only (limited output drops
     # anything else), so no dictionary form is read here. A cell already
     # covered by an unresolved IMPORTRANGE row keeps only that row for the
-    # import cause; a Dynamic issue listing several causes keeps this row too.
+    # import cause alone; a Dynamic issue naming another cause (for example
+    # INDIRECT combined with a concatenated IMPORTRANGE) keeps this row too,
+    # with the issue's warnings attached so no cause is lost when the
+    # formula-issue row below is deduplicated away.
     import_coverage = _column_intervals(unresolved_import_ranges)
-    dynamic_cells = {item for item in sheet.get("dynamic_references", [])
-                     if isinstance(item, str)} if isinstance(sheet.get("dynamic_references"), list) else set()
+    emitted_dynamic = set()
+    dropped_dynamic_warnings = {}
     for dynamic in sheet.get("dynamic_references", []) if isinstance(sheet.get("dynamic_references"), list) else []:
         if isinstance(dynamic, str):
             issue = issues_by_cell.get(dynamic)
-            multiple = isinstance(issue, dict) and issue.get("resolution") == "Dynamic" \
-                and issue.get("unparsed") is not True \
-                and len(_strings(issue.get("warnings"))) > 1
+            dynamic_issue = issue if isinstance(issue, dict) \
+                and issue.get("resolution") == "Dynamic" \
+                and issue.get("unparsed") is not True else None
+            warnings = _strings(dynamic_issue.get("warnings")) if dynamic_issue else []
+            multiple = dynamic_issue is not None \
+                and any(warning != "IMPORTRANGE" for warning in warnings)
             if _in_column_intervals(import_coverage, dynamic) and not multiple:
+                # The import row below absorbs this cell; keep its
+                # IMPORTRANGE warning there instead of losing it with the row.
+                source_issue = dynamic_issue or (
+                    issue if isinstance(issue, dict) else None)
+                kept = [warning for warning in (
+                    _strings(source_issue.get("warnings")) if source_issue else [])
+                    if warning == "IMPORTRANGE"]
+                if kept:
+                    dropped_dynamic_warnings[dynamic] = kept
                 continue
+            detail = {"category": "dynamic", **origin}
+            if dynamic_issue is not None:
+                detail["warnings"] = warnings
             entries.append(_entry("structure", source_id, None, "dynamic", "reference",
                                   book_id, name, dynamic, False,
                                   f"構造 {name} の動的参照 {dynamic}",
-                                  detail={"category": "dynamic", **origin}, source_id=source_id))
+                                  detail=detail, source_id=source_id))
+            emitted_dynamic.add(dynamic)
+    # Attach warnings absorbed from deduplicated dynamic cells to the import
+    # row covering them, so the row keeps both the cell ranges and the cause.
+    for import_entry in unresolved_import_entries:
+        coverage = _column_intervals(import_entry["detail"]["ranges"])
+        attached = sorted({warning
+                           for cell, cell_warnings in dropped_dynamic_warnings.items()
+                           if _in_column_intervals(coverage, cell)
+                           for warning in cell_warnings})
+        if attached:
+            import_entry["detail"]["warnings"] = attached
     for issue in sheet.get("formula_analysis_issues", []) if isinstance(sheet.get("formula_analysis_issues"), list) else []:
         if not isinstance(issue, dict):
             continue
         if issue.get("resolution") == "Resolved" and issue.get("unparsed") is not True:
             continue
         cell = issue.get("cell") if isinstance(issue.get("cell"), str) else None
-        # A Dynamic issue for a cell already recorded as a dynamic reference
-        # or covered by an unresolved IMPORTRANGE is the same cause again.
-        # Other resolutions (and unparsed formulas) keep their own row.
+        # A Dynamic issue whose cause is already recorded (a dynamic row
+        # carrying its warnings, or the import row alone for an
+        # IMPORTRANGE-only cause) is the same cause again. Other
+        # resolutions (and unparsed formulas) keep their own row.
         if cell and issue.get("resolution") == "Dynamic" and issue.get("unparsed") is not True and (
-                cell in dynamic_cells or _in_column_intervals(import_coverage, cell)):
+                cell in emitted_dynamic
+                or (_in_column_intervals(import_coverage, cell)
+                    and all(warning == "IMPORTRANGE"
+                            for warning in _strings(issue.get("warnings"))))):
             continue
         detail = {"category": "formula-issue", "unparsed": issue.get("unparsed") is True,
                   "warnings": _strings(issue.get("warnings")), **origin}
@@ -678,8 +722,10 @@ def load_structure(given, source_id=None):
                 sid = sheet.get("sheet_id")
                 if isinstance(sid, int) and not isinstance(sid, bool):
                     sheet_ids.setdefault(sid, sheet["name"])
+        overview_names = set()
         for item in book.get("overview", []) if isinstance(book.get("overview"), list) else []:
             if isinstance(item, dict) and isinstance(item.get("sheet"), str):
+                overview_names.add(item["sheet"])
                 sid = item.get("sheet_id")
                 if isinstance(sid, int) and not isinstance(sid, bool):
                     sheet_ids.setdefault(sid, item["sheet"])
@@ -709,9 +755,16 @@ def load_structure(given, source_id=None):
                 f"構造 名前付き範囲 {named_name or '?'} の参照 {raw_range if isinstance(raw_range, str) else '?'}",
                 detail=named_detail, source_id=source_id))
         if book_id:
+            # The overview lists every tab even when a partial result omits
+            # some sheets, so it belongs to the inventory either way.
+            names.update(overview_names)
+            disclosure = document.get("disclosure")
             inventory[_inventory_key(source_id, book_id)] = {
-                "disclosure": document.get("disclosure"), "sheets": names,
-                "named_ranges": named_names}
+                "disclosure": disclosure, "book_id": book_id,
+                "real_names": disclosure == "full" or (
+                    disclosure is None
+                    and not _labels_look_masked(book_id, names, named_names)),
+                "sheets": names, "named_ranges": named_names}
     for ident in _strings(document.get("unfollowed_import_ids")):
         entries.append(_entry("structure", source_id, None, "IMPORTRANGE", "reference",
                               ident, None, None, _id_resolved(ident, True), "たどっていないIMPORTRANGE参照先",
@@ -822,23 +875,55 @@ def load_gas_manifest(given, source_id=None):
     return source, entries
 
 
+def _labels_look_masked(book_id, sheets, named):
+    """Whether labels carry the mask's generated shapes (see ``_KEYED_*``)."""
+    if isinstance(book_id, str) and _KEYED_BOOK.fullmatch(book_id):
+        return True
+    return any(isinstance(name, str) and _KEYED_SHEET.fullmatch(name) for name in sheets) \
+        or any(isinstance(name, str) and _KEYED_NAMED.fullmatch(name) for name in named)
+
+
+def _inventory_real_names(info):
+    """Whether an inventory's labels are real sheet/named-range names.
+
+    Full disclosure holds real names, and so does a direct ``structure``
+    result, which carries no ``disclosure`` field at all but still holds
+    real names. Limited disclosure holds pseudonyms instead; an inventory
+    whose book or labels carry the mask's generated keyed shapes is masked
+    even when the field is absent, so its labels are never compared
+    against real names. The flag is computed once when the inventory is
+    built, so judging a reference never rescans every tab.
+    """
+    flag = info.get("real_names")
+    if isinstance(flag, bool):
+        return flag
+    disclosure = info.get("disclosure")
+    if disclosure == "full":
+        return True
+    if disclosure is not None:
+        return False
+    return not _labels_look_masked(info.get("book_id"), info.get("sheets") or set(),
+                                   info.get("named_ranges") or set())
+
+
 def _sheet_missing(inventory, spreadsheet, sheet, source_id=None):
     """Whether a referenced tab is absent from the inventoried book.
 
-    Full disclosure inventories hold real names, so a real tab that happens
-    to be shaped like ``シート1`` is compared as a name, never as a
-    pseudonym. Other inventories hold pseudonym labels (``シート_…`` and
-    the legacy numbered ``シート1`` form, which is local to its input
-    document) and only those labels are compared; real names cannot be
-    judged against them. Unconfirmed labels (``sheet_ref``/unresolved)
-    are never judged missing.
+    Real-name inventories (full disclosure and direct results without a
+    disclosure field) hold real names, so a real tab that happens to be
+    shaped like ``シート1`` is compared as a name, never as a pseudonym.
+    Masked inventories hold pseudonym labels (``シート_…`` and the legacy
+    numbered ``シート1`` form, which is local to its input document) and
+    only those labels are compared; real names cannot be judged against
+    them. Unconfirmed labels (``sheet_ref``/unresolved) are never judged
+    missing.
     """
     if not spreadsheet or not sheet or _is_unconfirmed_sheet(sheet):
         return False
     info = inventory.get(_inventory_key(source_id, spreadsheet))
     if info is None:
         return False
-    if info.get("disclosure") == "full":
+    if _inventory_real_names(info):
         return sheet not in info["sheets"]
     if _is_pseudonym_sheet(sheet) or _is_numbered_sheet(sheet):
         return sheet not in info["sheets"]
@@ -852,7 +937,7 @@ def _named_missing(inventory, spreadsheet, name, source_id=None):
     if info is None:
         return False
     known = info.get("named_ranges") or set()
-    if info.get("disclosure") == "full":
+    if _inventory_real_names(info):
         return name not in known
     if _is_pseudonym_named(name) or _is_numbered_named(name):
         return name not in known
@@ -928,12 +1013,43 @@ def _proposals(entries, structure_keys, inventory, project):
     def propose_unconfirmed_sheet(entry, reason):
         propose("manual-check", entry["spreadsheet"], reason, None, entry)
 
+    def pseudonym_info(entry):
+        """Inventory info for a pseudonym book, honouring the numbered boundary.
+
+        Keyed pseudonyms are project-stable, so any input's inventory may
+        match; numbered labels are local to their document, so only the
+        entry's own source input matches (via ``_inventory_key``). A real
+        ID is never inferred from a pseudonym.
+        """
+        return inventory.get(_inventory_key(entry.get("source_id"), entry["spreadsheet"]))
+
     for entry in entries:
         spreadsheet = entry["spreadsheet"]
         detail = entry.get("detail") or {}
         category = detail.get("category")
         if entry["kind"] == "python":
             creating_sheet = entry["api"] in ("add_worksheet", "insert_sheet")
+            created_sheet = detail.get("created_sheet") is True
+
+            def propose_book_inclusion(check_sheet=True):
+                # Book-level proposal, independent of the entry's own reason:
+                # a creation or unresolved reference on a known real book
+                # still needs it when no structure for the book was input.
+                # A pseudonym book already in the input needs none (its tab
+                # is judged by the sheet check when comparable).
+                if _is_real_id(spreadsheet) and spreadsheet not in structure_keys:
+                    propose_book_not_included(entry, spreadsheet,
+                                              "Pythonから参照するブックの構造が入力にありません．"
+                                              "必要なら既存の依頼で構造を取得してから台帳を作り直してください．")
+                elif _is_pseudonym_book(spreadsheet):
+                    if pseudonym_info(entry) is None:
+                        propose_pseudonym_book(entry, spreadsheet)
+                    elif check_sheet and _sheet_missing(
+                            inventory, spreadsheet, entry["sheet"], entry.get("source_id")):
+                        propose_missing_sheet(entry)
+                elif check_sheet and _sheet_missing(
+                        inventory, spreadsheet, entry["sheet"], entry.get("source_id")):
+                    propose_missing_sheet(entry)
             if spreadsheet is None:
                 if entry["api"] == "open" and detail.get("book_title"):
                     propose("manual-check", None,
@@ -967,26 +1083,56 @@ def _proposals(entries, structure_keys, inventory, project):
                         f"{entry['api']}で新規タブを作成する参照です．既存タブの欠落ではないため，"
                         "作成するタブを人と確認してください．",
                         None, entry)
+                propose_book_inclusion(check_sheet=False)
+            elif created_sheet:
+                # A reference to a tab created just before (created_sheet)
+                # likewise targets a tab no structure input can hold yet.
+                propose("manual-check", spreadsheet,
+                        f"{entry['api']}で作成したタブへの参照です．既存タブの欠落ではないため，"
+                        "作成したタブを人と確認してください．",
+                        None, entry)
+                propose_book_inclusion(check_sheet=False)
             else:
-                if not entry["resolved"]:
+                # A keyed pseudonym book (and tab) already matched in the
+                # input is identified: the generic unresolved reason and the
+                # pseudonym proposal do not apply. A matched book whose tab
+                # is absent gets the missing-tab proposal instead.
+                pseudonym_matched = _is_pseudonym_book(spreadsheet) \
+                    and pseudonym_info(entry) is not None \
+                    and not _sheet_missing(inventory, spreadsheet, entry["sheet"],
+                                           entry.get("source_id")) \
+                    and (entry["sheet"] is not None
+                         or entry["api"] in ("open_by_key", "open_by_id", "open_by_url",
+                                             "openById", "openByUrl", "open", "create"))
+                pseudonym_sheet_missing = _is_pseudonym_book(spreadsheet) \
+                    and _sheet_missing(inventory, spreadsheet, entry["sheet"],
+                                       entry.get("source_id"))
+                if not entry["resolved"] and not pseudonym_matched \
+                        and not pseudonym_sheet_missing:
                     if entry["api"] == "get_worksheet":
                         reason = ("タブをインデックスで選択する参照です．台帳ではタブ名を"
                                   "特定できないため，そのインデックスがどのタブか人と確認してください．")
                     elif entry["api"] == "get_worksheet_by_id":
                         reason = ("タブをタブIDで選択する参照です．台帳ではタブ名を"
                                   "特定できないため，そのタブIDがどのタブか人と確認してください．")
+                    elif entry["api"] in ("batchGet", "batch_get", "batchClear",
+                                          "batchUpdate", "batch_update") \
+                            or (entry["sheet"] is not None and entry["range"] is None) \
+                            or (entry["sheet"] is None and entry["range"] is None
+                                and entry["api"] in ("get", "update", "append", "clear")):
+                        # values()/spreadsheets() API calls carry no tab, so a
+                        # dynamic range leaves sheet and range both None; a
+                        # worksheet call with a dynamic tab but a literal
+                        # range keeps that range and stays a tab reason.
+                        # Worksheet-only names (append_row, update_cell, ...)
+                        # are excluded so their dynamic tabs keep the tab reason.
+                        reason = ("ブックは特定できましたが，範囲が動的に決まるため参照先の範囲を"
+                                  "特定できていません．範囲の出所を人と確認してください．")
                     else:
                         reason = ("ブックは特定できましたが，タブ名が動的に決まるため参照先のタブを"
                                   "特定できていません．タブ名の出所を人と確認してください．")
                     propose("manual-check", spreadsheet, reason, None, entry)
-                if _is_real_id(spreadsheet) and spreadsheet not in structure_keys:
-                    propose_book_not_included(entry, spreadsheet,
-                                              "Pythonから参照するブックの構造が入力にありません．"
-                                              "必要なら既存の依頼で構造を取得してから台帳を作り直してください．")
-                elif _is_pseudonym_book(spreadsheet):
-                    propose_pseudonym_book(entry, spreadsheet)
-                elif _sheet_missing(inventory, spreadsheet, entry["sheet"], entry.get("source_id")):
-                    propose_missing_sheet(entry)
+                propose_book_inclusion()
         elif entry["kind"] == "gas":
             target_kind = detail.get("target_kind")
             if entry["api"] == "insertSheet":
@@ -1024,11 +1170,15 @@ def _proposals(entries, structure_keys, inventory, project):
                             "GASの参照先が特定できていません．同名のタブと同一視せず，"
                             "バインド先と定数の定義を人と確認してください．",
                             None, entry)
-            elif _is_real_id(spreadsheet) and spreadsheet not in structure_keys:
+            # Book inclusion is independent of the checks above: insertSheet
+            # and unresolved targets on a known real book still need their
+            # book proposal when no structure for it was input. A pseudonym
+            # book already in the input (its target judged above) needs none.
+            if _is_real_id(spreadsheet) and spreadsheet not in structure_keys:
                 propose_book_not_included(entry, spreadsheet,
                                           "GASから参照するブックの構造が入力にありません．"
                                           "必要なら既存の依頼で構造を取得してから台帳を作り直してください．")
-            elif _is_pseudonym_book(spreadsheet):
+            elif _is_pseudonym_book(spreadsheet) and pseudonym_info(entry) is None:
                 propose_pseudonym_book(entry, spreadsheet)
         elif category == "formula-issue":
             if detail.get("unparsed"):
@@ -1076,8 +1226,11 @@ def _proposals(entries, structure_keys, inventory, project):
             elif _sheet_missing(inventory, spreadsheet, entry["sheet"], entry.get("source_id")):
                 propose_missing_sheet(entry)
         elif category in {"import", "setting-import", "unfollowed", "failed"}:
+            # An IMPORTRANGE entry's ranges are the origin cells holding the
+            # formula, not the target tab, so only the book can be matched.
             if _is_pseudonym_book(spreadsheet):
-                propose_pseudonym_book(entry, spreadsheet)
+                if pseudonym_info(entry) is None:
+                    propose_pseudonym_book(entry, spreadsheet)
             elif _is_real_id(spreadsheet) and spreadsheet not in structure_keys:
                 reason = ("取得に失敗した参照先です．再取得の可否を人と確認してください．"
                           if category == "failed" else

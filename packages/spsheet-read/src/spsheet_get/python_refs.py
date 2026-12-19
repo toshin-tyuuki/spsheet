@@ -14,7 +14,13 @@ are kept in ``env_names`` as evidence. Names that look like credentials are
 never resolved, so a token cannot leak into the result through a constant,
 and a book counts as resolved only when it has the shape of a real
 spreadsheet ID. A batch call naming several ranges yields one reference
-per range, with dynamic elements left unresolved.
+per range, with dynamic elements left unresolved. A range is taken only from
+the argument that serves that role for the method (the ``range``/``ranges``
+keyword or the designated positional), never from option or value literals
+such as ``RAW`` or cell text, and a dynamic designated range on a Sheets API
+call leaves the tab unresolved. A tab reached directly from ``add_worksheet``
+/ ``insert_sheet`` (chained, or through a name bound to that call) is marked
+``created_sheet=True`` on the reference.
 
 The analysis is scope-blind and conservative: a name assigned two different
 literals, or assigned anything non-literal, stops being resolved, and so does
@@ -30,7 +36,7 @@ from __future__ import annotations
 import ast
 import re
 
-from .cell_selection import CELL, COL_ONLY, ROW_ONLY, parse_range
+from .cell_selection import parse_range
 
 _SENSITIVE = re.compile(
     r"(?i)token|secret|passw|pwd|credential|api[-_]?key|apikey|private[-_]?key"
@@ -68,32 +74,6 @@ def _inorder(node):
         stack.extend(reversed(list(ast.iter_child_nodes(current))))
 
 
-def _range_endpoint(text):
-    upper = text.upper()
-    return bool(CELL.fullmatch(upper) or COL_ONLY.fullmatch(upper) or ROW_ONLY.fullmatch(upper))
-
-
-def _looks_like_range(value):
-    """Whether a literal argument looks like a Sheets range.
-
-    Sheet-qualified values go through ``cell_selection.parse_range`` (the
-    strict AI-argument contract, without its cell-count cap). Code also uses
-    unqualified and open-ended ranges that contract rejects, so those fall
-    back to the same module's endpoint patterns.
-    """
-    if not isinstance(value, str) or not value:
-        return False
-    if "!" in value:
-        try:
-            parse_range(value, max_cells=None)
-            return True
-        except ValueError:
-            parts = value.rsplit("!", 1)[-1].split(":")
-            return len(parts) in (1, 2) and all(_range_endpoint(part) for part in parts)
-    parts = value.split(":")
-    return len(parts) in (1, 2) and all(_range_endpoint(part) for part in parts)
-
-
 def _split_range_text(text):
     """Split comma-separated ranges, ignoring commas inside quoted sheet names."""
     parts = []
@@ -125,7 +105,7 @@ class _Analyzer:
         self.values = {}          # name -> set of literal strings it may hold
         self.poisoned = set()     # names that no longer resolve to a literal
         self.dicts = {}           # name -> {key: literal} for plain dict constants
-        self.bindings = {}        # name -> set of (book, tab, kind) chain bindings
+        self.bindings = {}        # name -> set of (book, tab, kind, created) chain bindings
         self.client_vars = set()  # names visibly bound to a gspread client
         self.client_attrs = set()  # dotted attributes bound to a gspread client
         self.shadowed = set()     # names bound as parameters or loop targets
@@ -402,41 +382,49 @@ class _Analyzer:
         return expanded
 
     def chain(self, node, depth=0):
-        """(book, tab, kind) for an expression; kind is book/sheet/api or None."""
+        """(book, tab, kind, created) for an expression.
+
+        ``kind`` is book/sheet/spreadsheets/values or None. ``created`` is
+        True only when the expression denotes a tab made directly by
+        ``add_worksheet`` / ``insert_sheet`` or a name bound to such a call.
+        """
         if node is None or depth > 24:
-            return None, None, None
+            return None, None, None, False
         if isinstance(node, ast.Await):
             return self.chain(node.value, depth + 1)
         if isinstance(node, ast.Name):
             values = self.bindings.get(node.id, ())
-            return next(iter(values)) if len(values) == 1 else (None, None, None)
+            return next(iter(values)) if len(values) == 1 else (None, None, None, False)
         if isinstance(node, ast.Subscript):
-            book, _tab, kind = self.chain(node.value, depth + 1)
-            return book, None, kind
+            book, _tab, kind, _created = self.chain(node.value, depth + 1)
+            return book, None, kind, False
         if isinstance(node, ast.Attribute):
-            book, tab, _kind = self.chain(node.value, depth + 1)
-            return book, tab, None
+            book, tab, _kind, created = self.chain(node.value, depth + 1)
+            return book, tab, None, created
         if isinstance(node, ast.Call):
             method = self._method_of(node)
             receiver = node.func.value if isinstance(node.func, ast.Attribute) else None
-            book, tab, kind = self.chain(receiver, depth + 1) if receiver is not None else (None, None, None)
+            book, tab, kind, created = (self.chain(receiver, depth + 1)
+                                        if receiver is not None else (None, None, None, False))
             if method in _OPEN_BY_KEY:
-                return self._arg(node, 0, "key", "spreadsheet_id", "spreadsheetid", "id"), None, "book"
+                return self._arg(node, 0, "key", "spreadsheet_id", "spreadsheetid", "id"), None, "book", False
             if method in _OPEN_BY_URL:
                 url = self._arg(node, 0, "url")
                 match = _URL_ID.search(url) if url else None
-                return (match.group(1) if match else None), None, "book"
+                return (match.group(1) if match else None), None, "book", False
             if method in _SHEET_SELECT:
                 selected = self._arg(node, 0, "title", "name") if method in _SHEET_TITLE else None
-                return book, selected, "sheet"
-            if method in {"spreadsheets", "values"}:
-                return book, tab, "api"
+                return book, selected, "sheet", method in _SHEET_CREATE
+            if method == "spreadsheets":
+                return book, tab, "spreadsheets", False
+            if method == "values":
+                return book, tab, "values", False
             if method == "worksheets":
-                return book, None, "sheet"
+                return book, None, "sheet", False
             if method in _SHEET_READ or method in _SHEET_WRITE or method in _API_WRITE:
-                return None, None, None
-            return book, tab, None
-        return None, None, None
+                return None, None, None, False
+            return book, tab, None, created
+        return None, None, None, False
 
     def _collect_bindings(self):
         assignments = []  # (name, value node) for plain name targets
@@ -463,9 +451,9 @@ class _Analyzer:
             for name, value in assignments:
                 if _SENSITIVE.search(name) or name in self.shadowed:
                     continue
-                book, tab, kind = self.chain(value)
-                if kind is not None and (book, tab, kind) not in known.setdefault(name, set()):
-                    known[name].add((book, tab, kind))
+                book, tab, kind, created = self.chain(value)
+                if kind is not None and (book, tab, kind, created) not in known.setdefault(name, set()):
+                    known[name].add((book, tab, kind, created))
                     changed = True
         # Poisoning propagates: an alias of a poisoned name loses its chain
         # once the poisoned binding is filtered out.
@@ -656,41 +644,95 @@ class _Analyzer:
                 found.update(self.env_taint.get(child.id, ()))
         return found
 
-    def _ranges_of(self, node, method, skip_first=False):
-        """Range texts for one call: a list per range, or None for no range.
+    def _range_entries(self, argument, batch, api):
+        """Range entries for one designated range argument node.
 
-        Batch calls return one entry per named range (None for a dynamic
-        element); other calls return a one-element list. A keyword
-        ``ranges=`` always has batch semantics.
+        Keyword and positional range arguments share this post-processing:
+        batch arguments expand one entry per range, a single literal is one
+        entry, and a dynamic argument is ``[None]`` on an API call (the tab
+        stays unresolved) or None on a worksheet (the tab still comes from
+        the receiver chain).
+        """
+        if batch:
+            items = self._list_items(argument)
+            if items is not None:
+                return self._expand_ranges(items)
+            text = self.literal(argument)
+            if text is not None:
+                return self._expand_ranges([text])
+            return [None] if api else None
+        text = self.literal(argument)
+        if text is not None:
+            return [text]
+        return [None] if api else None
+
+    def _ranges_of(self, node, method, api=False, is_values=False):
+        """Range texts for one call, taken only from the range argument.
+
+        The range role is the ``range``/``range_name``/``ranges`` keyword (or
+        ``table_range``/``cell_range`` on a worksheet) or the designated
+        positional: index 1 on Sheets API values calls (index 2 for the
+        ``ranges`` of ``spreadsheets.get``), index 0 for worksheet
+        reads/updates, index 1 for ``table_range`` on ``append``, and index 3
+        for ``table_range`` on ``append_row``/``append_rows`` (whose index 1
+        is ``value_input_option``). A values-first worksheet ``update``
+        (``update(values, range_name)``) takes its range at index 1 when the
+        first argument is a values list. Literals in any other position are
+        options or cell values (``RAW``, ``USER_ENTERED``, ``'ABC123'``) and
+        are never treated as a range.
+
+        Returns a list with one entry per range (None for a dynamic element),
+        or None when the call has no range argument at all (spreadsheet
+        metadata without ``ranges``, ``batchUpdate``, a worksheet read of
+        the whole sheet).
         """
         if method in _NO_RANGE:
             return None
+        if api and method == "batchUpdate":
+            return None
         batch = method in {"batchGet", "batch_get", "batchClear"}
         keywords = self._kw(node)
-        for name in ("range", "range_name", "ranges"):
-            if name not in keywords:
-                continue
-            items = self._list_items(keywords[name])
-            if items is not None and (batch or name == "ranges"):
-                return self._expand_ranges(items)
-            text = self.literal(keywords[name])
-            if text is not None:
-                return self._expand_ranges([text]) if batch or name == "ranges" else [text]
-            if name == "ranges":
-                return [None]
-        arguments = node.args[1:] if skip_first else node.args
-        if batch:
-            # A list literal cannot be a spreadsheet ID, so it is safe to
-            # look even in the skipped first position (keyword-ID calls).
-            for argument in node.args:
-                items = self._list_items(argument)
-                if items is not None:
-                    return self._expand_ranges(items)
-        for argument in arguments:
-            text = self.literal(argument)
-            if text is not None and _looks_like_range(text):
-                return self._expand_ranges([text]) if batch else [text]
-        return None
+        if api and method == "get" and not is_values:
+            # spreadsheets.get: only an explicit ranges argument is a range;
+            # without one this is book metadata with no tab claim.
+            if "ranges" in keywords:
+                return self._range_entries(keywords["ranges"], True, True)
+            if len(node.args) >= 3:
+                return self._range_entries(node.args[2], True, True)
+            return None
+        if api:
+            kw_names = ("range", "range_name", "ranges")
+        else:
+            kw_names = ("range", "range_name", "table_range", "ranges", "cell_range")
+            if method == "range":
+                kw_names = kw_names + ("name",)
+        for name in kw_names:
+            if name in keywords:
+                return self._range_entries(keywords[name], batch or name == "ranges", api)
+        if api:
+            if method in {"batchGet", "batchClear"}:
+                index, is_batch = 1, True
+            elif method in {"get", "update", "append", "clear"}:
+                index, is_batch = 1, False
+            else:
+                return None
+        elif method == "batch_get":
+            index, is_batch = 0, True
+        elif method == "append":
+            index, is_batch = 1, False
+        elif method in {"append_row", "append_rows"}:
+            index, is_batch = 3, False
+        elif method == "update":
+            index, is_batch = 0, False
+            if node.args and self._list_items(node.args[0]) is not None:
+                index = 1  # values-first update(values, range_name)
+        elif method in {"get", "get_values", "range", "format"}:
+            index, is_batch = 0, False
+        else:
+            return None
+        if index >= len(node.args):
+            return None
+        return self._range_entries(node.args[index], is_batch, api)
 
     @staticmethod
     def _sheet_from_range(value):
@@ -714,13 +756,15 @@ class _Analyzer:
     def scan(self):
         results = []
 
-        def emit(node, method, operation, book, tab, cell_range, title=None, tab_unresolved=False):
+        def emit(node, method, operation, book, tab, cell_range, title=None,
+                 tab_unresolved=False, created_sheet=False):
             results.append({
                 "line": node.lineno, "column": node.col_offset + 1,
                 "book": book, "book_title": title, "tab": tab,
                 "range": cell_range, "operation": operation,
                 "method": method,
                 "resolved": bool(book and _BOOK_ID.fullmatch(book)) and not tab_unresolved,
+                "created_sheet": bool(created_sheet),
                 "env_names": sorted(self._env_names_in(node)),
             })
 
@@ -731,7 +775,8 @@ class _Analyzer:
             if not method:
                 continue
             receiver = node.func.value if isinstance(node.func, ast.Attribute) else None
-            book, tab, kind = self.chain(receiver) if receiver is not None else (None, None, None)
+            book, tab, kind, created = (self.chain(receiver) if receiver is not None
+                                        else (None, None, None, False))
             if method in _OPEN_BY_KEY:
                 emit(node, method, "open",
                      self._arg(node, 0, "key", "spreadsheet_id", "spreadsheetid", "id"), None, None)
@@ -747,29 +792,30 @@ class _Analyzer:
                 selected = self._arg(node, 0, "title", "name") if method in _SHEET_TITLE else None
                 operation = "create" if method in _SHEET_CREATE else "reference"
                 emit(node, method, operation, book, selected, None,
-                     tab_unresolved=selected is None)
+                     tab_unresolved=selected is None,
+                     created_sheet=method in _SHEET_CREATE)
             elif method in {"get", "batchGet", "update", "batchUpdate", "append",
                             "clear", "batchClear"} and (
-                    kind == "api" or (kind is None and re.search(
+                    kind in {"api", "spreadsheets", "values"} or (kind is None and re.search(
                         r"(^|\.)spreadsheets(\.|$)",
                         self._dotted(node.func).lower()))):
                 api_book = self._arg(node, 0, "spreadsheet_id", "spreadsheetid")
-                ranges = self._ranges_of(node, method, skip_first=True)
-                if ranges is None and method not in {"batchUpdate", "get"} and len(node.args) > 1:
-                    cell_range = self.literal(node.args[1])
-                    if cell_range is not None and _looks_like_range(cell_range):
-                        ranges = [cell_range]
+                dotted = self._dotted(node.func).lower()
+                is_values = kind == "values" or ".values" in dotted
+                ranges = self._ranges_of(node, method, api=True, is_values=is_values)
                 operation = "read" if method in {"get", "batchGet"} else "write"
                 book = api_book if api_book is not None else book
                 if ranges is None:
-                    emit(node, method, operation, book, tab, None)
+                    emit(node, method, operation, book, tab, None,
+                         created_sheet=created)
                 else:
                     for item in ranges:
                         item_tab = tab
                         if item_tab is None and item is not None:
                             item_tab = self._sheet_from_range(item)
                         emit(node, method, operation, book, item_tab, item,
-                             tab_unresolved=item is None)
+                             tab_unresolved=item is None,
+                             created_sheet=created)
             elif receiver is not None and (method in _SHEET_READ
                                            or method in _SHEET_WRITE or method == "get"):
                 if kind != "sheet" and method not in _DISTINCTIVE:
@@ -779,14 +825,16 @@ class _Analyzer:
                     else self._ranges_of(node, method)
                 if ranges is None:
                     emit(node, method, operation, book, tab, None,
-                         tab_unresolved=tab is None)
+                         tab_unresolved=tab is None,
+                         created_sheet=created)
                 else:
                     for item in ranges:
                         item_tab = tab
                         if item_tab is None and item is not None:
                             item_tab = self._sheet_from_range(item)
                         emit(node, method, operation, book, item_tab, item,
-                             tab_unresolved=item is None or item_tab is None)
+                             tab_unresolved=item is None or item_tab is None,
+                             created_sheet=created)
         return sorted(results, key=lambda item: item["line"])
 
 

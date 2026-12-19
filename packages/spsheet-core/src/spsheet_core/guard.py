@@ -414,6 +414,10 @@ def _in_repo(cwd):
     return here == root or here.startswith(root.rstrip("/") + "/")
 
 
+def _repo_root():
+    return normalize(str(p.ROOT)).rstrip("/")
+
+
 def _inventory_script(value, cwd=""):
     if cwd:
         resolved = absolute(value, cwd)
@@ -422,8 +426,12 @@ def _inventory_script(value, cwd=""):
         leaf = resolved.rsplit("/", 1)[-1].rstrip(".")
         if leaf not in {"inventory.py", "inventory.pyw"}:
             return False
+        # Only this repository's scripts/inventory.py is the human-only entry.
+        # A same-named file at the repository root or in another folder under
+        # it (tools/inventory.py, a subfolder's bare inventory.py) is not it,
+        # wherever the working folder is.
         parent = resolved.rsplit("/", 1)[0] if "/" in resolved else ""
-        return parent == normalize(cwd) or parent.rsplit("/", 1)[-1] == "scripts"
+        return parent.casefold() == _repo_root() + "/scripts"
     # Collapse ./, // and name/../ spellings; a bare inventory.py only works from scripts/, so deny it too.
     parts = []
     for part in value.replace("\\", "/").casefold().split("/"):
@@ -441,6 +449,85 @@ def _inventory_script(value, cwd=""):
     parts[-1] = parts[-1].rstrip(".")
     return parts[-1] in {"inventory.py", "inventory.pyw"} and (
         len(parts) == 1 or parts[-2] == "scripts")
+
+
+def _assignment_parts(assign):
+    """(name, value) of NAME=value text; value is None without '='.
+
+    Names are case-folded with any leading $ and env: drive removed, so
+    PYTHONPATH, $PYTHONPATH and $env:PYTHONPATH compare alike.
+    """
+    name, sep, value = str(assign).partition("=")
+    name = name.strip().casefold().lstrip("$").removeprefix("env:").strip("\\/")
+    return name, value if sep else None
+
+
+def _pythonpath_entries(value, cwd=""):
+    """Absolute PYTHONPATH entries; an empty entry stands for the working folder."""
+    if not value:
+        return []
+    if ";" in value:
+        parts = value.split(";")
+    else:
+        parts = []
+        for part in value.split(":"):
+            # Rejoin a drive letter split from its path (C:/repo on a ':' list).
+            if parts and len(parts[-1]) == 1 and parts[-1].isalpha() and part[:1] in ("/", "\\"):
+                parts[-1] += ":" + part
+            else:
+                parts.append(part)
+    entries = []
+    for part in parts:
+        part = part.strip().strip("\"'")
+        if not part:
+            entries.append(normalize(cwd) if cwd else "")
+        elif cwd:
+            entries.append(absolute(part, cwd))
+        else:
+            entries.append(normalize(part))
+    return [entry for entry in entries if entry]
+
+
+def _pythonpath_inventory(name, pythonpath, cwd=""):
+    """True when an explicit PYTHONPATH lets this module name reach the script.
+
+    ``inventory`` is the file under scripts/, so PYTHONPATH must name that
+    folder; ``scripts.inventory`` needs the repository root itself.
+    """
+    if not pythonpath or not _inventory_module(name):
+        return False
+    entries = {entry.casefold() for entry in _pythonpath_entries(pythonpath, cwd)}
+    lowered = name.casefold()
+    if lowered == "inventory" or lowered.startswith("inventory."):
+        return _repo_root() + "/scripts" in entries
+    return _repo_root() in entries
+
+
+def _chdir_target(args):
+    """Target folder of a cd-like command, or None for its default (home)."""
+    flat = [value for arg in args for value in (arg if isinstance(arg, tuple) else (arg,))]
+    i = 0
+    while i < len(flat):
+        arg = flat[i]
+        lowered = arg.casefold()
+        if lowered in {"-path", "-literalpath"}:
+            return flat[i + 1] if i + 1 < len(flat) else None
+        if lowered.startswith(("-path:", "-literalpath:")):
+            return arg.partition(":")[2]
+        if lowered == "-stackname":
+            i += 2
+            continue
+        if arg == "--":
+            return flat[i + 1] if i + 1 < len(flat) else None
+        if arg == "-":
+            return "-"
+        if arg.startswith("-"):
+            i += 1
+            continue
+        return arg
+    return None
+
+
 READ_ONLY = {"cat", "type", "get-content", "gc", "head", "tail", "less", "more", "ls", "dir", "get-childitem", "gci",
              "rg", "grep", "findstr", "select-string", "sls", "find", "wc", "measure-object", "stat", "get-item",
              "test-path", "resolve-path", "tree", "file", "sort", "uniq", "diff", "fc", "echo", "write-output",
@@ -461,14 +548,17 @@ PYTHON_ENTRY = re.compile(r"-[bBdEhiIOPqsSuvVx]*(c|m)(.*)", re.S)
 UV_MODULE = re.compile(r"-[qvnU]*m[qvnU]*|--module")
 
 
-def module_command(words, start, cwd=""):
+def module_command(words, start, cwd="", pythonpath=""):
     """(program, arguments) for the module named at words[start].
 
     python -m and uv run -m run the same modules: one name for both, so the same rules apply.
+    An inventory module is this human-only entry from a folder in this
+    repository, or from anywhere when an explicit PYTHONPATH reaches it.
     """
     name = words[start] if start < len(words) else ""
     mapped = MODULES.get(name)
-    if mapped is not None and not (mapped[0] == "inventory" and not _in_repo(cwd)):
+    if mapped is not None and not (mapped[0] == "inventory" and not _in_repo(cwd)
+                                   and not _pythonpath_inventory(name, pythonpath, cwd)):
         return mapped[0], [*mapped[1], *words[start + 1:]]
     return "python -m " + name, words[start + 1:]
 
@@ -501,11 +591,55 @@ def _ps_flat_args(ps_args):
 SHELL_C_FLAG = re.compile(r"-[a-zA-Z]*c[a-zA-Z]*")
 
 
-def commands(command, depth=0, *, windows_ps=False, cwd=""):
+DECLARATIONS = {"export", "declare", "local", "readonly", "typeset"}
+
+
+def _moved(here, args):
+    target = _chdir_target(args)
+    if target is None:
+        return HOME
+    if target == "-":
+        return ""
+    if target == "":
+        return here
+    return absolute(target, here)
+
+
+def _pythonpath_after(assigns, current):
+    for assign in assigns:
+        name, value = _assignment_parts(assign)
+        if name == "pythonpath" and value is not None:
+            current = value
+    return current
+
+
+def commands(command, depth=0, *, windows_ps=False, cwd="", pythonpath=""):
     """Unwrap launchers without normalizing their payload as a path."""
     if depth > 4:
         raise ValueError("nested launchers")  # parsed fine: too deep to judge, not a syntax error
     words = list(command.words)
+    path_env = pythonpath
+
+    def nested(parsed, child_windows_ps=False):
+        # A nested shell runs its own sequence: a cd or a standalone
+        # assignment/export inside it moves only the folder and PYTHONPATH
+        # seen by the commands that follow it in that same sequence.
+        nonlocal cwd, path_env
+        for child in parsed:
+            first = program(child.words[0]) if child.words else ""
+            for cname, cargs in commands(child, depth + 1, windows_ps=child_windows_ps,
+                                         cwd=cwd, pythonpath=path_env):
+                yield cname, cargs
+                if first in CHDIR and cname in CHDIR:
+                    cwd = _moved(cwd, cargs)
+                elif first == ":assignment" and cname == ":assignment":
+                    path_env = _pythonpath_after(cargs, path_env)
+                elif first in DECLARATIONS and cname == first:
+                    path_env = _pythonpath_after(cargs, path_env)
+
+    for assign in command.env:
+        path_env = _pythonpath_after([assign], path_env)
+        yield ":assignment", [assign]
     i = 0
     while i < len(words):
         raw = words[i]
@@ -528,7 +662,8 @@ def commands(command, depth=0, *, windows_ps=False, cwd=""):
                     rest = args[j + 1:]
                     if not rest or " " in rest[0] or any(set(arg) & set("&|<>^()%!") for arg in rest):
                         raise ValueError("unsupported cmd syntax")
-                    yield from commands(syntax.Command(tuple(rest)), depth + 1, cwd=cwd)
+                    yield from commands(syntax.Command(tuple(rest)), depth + 1, cwd=cwd,
+                                        pythonpath=path_env)
                     return
                 if word == "bash" and SHELL_C_FLAG.fullmatch(value):
                     if j + 1 >= len(args):
@@ -542,8 +677,7 @@ def commands(command, depth=0, *, windows_ps=False, cwd=""):
                     raise ValueError("unsupported shell")
                 else:
                     continue
-                for child in children:
-                    yield from commands(child, depth + 1, windows_ps=word == "powershell", cwd=cwd)
+                yield from nested(children, word == "powershell")
                 return
         if i == 1 and command.ps_args is not None:
             # Only bare PowerShell names can denote aliases, never cp.exe or /bin/cp.
@@ -567,9 +701,13 @@ def commands(command, depth=0, *, windows_ps=False, cwd=""):
                 if opt in {"-u", "--unset"}:
                     if i + 1 >= len(words):
                         raise ValueError("missing option value")
+                    if words[i + 1].casefold() == "pythonpath":
+                        path_env = ""
                     yield ":assignment", [words[i + 1]]
                     i += 2
                 elif opt.startswith("--unset="):
+                    if opt.partition("=")[2].casefold() == "pythonpath":
+                        path_env = ""
                     yield ":assignment", [opt.partition("=")[2]]
                     i += 1
                 elif opt in {"-C", "--chdir"}:
@@ -587,32 +725,36 @@ def commands(command, depth=0, *, windows_ps=False, cwd=""):
                 elif opt.startswith("-"):
                     i += 1
                 elif "=" in opt:
-                    yield ":assignment", [opt.partition("=")[0]]
+                    path_env = _pythonpath_after([opt], path_env)
+                    yield ":assignment", [opt]
                     i += 1
                 else:
                     break
             continue
-        if word in PREFIXES or raw.startswith("-") or "=" in raw or (i > 1 and NUMBER.fullmatch(raw)):
+        if "=" in raw:
+            path_env = _pythonpath_after([raw], path_env)
+            yield ":assignment", [raw]
+            continue
+        if word in PREFIXES or raw.startswith("-") or (i > 1 and NUMBER.fullmatch(raw)):
             continue
         if sub := next((sub for sub in RUNNERS.get(word, ()) if tuple(words[i:i + len(sub)]) == sub), None):
             i += len(sub)
             while i < len(words) and words[i].startswith("-"):
                 if words[i] in {"-c", "--call"} and i + 1 < len(words):  # npm exec -c 'command line'
-                    for child in syntax.bash(words[i + 1]):
-                        yield from commands(child, depth + 1, cwd=cwd)
+                    yield from nested(syntax.bash(words[i + 1]))
                     return
                 i += 1
             continue
         if word in {"eval", "invoke-expression", "iex"}:
             parse = syntax.bash if word == "eval" else syntax.powershell
-            for child in parse(" ".join(arg for arg in args if isinstance(arg, str))):
-                yield from commands(child, depth + 1, windows_ps=windows_ps, cwd=cwd)
+            yield from nested(parse(" ".join(arg for arg in args if isinstance(arg, str))), windows_ps)
             return
         if word == "find":
             for k, arg in enumerate(args):
                 if arg in {"-exec", "-execdir", "-ok", "-okdir"}:
                     end = next((m for m in range(k + 1, len(args)) if args[m] in {";", "\\;", "+"}), len(args))
-                    yield from commands(syntax.Command(tuple(args[k + 1:end])), depth + 1, cwd=cwd)
+                    yield from commands(syntax.Command(tuple(args[k + 1:end])), depth + 1, cwd=cwd,
+                                        pythonpath=path_env)
         if word == "node" and any("@google/clasp" in arg.replace("\\", "/") for arg in args):
             yield "clasp", args
             return
@@ -643,7 +785,7 @@ def commands(command, depth=0, *, windows_ps=False, cwd=""):
                     break
                 i += 1
             if module:
-                yield module_command(words, i, cwd)
+                yield module_command(words, i, cwd, path_env)
                 return
             if running:
                 if i == len(words) or not (script or words[i].endswith((".py", ".pyw")) or words[i] == "-"):
@@ -672,7 +814,7 @@ def commands(command, depth=0, *, windows_ps=False, cwd=""):
                     if flag[1] == "c":
                         yield ":python", [value]
                     else:
-                        yield module_command([value, *words[i:]], 0, cwd)
+                        yield module_command([value, *words[i:]], 0, cwd, path_env)
                     return
             if i < len(words) and words[i] != "-":
                 if _inventory_script(words[i], cwd):
@@ -1101,18 +1243,20 @@ def probe():
     return issue + STOP if issue else PROBE_OK
 
 
-def restricted(name, cwd=""):
+def restricted(name, cwd="", pythonpath=""):
     root, _, rest = name.partition(".")
     child = rest.partition(".")[0]
     return (root in {"gspread", "googleapiclient", "spsheet_write", "spsheet_auto"}
-            or _in_repo(cwd) and (root == "inventory" or root == "scripts" and child == "inventory")
+            or (_in_repo(cwd) or _pythonpath_inventory(name, pythonpath, cwd))
+            and (root == "inventory" or root == "scripts" and child == "inventory")
             or root == "google" and child in {"oauth2", "auth"}
             or root == "spsheet_core" and child in {"google", "access", "access_scopes", "permissions", "receiver"}
             or root == "spsheet_get" and bool(child) and child not in PURE)
 
 
 def _inventory_module(name):
-    return name == "inventory" or name.startswith(("inventory.", "scripts.inventory"))
+    lowered = name.casefold()
+    return lowered == "inventory" or lowered.startswith(("inventory.", "scripts.inventory"))
 
 
 def google_url(value):
@@ -1120,7 +1264,7 @@ def google_url(value):
     return host == "googleapis.com" or bool(host and host.endswith(".googleapis.com"))
 
 
-def check_python(source, cwd, developing, executing):
+def check_python(source, cwd, developing, executing, pythonpath=""):
     try:
         modules, files, urls, launched = syntax.python_facts(source)
     except syntax.ParseError:
@@ -1129,8 +1273,9 @@ def check_python(source, cwd, developing, executing):
             raise
         return None
     if executing or not developing:
-        if _in_repo(cwd) and (any(map(_inventory_module, modules))
-                              or any(_inventory_script(p, cwd) for p, _ in files)):
+        if any(_inventory_module(name) and (_in_repo(cwd)
+                                            or _pythonpath_inventory(name, pythonpath, cwd))
+               for name in modules) or any(_inventory_script(p, cwd) for p, _ in files):
             return deny(None, human_reason("inventory"))
     if executing:
         if any(map(google_url, urls)):
@@ -1139,9 +1284,11 @@ def check_python(source, cwd, developing, executing):
             if reason := check_paths((absolute(path, cwd),), writes, developing):
                 return reason
         for words in launched:
-            if reason := check_line(syntax.Command(tuple(words)), cwd, developing):
+            reason, _, _ = check_line(syntax.Command(tuple(words)), cwd, developing,
+                                      pythonpath=pythonpath)
+            if reason:
                 return reason
-    if not developing and any(restricted(name, cwd) for name in modules):
+    if not developing and any(restricted(name, cwd, pythonpath) for name in modules):
         return deny("direct")
 
 
@@ -1166,14 +1313,14 @@ def check_paths(paths, writes, developing):
             return deny("source")
 
 
-def check_command(name, args, cwd, developing):
+def check_command(name, args, cwd, developing, pythonpath=""):
     if name in {":input", ":output"}:
         return check_paths(tuple(absolute(a, cwd) for a in args), name == ":output", developing)
     if name == ":encoded":
         return deny("encoded")
     if name == ":python":
-        return check_python(args[0], cwd, developing, True)
-    if name.startswith("python -m ") and not developing and restricted(name.split()[-1], cwd):
+        return check_python(args[0], cwd, developing, True, pythonpath)
+    if name.startswith("python -m ") and not developing and restricted(name.split()[-1], cwd, pythonpath):
         return deny("direct")
     if command := human_command(name, args):
         return deny(None, human_reason(command))
@@ -1208,15 +1355,35 @@ def check_command(name, args, cwd, developing):
             return reason
 
 
-def check_line(command, cwd, developing, *, windows_ps=False):
-    """Check each program a command line starts, following its working-directory changes."""
-    for name, args in commands(command, windows_ps=windows_ps, cwd=cwd):
+def check_line(command, cwd, developing, *, windows_ps=False, pythonpath=""):
+    """Check each program a command line starts, following its working-directory changes.
+
+    Returns (reason, cwd, pythonpath) for the next command in the same shell
+    sequence. A cd-like command and a standalone assignment or export move
+    that state; per-command changes (env -C, uv --directory, a prefix
+    assignment, env PYTHONPATH=...) only move the state inside this line.
+    """
+    persistent_cwd, effective_cwd = cwd, cwd
+    persistent_path, effective_path = pythonpath, pythonpath
+    standalone = bool(command.words) and command.words[0] == ":assignment"
+    for name, args in commands(command, windows_ps=windows_ps, cwd=effective_cwd,
+                               pythonpath=effective_path):
         if name == ":cwd":
-            cwd = absolute(args[0], cwd)
-            if reason := check_paths((cwd,), False, developing):
-                return reason
-        elif reason := check_command(name, args, cwd, developing):
-            return reason
+            effective_cwd = absolute(args[0], effective_cwd)
+            if reason := check_paths((effective_cwd,), False, developing):
+                return reason, persistent_cwd, persistent_path
+            continue
+        if reason := check_command(name, args, effective_cwd, developing, effective_path):
+            return reason, persistent_cwd, persistent_path
+        if name in CHDIR:
+            effective_cwd = persistent_cwd = _moved(effective_cwd, args)
+        elif name == ":assignment":
+            effective_path = _pythonpath_after(args, effective_path)
+            if standalone:
+                persistent_path = effective_path
+        elif name in DECLARATIONS:
+            effective_path = persistent_path = _pythonpath_after(args, effective_path)
+    return None, persistent_cwd, persistent_path
 
 
 def decide(op, developing):
@@ -1225,10 +1392,14 @@ def decide(op, developing):
             return reason
         parser = syntax.powershell if op.shell in {"pwsh", "powershell"} else syntax.bash
         parsed = [syntax.Command(op.argv)] if op.argv else parser(op.text)
+        cwd, pythonpath = op.paths[0], ""
         for command in parsed:
             if command.words in {("echo", "spsheet-harness-probe"), ("spsheet-harness-probe",)}:
                 return probe()
-            if reason := check_line(command, op.paths[0], developing, windows_ps=op.shell == "powershell"):
+            reason, cwd, pythonpath = check_line(command, cwd, developing,
+                                                 windows_ps=op.shell == "powershell",
+                                                 pythonpath=pythonpath)
+            if reason:
                 return reason
         return None
 

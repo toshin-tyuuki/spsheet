@@ -833,6 +833,324 @@ class DependenciesTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(ledger["summary"]["dependencies"], 10000)
 
+    def test_keyed_pseudonym_book_and_tab_matched_get_no_proposal(self):
+        keyed = "<spreadsheet-0123abcdef>"
+        doc = {"format_version": 2, "disclosure": "limited",
+               "extracted_at_utc": "2026-01-01T00:00:00Z",
+               "spreadsheets": [
+                   {"spreadsheet_id": "<spreadsheet-aaaa1111>", "sheets": [
+                       {"name": "シート_aaa", "sheet_id": 0, "dependencies": [
+                           # dependencies ranges are the origin cells holding
+                           # the formula, never the IMPORTRANGE target tab.
+                           {"reference": {"spreadsheet_id": keyed, "resolved": True},
+                            "ranges": ["A1:A2"]}]}]},
+                   {"spreadsheet_id": keyed,
+                    "named_ranges": [{"name": "名前付き範囲_zzz", "range": "シート_xxx!A1"}],
+                    "sheets": [{"name": "シート_xxx", "sheet_id": 0},
+                               {"name": "シート_yyy", "sheet_id": 1}]}]}
+        numbered = {"format_version": 2, "disclosure": "limited",
+                    "spreadsheets": [{"spreadsheet_id": "<spreadsheet-1>", "sheets": [
+                        {"name": "シート1", "sheet_id": 0}]}]}
+        repo = self.make_repo("pseudorepo", {"main.py":
+            f'gc.open_by_key("{keyed}").worksheet("シート_xxx").get("A1")\n'
+            f'gc.open_by_key("{keyed}").worksheet("シート_nope").get("A1")\n'
+            'gc.open_by_key("<spreadsheet-1>").worksheet("シート1").get("A1")\n'
+            f'gc.open_by_key("{BOOK}").worksheet("シート_xxx").get("A1")\n'})
+        manifest, _folder = self.make_gas("pseudogas", {"Code.gs": "function f() {}\n"}, [
+            {"file": "Code.gs", "line": 3, "api": "getSheetByName", "spreadsheet": keyed,
+             "target": "シート_yyy", "resolved": True},
+            {"file": "Code.gs", "line": 5, "api": "getRangeByName", "spreadsheet": keyed,
+             "target": "名前付き範囲_zzz", "resolved": True}])
+        code, ledger, _out = self.run_custom(
+            structures=[self.write_json("keyed.json", doc),
+                        self.write_json("numbered-src.json", numbered)],
+            repos=[repo], manifests=[manifest])
+        self.assertEqual(code, 0)
+        proposals = ledger["proposals"]
+        evidence = [" ".join(p["evidence"]) for p in proposals]
+        # Book and tab match the limited input: no insufficient-input proposal.
+        self.assertFalse(any(p["target"] == keyed and "実IDを特定できません" in p["reason"]
+                             for p in proposals))
+        self.assertFalse(any("main.py:1 get" in text for text in evidence))
+        self.assertFalse(any("Code.gs:3" in text or "Code.gs:5" in text for text in evidence))
+        # The same book with an absent tab is a missing tab, not insufficient input.
+        self.assertTrue(any(p["target"] == keyed
+                            and p["reason"].startswith("参照するタブが構造の入力にありません")
+                            and "main.py:2 get" in " ".join(p["evidence"]) for p in proposals))
+        # The IMPORTRANGE row matches on the book alone and yields no proposal.
+        self.assertFalse(any(p["target"] == keyed
+                             and "シート_aaa -> ?" in " ".join(p["evidence"])
+                             for p in proposals))
+        # Numbered labels stay local to their input document: the Python
+        # reference cannot borrow the numbered structure input.
+        self.assertTrue(any(p["target"] == "<spreadsheet-1>" for p in proposals))
+        # A real ID is never inferred from the pseudonym input.
+        self.assertTrue(any(p["target"] == BOOK and "入力不足" in p["reason"]
+                            and p["command"] is None for p in proposals))
+
+    def test_direct_structure_without_disclosure_judges_real_names(self):
+        # A direct `structure` result has no disclosure field but real names;
+        # the overview still lists a tab the sheets list omits (partial).
+        doc = {"format_version": 2,
+               "extracted_at_utc": "2026-01-01T00:00:00Z",
+               "spreadsheets": [{"spreadsheet_id": BOOK,
+                                 "overview": [{"sheet": "明細", "sheet_id": 0},
+                                              {"sheet": "概要側タブ", "sheet_id": 1}],
+                                 "named_ranges": [{"name": "消費税率", "range": "'明細'!B1"}],
+                                 "sheets": [
+                                     {"name": "明細", "sheet_id": 0, "dependencies": [
+                                         {"reference": "存在しない表", "ranges": ["A1"]},
+                                         {"reference": "概要側タブ", "ranges": ["B1"]}]}]}]}
+        repo = self.make_repo("directrepo", {"main.py":
+            f'gc.open_by_key("{BOOK}").worksheet("無い表").get("A1")\n'
+            f'gc.open_by_key("{BOOK}").worksheet("明細").get("A1")\n'})
+        manifest, _folder = self.make_gas("directgas", {"Code.gs": "function f() {}\n"}, [
+            {"file": "Code.gs", "line": 3, "api": "getRangeByName", "spreadsheet": BOOK,
+             "target": "無い名前", "resolved": False},
+            {"file": "Code.gs", "line": 5, "api": "getSheetByName", "spreadsheet": BOOK,
+             "target": "明細", "resolved": True}])
+        code, ledger, _out = self.run_custom(
+            structures=[self.write_json("direct.json", doc)], repos=[repo],
+            manifests=[manifest])
+        self.assertEqual(code, 0)
+        proposals = ledger["proposals"]
+        missing = [p for p in proposals
+                   if p["reason"].startswith("参照するタブが構造の入力にありません")]
+        evidence = " ".join(" ".join(p["evidence"]) for p in missing)
+        self.assertIn("明細 -> 存在しない表", evidence)
+        self.assertIn("main.py:1 get", evidence)
+        self.assertNotIn("概要側タブ", evidence)
+        self.assertNotIn("main.py:2 get", evidence)
+        self.assertTrue(any("名前付き範囲が構造の入力にありません" in p["reason"]
+                            and "Code.gs:3" in " ".join(p["evidence"]) for p in proposals))
+        self.assertFalse(any("Code.gs:5" in " ".join(p["evidence"]) for p in proposals))
+
+    def test_masked_inventory_without_disclosure_does_not_judge_real_names(self):
+        # Labels in the mask's generated shapes (10-hex book, 24-hex tab)
+        # mark a masked inventory even without the disclosure field, so
+        # real names are never judged against it.
+        doc = {"format_version": 2,
+               "spreadsheets": [{"spreadsheet_id": "<spreadsheet-bbbb222222>", "sheets": [
+                   {"name": "シート_0123456789abcdef01234567", "sheet_id": 0, "dependencies": [
+                       {"reference": "明細", "ranges": ["A1"]}]}]}]}
+        repo = self.make_repo("maskedrepo", {"main.py":
+            'gc.open_by_key("<spreadsheet-bbbb222222>").worksheet("明細").get("A1")\n'})
+        code, ledger, _out = self.run_custom(
+            structures=[self.write_json("masked.json", doc)], repos=[repo])
+        self.assertEqual(code, 0)
+        self.assertEqual(ledger["proposals"], [])
+
+    def test_direct_real_tab_starting_with_sheet_underscore_still_judged(self):
+        # A real tab named シート_売上 is not a generated pseudonym: one such
+        # tab must not disable missing-tab judgement for the whole book.
+        doc = {"format_version": 2,
+               "spreadsheets": [{"spreadsheet_id": BOOK,
+                                 "named_ranges": [{"name": "消費税率", "range": "'明細'!B1"}],
+                                 "sheets": [{"name": "明細", "sheet_id": 0},
+                                            {"name": "シート_売上", "sheet_id": 1}]}]}
+        repo = self.make_repo("underscorerepo", {"main.py":
+            f'gc.open_by_key("{BOOK}").worksheet("無い表").get("A1")\n'
+            f'gc.open_by_key("{BOOK}").worksheet("シート_売上").get("A1")\n'})
+        manifest, _folder = self.make_gas("underscoregas", {"Code.gs": "function f() {}\n"}, [
+            {"file": "Code.gs", "line": 3, "api": "getRangeByName", "spreadsheet": BOOK,
+             "target": "無い名前", "resolved": False}])
+        code, ledger, _out = self.run_custom(
+            structures=[self.write_json("underscore.json", doc)], repos=[repo],
+            manifests=[manifest])
+        self.assertEqual(code, 0)
+        proposals = ledger["proposals"]
+        self.assertTrue(any(p["reason"].startswith("参照するタブが構造の入力にありません")
+                            and "main.py:1 get" in " ".join(p["evidence"]) for p in proposals))
+        self.assertFalse(any("main.py:2 get" in " ".join(p["evidence"]) for p in proposals))
+        self.assertTrue(any("名前付き範囲が構造の入力にありません" in p["reason"]
+                            and "Code.gs:3" in " ".join(p["evidence"]) for p in proposals))
+
+    def test_insert_and_unresolved_gas_refs_keep_book_proposal(self):
+        repo = self.make_repo("bookless", {"main.py":
+            f'gc.open_by_key("{OTHER_BOOK}").add_worksheet("新規表")\n'})
+        manifest, _folder = self.make_gas("booklessgas", {"Code.gs": "function f() {}\n"}, [
+            {"file": "Code.gs", "line": 3, "api": "insertSheet", "spreadsheet": OTHER_BOOK,
+             "target": "新規表", "resolved": True},
+            {"file": "Code.gs", "line": 5, "api": "getRange", "spreadsheet": OTHER_BOOK,
+             "target": "〈未解決シート_abc〉", "resolved": False},
+            {"file": "Code.gs", "line": 7, "api": "getSheetByName", "spreadsheet": OTHER_BOOK,
+             "target": "明細", "resolved": True}])
+        code, ledger, _out = self.run_custom(repos=[repo], manifests=[manifest])
+        self.assertEqual(code, 0)
+        proposals = ledger["proposals"]
+
+        def joined(predicate):
+            return " ".join(" ".join(p["evidence"]) for p in proposals if predicate(p))
+
+        self.assertTrue(any("insertSheet" in p["reason"] for p in proposals))
+        self.assertIn("Code.gs:3", joined(lambda p: "insertSheet" in p["reason"]))
+        self.assertIn("Code.gs:5", joined(lambda p: "未確認の表記" in p["reason"]))
+        for line in ("Code.gs:3", "Code.gs:5", "Code.gs:7"):
+            self.assertTrue(any(p["command"] and OTHER_BOOK in p["command"]
+                                and "GASから参照するブック" in p["reason"]
+                                and line in " ".join(p["evidence"]) for p in proposals), line)
+        self.assertTrue(any(p["command"] and OTHER_BOOK in p["command"]
+                            and "Pythonから参照するブック" in p["reason"]
+                            and "main.py:1 add_worksheet" in " ".join(p["evidence"])
+                            for p in proposals))
+
+    def test_formula_groups_multi_cause_dynamic_warnings_kept(self):
+        # Built from the real formula_groups output: A1 combines a
+        # concatenated IMPORTRANGE with INDIRECT, A2 is IMPORTRANGE alone,
+        # A3 is INDIRECT alone.
+        from spsheet_get.structure import formula_groups, ranges as cell_ranges
+        sheet = {"name": "集計", "sheet_id": 1}
+        links, dynamic = formula_groups(sheet, [
+            (1, 1, '=IMPORTRANGE("x"&A2,"B1")+INDIRECT("y"&C2)'),
+            (2, 1, '=IMPORTRANGE("x"&A2,"B1")'),
+            (3, 1, '=INDIRECT("z"&B2)')])
+        references = {}
+        for ref, row, col in links:
+            key = ("s", ref) if isinstance(ref, str) else (
+                "j", json.dumps(ref, sort_keys=True, ensure_ascii=False))
+            references.setdefault(key, {"reference": ref, "cells": []})["cells"].append((row, col))
+        sheet["dependencies"] = [{"reference": item["reference"],
+                                  "ranges": cell_ranges(item["cells"])}
+                                 for item in references.values()]
+        sheet["dynamic_references"] = dynamic
+        doc = {"format_version": 2, "disclosure": "full",
+               "spreadsheets": [{"spreadsheet_id": BOOK, "sheets": [
+                   sheet, {"name": "明細", "sheet_id": 2}]}]}
+        code, ledger, _out = self.run_custom(structures=[self.write_json("groups.json", doc)])
+        self.assertEqual(code, 0)
+        entries = ledger["dependencies"]
+        imports = [e for e in entries if e["detail"]["category"] == "import"]
+        # Compression is kept: one import row covers both import cells.
+        self.assertEqual([e["detail"]["ranges"] for e in imports], [["A1:A2"]])
+        a1_dynamic = [e for e in entries if e.get("range") == "A1"
+                      and e["detail"]["category"] == "dynamic"]
+        self.assertEqual(len(a1_dynamic), 1)
+        self.assertEqual(a1_dynamic[0]["sheet"], "集計")
+        self.assertEqual(a1_dynamic[0]["detail"]["warnings"], ["IMPORTRANGE", "INDIRECT"])
+        # The IMPORTRANGE-only cell keeps no row of its own (deduplication).
+        self.assertFalse(any(e.get("range") == "A2" for e in entries))
+        a3_dynamic = [e for e in entries if e.get("range") == "A3"
+                      and e["detail"]["category"] == "dynamic"]
+        self.assertEqual([e["detail"]["warnings"] for e in a3_dynamic], [["INDIRECT"]])
+        # No duplicate formula-issue rows for the deduplicated cells.
+        self.assertFalse(any(e["detail"]["category"] == "formula-issue"
+                             and e.get("range") in ("A1", "A2", "A3") for e in entries))
+        proposals = ledger["proposals"]
+        self.assertTrue(any("集計!A1" in " ".join(p["evidence"]) for p in proposals))
+        self.assertTrue(any("集計!A3" in " ".join(p["evidence"]) for p in proposals))
+        self.assertFalse(any("集計!A2" in " ".join(p["evidence"]) for p in proposals))
+
+    def test_created_sheet_write_and_dynamic_range_reason(self):
+        doc = {"format_version": 2, "disclosure": "full",
+               "spreadsheets": [{"spreadsheet_id": BOOK, "sheets": [
+                   {"name": "明細", "sheet_id": 0}]}]}
+        fake = [
+            {"line": 1, "column": 1, "book": BOOK, "book_title": None, "tab": "新規表",
+             "range": "A1", "operation": "write", "method": "update",
+             "resolved": True, "created_sheet": True},
+            {"line": 2, "column": 1, "book": OTHER_BOOK, "book_title": None, "tab": "新規表",
+             "range": "A1", "operation": "write", "method": "update",
+             "resolved": True, "created_sheet": True},
+            {"line": 3, "column": 1, "book": BOOK, "book_title": None, "tab": None,
+             "range": None, "operation": "read", "method": "batchGet",
+             "resolved": False}]
+        with patch("spsheet_get.python_refs.analyze", return_value=fake):
+            code, ledger, _out = self.run_custom(
+                repos=[self.repo], structures=[self.write_json("created.json", doc)])
+        self.assertEqual(code, 0)
+        entries = [e for e in ledger["dependencies"] if e["kind"] == "python"]
+        self.assertTrue(entries[0]["detail"]["created_sheet"])
+        proposals = ledger["proposals"]
+        # Writing to the just-created tab is not a missing tab.
+        self.assertFalse(any(p["reason"].startswith("参照するタブが構造の入力にありません")
+                             and "main.py:1 update" in " ".join(p["evidence"])
+                             for p in proposals))
+        self.assertTrue(any("作成したタブへの参照" in p["reason"]
+                            and "main.py:1 update" in " ".join(p["evidence"])
+                            for p in proposals))
+        # Other proposals are kept: the book without structure is still proposed.
+        self.assertTrue(any(p["command"] and OTHER_BOOK in p["command"]
+                            and "main.py:2 update" in " ".join(p["evidence"])
+                            for p in proposals))
+        # A dynamic batch range gets a range reason, not a tab reason.
+        dynamic_range = [p for p in proposals
+                         if "main.py:3 batchGet" in " ".join(p["evidence"])]
+        self.assertEqual(len(dynamic_range), 1)
+        self.assertIn("範囲が動的に決まる", dynamic_range[0]["reason"])
+        self.assertNotIn("タブ名が動的に決まる", dynamic_range[0]["reason"])
+
+    def test_api_dynamic_range_reason_distinguished_from_worksheet_tab(self):
+        # values() API calls carry no tab: a dynamic range leaves sheet and
+        # range both None and must get the range reason, while a worksheet
+        # call with a dynamic tab (and a literal range) keeps the tab reason.
+        doc = {"format_version": 2, "disclosure": "full",
+               "spreadsheets": [{"spreadsheet_id": BOOK, "sheets": [
+                   {"name": "明細", "sheet_id": 0}]}]}
+        repo = self.make_repo("apiranges", {"main.py":
+            f'svc.spreadsheets().values().get(spreadsheetId="{BOOK}", range=dynamic_range)\n'
+            f'svc.spreadsheets().values().update(spreadsheetId="{BOOK}", range=dynamic_range, values=[[1]])\n'
+            f'svc.spreadsheets().values().append(spreadsheetId="{BOOK}", range=dynamic_range, values=[[1]])\n'
+            f'gc.open_by_key("{BOOK}").worksheet(tab_name).get("A1")\n'
+            f'gc.open_by_key("{BOOK}").worksheet(tab_name).append_row([1])\n'})
+        code, ledger, _out = self.run_custom(
+            repos=[repo], structures=[self.write_json("apiranges.json", doc)])
+        self.assertEqual(code, 0)
+        proposals = ledger["proposals"]
+
+        def reasons_for(evidence):
+            return [p["reason"] for p in proposals if evidence in " ".join(p["evidence"])]
+
+        for line, api in ((1, "get"), (2, "update"), (3, "append")):
+            reasons = reasons_for(f"main.py:{line} {api}")
+            self.assertEqual(len(reasons), 1, (line, reasons))
+            self.assertIn("範囲が動的に決まる", reasons[0])
+            self.assertNotIn("タブ名が動的に決まる", reasons[0])
+        for line, api in ((4, "get"), (5, "append_row")):
+            reasons = reasons_for(f"main.py:{line} {api}")
+            self.assertEqual(len(reasons), 1, (line, reasons))
+            self.assertIn("タブ名が動的に決まる", reasons[0])
+            self.assertNotIn("範囲が動的に決まるため参照先の範囲を", reasons[0])
+
+    def test_importrange_only_dynamic_warning_kept_on_import_row(self):
+        # From the real formula_groups: A1 wraps INDIRECT in IMPORTRANGE,
+        # A2 concatenates the IMPORTRANGE URL. A2's dynamic row dedupes into
+        # the import row, which must keep the warning and the cell ranges.
+        from spsheet_get.structure import formula_groups, ranges as cell_ranges
+        sheet = {"name": "集計", "sheet_id": 1}
+        links, dynamic = formula_groups(sheet, [
+            (1, 1, '=IMPORTRANGE(INDIRECT("元"),"B1")'),
+            (2, 1, '=IMPORTRANGE("https://example.invalid/" & A1,"B1")')])
+        references = {}
+        for ref, row, col in links:
+            key = ("s", ref) if isinstance(ref, str) else (
+                "j", json.dumps(ref, sort_keys=True, ensure_ascii=False))
+            references.setdefault(key, {"reference": ref, "cells": []})["cells"].append((row, col))
+        sheet["dependencies"] = [{"reference": item["reference"],
+                                  "ranges": cell_ranges(item["cells"])}
+                                 for item in references.values()]
+        sheet["dynamic_references"] = dynamic
+        doc = {"format_version": 2, "disclosure": "full",
+               "spreadsheets": [{"spreadsheet_id": BOOK, "sheets": [
+                   sheet, {"name": "明細", "sheet_id": 2}]}]}
+        code, ledger, _out = self.run_custom(structures=[self.write_json("importwarn.json", doc)])
+        self.assertEqual(code, 0)
+        entries = ledger["dependencies"]
+        imports = [e for e in entries if e["detail"]["category"] == "import"]
+        self.assertEqual([e["detail"]["ranges"] for e in imports], [["A1:A2"]])
+        self.assertEqual(imports[0]["detail"].get("warnings"), ["IMPORTRANGE"])
+        self.assertEqual(imports[0]["detail"]["origin_sheet"], "集計")
+        # A1 names two causes (IMPORTRANGE and INDIRECT), so its dynamic row
+        # is kept with both warnings; the concatenated A2 dedupes into the
+        # import row above, which now carries the IMPORTRANGE warning.
+        a1_dynamic = [e for e in entries if e["detail"]["category"] == "dynamic"]
+        self.assertEqual([(e["range"], e["detail"]["warnings"]) for e in a1_dynamic],
+                         [("A1", ["IMPORTRANGE", "INDIRECT"])])
+        self.assertFalse(any(e.get("range") == "A2" for e in entries))
+        self.assertFalse(any(e["detail"]["category"] == "formula-issue"
+                             and e.get("range") in ("A1", "A2") for e in entries))
+        proposals = ledger["proposals"]
+        self.assertFalse(any("集計!A2" in " ".join(p["evidence"]) for p in proposals))
+
 
 if __name__ == "__main__":
     unittest.main()

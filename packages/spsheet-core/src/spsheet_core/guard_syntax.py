@@ -19,9 +19,33 @@ class Command:
     stdin: str | None = None
     # Parameter names are strings. Each value group occupies one positional slot.
     ps_args: tuple[str | tuple[str, ...], ...] | None = None
+    # Bash prefix assignments (FOO=bar cmd): they apply only to this command.
+    env: tuple[str, ...] = ()
+
+
+def _env_assignment_values(source):
+    """Literal values of $env:NAME = value and SetEnvironmentVariable calls.
+
+    The PowerShell parser records only the left side of an assignment, so the
+    value a later command would see (for example PYTHONPATH) is read from the
+    literal assignment text here. Nothing is evaluated.
+    """
+    import re
+
+    values = {}
+    quoted = r"(?:'([^']*)'|\"([^\"]*)\"|([^\s;|&]+))"
+    for name, single, double, bare in re.findall(
+            r"\$env:([A-Za-z_]\w*)\s*=\s*" + quoted, source, re.IGNORECASE):
+        values[name.casefold()] = next(v for v in (single, double, bare) if v is not None)
+    for name, single, double, bare in re.findall(
+            r"SetEnvironmentVariable\(\s*(?:'|\")([A-Za-z_]\w*)(?:'|\")\s*,\s*" + quoted,
+            source, re.IGNORECASE):
+        values[name.casefold()] = next(v for v in (single, double, bare) if v is not None)
+    return values
 
 
 def powershell(source):
+    env_values = _env_assignment_values(source)
     try:
         result = subprocess.run(
             ["pwsh", "-NoLogo", "-NoProfile", "-NonInteractive", "-File",
@@ -55,6 +79,10 @@ def powershell(source):
             yield Command(words, entry.get("stdin"), tuple(args))
         else:
             key, value = next(iter(entry.items()))
+            if key == "assignment":
+                name = value.lstrip("$").casefold().removeprefix("env:").strip("\\/")
+                if (found := env_values.get(name)) is not None:
+                    value = f"{value}={found}"
             yield Command((":" + key, value))
 
 
@@ -74,26 +102,44 @@ def bash(source):
             return text[1:-1].replace('\\"', '"') if node.type == "string" else text[1:-1]
         return text
 
+    def assignment_text(node):
+        name_node = node.child_by_field_name("name")
+        value_node = node.child_by_field_name("value")
+        name = literal(name_node) if name_node else ""
+        return f"{name}={literal(value_node)}" if value_node else name
+
+    # Prefix assignments of a command are attached to it (Command.env) instead
+    # of being yielded after it, so they apply only to that command.
+    prefixed: set[int] = set()
     todo = [root]
     while todo:
         node = todo.pop()
+        if id(node) in prefixed:
+            continue
         todo.extend(reversed(node.named_children))
         if node.type == "command":
             name = node.child_by_field_name("name")
             args = node.children_by_field_name("argument")
+            assignments = []
+            for child in node.named_children:
+                if child.type == "variable_assignment":
+                    assignments.append(assignment_text(child))
+                    prefixed.add(id(child))
+                    prefixed.update(id(sub) for sub in child.named_children)
             body = None
             if node.parent.type == "redirected_statement":
                 for redirect in node.parent.named_children:
                     if redirect.type == "heredoc_redirect":
                         body = next((literal(n) for n in redirect.named_children if n.type == "heredoc_body"), "")
-            yield Command((literal(name.named_children[0]), *map(literal, args)), body)
+            yield Command((literal(name.named_children[0]), *map(literal, args)), body,
+                          None, tuple(assignments))
         elif node.type == "file_redirect":
             target = node.child_by_field_name("destination")
             if target and not target.text.isdigit():
                 yield Command((":output" if b">" in node.text[:target.start_byte-node.start_byte] else ":input",
                                literal(target)))
         elif node.type == "variable_assignment":
-            yield Command((":assignment", literal(node.child_by_field_name("name"))))
+            yield Command((":assignment", assignment_text(node)))
         elif node.type == "variable_name":
             yield Command((":variable", literal(node)))
         elif node.type in {"declaration_command", "unset_command"}:
@@ -153,7 +199,7 @@ def python_facts(source):
                 return str(Path(left) / right)
             return None
         if isinstance(node, ast.Call):
-            name = dotted(node.func)
+            name = resolve(dotted(node.func))
             if name in {"Path.home", "pathlib.Path.home"} and not node.args:
                 return "~"
             if name in {"Path", "pathlib.Path", "os.path.join", "posixpath.join", "ntpath.join"} and node.args:
@@ -181,6 +227,18 @@ def python_facts(source):
             node = node.value
         return ".".join([node.id, *reversed(parts)]) if isinstance(node, ast.Name) else ""
 
+    # Local import bindings: `import runpy as rp` binds rp, and
+    # `from runpy import run_path as rp` binds rp to runpy.run_path. Call
+    # names are resolved through the first component only; no flow analysis.
+    bindings: dict[str, str] = {}
+
+    def resolve(name):
+        if not name:
+            return ""
+        head, sep, tail = name.partition(".")
+        full = bindings.get(head)
+        return full + sep + tail if full and sep else (full or name)
+
     def argv(node):
         """A literal command line: a list of strings, or one string split like a shell would."""
         import shlex
@@ -198,20 +256,33 @@ def python_facts(source):
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             modules.update(alias.name for alias in node.names)
+            for alias in node.names:
+                if alias.asname:
+                    bindings[alias.asname] = alias.name
+                else:
+                    bindings.setdefault(alias.name.partition(".")[0], alias.name.partition(".")[0])
         elif isinstance(node, ast.ImportFrom):
-            modules.update(f"{node.module}.{alias.name}" for alias in node.names)
-        elif isinstance(node, ast.Call):
-            name = dotted(node.func)
+            for alias in node.names:
+                full = f"{node.module}.{alias.name}" if node.module else alias.name
+                modules.add(full)
+                bindings[alias.asname or alias.name] = full
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            name = resolve(dotted(node.func))
             if name:
                 modules.add(name)
             keywords = {kw.arg: kw.value for kw in node.keywords}
-            if name in {"__import__", "importlib.import_module", "runpy.run_module"}:
-                if value := string(node.args[0] if node.args else None):
+            first = node.args[0] if node.args else None
+            if name in {"__import__", "importlib.__import__", "builtins.__import__",
+                        "importlib.import_module"}:
+                if value := string(first or keywords.get("name")):
+                    modules.add(value)
+            elif name == "runpy.run_module":
+                if value := string(first or keywords.get("mod_name")):
                     modules.add(value)
             elif name == "runpy.run_path":
-                if path := literal_path(node.args[0] if node.args else None):
+                if path := literal_path(first or keywords.get("path_name") or keywords.get("path")):
                     files.append((path, False))
-            first = node.args[0] if node.args else None
             owner = node.func.value if isinstance(node.func, ast.Attribute) else None
             method = getattr(node.func, "attr", "")
             if name in {"open", "io.open"}:
@@ -230,7 +301,7 @@ def python_facts(source):
                     if method in {"rename", "replace"} and (dest := literal_path(first or keywords.get("target"))):
                         files.append((dest, True))
             if name in {"urlopen", "urllib.request.urlopen", "urllib.request.Request"} or (
-                    dotted(owner) in {"requests", "httpx", "session", "client"}
+                    resolve(dotted(owner)) in {"requests", "httpx", "session", "client"}
                     and method in {"get", "post", "put", "patch", "delete", "request"}):
                 url = node.args[1] if method == "request" and len(node.args) > 1 else first
                 if value := string(url or keywords.get("url")):

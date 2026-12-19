@@ -467,15 +467,40 @@ class AuthorizedTransportTest(unittest.TestCase):
 
     def test_main_default_output_collision_same_instant(self):
         with tempfile.TemporaryDirectory() as folder, private_dir(folder):
-            for _ in range(2):
+            stem = inventory.default_output_path(NOW).stem
+            for _ in range(3):
                 with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
                     code = inventory.main(
                         [], credentials_loader=lambda *_args, **_kwargs: object(),
                         transport_factory=lambda _credentials: FakeTransport(), now=NOW)
                 self.assertEqual(code, 0)
             saved = sorted(Path(folder).glob("inventory-*.json"))
-            self.assertEqual(len(saved), 2)
-            self.assertNotEqual(saved[0], saved[1])
+            self.assertEqual({path.name for path in saved},
+                             {f"{stem}.json", f"{stem}-2.json", f"{stem}-3.json"})
+            for path in saved:
+                self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["format_version"],
+                                 inventory.FORMAT_VERSION)
+
+    def test_fresh_default_output_path_numbers_from_original_stem(self):
+        with tempfile.TemporaryDirectory() as folder, private_dir(folder):
+            folder = Path(folder)
+            base = inventory.default_output_path(NOW)
+            for suffix in ("", "-2", "-3"):
+                base.with_name(f"{base.stem}{suffix}{base.suffix}").write_text(
+                    "old", encoding="utf-8")
+            fresh = inventory._fresh_default_output_path(NOW)
+            self.assertEqual(fresh.name, f"{base.stem}-4{base.suffix}")
+            for suffix in ("", "-2", "-3"):
+                self.assertEqual(
+                    (folder / f"{base.stem}{suffix}{base.suffix}").read_text(
+                        encoding="utf-8"), "old")
+        with tempfile.TemporaryDirectory() as folder, private_dir(folder):
+            base = inventory.default_output_path(NOW)
+            for suffix in ("", "-3"):
+                base.with_name(f"{base.stem}{suffix}{base.suffix}").write_text(
+                    "old", encoding="utf-8")
+            self.assertEqual(inventory._fresh_default_output_path(NOW).name,
+                             f"{base.stem}-2{base.suffix}")
 
     def test_load_rejects_credential_paths_outside_private_dir(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -494,24 +519,50 @@ class AuthorizedTransportTest(unittest.TestCase):
         for credentials in (
                 SimpleNamespace(scopes=None, granted_scopes=None),
                 SimpleNamespace(scopes=[], granted_scopes=[]),
+                # 明示的な空・部分許可は，要求範囲へのfallbackで通過させない．
+                SimpleNamespace(scopes=inventory.SCOPES, granted_scopes=[]),
+                SimpleNamespace(scopes=inventory.SCOPES, granted_scopes=""),
+                SimpleNamespace(scopes=None, granted_scopes=[]),
                 SimpleNamespace(scopes=inventory.SCOPES, granted_scopes=inventory.BASE_SCOPES),
+                SimpleNamespace(scopes=inventory.SCOPES,
+                                granted_scopes=" ".join(inventory.BASE_SCOPES)),
                 SimpleNamespace(scopes=inventory.BASE_SCOPES, granted_scopes=None)):
             with self.assertRaises(inventory.InventoryError):
                 inventory._require_scopes(credentials, inventory.SCOPES)
         inventory._require_scopes(
             SimpleNamespace(scopes=None, granted_scopes=inventory.SCOPES), inventory.SCOPES)
+        # granted_scopesの省略（None・属性なし）は，同意し直しを避けるため
+        # 要求・記録されたscopesで検証する．
         inventory._require_scopes(
             SimpleNamespace(scopes=inventory.SCOPES, granted_scopes=None), inventory.SCOPES)
-        # granted_scopesが空なら同意範囲と取得範囲が同じというgoogle-authの意味で検証する．
         inventory._require_scopes(
-            SimpleNamespace(scopes=inventory.SCOPES, granted_scopes=[]), inventory.SCOPES)
+            SimpleNamespace(scopes=inventory.SCOPES), inventory.SCOPES)
+        inventory._require_scopes(
+            SimpleNamespace(scopes=None, granted_scopes=" ".join(inventory.SCOPES)),
+            inventory.SCOPES)
         inventory._require_scopes(
             SimpleNamespace(scopes=inventory.BASE_SCOPES, granted_scopes=None),
             inventory.BASE_SCOPES)
 
+    def test_require_scopes_matches_installed_google_auth_shape(self):
+        from google.oauth2.credentials import Credentials as GoogleCredentials
+        inventory._require_scopes(
+            GoogleCredentials("synthetic-token", scopes=list(inventory.SCOPES),
+                              granted_scopes=None), inventory.SCOPES)
+        inventory._require_scopes(
+            GoogleCredentials("synthetic-token", scopes=list(inventory.SCOPES),
+                              granted_scopes=" ".join(inventory.SCOPES)), inventory.SCOPES)
+        for granted in ([], list(inventory.BASE_SCOPES)):
+            with self.assertRaises(inventory.InventoryError):
+                inventory._require_scopes(
+                    GoogleCredentials("synthetic-token", scopes=list(inventory.SCOPES),
+                                      granted_scopes=granted), inventory.SCOPES)
+
     def test_initial_consent_is_verified_before_saving(self):
         for granted, should_save in ((inventory.BASE_SCOPES, False),
-                                     (inventory.SCOPES, True)):
+                                     ([], False), ("", False),
+                                     (inventory.SCOPES, True), (None, True),
+                                     (" ".join(inventory.SCOPES), True)):
             with self.subTest(should_save=should_save), \
                     tempfile.TemporaryDirectory() as folder, private_dir(folder):
                 folder = Path(folder)
@@ -535,18 +586,20 @@ class AuthorizedTransportTest(unittest.TestCase):
                         self.assertFalse((folder / "token.json").exists())
 
     def test_reloaded_insufficient_token_is_not_refreshed_or_overwritten(self):
-        with tempfile.TemporaryDirectory() as folder, private_dir(folder):
-            folder = Path(folder)
-            token = folder / "token.json"
-            token.write_text("original-token", encoding="utf-8")
-            fake = FakeOAuthCredentials(inventory.BASE_SCOPES, valid=False, expired=True)
-            with patch(
-                    "google.oauth2.credentials.Credentials.from_authorized_user_file",
-                    return_value=fake):
-                with self.assertRaises(inventory.InventoryError):
-                    inventory.load_user_credentials(folder / "credentials.json", token)
-            self.assertFalse(fake.refreshed)
-            self.assertEqual(token.read_text(encoding="utf-8"), "original-token")
+        for granted in (inventory.BASE_SCOPES, [], ""):
+            with self.subTest(granted=granted), \
+                    tempfile.TemporaryDirectory() as folder, private_dir(folder):
+                folder = Path(folder)
+                token = folder / "token.json"
+                token.write_text("original-token", encoding="utf-8")
+                fake = FakeOAuthCredentials(granted, valid=False, expired=True)
+                with patch(
+                        "google.oauth2.credentials.Credentials.from_authorized_user_file",
+                        return_value=fake):
+                    with self.assertRaises(inventory.InventoryError):
+                        inventory.load_user_credentials(folder / "credentials.json", token)
+                self.assertFalse(fake.refreshed)
+                self.assertEqual(token.read_text(encoding="utf-8"), "original-token")
 
     def test_refreshed_token_is_verified_before_saving(self):
         with tempfile.TemporaryDirectory() as folder, private_dir(folder):
@@ -576,6 +629,32 @@ class AuthorizedTransportTest(unittest.TestCase):
             self.assertIs(loaded, fake)
             self.assertTrue(fake.refreshed)
             self.assertEqual(token.read_text(encoding="utf-8"), '{"token": "saved-token"}')
+        with tempfile.TemporaryDirectory() as folder, private_dir(folder):
+            folder = Path(folder)
+            token = folder / "token.json"
+            token.write_text("original-token", encoding="utf-8")
+            fake = FakeOAuthCredentials(inventory.SCOPES, valid=False, expired=True)
+            fake.on_refresh = lambda credentials: setattr(credentials, "granted_scopes", [])
+            with patch(
+                    "google.oauth2.credentials.Credentials.from_authorized_user_file",
+                    return_value=fake):
+                with self.assertRaises(inventory.InventoryError):
+                    inventory.load_user_credentials(folder / "credentials.json", token)
+            self.assertTrue(fake.refreshed)
+            self.assertEqual(token.read_text(encoding="utf-8"), "original-token")
+        with tempfile.TemporaryDirectory() as folder, private_dir(folder):
+            folder = Path(folder)
+            token = folder / "token.json"
+            token.write_text("original-token", encoding="utf-8")
+            fake = FakeOAuthCredentials(None, valid=False, expired=True)
+            with patch(
+                    "google.oauth2.credentials.Credentials.from_authorized_user_file",
+                    return_value=fake):
+                loaded = inventory.load_user_credentials(
+                    folder / "credentials.json", token)
+            self.assertIs(loaded, fake)
+            self.assertTrue(fake.refreshed)
+            self.assertEqual(token.read_text(encoding="utf-8"), '{"token": "saved-token"}')
 
     def test_token_file_scopes_are_verified_as_recorded(self):
         def token_file(folder, scopes=None):
@@ -591,9 +670,10 @@ class AuthorizedTransportTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder, private_dir(folder):
             folder = Path(folder)
-            with self.assertRaises(inventory.InventoryError):
-                inventory.load_user_credentials(
-                    folder / "credentials.json", token_file(folder))
+            for recorded in (None, [], list(inventory.BASE_SCOPES)):
+                with self.assertRaises(inventory.InventoryError):
+                    inventory.load_user_credentials(
+                        folder / "credentials.json", token_file(folder, recorded))
             credentials = inventory.load_user_credentials(
                 folder / "credentials.json", token_file(folder, list(inventory.SCOPES)))
             self.assertEqual(credentials.token, "synthetic-token")

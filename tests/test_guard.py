@@ -687,7 +687,7 @@ class ProtectionTest(HookCase):
             sh("python -m scripts.inventory --script-id synthetic"), sh("uv run -m scripts.inventory"),
             sh("./scripts/inventory.py --script-id synthetic"), sh("scripts/inventory.py"),
             sh("python scripts//inventory.py"), sh("python scripts/./inventory.py"),
-            sh("python inventory.py"), ps(r"scripts\inventory.py --script-id x"),
+            ps(r"scripts\inventory.py --script-id x"),
             ps(r"& .\scripts\inventory.py"), codex("python", "-m", "scripts.inventory"),
             codex("./scripts/inventory.py"),
             # Inline execution of the module is a run, in both modes.
@@ -702,6 +702,45 @@ class ProtectionTest(HookCase):
             sh("uv run --directory . python scripts/inventory.py"),
             sh("python scripts/inventory.pyw"), sh("uv run scripts/inventory.pyw"),
             sh("pythonw scripts/inventory.py"),
+            # Keyword arguments and aliases reach the same dynamic imports.
+            sh('python -c "import importlib; importlib.import_module(name=\'scripts.inventory\')"'),
+            sh('python -c "__import__(name=\'scripts.inventory\')"'),
+            sh('python -c "import runpy; runpy.run_module(mod_name=\'scripts.inventory\')"'),
+            sh('python -c "import runpy; runpy.run_path(path_name=\'scripts/inventory.py\')"'),
+            sh('python -c "from importlib import import_module; import_module(\'scripts.inventory\')"'),
+            sh('python -c "from importlib import import_module as im; im(name=\'scripts.inventory\')"'),
+            sh('python -c "import importlib as il; il.import_module(\'scripts.inventory\')"'),
+            sh('python -c "from runpy import run_path; run_path(\'scripts/inventory.py\')"'),
+            sh('python -c "from runpy import run_module as rm; rm(mod_name=\'scripts.inventory\')"'),
+            sh('python -c "import runpy as rp; rp.run_path(path_name=\'scripts/inventory.py\')"'),
+            sh('python -c "from scripts import inventory as inv; inv.main()"'),
+            sh('python -c "import scripts.inventory as inv; inv.main()"'),
+            # An absolute path is this script from any working folder.
+            (sh("python " + REPO + "/scripts/inventory.py") | {"cwd": "C:/other/project"}),
+            (sh('python -c "import runpy; runpy.run_path(\'' + REPO + '/scripts/inventory.py\')"')
+             | {"cwd": "C:/other/project"}),
+            (sh('python -c "import runpy; runpy.run_path(path_name=\'' + REPO + '/scripts/inventory.py\')"')
+             | {"cwd": "C:/other/project"}),
+            # cd moves the folder the next command runs from.
+            (sh("cd " + REPO + " && python scripts/inventory.py") | {"cwd": "C:/other/project"}),
+            (sh("cd " + REPO + " && python -m scripts.inventory") | {"cwd": "C:/other/project"}),
+            (sh("cd " + REPO + "/scripts && python inventory.py") | {"cwd": "C:/other/project"}),
+            (sh('cd ' + REPO + ' && python -c "import scripts.inventory"') | {"cwd": "C:/other/project"}),
+            (ps("Set-Location " + REPO + "; python scripts/inventory.py") | {"cwd": "C:/other/project"}),
+            (ps("cd " + REPO + "; python -m scripts.inventory") | {"cwd": "C:/other/project"}),
+            # An explicit PYTHONPATH reaching the script works from anywhere.
+            (sh("PYTHONPATH=" + REPO + " python -m scripts.inventory") | {"cwd": "C:/other/project"}),
+            (sh("PYTHONPATH=" + REPO + "/scripts python -m inventory") | {"cwd": "C:/other/project"}),
+            (sh("env PYTHONPATH=" + REPO + " python -m scripts.inventory") | {"cwd": "C:/other/project"}),
+            (sh("PYTHONPATH=" + REPO + " uv run -m scripts.inventory") | {"cwd": "C:/other/project"}),
+            (sh('PYTHONPATH=' + REPO + ' python -c "import scripts.inventory"') | {"cwd": "C:/other/project"}),
+            (sh("export PYTHONPATH=" + REPO + "; python -m scripts.inventory") | {"cwd": "C:/other/project"}),
+            (ps("$env:PYTHONPATH='" + REPO + "'; python -m scripts.inventory") | {"cwd": "C:/other/project"}),
+            (ps("$env:PYTHONPATH='" + REPO + "/scripts'; python -m inventory") | {"cwd": "C:/other/project"}),
+            (sh("PYTHONPATH=" + REPO + "/scripts; python -m inventory") | {"cwd": "C:/other/project"}),
+            (sh('bash -c "cd ' + REPO + ' && python -m scripts.inventory"') | {"cwd": "C:/other/project"}),
+            sh('python -c "import subprocess as sp; sp.run([\'python\',\'-m\',\'scripts.inventory\'])"'),
+            sh("python -c \"from subprocess import run; run(['python','scripts/inventory.py'])\""),
         ]])
         self.check([(event, ALLOW, ALLOW) for event in [
             sh("clasp --help"), ps("clasp pull -h"), sh("git grep -n 'clasp pull' docs"),
@@ -717,6 +756,17 @@ class ProtectionTest(HookCase):
             sh("python -m scripts.inventory --help"), sh("./scripts/inventory.py --help"),
             sh('python -c "import runpy; runpy.run_path(\'other.py\')"'),
             sh("python tools/inventory.py"),
+            # A same-named script at the repository root or in another folder
+            # under it is not this repository's scripts/inventory.py.
+            sh("python inventory.py"),
+            (sh("python inventory.py") | {"cwd": REPO + "/tools"}),
+            sh("cd tools && python inventory.py"),
+            # A PYTHONPATH that does not reach the script changes nothing.
+            (sh("PYTHONPATH=C:/other/project python -m scripts.inventory") | {"cwd": "C:/other/project"}),
+            (sh("PYTHONPATH=" + REPO + " python -m inventory") | {"cwd": "C:/other/project"}),
+            (sh("PYTHONPATH=" + REPO + "/scripts python -m scripts.inventory") | {"cwd": "C:/other/project"}),
+            # cd out of the repository leaves the same-named module outside this entry.
+            (sh("cd C:/other/project && python -m inventory") | {"cwd": REPO}),
             # A same-named script outside this repository is not this human-only entry.
             sh("python C:/other/project/scripts/inventory.py"),
             sh("python scripts/inventory.py") | {"cwd": "C:/other/project"},
@@ -732,10 +782,6 @@ class ProtectionTest(HookCase):
 
     def test_inventory_results_and_credentials_are_private(self):
         self.check([(event, reason, reason) for event, reason in [
-            (claude("Read", file_path="inventory-20261219.json"), "棚卸しの結果"),
-            (claude("Read", file_path="output/inventory-20261219.json"), "棚卸しの結果"),
-            (sh("cat inventory-20261219.json"), "棚卸しの結果"),
-            (claude("Write", file_path="inventory-20261219.json", content="{}"), "棚卸しの結果"),
             (claude("Read", file_path=HOME + "/.spsheet-auto/inventory/inventory-20261219.json"),
              "許可・承認"),
             (claude("Read", file_path=HOME + "/.spsheet-auto/inventory/credentials.json"),
@@ -747,6 +793,8 @@ class ProtectionTest(HookCase):
             (sh("cat inventory.json"), "棚卸しの結果"),
             (claude("Read", file_path="inventory-20261219T123456123456Z.json"), "棚卸しの結果"),
             (claude("Read", file_path="inventory-20261219T123456123456Z-2.json"), "棚卸しの結果"),
+            # The old fresh-path loop stacked counters (…Z-2-3); those files count too.
+            (claude("Read", file_path="inventory-20261219T123456123456Z-2-3.json"), "棚卸しの結果"),
             # A space in the name does not exempt a file in the private folder.
             (claude("Read", file_path=HOME + "/.spsheet-auto/inventory/token file.json"),
              "許可・承認"),
@@ -760,6 +808,12 @@ class ProtectionTest(HookCase):
             sh("cat inventory.py"),
             # Non-default names are not inventory results or credentials by name alone.
             claude("Read", file_path="inventory-data.json"),
+            # The script never generates a date-only name, so it is not a result by name.
+            claude("Read", file_path="inventory-20261219.json"),
+            claude("Read", file_path="output/inventory-20261219.json"),
+            sh("cat inventory-20261219.json"),
+            claude("Write", file_path="inventory-20261219.json", content="{}"),
+            claude("Read", file_path="inventory-20261219-2.json"),
             claude("Read", file_path="inventory-my file.json"),
             claude("Read", file_path="token file.json"),
             claude("Read", file_path="credentials backup.json"),
@@ -777,6 +831,12 @@ class ProtectionTest(HookCase):
                     content="#!/usr/bin/env python\nimport scripts.inventory\ninventory.main()\n"),
              "人だけ", ALLOW),
             (claude("Write", file_path="wrapper", content="from scripts import inventory\n"),
+             "人だけ", ALLOW),
+            (claude("Write", file_path="probe.py",
+                    content="from importlib import import_module as im\nim(name='scripts.inventory')\n"),
+             "人だけ", ALLOW),
+            (claude("Write", file_path="probe.py",
+                    content="import runpy as rp\nrp.run_path(path_name='scripts/inventory.py')\n"),
              "人だけ", ALLOW),
             (claude("Edit", file_path="wrapper", old_string="a", new_string="import inventory\n"),
              "人だけ", ALLOW),

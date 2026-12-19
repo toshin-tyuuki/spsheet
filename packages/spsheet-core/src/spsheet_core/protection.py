@@ -37,12 +37,16 @@ KEY_FILE = re.compile(r"\.(?:pem|key|p12|pfx)$")
 # Permissions, approvals, history and personal saves (~/.spsheet-auto), and the receiver's session key.
 APP_STATE = re.compile(_EDGE + r"\.spsheet-(?:auto|receiver)(?![\w-])")
 # Inventory results list many files at once; keep them out of AI disclosure.
-# Only the script's default names count: bare inventory.json and the
-# date/timestamp forms it generates (with an optional rerun counter).
+# Only the script's generated names count: bare inventory.json and the
+# timestamp form it generates (%Y%m%dT%H%M%S%fZ), with rerun counters.
+# The counters may repeat (…Z-2-3): the old fresh-path loop appended each
+# new counter to the already-suffixed stem, so those files exist too.
+# A date-only name (inventory-20261219.json) is never generated, so it is
+# not a result by name alone.
 # inventory-data.json and other inventory-*.json names stay readable by name;
 # results saved under the private default folder are denied by APP_STATE.
 INVENTORY_OUTPUT = re.compile(
-    _EDGE + r"inventory(?:-\d{8}(?:t\d{6}(?:\d+)?z(?:-\d+)?)?)?\.json" + _END)
+    _EDGE + r"inventory(?:-\d{8}t\d{6}(?:\d+)?z(?:-\d+)*)?\.json" + _END)
 # Legacy cell exports carry no record of a human releasing them. Project names may contain spaces.
 REVIEWED = re.compile(_EDGE + r"(?:projects/[^/\n]+/reviewed(?:/|\s|$)|output/reviewed-cells[^/\n]*\.json)")
 # Released cell values and Apps Script sources: readable, but only the release step writes them.

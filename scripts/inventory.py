@@ -432,9 +432,12 @@ def _scope_set(value):
 
 def _require_scopes(credentials, required):
     # granted_scopesは実際に同意された範囲，scopesは取得時に使った範囲である（google-auth）．
-    # granted_scopesが空なら同意範囲と取得範囲が同じとみなす．どちらも無ければ不足とする．
-    effective = (_scope_set(getattr(credentials, "granted_scopes", None))
-                 or _scope_set(getattr(credentials, "scopes", None)))
+    # granted_scopesがNone（属性なしを含む）場合は，トークン再読込で保存されない，
+    # サーバーが範囲を返さない等の省略であるためfallbackするが，明示的な空・部分許可は
+    # その範囲どおりに判定し，要求範囲で通過させない．
+    granted = getattr(credentials, "granted_scopes", None)
+    effective = (_scope_set(getattr(credentials, "scopes", None)) if granted is None
+                 else _scope_set(granted))
     if not set(required) <= effective:
         raise InventoryError(
             "トークンの権限が不足しています．トークンを削除し，人だけで再実行してください．")
@@ -498,10 +501,11 @@ def default_output_path(now=None):
 
 def _fresh_default_output_path(now=None):
     path = default_output_path(now)
+    stem, suffix = path.stem, path.suffix
     counter = 1
     while os.path.lexists(path):
         counter += 1
-        path = path.with_name(f"{path.stem}-{counter}{path.suffix}")
+        path = path.with_name(f"{stem}-{counter}{suffix}")
     return path
 
 

@@ -401,6 +401,127 @@ gspread.oauth().open('台帳2')
         self.assertEqual([r["book_title"] for r in by_method(analyze(from_import), "create")],
                          ["New"])
 
+    def test_dynamic_api_range_stays_unresolved_despite_option_literals(self):
+        book = "syntheticbook1234567890"
+        sources = [
+            f"service.spreadsheets().values().get(spreadsheetId='{book}', range=dynamic)",
+            f"service.spreadsheets().values().get('{book}', dynamic_range)",
+            f"service.spreadsheets().values().update('{book}', dynamic_range, 'RAW', [['ABC123']])",
+            f"service.spreadsheets().values().update(spreadsheetId='{book}', range=dynamic_range, valueInputOption='RAW', body={{}})",
+            f"service.spreadsheets().values().append('{book}', dynamic_range, 'RAW', {{'values': [['x']]}})",
+            f"service.spreadsheets().values().batchGet('{book}', dynamic_ranges)",
+            f"service.spreadsheets().values().clear('{book}', dynamic_range)",
+            f"vals = service.spreadsheets().values()\nvals.get(spreadsheetId='{book}', range=dynamic)",
+        ]
+        for source in sources:
+            with self.subTest(source=source):
+                refs = analyze(source)
+                self.assertEqual(len(refs), 1, refs)
+                self.assertEqual(
+                    [(r["range"], r["tab"], r["resolved"], r["created_sheet"]) for r in refs],
+                    [(None, None, False, False)])
+        env_refs = analyze(
+            "import os\n"
+            "service.spreadsheets().values().get("
+            "spreadsheetId=os.environ['BOOK_ID'], range=dynamic)")
+        self.assertEqual([r["env_names"] for r in env_refs], [["BOOK_ID"]])
+        self.assertEqual([r["resolved"] for r in env_refs], [False])
+
+    def test_only_the_range_argument_supplies_the_range(self):
+        book = "syntheticbook1234567890"
+        source = f'''
+wb = gc.open_by_key('{book}')
+ws = wb.worksheet('Roster')
+ws.update('A1', [['RAW']], 'RAW')
+ws.append_row(['ABC123'])
+ws.append([['x']], 'Roster!A1', value_input_option='RAW')
+service.spreadsheets().values().update('{book}', 'Roster!A1', 'RAW', [['x']])
+service.spreadsheets().values().get(spreadsheetId='{book}', range="'My,Sheet'!A1")
+service.spreadsheets().get(spreadsheetId='{book}')
+'''
+        refs = analyze(source)
+        self.assertEqual([(r["tab"], r["range"], r["resolved"]) for r in by_method(refs, "update")],
+                         [("Roster", "A1", True), ("Roster", "Roster!A1", True)])
+        self.assertEqual([(r["tab"], r["range"], r["resolved"]) for r in by_method(refs, "append_row")],
+                         [("Roster", None, True)])
+        self.assertEqual([(r["tab"], r["range"], r["resolved"]) for r in by_method(refs, "append")],
+                         [("Roster", "Roster!A1", True)])
+        self.assertEqual([(r["tab"], r["range"], r["resolved"]) for r in by_method(refs, "get")],
+                         [("My,Sheet", "'My,Sheet'!A1", True), (None, None, True)])
+        self.assertTrue(all(ref["created_sheet"] is False for ref in refs))
+
+    def test_created_sheet_flag_follows_chained_and_aliased_creation(self):
+        book = "syntheticbook1234567890"
+        source = f'''
+wb = gc.open_by_key('{book}')
+ws = wb.add_worksheet('NewTab')
+ws.update('A1', [['x']])
+alias = ws
+alias.get('B2')
+wb.insert_sheet('Inserted', 1).append_row(['v'])
+wb.worksheet('Roster').get('A1')
+'''
+        refs = analyze(source)
+        self.assertEqual([(r["tab"], r["operation"], r["created_sheet"])
+                          for r in by_method(refs, "add_worksheet")],
+                         [("NewTab", "create", True)])
+        self.assertEqual([(r["tab"], r["operation"], r["created_sheet"])
+                          for r in by_method(refs, "insert_sheet")],
+                         [("Inserted", "create", True)])
+        self.assertEqual([(r["tab"], r["range"], r["created_sheet"], r["resolved"])
+                          for r in by_method(refs, "update")],
+                         [("NewTab", "A1", True, True)])
+        self.assertEqual([(r["tab"], r["range"], r["created_sheet"])
+                          for r in by_method(refs, "append_row")],
+                         [("Inserted", None, True)])
+        self.assertEqual([(r["tab"], r["range"], r["created_sheet"])
+                          for r in by_method(refs, "get")],
+                         [("NewTab", "B2", True), ("Roster", "A1", False)])
+        reselected = (
+            f"wb = gc.open_by_key('{book}')\n"
+            "ws = wb.add_worksheet('NewTab')\n"
+            "ws = wb.worksheet('Roster')\n"
+            "ws.get_all_values()\n")
+        self.assertEqual([r["created_sheet"] for r in by_method(analyze(reselected), "get_all_values")],
+                         [False])
+        stale = (
+            f"wb = gc.open_by_key('{book}')\n"
+            "ws = wb.add_worksheet('NewTab')\n"
+            "ws = other()\n"
+            "ws.get_all_values()\n")
+        self.assertEqual([(r["book"], r["created_sheet"])
+                          for r in by_method(analyze(stale), "get_all_values")],
+                         [(None, False)])
+
+    def test_append_row_option_position_and_values_first_update(self):
+        book = "syntheticbook1234567890"
+        source = f'''
+wb = gc.open_by_key('{book}')
+ws = wb.worksheet('Roster')
+ws.append_row(['x'], 'RAW')
+ws.append_rows([['x']], 'RAW', 'INSERT_ROWS', 'Roster!A1')
+ws.append_row(['x'], table_range='Roster!B1')
+ws.update([['x']], 'A1')
+ws.update('A2', [['x']])
+'''
+        refs = analyze(source)
+        self.assertEqual([(r["tab"], r["range"], r["resolved"]) for r in by_method(refs, "append_row")],
+                         [("Roster", None, True), ("Roster", "Roster!B1", True)])
+        self.assertEqual([(r["tab"], r["range"], r["resolved"]) for r in by_method(refs, "append_rows")],
+                         [("Roster", "Roster!A1", True)])
+        self.assertEqual([(r["tab"], r["range"], r["resolved"]) for r in by_method(refs, "update")],
+                         [("Roster", "A1", True), ("Roster", "A2", True)])
+
+    def test_spreadsheets_get_ranges_kwarg_beats_metadata_read(self):
+        book = "syntheticbook1234567890"
+        source = (
+            f"service.spreadsheets().get(spreadsheetId='{book}', ranges=['Roster!A1', dynamic_range])\n"
+            f"service.spreadsheets().get(spreadsheetId='{book}')\n"
+            f"service.spreadsheets().get('{book}', True, ['Roster!B1'])\n")
+        self.assertEqual([(r["tab"], r["range"], r["resolved"]) for r in by_method(analyze(source), "get")],
+                         [("Roster", "Roster!A1", True), (None, None, False),
+                          (None, None, True), ("Roster", "Roster!B1", True)])
+
     def test_deep_attribute_chain_does_not_recurse(self):
         source = "x" + ".a" * 3000 + ".get('A1')"
         self.assertIsInstance(analyze(source), list)
