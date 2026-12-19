@@ -1,6 +1,7 @@
 """Sheet coordinates, selection state, user range parsing and per-export pseudonyms. No GUI or network."""
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -413,12 +414,6 @@ class SelectionStore:
             min(requested.last_col, (block_col + 1) * TILE_COLS),
         )
 
-    @staticmethod
-    def _range_contains_range(outer: CellRange, inner: CellRange) -> bool:
-        return (outer.sheet == inner.sheet
-                and outer.first_row <= inner.first_row and outer.last_row >= inner.last_row
-                and outer.first_col <= inner.first_col and outer.last_col >= inner.last_col)
-
     def is_loaded(self, sheet: str, row: int, col: int) -> bool:
         """Check actual coverage, including clipped or partial tiles."""
         boxes = self._tiles.get(self._tile_key(sheet, (row - 1) // TILE_ROWS, (col - 1) // TILE_COLS))
@@ -450,9 +445,9 @@ class SelectionStore:
             for block_col in range((requested.first_col - 1) // TILE_COLS, (requested.last_col - 1) // TILE_COLS + 1):
                 clipped = self._clip_to_tile(requested, block_row, block_col)
                 boxes = self._tiles.setdefault(self._tile_key(requested.sheet, block_row, block_col), [])
-                if any(self._range_contains_range(existing, clipped) for existing in boxes):
+                if any(existing.encloses(clipped) for existing in boxes):
                     continue
-                boxes[:] = [existing for existing in boxes if not self._range_contains_range(clipped, existing)]
+                boxes[:] = [existing for existing in boxes if not clipped.encloses(existing)]
                 boxes.append(clipped)
         if self._plan_cursor is not None:
             key, cursor, pending, exhausted = self._plan_cursor
@@ -719,11 +714,7 @@ class SelectionStore:
         return sum(key in self._selected for key in self._masked)
 
     def counts_by_sheet(self) -> dict[str, int]:
-        counts: dict[str, int] = {}
-        for key in self._selected:
-            sheet = key[0]
-            counts[sheet] = counts.get(sheet, 0) + 1
-        return counts
+        return dict(Counter(key[0] for key in self._selected))
 
     @property
     def sheet_count(self) -> int:

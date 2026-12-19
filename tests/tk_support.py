@@ -51,3 +51,94 @@ def widgets(parent):
     yield parent
     for child in parent.winfo_children():
         yield from widgets(child)
+
+
+class ImmediateWorker:
+    """Runs work synchronously, in place of the UI's ThreadWorker."""
+
+    def submit(self, work, done) -> None:
+        try:
+            result = work()
+        except Exception as exc:
+            done(None, exc)
+        else:
+            done(result, None)
+
+
+def find_button(parent, text):
+    from tkinter import ttk
+
+    for widget in widgets(parent):
+        if isinstance(widget, ttk.Button) and widget.cget("text") == text:
+            return widget
+    raise LookupError(text)
+
+
+def find_named(parent, name):
+    for widget in widgets(parent):
+        if widget.winfo_name() == name:
+            return widget
+    raise LookupError(name)
+
+
+def select_tab(notebook, name):
+    tab = find_named(notebook, name)
+    notebook.select(tab)
+    return tab
+
+
+def tree_row(tree, iid):
+    return {column: tree.set(iid, column) for column in tree["columns"]}
+
+
+def tree_find(tree, column, value, *, contains=False):
+    for iid in tree.get_children():
+        cell = tree.set(iid, column)
+        if (value in cell) if contains else (cell == value):
+            return iid
+    raise LookupError(f"{column}={value!r}")
+
+
+def pump(root, rounds=2):
+    for _ in range(rounds):
+        root.update_idletasks()
+        root.update()
+
+
+def wait_until(root, predicate, *, timeout=3.0, interval=0.01):
+    import time
+
+    deadline = time.monotonic() + timeout
+    while True:
+        root.update_idletasks()
+        root.update()
+        if predicate():
+            return
+        if time.monotonic() >= deadline:
+            raise TimeoutError("condition not met")
+        time.sleep(interval)
+
+
+def run_with_driver(driver, action, *, timeout_ms=15000):
+    import tkinter as tk
+    from unittest.mock import patch
+
+    errors = []
+
+    def drive(root, _n=0):
+        handler = root.__dict__.get("report_callback_exception")
+        close_on_failure(root, errors, timeout_ms)
+        if handler is not None:
+            root.report_callback_exception = handler
+        try:
+            return driver(root)
+        finally:
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
+
+    with patch.object(tk.Tk, "mainloop", drive):
+        result = action()
+    raise_first(errors)
+    return result

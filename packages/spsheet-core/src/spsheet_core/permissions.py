@@ -1,6 +1,4 @@
 """Human-controlled access settings shared by management and write review UIs."""
-import queue
-import threading
 import time
 import tkinter as tk
 from tkinter import messagebox, ttk
@@ -8,6 +6,7 @@ from tkinter import messagebox, ttk
 from . import access
 from . import access_scopes
 from . import review_style as ui
+from .review_style import ThreadWorker
 
 ACTIONS, READS, STATES, ALWAYS_REVIEWED, states = (
     access.ACTIONS, access.READS, access.STATES, access.ALWAYS_REVIEWED, access.states
@@ -41,7 +40,7 @@ def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tab
     """
     scope_headers = set(header_values)
     scope_appends = set(append_values)
-    scope = tk.Toplevel(parent)
+    scope = tk.Toplevel(parent, name="scope_dialog")
     scope.title("範囲ごとの許可")
     scope.transient(parent.winfo_toplevel())
     ui.fit_window(scope, 700, 560, min_width=640, min_height=480)
@@ -65,12 +64,11 @@ def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tab
     scope_names = {}
 
     rows: dict[str, tuple] = {}
-    fetched_tabs = queue.Queue()
     result = None
 
     table_frame = ttk.Frame(outer)
     table_frame.pack(fill="both", expand=True)
-    tree = ttk.Treeview(table_frame, columns=("type", "target"), show="headings", height=7)
+    tree = ttk.Treeview(table_frame, name="scope_tree", columns=("type", "target"), show="headings", height=7)
     tree.heading("type", text="操作", anchor="w")
     tree.heading("target", text="タブと範囲", anchor="w")
     tree.column("type", width=155, stretch=False)
@@ -107,7 +105,8 @@ def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tab
             on_tabs_loaded(loaded)
         refresh_scopes()
 
-    after_ids = {"load": None, "poll": None}
+    worker = ThreadWorker(scope, interval_ms=60)
+    after_ids = {"load": None}
 
     def load_tabs():
         after_ids["load"] = None
@@ -115,24 +114,10 @@ def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tab
             return
         load_button.configure(state="disabled")
         load_status.set("Googleからタブ一覧を読み込んでいます…")
+        worker.submit(lambda: access_scopes.fetch_tabs(book), finish_tab_fetch)
 
-        def fetch():
-            try:
-                fetched_tabs.put((access_scopes.fetch_tabs(book), None))
-            except Exception as exc:
-                fetched_tabs.put((None, exc))
-
-        threading.Thread(target=fetch, daemon=True).start()
-        after_ids["poll"] = scope.after(60, finish_tab_fetch)
-
-    def finish_tab_fetch():
-        after_ids["poll"] = None
+    def finish_tab_fetch(loaded, error):
         if not scope.winfo_exists():
-            return
-        try:
-            loaded, error = fetched_tabs.get_nowait()
-        except queue.Empty:
-            after_ids["poll"] = scope.after(60, finish_tab_fetch)
             return
         load_button.configure(state="normal")
         if error:
@@ -159,7 +144,7 @@ def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tab
 
     load_row = ttk.Frame(outer)
     load_row.pack(fill="x", pady=(8, 0))
-    load_button = ttk.Button(load_row, text="タブ名を取得", command=load_tabs)
+    load_button = ttk.Button(load_row, name="scope_load", text="タブ名を取得", command=load_tabs)
     load_button.pack(side="left")
     initial_status = (
         f"{len(tabs)} 個のタブを読み込み済みです．" if tabs
@@ -172,10 +157,10 @@ def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tab
     choices = ttk.Frame(outer)
     choices.pack(fill="x", pady=(10, 0))
     ttk.Label(choices, text="対象タブ").grid(row=0, column=0, sticky="w")
-    tab_choice = ttk.Combobox(choices, state="readonly", width=42)
+    tab_choice = ttk.Combobox(choices, name="scope_tab", state="readonly", width=42)
     tab_choice.grid(row=0, column=1, columnspan=2, sticky="ew", padx=(8, 0))
     ttk.Label(choices, text="見出し範囲（A1形式）").grid(row=1, column=0, sticky="w", pady=(7, 0))
-    range_entry = ttk.Entry(choices)
+    range_entry = ttk.Entry(choices, name="scope_range")
     range_entry.grid(row=1, column=1, sticky="ew", padx=(8, 8), pady=(7, 0))
     ttk.Label(choices, text="例　B1:D1（Enterで追加）", style="Hint.TLabel").grid(row=2, column=0, sticky="w", pady=(7, 0))
 
@@ -397,7 +382,7 @@ class PermissionEditor(ttk.Frame):
             row = ttk.Frame(parent_box)
             row.pack(fill="x", pady=3)
             ttk.Label(row, text=label).pack(side="left")
-            choice = ttk.Combobox(row, width=7, state="disabled" if locked else "readonly", values=choices)
+            choice = ttk.Combobox(row, name=f"rule_{action}", width=7, state="disabled" if locked else "readonly", values=choices)
             choice.set(mode)
             choice.pack(side="right")
             choice.bind("<<ComboboxSelected>>",
@@ -695,7 +680,7 @@ class PermissionEditor(ttk.Frame):
 def permissions(parent, book, rules, *, future=False, store=None, title="", cached_tabs=None,
                 auto_load_scopes=True):
     """Modal dialog wrapper around PermissionEditor (compatible with write review & tests)."""
-    dialog = tk.Toplevel(parent)
+    dialog = tk.Toplevel(parent, name="permissions_dialog")
     dialog.title("許可の設定")
     ui.fit_window(dialog, 660, 680, min_width=560, min_height=460)
 

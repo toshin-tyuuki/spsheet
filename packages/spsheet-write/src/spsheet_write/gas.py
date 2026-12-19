@@ -237,14 +237,17 @@ class GasReviewVM:
                 continue
             before = original.get(name, b"")
             yield f"◆ {name}　{encoding_label(before)} → {encoding_label(data)}"
-            old, new = (_source_lines(raw.decode("utf-8-sig")) for raw in (before, data))
-            yield from list(difflib.unified_diff(old, new, lineterm="", n=2))[2:]  # without ---/+++
+            yield from _diff_lines(before.decode("utf-8-sig"), data.decode("utf-8-sig"))
 
 
 def _source_lines(text):
     # str.splitlines() also swallows JS line separators and form feeds:
     # two different scripts could otherwise have an empty diff.
     return text.replace("\r\n", "\n").removesuffix("\n").split("\n") if text else []
+
+
+def _diff_lines(before: str, after: str) -> list[str]:
+    return list(difflib.unified_diff(_source_lines(before), _source_lines(after), lineterm="", n=2))[2:]
 
 
 def encoding_label(data):
@@ -473,8 +476,7 @@ class Change:
         """A unified diff of the originals for one edit, for the person only."""
         before = self.files.get(edit.file, "")
         after, _ = self._apply(before, edit.hunks)
-        lines = difflib.unified_diff(_source_lines(before), _source_lines(after), lineterm="", n=2)
-        return [line for index, line in enumerate(lines) if index >= 2]
+        return _diff_lines(before, after)
 
     def encode(self, name, text):
         data = self.raw.get(name)
@@ -635,9 +637,18 @@ def review(change, on_export, on_failure=None):
     ui.scroll_when_needed(details)
     ui.scroll_when_needed(details, "x")
     details.pack(side="left", fill="both", expand=True)
-    details.tag_configure("heading", font=("TkDefaultFont", 10, "bold"), foreground=ui.BLUE)
-    details.tag_configure("add", background=ui.OK_BG, foreground=ui.OK_FG)
-    details.tag_configure("remove", background=ui.DANGER_BG, foreground=ui.DANGER_FG)
+
+    def configure_diff_tags(widget):
+        widget.tag_configure("heading", font=("TkDefaultFont", 10, "bold"), foreground=ui.BLUE)
+        widget.tag_configure("add", background=ui.OK_BG, foreground=ui.OK_FG)
+        widget.tag_configure("remove", background=ui.DANGER_BG, foreground=ui.DANGER_FG)
+
+    def diff_line_tag(line, *, heading=False):
+        if heading and line.startswith("◆"):
+            return "heading"
+        return "add" if line.startswith("+") else "remove" if line.startswith("-") else ()
+
+    configure_diff_tags(details)
     details.tag_configure("note", foreground=ui.WARN_FG)
     # Configured last, so it wins over the diff colours of an unselected edit.
     details.tag_configure("excluded", foreground=ui.MUTED, background=ui.SUBTLE)
@@ -650,9 +661,7 @@ def review(change, on_export, on_failure=None):
     ui.scroll_when_needed(combined)
     ui.scroll_when_needed(combined, "x")
     combined.pack(fill="both", expand=True)
-    combined.tag_configure("heading", font=("TkDefaultFont", 10, "bold"), foreground=ui.BLUE)
-    combined.tag_configure("add", background=ui.OK_BG, foreground=ui.OK_FG)
-    combined.tag_configure("remove", background=ui.DANGER_BG, foreground=ui.DANGER_FG)
+    configure_diff_tags(combined)
     body.add(pane, weight=1)
 
     selected = {}
@@ -671,7 +680,7 @@ def review(change, on_export, on_failure=None):
         for value_label, value in edit.substitutions:
             details.insert("end", f"仮名を原本の値に置換　{value_label} → {value}\n", "note")
         for line in change.preview(edit):
-            details.insert("end", line + "\n", "add" if line.startswith("+") else "remove" if line.startswith("-") else ())
+            details.insert("end", line + "\n", diff_line_tag(line))
         details.insert("end", "\n")
         blocked = edit.number in vetoed
         if blocked:
@@ -720,8 +729,7 @@ def review(change, on_export, on_failure=None):
             combined.configure(state="normal")
             combined.delete("1.0", "end")
             for line in changed.lines(change.raw, shared_files):
-                combined.insert("end", line + "\n", "heading" if line.startswith("◆") else
-                                "add" if line.startswith("+") else "remove" if line.startswith("-") else ())
+                combined.insert("end", line + "\n", diff_line_tag(line, heading=True))
             combined.configure(state="disabled")
             merged.pack(side="bottom", fill="both", expand=True, pady=(8, 0), before=details)
         files = "，".join(f"{name}（{encoding_label(data)}）" for name, data in changed.files)

@@ -5,7 +5,6 @@ import math
 import os
 import re
 import tempfile
-import time
 import tkinter as tk
 import unittest
 from pathlib import Path
@@ -31,21 +30,9 @@ from spsheet_get.review_cells import (
     write_payload,
 )
 from spsheet_get.redact import Pseudonyms
-from tk_support import tk_root, widgets
+from tk_support import ImmediateWorker, find_button, pump, tk_root, tree_row, wait_until
 
 SID = "abcdefghijklmnopqrstuvwxyz0123456789ABCD"
-
-
-class ImmediateWorker:
-    """Runs work synchronously, in place of the UI's ThreadWorker: tests have no event loop."""
-
-    def submit(self, work, done) -> None:
-        try:
-            result = work()
-        except Exception as exc:
-            done(None, exc)
-        else:
-            done(result, None)
 
 
 class CellReviewTest(unittest.TestCase):
@@ -1202,9 +1189,7 @@ class ScreenTest(unittest.TestCase):
 
     def settle(self):
         """Let idle redraws and the (zero-delay) read of the cells in view run."""
-        for _ in range(6):
-            self.root.update()
-            time.sleep(0.01)
+        pump(self.root, rounds=3)
 
     def load(self):
         self.app.id_text.set(f"https://docs.google.com/spreadsheets/d/{SID}/edit")
@@ -1370,7 +1355,7 @@ class ScreenTest(unittest.TestCase):
         self.load()
         self.app.range_text.set("A1:Z200")
         self.app.select_range_input()
-        self.settle()
+        wait_until(self.root, lambda: self.app._selection_job is None)
         reads = [parse_range(p["ranges"], max_cells=None) for _, p in self.log if "ranges" in p]
         self.assertGreater(len(reads), 1)
         self.assertTrue(all(r.size <= rc.MAX_FETCH_CELLS for r in reads))
@@ -1400,7 +1385,7 @@ class ScreenTest(unittest.TestCase):
         area = parse_range("'名簿'!A2:A3")
         self.make_suggested(rc.Suggestion(SID, (area,), mask_rules=((area, "氏名", "正規表現", "^サンプル2$"),)))
         self.app.approve_suggestion()
-        self.settle()
+        wait_until(self.root, lambda: self.app._selection_job is None)
         self.assertEqual([c.value for c in self.app.store.selected_candidates()], ["〈仮名1〉", "サンプル3"])
         self.app.undo()
         self.assertEqual(self.app.store.count, 0)
@@ -1505,7 +1490,7 @@ class ScreenTest(unittest.TestCase):
                 first, second, third = [("名簿", row, 1) for row in range(2, 5)]
                 app.store.apply_groups({first: "生徒"})
                 app.approve_suggestion()
-                self.settle()
+                wait_until(self.root, lambda: app._selection_job is None)
                 self.assertEqual(app.store.masked_count, 3)
                 before = app.store.payload()
                 app._apply_mask({second: "生徒"}, False, [], False)
@@ -1572,11 +1557,11 @@ class ScreenTest(unittest.TestCase):
         dialog.filter_mode.set("元の文字列（重複なし）")
         dialog._populate()
         self.assertEqual(len(dialog.table.get_children()), 1)
-        self.assertEqual(dialog.table.item(dialog.table.get_children()[0], "values")[2], '"見出し1"')
+        self.assertEqual(tree_row(dialog.table, dialog.table.get_children()[0])["value"], '"見出し1"')
         dialog.filter_mode.set("元の数値（重複なし）")
         dialog._populate()
         self.assertEqual(len(dialog.table.get_children()), 1)
-        self.assertEqual(dialog.table.item(dialog.table.get_children()[0], "values")[2], "20")
+        self.assertEqual(tree_row(dialog.table, dialog.table.get_children()[0])["value"], "20")
         dialog.filter_mode.set("すべて")
         dialog.filter_text.set("見出し1")
         self.assertEqual(len(dialog.table.get_children()), 1)
@@ -1938,13 +1923,11 @@ class ScreenTest(unittest.TestCase):
         self.assertFalse(dialog.winfo_exists())
 
     def test_sharing_requires_a_separate_action_and_returns_only_metadata(self):
-        from tkinter import ttk
-
         self.load()
         self.add_cell(1, 1)
         for label, action in [("この内容をAIに共有", "share"), ("保存のみ", "private"), ("戻って選び直す", False)]:
             dialog = rc.ConfirmDialog(self.root, self.app.store.selected_candidates(), share=True)
-            next(w for w in widgets(dialog) if isinstance(w, ttk.Button) and w.cget("text") == label).invoke()
+            find_button(dialog, label).invoke()
             self.assertEqual(dialog.result, action)
 
     def test_footer_with_the_save_button_stays_visible_at_the_minimum_window_size(self):

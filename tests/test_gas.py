@@ -14,7 +14,7 @@ from offline import OfflineProject, text_request
 from spsheet_core import access, guard
 from spsheet_get import cell_exports, cli as read, execution, gas, gas_redact
 from spsheet_get.redact import Pseudonyms, limited
-from tk_support import tk_root, widgets
+from tk_support import find_button, tk_root
 
 BOUND = "1BoundSheetIdAbCdEfGhIjKlMnOpQrStUvWxYz012"
 MASTER = "1MasterSheetId9876543210ZyXwVuTsRqPoNmLkJi"
@@ -861,8 +861,7 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
         self.assertTrue(root.winfo_exists())
         self.assertIsNone(app.result)
         # A failure inside the window is logged by type only and disables sharing.
-        reload_button = next(w for w in widgets(root) if getattr(w, "cget", None) and w.winfo_class() == "TButton"
-                             and w.cget("text") == "再読み込み")
+        reload_button = find_button(root, "再読み込み")
         with patch.object(gas, "prepare", side_effect=UnicodeDecodeError("utf-8", SLACK.encode(), 0, 1, "canary")), \
                 redirect_stderr(io.StringIO()) as stderr:
             reload_button.invoke()  # Tk routes the exception to report_callback_exception

@@ -12,7 +12,7 @@ from spsheet_core import access
 from spsheet_get import cell_exports, cli as read, gas as share, gas_redact
 from spsheet_write import cli as write, engine, gas
 from spsheet_write.changes import ReviewError
-from tk_support import tk_root, widgets
+from tk_support import run_with_driver, tk_root, widgets
 
 BOUND = "1BoundSheetIdAbCdEfGhIjKlMnOpQrStUvWxYz012"
 SLACK = "xoxb-" + "4711" * 3 + "-" + "8642" * 3 + "-QwErTyUiOpAsDfGh"
@@ -763,19 +763,18 @@ class GasChangeTest(OfflineProject):
         self.assertEqual(self.shared_text("lib/Util.gs"), "function util() {\n  return 1;\n}\n")
 
     def test_a_failure_in_the_window_is_not_recorded_as_declined(self):
-        import tkinter as tk
+        from tkinter import ttk
         tk_root().destroy()
         path = self.util_plan()
 
         def operate(root):
             root.update()  # composing the initial selection fails inside the window
-            self.assertFalse(any(w.winfo_class() == "TButton" and "候補を出力" in w.cget("text")
+            self.assertFalse(any(isinstance(w, ttk.Button) and "候補を出力" in w.cget("text")
                                  for w in widgets(root)))
-            root.destroy()
 
-        with patch.object(tk.Tk, "mainloop", lambda root, n=0: operate(root)), \
-                patch.object(gas.Change, "compose", side_effect=RuntimeError("synthetic " + SLACK)):
-            self.assertEqual(write.main(["apply", str(path)]), 1)
+        with patch.object(gas.Change, "compose", side_effect=RuntimeError("synthetic " + SLACK)):
+            code = run_with_driver(operate, lambda: write.main(["apply", str(path)]))
+        self.assertEqual(code, 1)
         self.assertIn("候補出力前に停止しました", self.out.getvalue())
         self.assertEqual(self.history().history()[0][2], "候補出力前に停止")
         self.assertEqual(self.original("lib/Util.gs").decode(), UTIL)

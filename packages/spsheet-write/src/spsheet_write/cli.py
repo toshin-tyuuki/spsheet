@@ -426,18 +426,22 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
             read_latest()
         show()
 
+    def poll_future(future, on_done):
+        if not future.done():
+            root.after(50, poll_future, future, on_done)
+            return
+        on_done()
+
     def read_latest():
         # One read runs at a time. Selections made meanwhile collapse into the latest one,
         # which starts when the running read ends; closing waits for at most that one read.
         nonlocal reading
         reading = pool.submit(target, http, current.chosen, backup=backup.get())
-        root.after(50, finished, reading, current.generation)
+        future, generation = reading, current.generation
+        root.after(50, poll_future, future, lambda: finished(future, generation))
 
     def finished(future, generation):
         nonlocal reading
-        if not future.done():
-            root.after(50, finished, future, generation)
-            return
         reading = None
         try:
             reviewed, error = future.result(), None
@@ -527,7 +531,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
                               impact_ticket=impact_ticket,
                               before_send=session.before_send if session else None,
                               on_approval=session.on_approval if session else None)
-        root.after(50, finish)
+        root.after(50, poll_future, pending, finish)
 
     def settle():
         """Consume a worker result exactly once, before touching any result widgets."""
@@ -537,9 +541,6 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         return message
 
     def finish():
-        if not pending.done():
-            root.after(50, finish)
-            return
         message = settle()
         status.configure(text=message)
         root.protocol("WM_DELETE_WINDOW", shell._cancel)

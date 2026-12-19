@@ -12,7 +12,6 @@ from __future__ import annotations
 from collections import Counter
 import json
 import math
-import queue
 import re
 import sys
 import threading
@@ -22,6 +21,7 @@ from pathlib import Path
 from tkinter import filedialog, font, messagebox, ttk
 
 from spsheet_core import google, outcome, projects, review_style as ui
+from spsheet_core.review_style import ThreadWorker
 from .cell_args import (MAX_REASON, MAX_SUGGESTIONS, Suggestion, build_parser,
                         extract_spreadsheet_id, group_name, suggestion_from_args)
 from . import cell_exports, structure
@@ -258,62 +258,6 @@ def resolve_suggestion(suggestion: Suggestion, sheets: list[SheetInfo]) -> Sugge
                            for area, group, mode, query in suggestion.mask_rules)
     return replace(suggestion, ranges=tuple(resolved_ranges), notes=resolved_notes, groups=resolved_groups,
                    mask_rules=resolved_rules)
-
-
-class ThreadWorker:
-    """Runs blocking network calls off the UI thread and delivers results on it."""
-
-    def __init__(self, root: tk.Misc) -> None:
-        self.root = root
-        self.results: queue.Queue = queue.Queue()
-        self.lock = threading.Lock()
-        self.timer = None
-        self.pending = 0
-        self.closed = False
-        self.root.bind("<Destroy>", self._stop, add="+")
-
-    def _stop(self, event):
-        if event.widget is self.root:
-            self.closed = True
-            if self.timer is not None:
-                self.root.after_cancel(self.timer)
-                self.timer = None
-
-    def _schedule(self):
-        if self.pending and self.timer is None and not self.closed:
-            self.timer = self.root.after(40, self._poll)
-
-    def submit(self, work, done) -> None:
-        if self.closed:
-            return
-
-        def run():
-            try:
-                with self.lock:
-                    result = work()
-            except Exception as exc:
-                self.results.put((done, None, exc))
-            else:
-                self.results.put((done, result, None))
-
-        threading.Thread(target=run, daemon=True).start()
-        self.pending += 1
-        self._schedule()
-
-    def _poll(self) -> None:
-        self.timer = None
-        while not self.closed:
-            try:
-                done, result, exc = self.results.get_nowait()
-            except queue.Empty:
-                break
-            self.pending -= 1
-            try:
-                done(result, exc)
-            except Exception:
-                if not self.closed:
-                    self.root.report_callback_exception(*sys.exc_info())
-        self._schedule()
 
 
 class ConfirmDialog(tk.Toplevel):

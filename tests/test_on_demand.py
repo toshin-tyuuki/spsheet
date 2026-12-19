@@ -12,7 +12,7 @@ from spsheet_get import execution, review_cells
 from spsheet_write import cli as write, engine
 from test_changes import ADD, plan, op
 from test_write import PLAN, SID, metadata
-from tk_support import close_on_failure, raise_first, tk_root, widgets
+from tk_support import close_on_failure, raise_first, run_with_driver, tk_root, wait_until, widgets
 
 
 class OnDemandTest(OfflineProject):
@@ -278,9 +278,7 @@ class OnDemandTest(OfflineProject):
             app = original(root, **kwargs)
             close_on_failure(root, errors)
             def dismiss():
-                if not app.sheets:
-                    root.after(25, dismiss)  # close_on_failure bounds the wait
-                    return
+                wait_until(root, lambda: bool(app.sheets))
                 observed.append((app.id_entry.get(), app.id_entry.instate(["readonly"]), len(app.sheets)))
                 app.on_close()
             root.after(25, dismiss)
@@ -331,7 +329,6 @@ class OnDemandTest(OfflineProject):
         self.assertTrue(self.store.read_vetoed(SID, "structure"))
 
     def test_structure_dialog_distinguishes_this_read_ceiling_and_future_grant(self):
-        import tkinter as tk
         from tkinter import ttk
         tk_root().destroy()
 
@@ -357,9 +354,9 @@ class OnDemandTest(OfflineProject):
             next(w for w in widgets(root) if isinstance(w, ttk.Button) and w.cget("text") == "取得する").invoke()
 
         for save_limit, grant in ((False, False), (True, False), (False, True)):
-            with self.subTest(save_limit=save_limit, grant=grant), patch.object(tk.Tk, "mainloop", drive):
-                decision = execution._choose_structure_disclosure(
-                    "demo", SID, "limited", title="合成台帳", allow_manage=True, auto_fetch_title=False)
+            with self.subTest(save_limit=save_limit, grant=grant):
+                decision = run_with_driver(drive, lambda: execution._choose_structure_disclosure(
+                    "demo", SID, "limited", title="合成台帳", allow_manage=True, auto_fetch_title=False))
                 self.assertEqual(decision["disclosure"], "full")
                 self.assertEqual(decision["update_limit"], "full" if save_limit else None)
                 if grant:

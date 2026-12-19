@@ -32,19 +32,9 @@ from spsheet_get.cell_selection import (
     parse_range,
 )
 from spsheet_get.grid_read import GridReadSpec, validate_grid_response
-from tk_support import close_on_failure, raise_first, tk_root
+from tk_support import ImmediateWorker, close_on_failure, raise_first, tk_root
 
 SID = "abcdefghijklmnopqrstuvwxyz0123456789ABCD"
-
-
-class ImmediateWorker:
-    def submit(self, work, done) -> None:
-        try:
-            result = work()
-        except Exception as exc:
-            done(None, exc)
-        else:
-            done(result, None)
 
 
 class CellSelectionAndGridFixesTest(unittest.TestCase):

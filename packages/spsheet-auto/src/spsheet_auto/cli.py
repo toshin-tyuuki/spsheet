@@ -2,10 +2,8 @@
 import argparse
 import json
 from pathlib import Path
-import queue
 import sqlite3
 import sys
-import threading
 import time
 import webbrowser
 
@@ -235,7 +233,8 @@ def compare_unresolved_write(store, attempt_id, plan, http):
     from spsheet_core import column_number
     from spsheet_get.grid_read import GridReadSpec, validate_grid_response
     from spsheet_write import engine
-    from spsheet_write.changes import ChangePlan, observe
+    from spsheet_write.changes import ChangePlan, entered, observe
+    from spsheet_write.plan import ReviewError
 
     attempt = store.attempt(attempt_id)
     if (not attempt or attempt[5] != "sheets_write" or attempt[6] not in ("UNKNOWN", "DISPATCHING")
@@ -327,7 +326,7 @@ def compare_unresolved_write(store, attempt_id, plan, http):
             results.append((number, item["range"], "判定不能（取得範囲を確認できない）"))
             continue
         row_data = block.get("rowData", [])
-        equal = True
+        equal, invalid = True, False
         for r in range(height):
             response_row = r + origin_row - start_row
             response_values = (row_data[response_row].get("values", [])
@@ -337,18 +336,20 @@ def compare_unresolved_write(store, attempt_id, plan, http):
                 current = (response_values[response_col].get("userEnteredValue")
                            if 0 <= response_col < len(response_values) else None)
                 expected = rows[r][c]
-                if isinstance(expected, dict):
-                    expected = {"formulaValue": expected["formula"]}
-                elif expected is not None:
-                    key = ("boolValue" if type(expected) is bool else
-                           "numberValue" if type(expected) in (int, float) else "stringValue")
-                    expected = {key: expected}
+                if expected is not None:
+                    try:
+                        expected = entered(expected)
+                    except ReviewError:
+                        invalid = True
+                        break
                 if current != expected:
                     equal = False
                     break
-            if not equal:
+            if invalid or not equal:
                 break
-        results.append((number, item["range"], "現在値と提案値が一致" if equal else "現在値と提案値が異なる"))
+        results.append((number, item["range"],
+                        "判定不能（値または範囲が比較対象外）" if invalid else
+                        "現在値と提案値が一致" if equal else "現在値と提案値が異なる"))
     return results
 
 
@@ -382,6 +383,7 @@ def dashboard(store, *, auto_fetch=True):
     from tkinter import messagebox, ttk
 
     from spsheet_core import access_scopes, permissions, review_style as ui
+    from spsheet_core.review_style import ThreadWorker
 
     root = tk.Tk()
     root.title("spsheet  |  権限と開示の管理")
@@ -413,7 +415,7 @@ def dashboard(store, *, auto_fetch=True):
     env_check_button = ttk.Button(top, text="動作環境を確認")
     env_check_button.pack(side="right")
     env_status = tk.StringVar(root)
-    env_status_label = ttk.Label(top, textvariable=env_status, style="Hint.TLabel", padding=(6, 3))
+    env_status_label = ttk.Label(top, name="env_status", textvariable=env_status, style="Hint.TLabel", padding=(6, 3))
 
     banner = ttk.Frame(outer, style="Card.TFrame", padding=(10, 6))
     banner.pack(fill="x", pady=(0, 10))
@@ -421,13 +423,13 @@ def dashboard(store, *, auto_fetch=True):
     pause_label = ttk.Label(banner, textvariable=pause_var, style="Card.TLabel")
     pause_label.pack(side="left", fill="x", expand=True)
 
-    notebook = ttk.Notebook(outer)
+    notebook = ttk.Notebook(outer, name="dashboard_tabs")
     notebook.pack(fill="both", expand=True)
     from spsheet_core import projects
     from spsheet_get import cell_exports
     from tkinter import filedialog
 
-    names_tab = ttk.Frame(notebook, padding=16)
+    names_tab = ttk.Frame(notebook, name="tab_names", padding=16)
     ttk.Label(names_tab, text="案件の仮名生成情報を移出・取り込みます．ファイルを共有できる人は，元の値から仮名を照合できる可能性があります．",
               wraplength=800, style="Hint.TLabel").pack(anchor="w", pady=(0, 10))
     project_name = tk.StringVar(root)
@@ -475,7 +477,7 @@ def dashboard(store, *, auto_fetch=True):
     ttk.Button(actions, text="ファイルから取り込む", command=import_names).pack(side="left", padx=8)
 
     # --- Tab 1: Permissions & Disclosure (primary view) ---
-    perm_tab = ttk.Frame(notebook, padding=(0, 8, 0, 0))
+    perm_tab = ttk.Frame(notebook, name="tab_permissions", padding=(0, 8, 0, 0))
     notebook.add(perm_tab, text="  権限と開示  ")
 
     # Add / register bar
@@ -483,7 +485,7 @@ def dashboard(store, *, auto_fetch=True):
     add_bar.pack(fill="x", pady=(0, 8))
     ttk.Label(add_bar, text="対象ファイルを追加", style="Strong.TLabel").pack(side="left")
     add_var = tk.StringVar(root)
-    add_entry = ttk.Entry(add_bar, textvariable=add_var)
+    add_entry = ttk.Entry(add_bar, name="add_entry", textvariable=add_var)
     add_entry.pack(side="left", fill="x", expand=True, padx=(8, 6))
     add_button = ttk.Button(add_bar, text="追加して開く", style="Soft.TButton")
     add_button.pack(side="left")
@@ -498,12 +500,14 @@ def dashboard(store, *, auto_fetch=True):
     filter_row.pack(fill="x", pady=(0, 6))
     ttk.Label(filter_row, text="絞り込み", style="Hint.TLabel").pack(side="left")
     book_filter = tk.StringVar(root)
-    ttk.Entry(filter_row, textvariable=book_filter).pack(side="left", fill="x", expand=True, padx=(6, 0))
+    ttk.Entry(filter_row, name="book_filter", textvariable=book_filter).pack(side="left", fill="x", expand=True, padx=(6, 0))
 
-    def table(parent, columns, minwidth):
+    def table(parent, columns, minwidth, *, name=None):
         frame = ttk.Frame(parent)
         frame.pack(fill="both", expand=True)
-        tree = ttk.Treeview(frame, columns=tuple(row[0] for row in columns), show="headings", selectmode="browse")
+        options = {} if name is None else {"name": name}
+        tree = ttk.Treeview(frame, columns=tuple(row[0] for row in columns), show="headings", selectmode="browse",
+                            **options)
         for name, heading, width, stretch in columns:
             tree.heading(name, text=heading, anchor="w")
             tree.column(name, width=width, minwidth=minwidth, stretch=stretch)
@@ -517,7 +521,7 @@ def dashboard(store, *, auto_fetch=True):
         ("limit", "開示上限", 68, False),
         ("auto", "自動取得", 68, False),
         ("grants", "許可/禁止", 72, False),
-    ), minwidth=44)
+    ), minwidth=44, name="book_table")
 
     # Right pane: inline permission editor for the selected spreadsheet
     right = ttk.Frame(paned, padding=(12, 0, 0, 0))
@@ -565,7 +569,7 @@ def dashboard(store, *, auto_fetch=True):
     paned.bind("<Configure>", fit_management_panes, add="+")
 
     # --- Tab 2: Execution History (independent view) ---
-    hist_tab = ttk.Frame(notebook, padding=(0, 8, 0, 0))
+    hist_tab = ttk.Frame(notebook, name="tab_history", padding=(0, 8, 0, 0))
     notebook.add(hist_tab, text="  実行履歴  ")
     notebook.add(names_tab, text="  仮名の共有  ")
 
@@ -573,7 +577,7 @@ def dashboard(store, *, auto_fetch=True):
     hist_bar.pack(fill="x", pady=(0, 6))
     ttk.Label(hist_bar, text="検索", style="Hint.TLabel").pack(side="left")
     hist_filter = tk.StringVar(root)
-    ttk.Entry(hist_bar, textvariable=hist_filter, width=28).pack(side="left", padx=(6, 10))
+    ttk.Entry(hist_bar, name="history_filter", textvariable=hist_filter, width=28).pack(side="left", padx=(6, 10))
     ttk.Label(hist_bar, text="結果", style="Hint.TLabel").pack(side="left")
     hist_status_filter = tk.StringVar(root, value="すべて")
     hist_status_combo = ttk.Combobox(
@@ -616,7 +620,7 @@ def dashboard(store, *, auto_fetch=True):
         ("reference", "照合番号", 185, True),
         ("name", "ファイル名", 155, True),
         ("id", "スプレッドシートID", 190, True),
-    ), minwidth=80)
+    ), minwidth=80, name="history_table")
     # IDs and reference numbers stay in the row (copy, details) but not in the default view.
     hist_table.configure(displaycolumns=("date", "status", "ops", "name"))
     hist_table.tag_configure("attention", foreground=ui.DANGER_FG, background=ui.DANGER_BG)
@@ -624,47 +628,9 @@ def dashboard(store, *, auto_fetch=True):
     state = {"selected_book": None, "switching_book": False, "editor": None, "summaries": []}
     history_rows, row_actions = [], {}
     tabs_cache, fetching, failed = {}, set(), set()
-    meta_queue = queue.Queue()
-    poll_after = None
-
-    def poll_metadata():
-        nonlocal poll_after
-        poll_after = None
-        if not root.winfo_exists():
-            return
-        updated = False
-        try:
-            while True:
-                book, title, tabs = meta_queue.get_nowait()
-                fetching.discard(book)
-                if tabs is None:
-                    failed.add(book)
-                    if state["selected_book"] == book:
-                        meta_status.set("ファイル名・タブの取得に失敗しました．接続と共有権限を確認して再取得してください．")
-                        fetch_meta_button.configure(state="normal")
-                    continue
-                failed.discard(book)
-                tabs_cache[book] = tabs
-                if title:
-                    try:
-                        store.set_book_title(book, title)
-                    except sqlite3.Error:
-                        pass
-                updated = True
-                if state["selected_book"] == book:
-                    meta_status.set(f"{len(tabs)}個のタブを読み込みました．")
-                    fetch_meta_button.configure(state="normal")
-                    if state["editor"] is not None:
-                        state["editor"].update_cached_tabs(tabs, title=title)
-        except queue.Empty:
-            pass
-        if updated:
-            refresh_lists_only()
-        if fetching:
-            poll_after = root.after(80, poll_metadata)
+    meta_worker = ThreadWorker(root, interval_ms=80, serialize=False)
 
     def fetch_metadata(book, *, force=False):
-        nonlocal poll_after
         if not book or book in fetching:
             return
         if not force and book in tabs_cache:
@@ -679,16 +645,33 @@ def dashboard(store, *, auto_fetch=True):
             meta_status.set("Googleからファイル名とタブ一覧を読み込んでいます…")
             fetch_meta_button.configure(state="disabled")
 
-        def worker():
-            try:
-                title, tabs = access_scopes.fetch_book_info(book)
-                meta_queue.put((book, title, tabs))
-            except Exception:
-                meta_queue.put((book, "", None))
+        def done(result, error):
+            fetching.discard(book)
+            if error is not None:
+                title, tabs = "", None
+            else:
+                title, tabs = result
+            if tabs is None:
+                failed.add(book)
+                if state["selected_book"] == book:
+                    meta_status.set("ファイル名・タブの取得に失敗しました．接続と共有権限を確認して再取得してください．")
+                    fetch_meta_button.configure(state="normal")
+                return
+            failed.discard(book)
+            tabs_cache[book] = tabs
+            if title:
+                try:
+                    store.set_book_title(book, title)
+                except sqlite3.Error:
+                    pass
+            if state["selected_book"] == book:
+                meta_status.set(f"{len(tabs)}個のタブを読み込みました．")
+                fetch_meta_button.configure(state="normal")
+                if state["editor"] is not None:
+                    state["editor"].update_cached_tabs(tabs, title=title)
+            refresh_lists_only()
 
-        threading.Thread(target=worker, daemon=True).start()
-        if poll_after is None:
-            poll_after = root.after(80, poll_metadata)
+        meta_worker.submit(lambda: access_scopes.fetch_book_info(book), done)
 
     def apply_editor_save(book, payload):
         try:
@@ -711,7 +694,7 @@ def dashboard(store, *, auto_fetch=True):
         return True
 
     def ask_draft_action(reason):
-        dialog = tk.Toplevel(root)
+        dialog = tk.Toplevel(root, name="unsaved_dialog")
         dialog.title("未保存の変更")
         dialog.transient(root)
         dialog.resizable(False, False)
@@ -1089,7 +1072,7 @@ def dashboard(store, *, auto_fetch=True):
             return
         title = store.book_title(book) if hasattr(store, "book_title") else ""
         book_label = f"{title}（{book}）" if title else book
-        dialog = tk.Toplevel(root)
+        dialog = tk.Toplevel(root, name="veto_dialog")
         dialog.title("却下の解除")
         dialog.transient(root)
         ui.fit_window(dialog, 560, 360, min_width=440, min_height=260)
@@ -1259,25 +1242,12 @@ def dashboard(store, *, auto_fetch=True):
     refresh_button.configure(command=refresh)
     root.bind("<F5>", lambda _e: refresh())
 
-    def _cancel_poll(_event=None):
-        nonlocal poll_after
-        if _event is not None and _event.widget is not root:
-            return
-        if poll_after is not None:
-            try:
-                root.after_cancel(poll_after)
-            except tk.TclError:
-                pass
-            poll_after = None
-
     def cleanup():
         if not resolve_editor_draft("管理画面の終了"):
             return
-        _cancel_poll()
         root.destroy()
 
     close_button.configure(command=cleanup)
-    root.bind("<Destroy>", _cancel_poll, add="+")
     root.protocol("WM_DELETE_WINDOW", cleanup)
     refresh()
     root.mainloop()

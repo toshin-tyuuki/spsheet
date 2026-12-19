@@ -3,7 +3,6 @@ import os
 import json
 from pathlib import Path
 import random
-import socket
 import time
 
 import gspread
@@ -46,7 +45,7 @@ def is_grid_timeout(exc):
         if id(item) in seen:
             continue
         seen.add(id(item))
-        if isinstance(item, (TimeoutError, socket.timeout)) or any(
+        if isinstance(item, TimeoutError) or any(
             cls.__name__ in {"Timeout", "ReadTimeout", "ConnectTimeout"}
             for cls in type(item).__mro__
         ):

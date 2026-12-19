@@ -77,6 +77,21 @@ URL_ID = re.compile(r"(?<=/spreadsheets/d/)[a-zA-Z0-9_-]{20,}")
 DEFAULT_CHUNK_ROWS = 500
 
 
+def _runs(indices):
+    """Yield (start, end) for each run of consecutive values in sorted distinct order."""
+    ordered = sorted(set(indices))
+    if not ordered:
+        return
+    start = end = ordered[0]
+    for idx in ordered[1:]:
+        if idx == end + 1:
+            end = idx
+        else:
+            yield start, end
+            start = end = idx
+    yield start, end
+
+
 def ranges(cells: list[tuple[int, int]]) -> list[str]:
     """Compress contiguous cells vertically, without implying other cells are populated."""
     by_col = defaultdict(list)
@@ -84,15 +99,8 @@ def ranges(cells: list[tuple[int, int]]) -> list[str]:
         by_col[col].append(row)
     result = []
     for col, rows in sorted(by_col.items()):
-        rows = sorted(set(rows))
-        start = end = rows[0]
-        for row in rows[1:]:
-            if row == end + 1:
-                end = row
-            else:
-                result.append(cell(start, col) if start == end else f"{cell(start, col)}:{cell(end, col)}")
-                start = end = row
-        result.append(cell(start, col) if start == end else f"{cell(start, col)}:{cell(end, col)}")
+        for start, end in _runs(rows):
+            result.append(cell(start, col) if start == end else f"{cell(start, col)}:{cell(end, col)}")
     return result
 
 
@@ -137,20 +145,9 @@ def parse_format_range(value: str) -> tuple[str | None, int | None, tuple[int, i
 
 
 def _compress_indices(indices: list[int], *, is_col: bool) -> list[str]:
-    if not indices:
-        return []
-    ordered = sorted(set(indices))
-    out = []
-    start = end = ordered[0]
     fmt = column if is_col else str
-    for idx in ordered[1:]:
-        if idx == end + 1:
-            end = idx
-        else:
-            out.append(fmt(start) if start == end else f"{fmt(start)}:{fmt(end)}")
-            start = end = idx
-    out.append(fmt(start) if start == end else f"{fmt(start)}:{fmt(end)}")
-    return out
+    return [fmt(start) if start == end else f"{fmt(start)}:{fmt(end)}"
+            for start, end in _runs(indices)]
 
 
 def _summarize_dim_metadata(entries: dict[int, dict], *, is_col: bool) -> dict:

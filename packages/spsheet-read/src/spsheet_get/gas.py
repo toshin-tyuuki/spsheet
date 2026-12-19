@@ -35,6 +35,12 @@ SOURCE_SUFFIXES = (".gs", ".js", ".html", ".htm")
 MANIFEST = "appsscript.json"
 MAX_FILES = 200
 MAX_DEPTH = 3
+
+
+def _is_link(path):
+    return path.is_symlink() or path.is_junction()
+
+
 MARKERS = {
     "〈秘密〉": "認証情報と判断して伏せた値．どの開示レベルでも伏せる",
     "〈文字列_…〉": "伏せた文字列．同じ値は同じ表記",
@@ -148,7 +154,7 @@ def _metadata(folder):
 
 def _bound_folders(root):
     for child in sorted(root.iterdir()) if root.is_dir() else ():
-        if child.is_symlink() or child.is_junction() or not child.is_dir():
+        if _is_link(child) or not child.is_dir():
             continue
         sid = _metadata(child).get("spreadsheet_id")
         if isinstance(sid, str):
@@ -248,7 +254,7 @@ def read_sources(folder):
         return files, skipped, raw
     def candidates(directory, depth):
         for path in sorted(directory.iterdir()):
-            if path.is_symlink() or path.is_junction():
+            if _is_link(path):
                 skipped.append((path.relative_to(gas).as_posix(), "リンクは読みません．"))
             elif path.is_dir():
                 if depth < MAX_DEPTH:
@@ -894,11 +900,11 @@ class GasReview:
             current_path = Path(current)
             dirnames[:] = sorted(
                 d for d in dirnames
-                if not (current_path / d).is_symlink() and not (current_path / d).is_junction()
+                if not _is_link(current_path / d)
             )
             for name in sorted(filenames):
                 candidate = current_path / name
-                if candidate.is_file() and not candidate.is_symlink() and not candidate.is_junction():
+                if candidate.is_file() and not _is_link(candidate):
                     yield candidate
 
     def _folder_signature(self):

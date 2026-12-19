@@ -1,5 +1,8 @@
 """Shared typography, colours, scrollable containers and step indicator for spsheet windows."""
 
+import queue
+import sys
+import threading
 import tkinter as tk
 from tkinter import font as tkfont, ttk
 
@@ -170,7 +173,7 @@ def steps(parent, current, labels=("セルを選択", "保存内容を確認", "
         tk.Frame(part, height=2, background=BLUE if active else LINE).pack(fill="x")
 
 
-def scroll_when_needed(widget, axis="y"):
+def scroll_when_needed(widget, axis="y", *, padx=None):
     """Place the scrollbar before the packed widget only while content overflows."""
     vertical = axis == "y"
     scrollbar = ttk.Scrollbar(widget.master, orient="vertical" if vertical else "horizontal",
@@ -180,7 +183,8 @@ def scroll_when_needed(widget, axis="y"):
         if float(first) <= 0 and float(last) >= 1:
             scrollbar.pack_forget()
         elif not scrollbar.winfo_manager():
-            scrollbar.pack(before=widget, side="right" if vertical else "bottom", fill=axis)
+            options = {} if padx is None else {"padx": padx}
+            scrollbar.pack(before=widget, side="right" if vertical else "bottom", fill=axis, **options)
         scrollbar.set(first, last)
 
     widget.configure(**{axis + "scrollcommand": update})
@@ -209,10 +213,9 @@ class ScrollableFrame(ttk.Frame):
     def __init__(self, parent, *, background=PAPER, **kwargs):
         super().__init__(parent, **kwargs)
         self.canvas = tk.Canvas(self, background=background, highlightthickness=0, borderwidth=0)
-        self.scrollbar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self.scrollbar = scroll_when_needed(self.canvas, padx=(6, 0))
         self.inner = ttk.Frame(self.canvas)
         self._window = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
-        self.canvas.configure(yscrollcommand=self._on_scroll)
         self.canvas.pack(side="left", fill="both", expand=True)
 
         self.inner.bind("<Configure>", self._sync_region)
@@ -223,13 +226,6 @@ class ScrollableFrame(ttk.Frame):
         if not getattr(top, "_spsheet_scroll_bound", False):
             top._spsheet_scroll_bound = True
             bind_wheel(top, ScrollableFrame._dispatch_wheel)
-
-    def _on_scroll(self, first, last):
-        if float(first) <= 0 and float(last) >= 1:
-            self.scrollbar.pack_forget()
-        elif not self.scrollbar.winfo_manager():
-            self.scrollbar.pack(side="right", fill="y", padx=(6, 0))
-        self.scrollbar.set(first, last)
 
     def _sync_region(self, _event=None):
         self.canvas.configure(scrollregion=self.canvas.bbox("all"))
@@ -276,3 +272,67 @@ class ScrollableFrame(ttk.Frame):
 
 def divider(parent, **pack):
     tk.Frame(parent, height=1, background=LINE).pack(fill="x", **pack)
+
+
+class ThreadWorker:
+    """Runs blocking network calls off the UI thread and delivers results on it."""
+
+    def __init__(self, root: tk.Misc, interval_ms: int = 40, serialize: bool = True) -> None:
+        self.root = root
+        self.interval_ms = interval_ms
+        self.serialize = serialize
+        self.results: queue.Queue = queue.Queue()
+        self.lock = threading.Lock()
+        self.timer = None
+        self.pending = 0
+        self.closed = False
+        self.root.bind("<Destroy>", self._stop, add="+")
+
+    def _stop(self, event):
+        if event.widget is self.root:
+            self.closed = True
+            if self.timer is not None:
+                try:
+                    self.root.after_cancel(self.timer)
+                except tk.TclError:
+                    pass
+                self.timer = None
+
+    def _schedule(self):
+        if self.pending and self.timer is None and not self.closed:
+            self.timer = self.root.after(self.interval_ms, self._poll)
+
+    def submit(self, work, done) -> None:
+        if self.closed:
+            return
+
+        def run():
+            try:
+                if self.serialize:
+                    with self.lock:
+                        result = work()
+                else:
+                    result = work()
+            except Exception as exc:
+                self.results.put((done, None, exc))
+            else:
+                self.results.put((done, result, None))
+
+        threading.Thread(target=run, daemon=True).start()
+        self.pending += 1
+        self._schedule()
+
+    def _poll(self) -> None:
+        self.timer = None
+        while not self.closed:
+            try:
+                done, result, exc = self.results.get_nowait()
+            except queue.Empty:
+                break
+            self.pending -= 1
+            try:
+                done(result, exc)
+            except Exception:
+                if not self.closed:
+                    self.root.report_callback_exception(*sys.exc_info())
+        self._schedule()
