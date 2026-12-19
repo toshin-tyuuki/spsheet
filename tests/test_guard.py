@@ -698,6 +698,10 @@ class ProtectionTest(HookCase):
             sh('python -c "import importlib; importlib.import_module(\'scripts.inventory\')"'),
             sh('python -c "__import__(\'scripts.inventory\')"'),
             sh('python -c "import subprocess; subprocess.run([\'python\',\'-m\',\'scripts.inventory\'])"'),
+            sh("env -C scripts python inventory.py"),
+            sh("uv run --directory . python scripts/inventory.py"),
+            sh("python scripts/inventory.pyw"), sh("uv run scripts/inventory.pyw"),
+            sh("pythonw scripts/inventory.py"),
         ]])
         self.check([(event, ALLOW, ALLOW) for event in [
             sh("clasp --help"), ps("clasp pull -h"), sh("git grep -n 'clasp pull' docs"),
@@ -713,6 +717,17 @@ class ProtectionTest(HookCase):
             sh("python -m scripts.inventory --help"), sh("./scripts/inventory.py --help"),
             sh('python -c "import runpy; runpy.run_path(\'other.py\')"'),
             sh("python tools/inventory.py"),
+            # A same-named script outside this repository is not this human-only entry.
+            sh("python C:/other/project/scripts/inventory.py"),
+            sh("python scripts/inventory.py") | {"cwd": "C:/other/project"},
+            sh("python -m inventory") | {"cwd": "C:/other/project"},
+            sh("uv run -m inventory") | {"cwd": "C:/other/project"},
+            sh('python -c "import inventory"') | {"cwd": "C:/other/project"},
+            sh("python -c \"import subprocess; subprocess.run(['python', 'scripts/inventory.py'])\"")
+            | {"cwd": "C:/other/project"},
+            sh("env -C C:/other/project python scripts/inventory.py"),
+            sh("uv run --directory C:/other/project python scripts/inventory.py"),
+            sh("uv run --directory C:/other/project -m inventory"),
         ]])
 
     def test_inventory_results_and_credentials_are_private(self):
@@ -730,14 +745,56 @@ class ProtectionTest(HookCase):
             (claude("Read", file_path="inventory.json"), "棚卸しの結果"),
             (claude("Write", file_path="inventory.json", content="{}"), "棚卸しの結果"),
             (sh("cat inventory.json"), "棚卸しの結果"),
-            (claude("Read", file_path="inventory-my file.json"), "棚卸しの結果"),
-            (claude("Read", file_path="token file.json"), "認証情報"),
+            (claude("Read", file_path="inventory-20261219T123456123456Z.json"), "棚卸しの結果"),
+            (claude("Read", file_path="inventory-20261219T123456123456Z-2.json"), "棚卸しの結果"),
+            # A space in the name does not exempt a file in the private folder.
+            (claude("Read", file_path=HOME + "/.spsheet-auto/inventory/token file.json"),
+             "許可・承認"),
+            (claude("Read", file_path=HOME + "/.spsheet-auto/inventory/my result.json"),
+             "許可・承認"),
         ]])
         self.check([(event, ALLOW, ALLOW) for event in [
             claude("Read", file_path="scripts/inventory.py"),
             sh("cat scripts/inventory.py"),
             sh("git grep -n inventory scripts/inventory.py"),
             sh("cat inventory.py"),
+            # Non-default names are not inventory results or credentials by name alone.
+            claude("Read", file_path="inventory-data.json"),
+            claude("Read", file_path="inventory-my file.json"),
+            claude("Read", file_path="token file.json"),
+            claude("Read", file_path="credentials backup.json"),
+            claude("Write", file_path="inventory-data.json", content="{}"),
+            sh("cat inventory-data.json"),
+        ]])
+
+    def test_python_writes_cover_pyw_and_extensionless_wrappers(self):
+        self.check([
+            (claude("Write", file_path="probe.pyw", content="import scripts.inventory\n"),
+             "人だけ", ALLOW),
+            (claude("Write", file_path="probe.pyw", content="import gspread\n"),
+             "モジュール", ALLOW),
+            (claude("Write", file_path="wrapper",
+                    content="#!/usr/bin/env python\nimport scripts.inventory\ninventory.main()\n"),
+             "人だけ", ALLOW),
+            (claude("Write", file_path="wrapper", content="from scripts import inventory\n"),
+             "人だけ", ALLOW),
+            (claude("Edit", file_path="wrapper", old_string="a", new_string="import inventory\n"),
+             "人だけ", ALLOW),
+            (claude("apply_patch", command="*** Add File: wrapper.pyw\n+import inventory\n"),
+             "人だけ", ALLOW),
+            (claude("apply_patch", command="*** Add File: wrapper\n+import inventory\n"),
+             "人だけ", ALLOW),
+        ])
+        self.check([(event, ALLOW, ALLOW) for event in [
+            claude("Write", file_path="probe.pyw", content="import re\n"),
+            claude("Write", file_path="wrapper", content="import re\nprint(1)\n"),
+            # Extensionless text that is not a Python body is not judged as code.
+            claude("Write", file_path="notes", content="棚卸しの説明\nimport inventory と書く場合\n"),
+            claude("Write", file_path="probe.txt", content="import inventory\n"),
+            # Imports in another repository's own files are not this entry point.
+            claude("Write", file_path="C:/other/project/probe.py", content="import inventory\n"),
+            claude("Write", file_path="C:/other/project/wrapper",
+                   content="import scripts.inventory\n"),
         ]])
 
     def test_module_runs_follow_one_rule(self):

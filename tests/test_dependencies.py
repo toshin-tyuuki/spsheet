@@ -655,6 +655,184 @@ class DependenciesTests(unittest.TestCase):
         code, _ledger, _out = self.run_custom(manifests=[link_manifest])
         self.assertEqual(code, 2)
 
+    def test_formula_cell_dynamic_and_unresolved_import_are_not_duplicated(self):
+        # Mirrors formula_groups output: a dynamic INDIRECT cell appears in
+        # dynamic_references and as a Dynamic issue; an unresolved
+        # IMPORTRANGE cell appears in all three lists.
+        doc = {"format_version": 2, "disclosure": "full",
+               "spreadsheets": [{"spreadsheet_id": BOOK, "sheets": [
+                   {"name": "集計", "sheet_id": 1,
+                    "dependencies": [
+                        {"reference": {"spreadsheet_id": None, "resolved": False},
+                         "ranges": ["C1:C3"]},
+                        {"reference": "明細", "ranges": ["A1", "C1"]}],
+                    "dynamic_references": ["B1", "C1", "C2"],
+                    "formula_analysis_issues": [
+                        {"cell": "B1", "resolution": "Dynamic", "unparsed": False,
+                         "warnings": ["INDIRECT"]},
+                        {"cell": "C1", "resolution": "Dynamic", "unparsed": False,
+                         "warnings": ["IMPORTRANGE"]},
+                        {"cell": "C2", "resolution": "Dynamic", "unparsed": False,
+                         "warnings": ["IMPORTRANGE"]},
+                        {"cell": "E1", "resolution": "Unresolved", "unparsed": True,
+                         "warnings": ["名前が未登録です"]}]},
+                   {"name": "明細", "sheet_id": 2}]}]}
+        code, ledger, _out = self.run_custom(structures=[self.write_json("dupcell.json", doc)])
+        self.assertEqual(code, 0)
+        entries = ledger["dependencies"]
+        b1 = [e for e in entries if e.get("range") == "B1"]
+        self.assertEqual([e["detail"]["category"] for e in b1], ["dynamic"])
+        imports = [e for e in entries if e["detail"]["category"] == "import"]
+        self.assertEqual([e["detail"]["ranges"] for e in imports], [["C1:C3"]])
+        self.assertTrue(any(e["detail"]["category"] == "reference"
+                            and "C1" in e["detail"]["ranges"] for e in entries))
+        # C2 lies inside the import interval C1:C3, so it keeps no row of its own.
+        self.assertFalse(any(e.get("range") == "C2" for e in entries))
+        self.assertTrue(any(e["range"] == "E1"
+                            and e["detail"]["category"] == "formula-issue"
+                            and e["detail"]["unparsed"] for e in entries))
+        proposals = ledger["proposals"]
+        b1_proposals = [p for p in proposals if "集計!B1" in " ".join(p["evidence"])]
+        self.assertEqual(len(b1_proposals), 1)
+        self.assertFalse(any("集計!C1" in " ".join(p["evidence"]) for p in proposals))
+        self.assertFalse(any("集計!C2" in " ".join(p["evidence"]) for p in proposals))
+
+    def test_gas_manifest_resolved_index_match_is_not_ledger_resolution(self):
+        doc = {"format_version": 2, "disclosure": "full",
+               "spreadsheets": [{"spreadsheet_id": BOOK,
+                                 "named_ranges": [{"name": "消費税率", "range": "'明細'!B1"}],
+                                 "sheets": [{"name": "明細", "sheet_id": 0}]}]}
+        manifest, _folder = self.make_gas("indexmatch", {"Code.gs": "function f() {}\n"}, [
+            {"file": "Code.gs", "line": 3, "api": "getSheetByName", "spreadsheet": BOOK,
+             "target": "明細", "resolved": False},
+            {"file": "Code.gs", "line": 5, "api": "getSheetByName", "spreadsheet": BOOK,
+             "target": "存在しない表", "resolved": False},
+            {"file": "Code.gs", "line": 7, "api": "getSheetByName", "spreadsheet": BOOK,
+             "target": "〈未解決シート_abc〉", "resolved": False},
+            {"file": "Code.gs", "line": 9, "api": "getRangeByName", "spreadsheet": BOOK,
+             "target": "消費税率", "resolved": False}])
+        code, ledger, _out = self.run_custom(
+            structures=[self.write_json("indexmatch.json", doc)], manifests=[manifest])
+        self.assertEqual(code, 0)
+        gas = {e["line"]: e for e in ledger["dependencies"] if e["kind"] == "gas"}
+        # Statically named targets are identified in the ledger even when the
+        # manifest claim (which also requires an index match) is false; the
+        # claim itself is kept as separate evidence.
+        self.assertTrue(gas[3]["resolved"])
+        self.assertFalse(gas[3]["detail"]["manifest_resolved"])
+        self.assertTrue(gas[5]["resolved"])
+        self.assertTrue(gas[9]["resolved"])
+        self.assertFalse(gas[7]["resolved"])
+        proposals = ledger["proposals"]
+        self.assertFalse(any("Code.gs:3" in " ".join(p["evidence"]) for p in proposals))
+        self.assertFalse(any("Code.gs:9" in " ".join(p["evidence"]) for p in proposals))
+        self.assertTrue(any(p["reason"].startswith("参照するタブが構造の入力にありません")
+                            and "Code.gs:5" in " ".join(p["evidence"]) for p in proposals))
+        self.assertTrue(any("未確認の表記" in p["reason"]
+                            and "Code.gs:7" in " ".join(p["evidence"]) for p in proposals))
+        self.assertFalse(any(p["reason"].startswith("参照するタブが構造の入力にありません")
+                             and "Code.gs:7" in " ".join(p["evidence"]) for p in proposals))
+
+    def test_numbered_pseudonyms_are_per_input_and_full_names_are_real(self):
+        def limited_doc(refs, extra_sheet):
+            return {"format_version": 2, "disclosure": "limited",
+                    "spreadsheets": [{"spreadsheet_id": "<spreadsheet-1>", "sheets": [
+                        {"name": "シート1", "sheet_id": 0, "dependencies": [
+                            {"reference": ref, "ranges": ["A1"]} for ref in refs]},
+                        {"name": extra_sheet, "sheet_id": 1}]}]}
+
+        first = self.write_json("numbered-a.json", limited_doc(["シート2", "シート9"], "シート2"))
+        second = self.write_json("numbered-b.json", limited_doc(["シート9"], "シート9"))
+        code, ledger, _out = self.run_custom(structures=[first, second])
+        self.assertEqual(code, 0)
+        self.assertEqual({e["source_id"] for e in ledger["dependencies"]},
+                         {"structure:1", "structure:2"})
+        missing = [p for p in ledger["proposals"]
+                   if p["reason"].startswith("参照するタブが構造の入力にありません")]
+        # Only the first input lacks シート9; the second input is a different
+        # book despite carrying the same numbered labels.
+        self.assertEqual(len(missing), 1)
+        self.assertEqual(missing[0]["evidence_count"], 1)
+
+        both = limited_doc([], "シート2")
+        both["spreadsheets"].append({"spreadsheet_id": "<spreadsheet-1>", "sheets": []})
+        code, _ledger, _out = self.run_custom(
+            structures=[self.write_json("numbered-dup.json", both)])
+        self.assertEqual(code, 2)
+
+        full = {"format_version": 2, "disclosure": "full",
+                "spreadsheets": [{"spreadsheet_id": BOOK, "sheets": [
+                    {"name": "明細", "sheet_id": 0, "dependencies": [
+                        {"reference": "シート1", "ranges": ["A1"]},
+                        {"reference": "シート2", "ranges": ["B1"]}]},
+                    {"name": "シート1", "sheet_id": 1}]}]}
+        repo = self.make_repo("realnames", {"main.py":
+            f'gc.open_by_key("{BOOK}").worksheet("シート1")\n'
+            f'gc.open_by_key("{BOOK}").worksheet("シート2")\n'})
+        code, ledger, _out = self.run_custom(
+            structures=[self.write_json("realnames.json", full)], repos=[repo])
+        self.assertEqual(code, 0)
+        missing = [p for p in ledger["proposals"]
+                   if p["reason"].startswith("参照するタブが構造の入力にありません")]
+        evidence = " ".join(" ".join(p["evidence"]) for p in missing)
+        self.assertIn("明細 -> シート2", evidence)
+        self.assertIn("main.py:2", evidence)
+        self.assertNotIn("明細 -> シート1", evidence)
+        self.assertNotIn("main.py:1 worksheet", evidence)
+
+    def test_python_creation_title_and_index_proposals(self):
+        doc = {"format_version": 2, "disclosure": "full",
+               "spreadsheets": [{"spreadsheet_id": BOOK, "sheets": [
+                   {"name": "シート甲", "sheet_id": 1}]}]}
+        repo = self.make_repo("createproposals", {"main.py":
+            "import gspread\n"
+            "gc = gspread.service_account()\n"
+            f'gc.open_by_key("{BOOK}").add_worksheet("新規表")\n'
+            f'gc.open_by_key("{BOOK}").insert_sheet("別の新規表")\n'
+            f'gc.open_by_key("{BOOK}").get_worksheet(0)\n'
+            'gc.open("タイトルブック")\n'
+            f'gc.open_by_key("{BOOK}").worksheet("シート甲")\n'})
+        code, ledger, _out = self.run_custom(
+            repos=[repo], structures=[self.write_json("create.json", doc)])
+        self.assertEqual(code, 0)
+        by_api = {}
+        for entry in ledger["dependencies"]:
+            if entry["kind"] == "python":
+                by_api.setdefault(entry["api"], []).append(entry)
+        proposals = ledger["proposals"]
+
+        def reasons_for(api):
+            lines = {e["line"] for e in by_api.get(api, [])}
+            return [p for p in proposals
+                    if any(f"main.py:{line} {api}" in " ".join(p["evidence"]) for line in lines)]
+
+        for api in ("add_worksheet", "insert_sheet"):
+            found = reasons_for(api)
+            self.assertEqual(len(found), 1, api)
+            self.assertIn("新規タブを作成", found[0]["reason"])
+            self.assertFalse(found[0]["reason"].startswith("参照するタブが構造の入力にありません"))
+        indexed = reasons_for("get_worksheet")
+        self.assertEqual(len(indexed), 1)
+        self.assertIn("インデックス", indexed[0]["reason"])
+        self.assertNotIn("タブ名が動的に決まる", indexed[0]["reason"])
+        titled = reasons_for("open")
+        self.assertEqual(len(titled), 1)
+        self.assertIn("タイトル", titled[0]["reason"])
+        self.assertNotIn("IDが設定や引数から", titled[0]["reason"])
+        existing_line = by_api["worksheet"][0]["line"]
+        self.assertFalse(any(f"main.py:{existing_line} worksheet" in " ".join(p["evidence"])
+                             for p in proposals))
+
+    def test_gas_manifest_aggregate_over_per_file_limit_is_accepted(self):
+        refs = [{"file": "Code.gs", "line": 3, "api": "getSheetByName",
+                 "spreadsheet": BOOK, "target": "明細", "resolved": True}] * 10000
+        manifest, _folder = self.make_gas(
+            "aggregate", {"Code.gs": "function f() {}\n"}, refs)
+        self.assertGreater(manifest.stat().st_size, 1_000_000)
+        code, ledger, _out = self.run_custom(manifests=[manifest])
+        self.assertEqual(code, 0)
+        self.assertEqual(ledger["summary"]["dependencies"], 10000)
+
 
 if __name__ == "__main__":
     unittest.main()

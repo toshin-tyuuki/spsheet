@@ -39,13 +39,16 @@ _OPEN_BY_KEY = {"open_by_key", "open_by_id", "openById"}
 _OPEN_BY_URL = {"open_by_url", "openByUrl"}
 _SHEET_SELECT = {"worksheet", "get_worksheet", "get_worksheet_by_id",
                  "add_worksheet", "insert_sheet"}
+_SHEET_CREATE = {"add_worksheet", "insert_sheet"}
 _SHEET_TITLE = {"worksheet", "add_worksheet", "insert_sheet"}
 _API_WRITE = {"update", "batchUpdate", "append", "clear", "batchClear"}
 _SHEET_READ = {"get_all_values", "get_all_records", "get_values", "batch_get", "range"}
 _SHEET_WRITE = {"append", "append_row", "append_rows", "update", "insert_row",
                 "insert_rows", "update_cell", "update_cells", "batch_update",
                 "delete_row", "delete_rows", "delete_dimension", "clear", "format"}
-_DISTINCTIVE = _SHEET_READ | (_SHEET_WRITE - {"append", "update", "clear", "format"})
+# ``range`` is a Python builtin and a common method name, so it counts only
+# on a receiver already known to be a worksheet (kind == "sheet" below).
+_DISTINCTIVE = (_SHEET_READ - {"range"}) | (_SHEET_WRITE - {"append", "update", "clear", "format"})
 _CLIENT_CTORS = {"service_account", "service_account_from_dict", "service_account_from_json",
                  "authorize", "oauth", "oauth_from_dict"}
 _BOOK_ID = re.compile(r"^[A-Za-z0-9_-]{20,}$")
@@ -742,7 +745,8 @@ class _Analyzer:
                 emit(node, method, "create", None, None, None, title=self._arg(node, 0, "title"))
             elif method in _SHEET_SELECT:
                 selected = self._arg(node, 0, "title", "name") if method in _SHEET_TITLE else None
-                emit(node, method, "reference", book, selected, None,
+                operation = "create" if method in _SHEET_CREATE else "reference"
+                emit(node, method, operation, book, selected, None,
                      tab_unresolved=selected is None)
             elif method in {"get", "batchGet", "update", "batchUpdate", "append",
                             "clear", "batchClear"} and (
@@ -766,7 +770,8 @@ class _Analyzer:
                             item_tab = self._sheet_from_range(item)
                         emit(node, method, operation, book, item_tab, item,
                              tab_unresolved=item is None)
-            elif method in _SHEET_READ or method in _SHEET_WRITE or method == "get":
+            elif receiver is not None and (method in _SHEET_READ
+                                           or method in _SHEET_WRITE or method == "get"):
                 if kind != "sheet" and method not in _DISTINCTIVE:
                     continue
                 operation = "read" if method in _SHEET_READ or method == "get" else "write"

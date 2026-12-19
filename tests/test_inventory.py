@@ -115,6 +115,75 @@ class InventoryTest(unittest.TestCase):
             saved = json.loads(output.read_text(encoding="utf-8"))
             self.assertTrue(saved["summary"]["incomplete_search"])
 
+    def test_main_metrics_failure_saves_partially_and_exits_1(self):
+        with tempfile.TemporaryDirectory() as folder, private_dir(folder):
+            output = Path(folder) / "result.json"
+            stdout, stderr = StringIO(), StringIO()
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                code = inventory.main(
+                    ["--script-id", "script-standalone", "--output", str(output)],
+                    credentials_loader=lambda *_args, **_kwargs: object(),
+                    transport_factory=lambda _credentials: FakeTransport(),
+                    now=NOW)
+            self.assertEqual(code, 1)
+            self.assertIn("実行状況の一部", stderr.getvalue())
+            saved = json.loads(output.read_text(encoding="utf-8"))
+            self.assertEqual(saved["summary"]["execution_metric_failures"], 1)
+            self.assertEqual(saved["summary"]["execution_process_failures"], 0)
+            standalone = saved["scriptProjects"][0]
+            self.assertEqual(standalone["executions"]["metrics"],
+                             {"error": {"endpoint": "projects.getMetrics", "httpStatus": 403}})
+            self.assertEqual(standalone["executions"]["processes"]["sampled"], 0)
+
+    def test_main_processes_failure_saves_partially_and_exits_1(self):
+        class ProcessesFailureTransport(FakeTransport):
+            def get_json(self, url, params):
+                if "processes:listScriptProcesses" in url:
+                    raise inventory.InventoryError("synthetic", 503)
+                return super().get_json(url, params)
+
+        with tempfile.TemporaryDirectory() as folder, private_dir(folder):
+            output = Path(folder) / "result.json"
+            stdout, stderr = StringIO(), StringIO()
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                code = inventory.main(
+                    ["--script-id", "script-bound", "--output", str(output)],
+                    credentials_loader=lambda *_args, **_kwargs: object(),
+                    transport_factory=lambda _credentials: ProcessesFailureTransport(),
+                    now=NOW)
+            self.assertEqual(code, 1)
+            self.assertIn("実行状況の一部", stderr.getvalue())
+            saved = json.loads(output.read_text(encoding="utf-8"))
+            self.assertEqual(saved["summary"]["execution_metric_failures"], 0)
+            self.assertEqual(saved["summary"]["execution_process_failures"], 1)
+            bound = saved["scriptProjects"][0]
+            self.assertEqual(bound["executions"]["metrics"]["totalExecutions"], 5)
+            self.assertEqual(bound["executions"]["processes"],
+                             {"error": {"endpoint": "processes.listScriptProcesses",
+                                        "httpStatus": 503}})
+
+    def test_main_without_executions_succeeds_without_execution_calls(self):
+        transport = FakeTransport()
+        with tempfile.TemporaryDirectory() as folder, private_dir(folder):
+            output = Path(folder) / "result.json"
+            stdout, stderr = StringIO(), StringIO()
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                code = inventory.main(
+                    ["--script-id", "script-standalone", "--without-executions",
+                     "--output", str(output)],
+                    credentials_loader=lambda *_args, **_kwargs: object(),
+                    transport_factory=lambda _credentials: transport,
+                    now=NOW)
+            self.assertEqual(code, 0)
+            self.assertNotIn("実行状況の一部", stderr.getvalue())
+            self.assertFalse(any("metrics" in url or "processes" in url
+                                 for url, _ in transport.calls))
+            saved = json.loads(output.read_text(encoding="utf-8"))
+            self.assertEqual(saved["summary"]["execution_metric_failures"], 0)
+            self.assertEqual(saved["summary"]["execution_process_failures"], 0)
+            self.assertEqual(saved["scriptProjects"][0]["executions"],
+                             {"metrics": None, "processes": None})
+
     def test_detection_never_fetches_content(self):
         transport = FakeTransport()
         result = inventory.collect_inventory(transport, ["script-bound"], now=NOW)
@@ -154,6 +223,8 @@ class InventoryTest(unittest.TestCase):
         self.assertEqual(missing["error"]["httpStatus"], 404)
         self.assertEqual(result["summary"]["script_projects_fetched"], 2)
         self.assertEqual(result["summary"]["script_projects_failed"], 1)
+        self.assertEqual(result["summary"]["execution_metric_failures"], 1)
+        self.assertEqual(result["summary"]["execution_process_failures"], 0)
         self.assertEqual(result["summary"]["bound_to_enumerated_spreadsheet"], 1)
         self.assertEqual(result["summary"]["script_files_without_project"], 1)
         self.assertEqual(result["generated_at"], "2026-12-19T01:02:03Z")
@@ -164,6 +235,8 @@ class InventoryTest(unittest.TestCase):
             transport, ["script-bound"], executions=False, now=NOW)
         self.assertEqual(result["scriptProjects"][0]["executions"],
                          {"metrics": None, "processes": None})
+        self.assertEqual(result["summary"]["execution_metric_failures"], 0)
+        self.assertEqual(result["summary"]["execution_process_failures"], 0)
         self.assertFalse(any("metrics" in url or "processes" in url
                              for url, _ in transport.calls))
 
@@ -256,6 +329,29 @@ class FakeSession:
 
     def close(self):
         self.closed = True
+
+
+class FakeOAuthCredentials:
+    """合成OAuth資格情報．Googleへは接続しない．"""
+
+    def __init__(self, granted_scopes, *, valid=True, expired=False):
+        self.scopes = list(inventory.SCOPES)
+        self.granted_scopes = granted_scopes
+        self.valid = valid
+        self.expired = expired
+        self.refresh_token = "synthetic-refresh"
+        self.refreshed = False
+        self.on_refresh = None
+
+    def refresh(self, request=None):
+        self.refreshed = True
+        self.valid = True
+        self.expired = False
+        if self.on_refresh is not None:
+            self.on_refresh(self)
+
+    def to_json(self):
+        return '{"token": "saved-token"}'
 
 
 class AuthorizedTransportTest(unittest.TestCase):
@@ -412,6 +508,74 @@ class AuthorizedTransportTest(unittest.TestCase):
         inventory._require_scopes(
             SimpleNamespace(scopes=inventory.BASE_SCOPES, granted_scopes=None),
             inventory.BASE_SCOPES)
+
+    def test_initial_consent_is_verified_before_saving(self):
+        for granted, should_save in ((inventory.BASE_SCOPES, False),
+                                     (inventory.SCOPES, True)):
+            with self.subTest(should_save=should_save), \
+                    tempfile.TemporaryDirectory() as folder, private_dir(folder):
+                folder = Path(folder)
+                (folder / "credentials.json").write_text("{}", encoding="utf-8")
+                fake = FakeOAuthCredentials(granted)
+                flow = SimpleNamespace(run_local_server=lambda port=0: fake)
+                with patch(
+                        "google_auth_oauthlib.flow.InstalledAppFlow.from_client_secrets_file",
+                        return_value=flow):
+                    if should_save:
+                        loaded = inventory.load_user_credentials(
+                            folder / "credentials.json", folder / "token.json")
+                        self.assertIs(loaded, fake)
+                        self.assertEqual(
+                            (folder / "token.json").read_text(encoding="utf-8"),
+                            '{"token": "saved-token"}')
+                    else:
+                        with self.assertRaises(inventory.InventoryError):
+                            inventory.load_user_credentials(
+                                folder / "credentials.json", folder / "token.json")
+                        self.assertFalse((folder / "token.json").exists())
+
+    def test_reloaded_insufficient_token_is_not_refreshed_or_overwritten(self):
+        with tempfile.TemporaryDirectory() as folder, private_dir(folder):
+            folder = Path(folder)
+            token = folder / "token.json"
+            token.write_text("original-token", encoding="utf-8")
+            fake = FakeOAuthCredentials(inventory.BASE_SCOPES, valid=False, expired=True)
+            with patch(
+                    "google.oauth2.credentials.Credentials.from_authorized_user_file",
+                    return_value=fake):
+                with self.assertRaises(inventory.InventoryError):
+                    inventory.load_user_credentials(folder / "credentials.json", token)
+            self.assertFalse(fake.refreshed)
+            self.assertEqual(token.read_text(encoding="utf-8"), "original-token")
+
+    def test_refreshed_token_is_verified_before_saving(self):
+        with tempfile.TemporaryDirectory() as folder, private_dir(folder):
+            folder = Path(folder)
+            token = folder / "token.json"
+            token.write_text("original-token", encoding="utf-8")
+            fake = FakeOAuthCredentials(inventory.SCOPES, valid=False, expired=True)
+            fake.on_refresh = lambda credentials: setattr(
+                credentials, "granted_scopes", list(inventory.BASE_SCOPES))
+            with patch(
+                    "google.oauth2.credentials.Credentials.from_authorized_user_file",
+                    return_value=fake):
+                with self.assertRaises(inventory.InventoryError):
+                    inventory.load_user_credentials(folder / "credentials.json", token)
+            self.assertTrue(fake.refreshed)
+            self.assertEqual(token.read_text(encoding="utf-8"), "original-token")
+        with tempfile.TemporaryDirectory() as folder, private_dir(folder):
+            folder = Path(folder)
+            token = folder / "token.json"
+            token.write_text("original-token", encoding="utf-8")
+            fake = FakeOAuthCredentials(inventory.SCOPES, valid=False, expired=True)
+            with patch(
+                    "google.oauth2.credentials.Credentials.from_authorized_user_file",
+                    return_value=fake):
+                loaded = inventory.load_user_credentials(
+                    folder / "credentials.json", token)
+            self.assertIs(loaded, fake)
+            self.assertTrue(fake.refreshed)
+            self.assertEqual(token.read_text(encoding="utf-8"), '{"token": "saved-token"}')
 
     def test_token_file_scopes_are_verified_as_recorded(self):
         def token_file(folder, scopes=None):

@@ -190,6 +190,10 @@ def _failure(endpoint, status):
     return {"endpoint": endpoint, "httpStatus": status}
 
 
+def _execution_error(value):
+    return isinstance(value, dict) and "error" in value
+
+
 def fetch_script_project(transport, script_id, *, executions=True):
     """scriptIdから親ID等を取得し，可能な範囲で実行状況も照合する．
 
@@ -289,6 +293,12 @@ def collect_inventory(transport, script_ids, *, executions=True, now=None):
             "bound_to_other_parent": sum(
                 1 for project in fetched
                 if project["parentId"] and project["parentSpreadsheet"] is None),
+            "execution_metric_failures": sum(
+                1 for project in projects
+                if _execution_error(project["executions"]["metrics"])),
+            "execution_process_failures": sum(
+                1 for project in projects
+                if _execution_error(project["executions"]["processes"])),
             # 指定されなかったDrive上のスクリプトファイル．ダッシュボードで
             # scriptIdを確認して再実行すると，親IDと実行状況も照合できます．
             "script_files_without_project": sum(
@@ -447,6 +457,7 @@ def load_user_credentials(credentials_path, token_path, *, scopes=SCOPES):
     try:
         if token_path.is_symlink() or token_path.is_junction():
             raise ValueError("トークンの保存先を確認できません．")
+        needs_save = False
         if token_path.is_file():
             if token_path.stat().st_nlink != 1:
                 raise ValueError("トークンの保存先を確認できません．")
@@ -462,15 +473,20 @@ def load_user_credentials(credentials_path, token_path, *, scopes=SCOPES):
             flow = InstalledAppFlow.from_client_secrets_file(
                 str(credentials_path), list(required))
             credentials = flow.run_local_server(port=0)
-            save_private_text(token_path, credentials.to_json())
+            needs_save = True
+        # to_json()は同意範囲を保存せず要求時のscopesだけを書く．検証前に保存すると
+        # 再読込時に要求範囲で通過するため，保存は検証後に限る．
+        _require_scopes(credentials, required)
         if not credentials.valid and credentials.expired and credentials.refresh_token:
             credentials.refresh(AuthRequest())
+            _require_scopes(credentials, required)
+            needs_save = True
+        if needs_save:
             save_private_text(token_path, credentials.to_json())
     except InventoryError:
         raise
     except Exception:
         raise InventoryError("Googleへのログインを確認できません．") from None
-    _require_scopes(credentials, required)
     return credentials
 
 
@@ -579,15 +595,13 @@ def main(argv=None, *, credentials_loader=None, transport_factory=None, now=None
     if summary.get("incomplete_search"):
         print("警告：Driveの検索が未完了（incompleteSearch）のため，一覧は部分的な可能性があります．",
               file=sys.stderr)
-    repo_root = Path(__file__).resolve().parents[1]
-    try:
-        output_path.resolve().relative_to(repo_root)
-    except ValueError:
-        pass
-    else:
-        print("警告：保存先がリポジトリ内です．AIに渡さず，非公開の場所へ移してください．",
+    execution_failed = bool(summary.get("execution_metric_failures")
+                            or summary.get("execution_process_failures"))
+    if execution_failed:
+        print("警告：実行状況の一部を取得できませんでした．取得できた結果は保存しています．",
               file=sys.stderr)
-    return 1 if summary["script_projects_failed"] or summary.get("incomplete_search") else 0
+    return 1 if (summary["script_projects_failed"] or summary.get("incomplete_search")
+                 or execution_failed) else 0
 
 
 if __name__ == "__main__":

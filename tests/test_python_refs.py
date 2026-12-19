@@ -42,6 +42,53 @@ service.spreadsheets().values().update(
         self.assertEqual(analyze('response.get("name")'), [])
         self.assertEqual(analyze('unknown.get("A1")'), [])
 
+    def test_builtin_range_and_bare_sheet_calls_are_not_sheets(self):
+        source = '''
+for i in range(10):
+    pass
+get_values("A1")
+get_all_values()
+batch_get(["A1"])
+update_cell(1, 2, "v")
+thing.range("A1")
+'''
+        self.assertEqual(analyze(source), [])
+
+    def test_worksheet_range_is_kept(self):
+        source = '''
+wb = gc.open_by_key("syntheticbook1234567890")
+ws = wb.worksheet("Roster")
+ws.range("A1:B2")
+wb.worksheet("Roster").range("C1")
+'''
+        refs = by_method(analyze(source), "range")
+        self.assertEqual([(r["book"], r["tab"], r["range"], r["operation"], r["resolved"])
+                          for r in refs],
+                         [("syntheticbook1234567890", "Roster", "A1:B2", "read", True),
+                          ("syntheticbook1234567890", "Roster", "C1", "read", True)])
+
+    def test_add_and_insert_sheet_create_but_selection_references(self):
+        source = '''
+wb = gc.open_by_key("syntheticbook1234567890")
+wb.add_worksheet("NewTab")
+wb.insert_sheet("Inserted", 1)
+wb.get_worksheet(0)
+wb.worksheet("Roster")
+'''
+        refs = analyze(source)
+        self.assertEqual([(r["method"], r["tab"], r["operation"]) for r in
+                          by_method(refs, "add_worksheet")],
+                         [("add_worksheet", "NewTab", "create")])
+        self.assertEqual([(r["method"], r["tab"], r["operation"]) for r in
+                          by_method(refs, "insert_sheet")],
+                         [("insert_sheet", "Inserted", "create")])
+        self.assertEqual([(r["method"], r["tab"], r["operation"]) for r in
+                          by_method(refs, "get_worksheet")],
+                         [("get_worksheet", None, "reference")])
+        self.assertEqual([(r["method"], r["tab"], r["operation"]) for r in
+                          by_method(refs, "worksheet")],
+                         [("worksheet", "Roster", "reference")])
+
     def test_resolves_dict_config_and_string_building(self):
         source = '''
 CONFIG = {"book": "synthetic-book"}
