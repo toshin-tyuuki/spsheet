@@ -26,7 +26,7 @@ _EDGE = r"(?<![\w.-])"
 _END = r"(?![\w.-])"
 # Service account keys and gspread's key folders. Never readable, in either mode.
 CREDENTIALS = re.compile(
-    r"(?:^|[/\s=:])(?:service_account|credentials|authorized_user|token|client_secret)[^/\s]*\.json" + _END
+    r"(?:^|[/\s=:])(?:service_account|credentials|authorized_user|token|client_secret)[^/]*\.json" + _END
     + r"|(?:^|[/\s=:])\.clasprc\.json" + _END
     + r"|(?:appdata/roaming|\.config)/gspread" + _END
 )
@@ -34,6 +34,8 @@ CREDENTIALS = re.compile(
 KEY_FILE = re.compile(r"\.(?:pem|key|p12|pfx)$")
 # Permissions, approvals, history and personal saves (~/.spsheet-auto), and the receiver's session key.
 APP_STATE = re.compile(_EDGE + r"\.spsheet-(?:auto|receiver)(?![\w-])")
+# Inventory results list many files at once; keep them out of AI disclosure.
+INVENTORY_OUTPUT = re.compile(_EDGE + r"inventory(?:-[^/]*)?\.json" + _END)
 # Legacy cell exports carry no record of a human releasing them. Project names may contain spaces.
 REVIEWED = re.compile(_EDGE + r"(?:projects/[^/\n]+/reviewed(?:/|\s|$)|output/reviewed-cells[^/\n]*\.json)")
 # Released cell values and Apps Script sources: readable, but only the release step writes them.

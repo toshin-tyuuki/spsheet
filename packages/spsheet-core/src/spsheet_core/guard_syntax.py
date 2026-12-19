@@ -205,6 +205,12 @@ def python_facts(source):
             if name:
                 modules.add(name)
             keywords = {kw.arg: kw.value for kw in node.keywords}
+            if name in {"__import__", "importlib.import_module", "runpy.run_module"}:
+                if value := string(node.args[0] if node.args else None):
+                    modules.add(value)
+            elif name == "runpy.run_path":
+                if path := literal_path(node.args[0] if node.args else None):
+                    files.append((path, False))
             first = node.args[0] if node.args else None
             owner = node.func.value if isinstance(node.func, ast.Attribute) else None
             method = getattr(node.func, "attr", "")

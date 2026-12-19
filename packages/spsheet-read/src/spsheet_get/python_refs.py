@@ -1,0 +1,794 @@
+"""Find statically visible Google Sheets references in Python source.
+
+Pure static analysis over ``ast``: the source is parsed, never executed or
+imported, and nothing here touches the filesystem or the network.
+
+A reference is reported only when the spreadsheet is identified by a literal
+(or a name bound to one literal everywhere it is assigned), or when the call
+shape itself is distinctive of gspread / the Sheets API. Anything dynamic
+(configuration, environment, arguments) is reported with ``book=None`` when
+the call shape is a known Sheets entry point, and ignored otherwise, so an
+unrelated ``dict.get`` is not mistaken for a sheet read. Environment values
+are never read, but the names read through ``os.getenv`` / ``os.environ``
+are kept in ``env_names`` as evidence. Names that look like credentials are
+never resolved, so a token cannot leak into the result through a constant,
+and a book counts as resolved only when it has the shape of a real
+spreadsheet ID. A batch call naming several ranges yields one reference
+per range, with dynamic elements left unresolved.
+
+The analysis is scope-blind and conservative: a name assigned two different
+literals, or assigned anything non-literal, stops being resolved, and so does
+a name bound as a parameter or loop target anywhere in the file, since such a
+binding shadows any outer constant of the same name. It finds statically
+visible calls only; dynamically built method names, ``getattr`` dispatch and
+values built at runtime stay unresolved. Generic method names such as
+``open`` and ``create`` are reported only on a receiver that is visibly a
+gspread client, so file and database calls are not mistaken for Sheets calls.
+"""
+from __future__ import annotations
+
+import ast
+import re
+
+from .cell_selection import CELL, COL_ONLY, ROW_ONLY, parse_range
+
+_SENSITIVE = re.compile(
+    r"(?i)token|secret|passw|pwd|credential|api[-_]?key|apikey|private[-_]?key"
+    r"|access[-_]?key|bearer|session|cookie")
+_OPEN_BY_KEY = {"open_by_key", "open_by_id", "openById"}
+_OPEN_BY_URL = {"open_by_url", "openByUrl"}
+_SHEET_SELECT = {"worksheet", "get_worksheet", "get_worksheet_by_id",
+                 "add_worksheet", "insert_sheet"}
+_SHEET_TITLE = {"worksheet", "add_worksheet", "insert_sheet"}
+_API_WRITE = {"update", "batchUpdate", "append", "clear", "batchClear"}
+_SHEET_READ = {"get_all_values", "get_all_records", "get_values", "batch_get", "range"}
+_SHEET_WRITE = {"append", "append_row", "append_rows", "update", "insert_row",
+                "insert_rows", "update_cell", "update_cells", "batch_update",
+                "delete_row", "delete_rows", "delete_dimension", "clear", "format"}
+_DISTINCTIVE = _SHEET_READ | (_SHEET_WRITE - {"append", "update", "clear", "format"})
+_CLIENT_CTORS = {"service_account", "service_account_from_dict", "service_account_from_json",
+                 "authorize", "oauth", "oauth_from_dict"}
+_BOOK_ID = re.compile(r"^[A-Za-z0-9_-]{20,}$")
+_NO_RANGE = {"update_cell", "update_cells", "insert_row", "insert_rows",
+             "delete_row", "delete_rows", "delete_dimension"}
+_URL_ID = re.compile(r"/spreadsheets/d/([^/\s?#]+)")
+# Sheet names, IDs and ranges are short. Capping literal length keeps constant
+# concatenation from expanding a small source into a huge string.
+_MAX_LITERAL = 4096
+
+
+def _inorder(node):
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        yield current
+        stack.extend(reversed(list(ast.iter_child_nodes(current))))
+
+
+def _range_endpoint(text):
+    upper = text.upper()
+    return bool(CELL.fullmatch(upper) or COL_ONLY.fullmatch(upper) or ROW_ONLY.fullmatch(upper))
+
+
+def _looks_like_range(value):
+    """Whether a literal argument looks like a Sheets range.
+
+    Sheet-qualified values go through ``cell_selection.parse_range`` (the
+    strict AI-argument contract, without its cell-count cap). Code also uses
+    unqualified and open-ended ranges that contract rejects, so those fall
+    back to the same module's endpoint patterns.
+    """
+    if not isinstance(value, str) or not value:
+        return False
+    if "!" in value:
+        try:
+            parse_range(value, max_cells=None)
+            return True
+        except ValueError:
+            parts = value.rsplit("!", 1)[-1].split(":")
+            return len(parts) in (1, 2) and all(_range_endpoint(part) for part in parts)
+    parts = value.split(":")
+    return len(parts) in (1, 2) and all(_range_endpoint(part) for part in parts)
+
+
+def _split_range_text(text):
+    """Split comma-separated ranges, ignoring commas inside quoted sheet names."""
+    parts = []
+    buf = []
+    in_quote = False
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char == "'":
+            buf.append(char)
+            if in_quote and index + 1 < len(text) and text[index + 1] == "'":
+                buf.append(text[index + 1])
+                index += 2
+                continue
+            in_quote = not in_quote
+        elif char == "," and not in_quote:
+            parts.append("".join(buf))
+            buf = []
+        else:
+            buf.append(char)
+        index += 1
+    parts.append("".join(buf))
+    return parts
+
+
+class _Analyzer:
+    def __init__(self, tree):
+        self.tree = tree
+        self.values = {}          # name -> set of literal strings it may hold
+        self.poisoned = set()     # names that no longer resolve to a literal
+        self.dicts = {}           # name -> {key: literal} for plain dict constants
+        self.bindings = {}        # name -> set of (book, tab, kind) chain bindings
+        self.client_vars = set()  # names visibly bound to a gspread client
+        self.client_attrs = set()  # dotted attributes bound to a gspread client
+        self.shadowed = set()     # names bound as parameters or loop targets
+        self._dict_dead = self._dict_poison_names()
+        self._dict_conflicts = set()
+        self._gspread_modules, self._client_ctor_names = self._gspread_aliases()
+        self.env_taint = {}       # name -> environment variable names it came from
+        self._collect_constants()
+        self._collect_clients()
+        self._collect_bindings()
+        self._collect_env()
+
+    # --- literal evaluation ---------------------------------------------------
+    def literal(self, node, depth=0):
+        if node is None or depth > 24:
+            return None
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, str):
+                return node.value if len(node.value) <= _MAX_LITERAL else None
+            return None
+        if isinstance(node, ast.Name):
+            if node.id in self.poisoned or _SENSITIVE.search(node.id):
+                return None
+            values = self.values.get(node.id, ())
+            return next(iter(values)) if len(values) == 1 else None
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            left, right = self.literal(node.left, depth + 1), self.literal(node.right, depth + 1)
+            if left is None or right is None or len(left) + len(right) > _MAX_LITERAL:
+                return None
+            return left + right
+        # Percent- and format-style string building is deliberately not
+        # evaluated: a huge field width in the analyzed source could make
+        # the evaluation allocate far more than the source itself. Such
+        # values stay unresolved.
+        if isinstance(node, ast.JoinedStr):
+            parts = []
+            for item in node.values:
+                if isinstance(item, ast.Constant) and isinstance(item.value, str):
+                    parts.append(item.value)
+                elif isinstance(item, ast.FormattedValue):
+                    if item.conversion != -1:
+                        return None
+                    if item.format_spec is not None and not (
+                            isinstance(item.format_spec, ast.JoinedStr)
+                            and all(isinstance(p, ast.Constant) and p.value == ""
+                                    for p in item.format_spec.values)):
+                        return None
+                    text = self.literal(item.value, depth + 1)
+                    if text is None:
+                        return None
+                    parts.append(text)
+                else:
+                    return None
+            joined = "".join(parts)
+            return joined if len(joined) <= _MAX_LITERAL else None
+        if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
+            if node.value.id in self._dict_dead or _SENSITIVE.search(node.value.id):
+                return None
+            table = self.dicts.get(node.value.id)
+            key = self.literal(node.slice, depth + 1)
+            if table is None or key is None or _SENSITIVE.search(key):
+                return None
+            return table.get(key)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if node.func.attr == "get" and isinstance(node.func.value, ast.Name):
+                if node.func.value.id in self._dict_dead or _SENSITIVE.search(node.func.value.id):
+                    return None
+                table = self.dicts.get(node.func.value.id)
+                key = self.literal(node.args[0], depth + 1) if node.args else None
+                if table is not None and key is not None and not _SENSITIVE.search(key):
+                    if key in table:
+                        return table[key]
+                    return self.literal(node.args[1], depth + 1) if len(node.args) > 1 else None
+        return None
+
+    def literal_dict(self, node):
+        if not isinstance(node, ast.Dict):
+            return None
+        out = {}
+        for key_node, value_node in zip(node.keys, node.values):
+            key = self.literal(key_node) if key_node is not None else None
+            value = self.literal(value_node)
+            if key is None or value is None:
+                return None
+            out[key] = value
+        return out
+
+    def _poison(self, name):
+        self.poisoned.add(name)
+        self.values.pop(name, None)
+        self.dicts.pop(name, None)
+
+    def _dict_poison_names(self):
+        """Dict names mutated anywhere (subscript assignment or ``update``).
+
+        Such a dict may hold a different value at a use site than at its
+        literal assignment, so it never resolves, wherever the mutation
+        appears in the file.
+        """
+        names = set()
+        for node in _inorder(self.tree):
+            if isinstance(node, ast.Assign):
+                targets = node.targets
+            elif isinstance(node, ast.AnnAssign):
+                targets = [node.target]
+            else:
+                targets = []
+            for target in targets:
+                if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name):
+                    names.add(target.value.id)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+                    and node.func.attr == "update" and isinstance(node.func.value, ast.Name):
+                names.add(node.func.value.id)
+        return names
+
+    def _assign_constant(self, target, value_node):
+        if isinstance(target, ast.Name):
+            if _SENSITIVE.search(target.id):
+                self._poison(target.id)
+                self._dict_dead.add(target.id)
+                self.dicts.pop(target.id, None)
+                return
+            if target.id not in self.poisoned:
+                text = self.literal(value_node)
+                if text is None:
+                    self._poison(target.id)
+                else:
+                    self.values.setdefault(target.id, set()).add(text)
+            table = self.literal_dict(value_node)
+            if table is None or target.id in self._dict_dead \
+                    or target.id in self._dict_conflicts:
+                self.dicts.pop(target.id, None)
+                if table is None:
+                    self._dict_conflicts.add(target.id)
+            elif target.id in self.dicts and self.dicts[target.id] != table:
+                self.dicts.pop(target.id, None)
+                self._dict_conflicts.add(target.id)
+            else:
+                self.dicts[target.id] = table
+        elif isinstance(target, (ast.Tuple, ast.List)) and all(
+                isinstance(item, ast.Name) for item in target.elts):
+            if isinstance(value_node, (ast.Tuple, ast.List)) and len(value_node.elts) == len(target.elts):
+                for name_node, item in zip(target.elts, value_node.elts):
+                    self._assign_constant(name_node, item)
+            else:
+                for name_node in target.elts:
+                    self._assign_constant(name_node, ast.Constant(value=None))
+        elif isinstance(target, ast.Starred):
+            self._assign_constant(target.value, ast.Constant(value=None))
+        elif isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name):
+            self.dicts.pop(target.value.id, None)
+
+    @staticmethod
+    def _target_names(target):
+        if isinstance(target, ast.Name):
+            return {target.id}
+        if isinstance(target, (ast.Tuple, ast.List)):
+            names = set()
+            for item in target.elts:
+                names.update(_Analyzer._target_names(item))
+            return names
+        if isinstance(target, ast.Starred):
+            return _Analyzer._target_names(target.value)
+        return set()
+
+    def _shadowed_names(self):
+        """Names bound as parameters or loop/with targets anywhere in the file.
+
+        Such a binding shadows an outer constant of the same name inside that
+        scope; resolving it to the outer literal would be wrong, so these
+        names never resolve (a deliberately coarse substitute for scope
+        analysis).
+        """
+        names = set()
+        for node in _inorder(self.tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                arguments = node.args
+                params = list(arguments.posonlyargs) + list(arguments.args) + list(arguments.kwonlyargs)
+                if arguments.vararg is not None:
+                    params.append(arguments.vararg)
+                if arguments.kwarg is not None:
+                    params.append(arguments.kwarg)
+                names.update(param.arg for param in params)
+                if not isinstance(node, ast.Lambda):
+                    names.add(node.name)
+            elif isinstance(node, ast.ClassDef):
+                names.add(node.name)
+            elif isinstance(node, ast.ExceptHandler):
+                if node.name:
+                    names.add(node.name)
+            elif isinstance(node, (ast.For, ast.AsyncFor)):
+                names.update(self._target_names(node.target))
+            elif isinstance(node, ast.comprehension):
+                names.update(self._target_names(node.target))
+            elif isinstance(node, (ast.With, ast.AsyncWith)):
+                for item in node.items:
+                    if item.optional_vars is not None:
+                        names.update(self._target_names(item.optional_vars))
+        # ``x += ...`` inside a loop runs zero or many times, so any earlier
+        # literal or chain binding for x is stale at an unknown use site.
+        stack = [(self.tree, False)]
+        while stack:
+            current, in_loop = stack.pop()
+            if isinstance(current, (ast.For, ast.AsyncFor, ast.While)):
+                in_loop = True
+            if in_loop and isinstance(current, ast.AugAssign) \
+                    and isinstance(current.target, ast.Name):
+                names.add(current.target.id)
+            stack.extend((child, in_loop) for child in ast.iter_child_nodes(current))
+        return names
+
+    def _collect_constants(self):
+        self.shadowed = self._shadowed_names()
+        for name in self.shadowed:
+            self._poison(name)
+        for node in _inorder(self.tree):
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    self._assign_constant(target, node.value)
+            elif isinstance(node, ast.AnnAssign) and node.value is not None:
+                self._assign_constant(node.target, node.value)
+            elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
+                current = self.literal(node.target)
+                added = self.literal(node.value)
+                if current is not None and added is not None and isinstance(node.op, ast.Add) \
+                        and len(current) + len(added) <= _MAX_LITERAL:
+                    self.values[node.target.id] = {current + added}
+                else:
+                    self._poison(node.target.id)
+            elif isinstance(node, ast.Delete):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        self._poison(target.id)
+
+    # --- receiver chains --------------------------------------------------------
+    def _method_of(self, node):
+        if isinstance(node.func, ast.Attribute):
+            return node.func.attr
+        if isinstance(node.func, ast.Name):
+            return node.func.id
+        return ""
+
+    def _kw(self, node):
+        """Keyword arguments by lower-cased name, so spreadsheetId matches."""
+        return {kw.arg.lower(): kw.value for kw in node.keywords if kw.arg}
+
+    def _arg(self, node, index, *names):
+        if index < len(node.args):
+            return self.literal(node.args[index])
+        keywords = self._kw(node)
+        for name in names:
+            if name.lower() in keywords:
+                return self.literal(keywords[name.lower()])
+        return None
+
+    def _list_items(self, node):
+        """Literal elements of a list/tuple node, or None when not one.
+
+        Elements that do not resolve stay as None placeholders so each one
+        is reported instead of being dropped or joined into a neighbour.
+        """
+        if not isinstance(node, (ast.List, ast.Tuple)):
+            return None
+        return [self.literal(item) for item in node.elts]
+
+    def _expand_ranges(self, items):
+        expanded = []
+        for item in items:
+            if item is None:
+                expanded.append(None)
+            else:
+                expanded.extend(piece.strip() or None
+                                  for piece in _split_range_text(item))
+        return expanded
+
+    def chain(self, node, depth=0):
+        """(book, tab, kind) for an expression; kind is book/sheet/api or None."""
+        if node is None or depth > 24:
+            return None, None, None
+        if isinstance(node, ast.Await):
+            return self.chain(node.value, depth + 1)
+        if isinstance(node, ast.Name):
+            values = self.bindings.get(node.id, ())
+            return next(iter(values)) if len(values) == 1 else (None, None, None)
+        if isinstance(node, ast.Subscript):
+            book, _tab, kind = self.chain(node.value, depth + 1)
+            return book, None, kind
+        if isinstance(node, ast.Attribute):
+            book, tab, _kind = self.chain(node.value, depth + 1)
+            return book, tab, None
+        if isinstance(node, ast.Call):
+            method = self._method_of(node)
+            receiver = node.func.value if isinstance(node.func, ast.Attribute) else None
+            book, tab, kind = self.chain(receiver, depth + 1) if receiver is not None else (None, None, None)
+            if method in _OPEN_BY_KEY:
+                return self._arg(node, 0, "key", "spreadsheet_id", "spreadsheetid", "id"), None, "book"
+            if method in _OPEN_BY_URL:
+                url = self._arg(node, 0, "url")
+                match = _URL_ID.search(url) if url else None
+                return (match.group(1) if match else None), None, "book"
+            if method in _SHEET_SELECT:
+                selected = self._arg(node, 0, "title", "name") if method in _SHEET_TITLE else None
+                return book, selected, "sheet"
+            if method in {"spreadsheets", "values"}:
+                return book, tab, "api"
+            if method == "worksheets":
+                return book, None, "sheet"
+            if method in _SHEET_READ or method in _SHEET_WRITE or method in _API_WRITE:
+                return None, None, None
+            return book, tab, None
+        return None, None, None
+
+    def _collect_bindings(self):
+        assignments = []  # (name, value node) for plain name targets
+        poisoned = set()
+        for node in _inorder(self.tree):
+            if isinstance(node, ast.Assign):
+                assignments.extend((t.id, node.value) for t in node.targets
+                                   if isinstance(t, ast.Name))
+            elif isinstance(node, ast.AnnAssign) and node.value is not None \
+                    and isinstance(node.target, ast.Name):
+                assignments.append((node.target.id, node.value))
+            elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
+                poisoned.add(node.target.id)
+            elif isinstance(node, ast.Delete):
+                poisoned.update(t.id for t in node.targets if isinstance(t, ast.Name))
+        # Fixpoint: a chain may go through a name bound later in the file.
+        # Any other assignment to a name poisons its earlier chain binding,
+        # so a reassignment never leaves a stale binding behind.
+        known = {}
+        self.bindings = known
+        changed = True
+        while changed:
+            changed = False
+            for name, value in assignments:
+                if _SENSITIVE.search(name) or name in self.shadowed:
+                    continue
+                book, tab, kind = self.chain(value)
+                if kind is not None and (book, tab, kind) not in known.setdefault(name, set()):
+                    known[name].add((book, tab, kind))
+                    changed = True
+        # Poisoning propagates: an alias of a poisoned name loses its chain
+        # once the poisoned binding is filtered out.
+        while True:
+            self.bindings = {name: values for name, values in known.items()
+                             if name not in poisoned}
+            new = {name for name, value in assignments
+                   if _SENSITIVE.search(name) or name in self.shadowed
+                   or self.chain(value)[2] is None}
+            if new <= poisoned:
+                break
+            poisoned.update(new)
+        self.bindings = {name: values for name, values in known.items()
+                         if name not in poisoned}
+
+    def _gspread_aliases(self):
+        """Module names and constructor names bound to gspread in this file."""
+        modules = {"gspread"}
+        ctor_names = set()
+        for node in _inorder(self.tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "gspread":
+                        modules.add(alias.asname or "gspread")
+            elif isinstance(node, ast.ImportFrom) and node.module \
+                    and (node.module == "gspread" or node.module.startswith("gspread.")):
+                for alias in node.names:
+                    if alias.name in _CLIENT_CTORS:
+                        ctor_names.add(alias.asname or alias.name)
+        return modules, ctor_names
+
+    def _is_client_expr(self, node, known=()):
+        """Whether an expression visibly denotes a gspread client."""
+        if isinstance(node, ast.Name):
+            return node.id in self.client_vars or ("name", node.id) in known
+        if isinstance(node, ast.Attribute):
+            dotted = self._dotted(node)
+            return dotted in self.client_attrs or ("attr", dotted) in known
+        if isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name):
+                return node.func.id in self._client_ctor_names
+            if isinstance(node.func, ast.Attribute) and node.func.attr in _CLIENT_CTORS:
+                base = self._dotted(node.func.value)
+                return base.split(".")[0] in self._gspread_modules \
+                    or base == "gspread" or base.endswith(".gspread")
+        return False
+
+    def _target_key(self, target):
+        if isinstance(target, ast.Name):
+            return ("name", target.id)
+        if isinstance(target, ast.Attribute):
+            dotted = self._dotted(target)
+            return ("attr", dotted) if dotted else None
+        return None
+
+    def _collect_clients(self):
+        assignments = []  # ((kind, ident), value node); ident is a name or dotted attribute
+        poisoned = set()
+        for node in _inorder(self.tree):
+            if isinstance(node, ast.Assign):
+                pairs = [(t, node.value) for t in node.targets]
+            elif isinstance(node, ast.AnnAssign) and node.value is not None:
+                pairs = [(node.target, node.value)]
+            elif isinstance(node, ast.AugAssign):
+                key = self._target_key(node.target)
+                if key is not None:
+                    poisoned.add(key)
+                continue
+            elif isinstance(node, ast.Delete):
+                for target in node.targets:
+                    key = self._target_key(target)
+                    if key is not None:
+                        poisoned.add(key)
+                continue
+            else:
+                continue
+            for target, value in pairs:
+                key = self._target_key(target)
+                if key is not None:
+                    assignments.append((key, value))
+        # Fixpoint for client aliases (``other = gc``); any assignment of a
+        # non-client value poisons the name or attribute for good.
+        known = set()
+        changed = True
+        while changed:
+            changed = False
+            for key, value in assignments:
+                if key in known or (key[0] == "name" and key[1] in self.shadowed):
+                    continue
+                if self._is_client_expr(value, known):
+                    known.add(key)
+                    changed = True
+        # Poisoning propagates to aliases of a poisoned client.
+        while True:
+            effective = known - poisoned
+            new = {key for key, value in assignments
+                   if not self._is_client_expr(value, effective)}
+            if new <= poisoned:
+                break
+            poisoned.update(new)
+        for kind, ident in known - poisoned:
+            if kind == "name":
+                if ident not in self.shadowed:
+                    self.client_vars.add(ident)
+            else:
+                self.client_attrs.add(ident)
+
+    def _dotted(self, node):
+        parts = []
+        current = node
+        while True:
+            if isinstance(current, ast.Name):
+                parts.append(current.id)
+                break
+            if isinstance(current, ast.Attribute):
+                parts.append(current.attr)
+                current = current.value
+            elif isinstance(current, ast.Call):
+                current = current.func
+            elif isinstance(current, ast.Subscript):
+                current = current.value
+            elif isinstance(current, ast.Await):
+                current = current.value
+            else:
+                break
+        parts.reverse()
+        return ".".join(parts)
+
+    # --- environment names (values are never read) -----------------------------
+    def _collect_env(self):
+        self._os_modules = {"os"}
+        self._getenv_names = {"getenv"}
+        self._environ_names = {"environ"}
+        for node in _inorder(self.tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "os":
+                        self._os_modules.add(alias.asname or "os")
+            elif isinstance(node, ast.ImportFrom) and node.module == "os":
+                for alias in node.names:
+                    if alias.name == "getenv":
+                        self._getenv_names.add(alias.asname or alias.name)
+                    elif alias.name == "environ":
+                        self._environ_names.add(alias.asname or alias.name)
+        assignments = []
+        for node in _inorder(self.tree):
+            if isinstance(node, ast.Assign):
+                assignments.extend((self._target_names(t), node.value) for t in node.targets)
+            elif isinstance(node, ast.AnnAssign) and node.value is not None:
+                assignments.append((self._target_names(node.target), node.value))
+        changed = True
+        while changed:
+            changed = False
+            for names, value in assignments:
+                found = self._env_names_in(value)
+                for name in names:
+                    if not found <= self.env_taint.get(name, set()):
+                        self.env_taint.setdefault(name, set()).update(found)
+                        changed = True
+
+    def _direct_env_names(self, node):
+        found = set()
+        for child in _inorder(node):
+            if isinstance(child, ast.Call) and child.args:
+                name = self.literal(child.args[0])
+                if name is None:
+                    continue
+                func = child.func
+                if isinstance(func, ast.Attribute) and func.attr == "getenv" \
+                        and self._dotted(func.value).split(".")[-1] in self._os_modules:
+                    found.add(name)
+                elif isinstance(func, ast.Attribute) and func.attr == "get" \
+                        and self._dotted(func.value).split(".")[-1] in self._environ_names:
+                    found.add(name)
+                elif isinstance(func, ast.Name) and func.id in self._getenv_names:
+                    found.add(name)
+            elif isinstance(child, ast.Subscript) \
+                    and self._dotted(child.value).split(".")[-1] in self._environ_names:
+                name = self.literal(child.slice)
+                if name is not None:
+                    found.add(name)
+        return found
+
+    def _env_names_in(self, node):
+        found = self._direct_env_names(node)
+        for child in _inorder(node):
+            if isinstance(child, ast.Name):
+                found.update(self.env_taint.get(child.id, ()))
+        return found
+
+    def _ranges_of(self, node, method, skip_first=False):
+        """Range texts for one call: a list per range, or None for no range.
+
+        Batch calls return one entry per named range (None for a dynamic
+        element); other calls return a one-element list. A keyword
+        ``ranges=`` always has batch semantics.
+        """
+        if method in _NO_RANGE:
+            return None
+        batch = method in {"batchGet", "batch_get", "batchClear"}
+        keywords = self._kw(node)
+        for name in ("range", "range_name", "ranges"):
+            if name not in keywords:
+                continue
+            items = self._list_items(keywords[name])
+            if items is not None and (batch or name == "ranges"):
+                return self._expand_ranges(items)
+            text = self.literal(keywords[name])
+            if text is not None:
+                return self._expand_ranges([text]) if batch or name == "ranges" else [text]
+            if name == "ranges":
+                return [None]
+        arguments = node.args[1:] if skip_first else node.args
+        if batch:
+            # A list literal cannot be a spreadsheet ID, so it is safe to
+            # look even in the skipped first position (keyword-ID calls).
+            for argument in node.args:
+                items = self._list_items(argument)
+                if items is not None:
+                    return self._expand_ranges(items)
+        for argument in arguments:
+            text = self.literal(argument)
+            if text is not None and _looks_like_range(text):
+                return self._expand_ranges([text]) if batch else [text]
+        return None
+
+    @staticmethod
+    def _sheet_from_range(value):
+        if "!" not in value:
+            return None
+        try:
+            return parse_range(value, max_cells=None).sheet or None
+        except ValueError:
+            pass
+        # Fallback for a comma-separated batch text: the tab is taken from
+        # the first range, ignoring commas inside quoted sheet names.
+        first = _split_range_text(value)[0].strip()
+        try:
+            return parse_range(first, max_cells=None).sheet or None
+        except ValueError:
+            prefix = first.rsplit("!", 1)[0].strip() if "!" in first else ""
+            if len(prefix) >= 2 and prefix.startswith("'") and prefix.endswith("'"):
+                prefix = prefix[1:-1].replace("''", "'")
+            return prefix or None
+
+    def scan(self):
+        results = []
+
+        def emit(node, method, operation, book, tab, cell_range, title=None, tab_unresolved=False):
+            results.append({
+                "line": node.lineno, "column": node.col_offset + 1,
+                "book": book, "book_title": title, "tab": tab,
+                "range": cell_range, "operation": operation,
+                "method": method,
+                "resolved": bool(book and _BOOK_ID.fullmatch(book)) and not tab_unresolved,
+                "env_names": sorted(self._env_names_in(node)),
+            })
+
+        for node in _inorder(self.tree):
+            if not isinstance(node, ast.Call):
+                continue
+            method = self._method_of(node)
+            if not method:
+                continue
+            receiver = node.func.value if isinstance(node.func, ast.Attribute) else None
+            book, tab, kind = self.chain(receiver) if receiver is not None else (None, None, None)
+            if method in _OPEN_BY_KEY:
+                emit(node, method, "open",
+                     self._arg(node, 0, "key", "spreadsheet_id", "spreadsheetid", "id"), None, None)
+            elif method in _OPEN_BY_URL:
+                url = self._arg(node, 0, "url")
+                match = _URL_ID.search(url) if url else None
+                emit(node, method, "open", match.group(1) if match else None, None, None)
+            elif method == "open" and self._is_client_expr(receiver):
+                emit(node, method, "open", None, None, None, title=self._arg(node, 0, "title"))
+            elif method == "create" and self._is_client_expr(receiver):
+                emit(node, method, "create", None, None, None, title=self._arg(node, 0, "title"))
+            elif method in _SHEET_SELECT:
+                selected = self._arg(node, 0, "title", "name") if method in _SHEET_TITLE else None
+                emit(node, method, "reference", book, selected, None,
+                     tab_unresolved=selected is None)
+            elif method in {"get", "batchGet", "update", "batchUpdate", "append",
+                            "clear", "batchClear"} and (
+                    kind == "api" or (kind is None and re.search(
+                        r"(^|\.)spreadsheets(\.|$)",
+                        self._dotted(node.func).lower()))):
+                api_book = self._arg(node, 0, "spreadsheet_id", "spreadsheetid")
+                ranges = self._ranges_of(node, method, skip_first=True)
+                if ranges is None and method not in {"batchUpdate", "get"} and len(node.args) > 1:
+                    cell_range = self.literal(node.args[1])
+                    if cell_range is not None and _looks_like_range(cell_range):
+                        ranges = [cell_range]
+                operation = "read" if method in {"get", "batchGet"} else "write"
+                book = api_book if api_book is not None else book
+                if ranges is None:
+                    emit(node, method, operation, book, tab, None)
+                else:
+                    for item in ranges:
+                        item_tab = tab
+                        if item_tab is None and item is not None:
+                            item_tab = self._sheet_from_range(item)
+                        emit(node, method, operation, book, item_tab, item,
+                             tab_unresolved=item is None)
+            elif method in _SHEET_READ or method in _SHEET_WRITE or method == "get":
+                if kind != "sheet" and method not in _DISTINCTIVE:
+                    continue
+                operation = "read" if method in _SHEET_READ or method == "get" else "write"
+                ranges = None if method in {"get_all_values", "get_all_records"} \
+                    else self._ranges_of(node, method)
+                if ranges is None:
+                    emit(node, method, operation, book, tab, None,
+                         tab_unresolved=tab is None)
+                else:
+                    for item in ranges:
+                        item_tab = tab
+                        if item_tab is None and item is not None:
+                            item_tab = self._sheet_from_range(item)
+                        emit(node, method, operation, book, item_tab, item,
+                             tab_unresolved=item is None or item_tab is None)
+        return sorted(results, key=lambda item: item["line"])
+
+
+def analyze(source: str) -> list[dict]:
+    """Return literal Sheets references and unresolved dynamic calls with line numbers.
+
+    Raises ``SyntaxError`` when the source cannot be parsed; callers that scan
+    many files should record that file as skipped instead of failing outright.
+    """
+    return _Analyzer(ast.parse(source)).scan()

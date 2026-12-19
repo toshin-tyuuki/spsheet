@@ -4,6 +4,8 @@
 
 履歴DBの移行（`scripts/migrate_v5_to_v6.py`，`scripts/migrate_v6_to_v7.py`）も人専用である．フックの判定にかかわらずAIは実行しない．
 
+棚卸し（`scripts/inventory.py`）も人専用であり，フックは検出する起動形式の実行を拒否する（`python scripts/inventory.py`，`python -m inventory`／`scripts.inventory`，直接実行，子プロセス経由，`python -c` 等のインラインimport・`runpy`・`importlib` 経由を含む．`./`，`//`，`name/../` 等の表記揺れは畳んで判定し，`scripts/` からの裸の `inventory.py` も拒否する．`--help` だけは許可する）．すべての起動形式を検出するものではない．人のGoogleログインでDriveを列挙し，結果を非公開フォルダ（既定は `~/.spsheet-auto/inventory/`）に保存するため，スクリプトのソース閲覧とファイル経由のモックテストは許可するが（棚卸しモジュールをimportする本文の書き込みは通常モードで拒否し，インライン実行は両モードで拒否する），実行前フックが検査する操作では，結果ファイル（`inventory-*.json`，`inventory.json`，空白を含む名前も含む）と認証情報（`credentials.json`，`token.json`，空白を含む名前も含む）を両モードで拒否する．保存先自体もスクリプトが非公開フォルダ配下に制限するため，任意の名前や任意の場所に結果やトークンを保存できない．これはツール操作時の検査であり，フックを通らないプログラムからの読み取りを防ぐものではない．手順は[棚卸し](../user/inventory.md)にある．
+
 ## 保護の分担
 
 | 手段 | 担うこと | 保証できないこと |
@@ -22,17 +24,18 @@
 | 操作 | 通常 | 開発 |
 | --- | --- | --- |
 | 各CLIのヘルプ（`--help`，`-h`） | 許可 | 許可 |
-| `show`・`check`・`review-output`・`project`・`request`・`spsheet-write plan`，`spsheet-auto check`・`check-receiver` | 許可 | 許可 |
+| `show`・`check`・`dependencies`・`review-output`・`project`・`request`・`spsheet-write plan`，`spsheet-auto check`・`check-receiver` | 許可 | 許可 |
 | ソースコードの閲覧（読み取りツール，読み取りだけのシェルコマンド） | 許可 | 許可 |
 | `packages/*/src/` の変更 | 拒否 | 許可 |
 | フック本体と設定（`protection.FILES`）の参照・変更 | 拒否 | 許可 |
 | `spsheet_get` の純粋な解析モジュール（`formula`，`syntax`，`redact`，`compact`，`review_output`，`check`，`show`，`progress`）のimport | 許可 | 許可 |
 | Google・許可データに届くモジュール（`gspread`，`spsheet_core.google`・`access`・`access_scopes`・`permissions`・`receiver`，`spsheet_write`，`spsheet_auto`，上記以外の `spsheet_get`）を使うPython | 拒否 | 許可 |
 | テスト，ベンチマーク，プロファイリング，依存関係の更新 | 内容による | 許可 |
-| 人専用コマンド（`spsheet-read structure`・`review-cells`，`python -m`/`uv run -m` 経由の `spsheet_get.structure`・`review_cells`，`spsheet-write review`・`apply`・`retry`，`spsheet-auto manage`・`start`，`npx`・`npm exec` などのパッケージ実行経由を含む `clasp` の全サブコマンド） | 拒否 | 拒否 |
-| 鍵（gspreadの保存場所，`service_account*.json`・`client_secret*.json` など，claspの `.clasprc.json`，`SPSHEET_WRITE_KEY` のファイル，`.pem`・`.key`） | 拒否 | 拒否 |
+| 人専用コマンド（`spsheet-read structure`・`review-cells`，`python -m`/`uv run -m` 経由の `spsheet_get.structure`・`review_cells`，`spsheet-write review`・`apply`・`retry`，`spsheet-auto manage`・`start`，`python scripts/inventory.py`・`python -m inventory`／`scripts.inventory`・直接実行・インラインimportなどの棚卸しスクリプトの実行（`--help` を除く），`npx`・`npm exec` などのパッケージ実行経由を含む `clasp` の全サブコマンド） | 拒否 | 拒否 |
+| 鍵（gspreadの保存場所，`service_account*.json`・`client_secret*.json` など，claspの `.clasprc.json`，棚卸しの `credentials.json`・`token.json`，`SPSHEET_WRITE_KEY` のファイル，`.pem`・`.key`） | 拒否 | 拒否 |
 | 許可・承認・履歴・個人保存（`~/.spsheet-auto`）と受信方式の通信設定（`.spsheet-receiver`） | 拒否 | 拒否 |
 | `reviewed/`・旧 `output/reviewed-cells*.json` | 拒否 | 拒否 |
+| 棚卸しの結果（`inventory-*.json`，`inventory.json` と既定保存先の `~/.spsheet-auto/inventory/`） | 拒否 | 拒否 |
 | `shared/`・`sources/` への書き込み（読み取りは許可） | 拒否 | 拒否 |
 | シェルでの `SPSHEET_RECEIVER`・`SPSHEET_WRITE_KEY` の変数参照・設定（`env:` ドライブ，`env`・`printenv` を含む．`ENV_PATH_COMMANDS` ではいずれかの引数に `env:` を含む場合に全展開引数を検査） | 拒否 | 拒否 |
 | `SPSHEET_GUARD_DEV` の設定（`$env:SPSHEET_GUARD_DEV` などの参照は許可） | 拒否 | 拒否 |

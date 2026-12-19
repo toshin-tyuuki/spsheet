@@ -15,6 +15,7 @@ description: Google スプレッドシートの案件を開始・再開する．
 | --- | --- |
 | ファイルから情報を取得する，共有記録を照合する，変更案を保存・送信する | [spsheet-access](../spsheet-access/SKILL.md) |
 | どのタブ・列・数式・設定がつながるかを調べる | [spsheet-structure](../spsheet-structure/SKILL.md) |
+| Python・構造・GASに散らばった参照を依存関係として洗い出す | [spsheet-structure](../spsheet-structure/SKILL.md)（依存関係の台帳を含む） |
 | 合計のずれ，漏れ，重複の原因を調べる．記録を集計する | [spsheet-analysis](../spsheet-analysis/SKILL.md) |
 | 入力表や集計タブを設計する，既存の表や数式を直す | [spsheet-create](../spsheet-create/SKILL.md) |
 | Google Apps Script（GAS）の共有，処理の調査，シートとの照合，修正案 | [spsheet-gas](../spsheet-gas/SKILL.md) |

@@ -43,6 +43,7 @@ REASONS = {
     "key_variables": "受信方式と書き込み鍵の環境変数（SPSHEET_RECEIVER，SPSHEET_WRITE_KEY）は人だけが設定します．AIは参照・変更できません．",
     "dev_switch": "開発用の環境への切替（SPSHEET_GUARD_DEV の設定）はAIが行えません．",
     "reviewed": "reviewed/ と旧 reviewed-cells のセル値は，AIへの共有が確定したものか判別できないため，人だけが扱えます．",
+    "inventory": "棚卸しの結果にはファイル一覧がまとまっています．非公開の保存先で人が確認し，AIへ一括で渡さないでください．",
     "shared": "共有済みのセル値（shared/）とGASソース（sources/）は共有の手続きだけが書き込めます．読み取りはできます．",
     "shared_cwd": "shared/ と sources/ へ作業フォルダを移す操作（cd，Set-Location，Push-Location）はできません．移動せず，パスを指定して読み取ってください．",
     "agent_settings": "エージェントの設定ファイルはAIが変更できません．フックの無効化や開発用の環境への切替を防ぐためです．",
@@ -63,6 +64,7 @@ def human_reason(command):
         "spsheet-write": "変更の確認・適用・再確認を担当する入口です．AIの変更案は spsheet-write plan で作成します．",
         "spsheet-auto": "管理画面や受信プロセスの起動は人が管理します．",
         "clasp": "人のGoogleログインを使う操作です．",
+        "inventory": "人のGoogleログインでDriveを棚卸しする入口です．結果はAIに渡さず，非公開フォルダで確認してください．",
     }
     return HUMAN.format(command, purpose[tool])
 
@@ -396,11 +398,30 @@ MODULES = {"spsheet_get": ("spsheet-read", ()), "spsheet_get.cli": ("spsheet-rea
            "spsheet_get.review_output": ("spsheet-read", ("review-output",)),
            "spsheet_get.check": ("spsheet-read", ("check",)),
            "spsheet_write": ("spsheet-write", ()), "spsheet_write.cli": ("spsheet-write", ()),
-           "spsheet_auto": ("spsheet-auto", ()), "spsheet_auto.cli": ("spsheet-auto", ())}
+           "spsheet_auto": ("spsheet-auto", ()), "spsheet_auto.cli": ("spsheet-auto", ()),
+           "inventory": ("inventory", ()), "scripts.inventory": ("inventory", ())}
 # Commands that connect to Google directly or open a window a human must answer.
 HUMAN_ONLY = {"spsheet-read": {"structure", "review-cells"}, "spsheet-get": {"structure", "review-cells"},
               "spsheet-write": {"review", "apply", "retry"}, "spsheet-auto": {"manage", "start"},
-              "clasp": set()}
+              "clasp": set(), "inventory": set()}
+def _inventory_script(value):
+    # Collapse ./, // and name/../ spellings; a bare inventory.py only works from scripts/, so deny it too.
+    parts = []
+    for part in value.replace("\\", "/").casefold().split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if parts and parts[-1] != "..":
+                parts.pop()
+            else:
+                parts.append(part)
+        else:
+            parts.append(part)
+    if not parts:
+        return False
+    parts[-1] = parts[-1].rstrip(".")
+    return parts[-1] in {"inventory.py", "inventory.pyw"} and (
+        len(parts) == 1 or parts[-2] == "scripts")
 READ_ONLY = {"cat", "type", "get-content", "gc", "head", "tail", "less", "more", "ls", "dir", "get-childitem", "gci",
              "rg", "grep", "findstr", "select-string", "sls", "find", "wc", "measure-object", "stat", "get-item",
              "test-path", "resolve-path", "tree", "file", "sort", "uniq", "diff", "fc", "echo", "write-output",
@@ -602,7 +623,9 @@ def commands(command, depth=0, *, windows_ps=False):
             if running:
                 if i == len(words) or not (script or words[i].endswith((".py", ".pyw")) or words[i] == "-"):
                     continue
-                if words[i] != "-":
+                if _inventory_script(words[i]):
+                    yield "inventory", words[i + 1:]
+                elif words[i] != "-":
                     yield ":input", [words[i]]
                 elif command.stdin is not None:
                     yield ":python", [command.stdin]
@@ -627,9 +650,15 @@ def commands(command, depth=0, *, windows_ps=False):
                         yield module_command([value, *words[i:]], 0)
                     return
             if i < len(words) and words[i] != "-":
-                yield ":input", [words[i]]
+                if _inventory_script(words[i]):
+                    yield "inventory", words[i + 1:]
+                else:
+                    yield ":input", [words[i]]
             elif command.stdin is not None:
                 yield ":python", [command.stdin]
+            return
+        if _inventory_script(raw):
+            yield "inventory", args
             return
         yield word, (_ps_flat_args(command.ps_args) if i == 1 and command.ps_args is not None else args)
         return
@@ -758,14 +787,17 @@ CLI_ARGS = {
                   "--search": 1, "--cursor": 1, "--section": 1},
     "read review-output": {"path": 1, "--limit": 1, "--all": 0},
     "read check": {"path": 1},
+    "read dependencies": {"--python-repo": 1, "--structure": 1, "--gas-manifest": 1,
+                          "--project": 1, ("-o", "--output"): 1},
     "write plan": {"--project": 1, "--send": 0, "--send-for-review": 0, "--changes": 1, "--result-format": 1,
                    ("-o", "--output"): 1},
     "write review": {"file": 1}, "write apply": {"file": "?"},
     "write retry": {"file": 1, "--new-append": 0, "--after-attempt": 1},
     "auto manage": {}, "auto start": {}, "auto check": {}, "auto check-receiver": {},
 }
-CLI_APPEND = {"--format-range", "--header", "--follow-id", "--suggest", "--range-note", "--mask-group", "--mask-if", "--sheet"}
-CLI_INPUTS = {"path", "file", "changes", "reviewed_cells"}
+CLI_APPEND = {"--format-range", "--header", "--follow-id", "--suggest", "--range-note", "--mask-group", "--mask-if", "--sheet",
+              "--python-repo", "--structure", "--gas-manifest"}
+CLI_INPUTS = {"path", "file", "changes", "reviewed_cells", "python_repo", "structure", "gas_manifest"}
 CLI_OUTPUTS = {"output", "save_as"}
 
 
@@ -793,8 +825,12 @@ def cli_operands(name, args):
         return
     values = vars(cli_parser(signature).parse_args(args[depth:]))
     for key, value in values.items():
-        if value and (key in CLI_INPUTS or key in CLI_OUTPUTS or (key == "verify" and isinstance(value, str))):
-            yield value, key in CLI_OUTPUTS
+        if not value or not (key in CLI_INPUTS or key in CLI_OUTPUTS
+                             or (key == "verify" and isinstance(value, str))):
+            continue
+        for item in value if isinstance(value, list) else [value]:
+            if item:
+                yield item, key in CLI_OUTPUTS
 
 
 def operands(name, args):
@@ -1043,10 +1079,15 @@ def probe():
 def restricted(name):
     root, _, rest = name.partition(".")
     child = rest.partition(".")[0]
-    return (root in {"gspread", "googleapiclient", "spsheet_write", "spsheet_auto"}
+    return (root in {"gspread", "googleapiclient", "spsheet_write", "spsheet_auto", "inventory"}
+            or root == "scripts" and child == "inventory"
             or root == "google" and child in {"oauth2", "auth"}
             or root == "spsheet_core" and child in {"google", "access", "access_scopes", "permissions", "receiver"}
             or root == "spsheet_get" and bool(child) and child not in PURE)
+
+
+def _inventory_module(name):
+    return name == "inventory" or name.startswith(("inventory.", "scripts.inventory"))
 
 
 def google_url(value):
@@ -1062,6 +1103,9 @@ def check_python(source, cwd, developing, executing):
         if executing:
             raise
         return None
+    if executing or not developing:
+        if any(map(_inventory_module, modules)) or any(_inventory_script(p) for p, _ in files):
+            return deny(None, human_reason("inventory"))
     if executing:
         if any(map(google_url, urls)):
             return deny("network")
@@ -1082,6 +1126,8 @@ def check_paths(paths, writes, developing):
             return deny("credentials")
         if p.APP_STATE.search(path):
             return deny("app_state")
+        if p.INVENTORY_OUTPUT.search(path):
+            return deny("inventory")
         if p.REVIEWED.search(path):
             return deny("reviewed")
         if writes and p.SHARED.search(path):

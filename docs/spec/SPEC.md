@@ -52,6 +52,7 @@ spsheet は依頼をコマンド内で直接実行するか，人が起動した
 | 操作と担当 | コマンド | 実行場所・処理 | 得られるもの | 出所 |
 |---|---|---|---|---|
 | 調査（実行AI・人） | `spsheet-read request` | 直接または受信側で構造・見出し・セル・GASを処理 | 公開結果または照合結果 |〔コード: read/execution.py〕|
+| 依存関係の台帳（実行AI・人） | `spsheet-read dependencies` | 明示したPythonリポジトリ・構造JSON・GAS manifestだけを統合し，台帳と次の調査提案を生成 | 依存関係JSON台帳 |〔コード: read/dependencies.py，read/python_refs.py〕|
 | 変更案の作成（実行AI・人） | `spsheet-write plan` | 変更案を検査して保存し，送信の指定があれば実行する | 提案ファイルと処理結果 |〔コード: write/cli.py〕|
 | 確認・適用（人） | `review`，`apply`，`retry` | 変更案をオフラインで確認する，適用する，または再確認する | 差分・適用結果または候補 |〔コード: write/cli.py〕|
 | 許可・履歴の管理（人） | `spsheet-auto manage` | 実行側で許可を設定し，試行ごとの履歴を調べる | 設定変更・履歴照合 |〔コード: auto/cli.py〕|
@@ -145,7 +146,7 @@ spsheet のコードを参照する際は，次の表の単位名を実装ディ
 | 単位 | 実装ディレクトリ | 主な責務 |
 |---|---|---|
 | core | [spsheet_core](../../packages/spsheet-core/src/spsheet_core/) | Googleへの接続，案件管理，保存先のリンク保護，実行前の操作判定，排他制御，許可判定，履歴と結果・申し送りの記録，依頼の転送 |
-| read | [spsheet_get](../../packages/spsheet-read/src/spsheet_get/) | 取得，構文解析，開示，公開，表示・検査 |
+| read | [spsheet_get](../../packages/spsheet-read/src/spsheet_get/) | 取得，構文解析，開示，公開，表示・検査，依存関係台帳 |
 | write | [spsheet_write](../../packages/spsheet-write/src/spsheet_write/) | 変更案の検査，現状の取得，承認，重複防止，変更の適用，GAS候補の作成 |
 | auto | [spsheet_auto](../../packages/spsheet-auto/src/spsheet_auto/) | 待受け，管理画面，診断 |
 | 共通 | [benchmarks](../../benchmarks/)，[tests](../../tests/) | 合成データで数式解析・構造抽出を測定し，オフライン数式コーパス比較とモック契約検査を行う |
@@ -200,9 +201,10 @@ spsheet の機能を変更するときは，次の経路に沿って呼び出し
 | 結果の項目 |〔コード: core/outcome.py，core/feedback.py → auto/server.py → core/receiver.py〕| 公開用の項目，申し送り，終了コード，照合番号が送受信側で一致するか |
 | 開示設定 |〔コード: core/permissions.py → core/access.py → read/execution.py → read/publication.py〕| 画面を開いた後に許可を取り消すと公開が止まるか |
 | 数式の解釈 |〔コード: read/syntax.py → read/formula.py → read/structure.py，write/changes.py〕| 集約結果と変更グループの依存判定 |
+| 依存関係の台帳 |〔コード: read/dependencies.py，read/python_refs.py → read/review_output.py，read/gas.py → read/request.py〕| 提案は実行せず取得は既存の依頼で行うか，仮名・未解決・曖昧な参照を同一視しないか，GAS manifestの内部整合（ファイル数・大きさ・重複・親フォルダのリンク・ダイジェスト）を確認し，実行側の記録照合は先に `request gas --verify` で済ませるか |
 | 共有形式・仮名 |〔コード: read/redact.py → read/cell_selection.py → read/cell_exports.py → write/changes.py，auto/cli.py〕| 形式の版，決定的仮名と移出入，ブック，ハッシュ，照合用範囲 |
 | 案件・ローカル保存先 |〔コード: core/projects.py → core/access.py，read/publication.py，read/cell_exports.py，read/gas.py〕| 案件内のリンク拒否，履歴・ロック・ログのハードリンク拒否，公開先とGAS取込先のパス検査 |
-| AI操作の実行前判定 |〔コード: core/guard.py → core/guard_syntax.py，core/protection.py〕| イベント解釈，構文解析，保護パス・人専用操作の拒否，判定不能時の拒否，モード別の境界 |
+| AI操作の実行前判定 |〔コード: core/guard.py → core/guard_syntax.py，core/protection.py〕| イベント解釈，構文解析，保護パス・人専用操作の拒否，判定不能時の拒否，モード別の境界，棚卸しスクリプトの実行と既定名の結果ファイル・認証情報の拒否（フック検査の範囲） |
 | 変更案の操作・却下 |〔コード: write/changes.py → write/engine.py → write/sheet_review.py → write/approval.py → core/google.py，auto/cli.py〕| 権限分類，承認単位，却下記録，送信内容，応答検査 |
 | GASの世代形式 |〔コード: read/gas.py → read/cell_exports.py → write/gas.py〕| 部分共有，公開世代と原本の対応，却下記録，候補の配置結果 |
 
@@ -295,6 +297,7 @@ BR-016 で削除が他の要素に影響する場合は，人が追加承認し�
 | セルの開示決定・変更の手動承認 | × | ○ |〔資料: AGENTS.md，2026-12-17〕|
 | 変更案作成・送信指定 | 条件付き | 条件付き |〔資料: docs/operator/write.md，2026-12-17〕|
 | 再確認・受信開始・許可管理 | × | ○ |〔資料: AGENTS.md，2026-12-17〕|
+| 棚卸しの実行・結果と認証情報の取扱い | × | ○ |〔資料: docs/user/inventory.md，docs/developer/hooks.md，2026-12-19〕|
 | 本ツールからGAS原本を直接更新 | × | × |〔資料: docs/developer/gas.md，2026-12-17〕|
 
 ### 11.3 状態遷移
@@ -345,7 +348,7 @@ spsheet はローカルの uv ワークスペースで動く．ルートのプ�
 | 層 | 宣言された技術・条件 | 出所 |
 |---|---|---|
 | 実行 | Python 3.14以上，SQLite，画面にはTkとデスクトップ |〔コード: pyproject.toml，core/access.py，auto/diagnostics.py〕|
-| 接続 | google-auth 2.63.7以上，gspread 6.2.1以上 |〔コード: packages/spsheet-core/pyproject.toml〕|
+| 接続 | google-auth 2.63.7以上，google-auth-oauthlib 1.6.0以上（棚卸しスクリプトのOAuthログイン），gspread 6.2.1以上 |〔コード: packages/spsheet-core/pyproject.toml〕|
 | 解析・実行前判定 | Lark 1.3.1以上，tree-sitter 0.27.0以上，tree-sitter-javascript 0.25.0以上，tree-sitter-bash 0.25.1以上 |〔コード: packages/spsheet-core/pyproject.toml，packages/spsheet-read/pyproject.toml〕|
 | 表示 | Pygments 2.19以上（GAS共有プレビューの構文色分け） |〔コード: packages/spsheet-read/pyproject.toml，read/gas.py〕|
 
@@ -398,3 +401,4 @@ spsheet 本体の変更履歴は [CHANGELOG](../../CHANGELOG.md) を参照する
 | 2026-12-19 | [CHG-20261219-new-tab-blank-write](changes/CHG-20261219-new-tab-blank-write.md) | Q-005を起票し，新規タブの空欄入力を削除扱いしないよう修正 | Codex |
 | 2026-12-19 | なし | `e79c0ee`〜`5354dba` の実装変更（結果照合の排他・原子化，`duplicate`/`visibility`/`tabColor`/`position`，追加バックアップ，タブ色表示，監査修正，`PRAGMA foreign_keys = ON`，UI/UX改善，GAS新規共有時の `public_artifact_ref` 利用）を本編・4分冊へ反映し，Q-006〜Q-008 を整理・解決（Q-006 仕様確定，Q-007 ダイアログ文言修正，Q-008 Sheets・GAS共通で `mixed` を `"一部却下"` として記録） | Antigravity |
 | 2026-12-19 | なし | `BR` 一覧を重要ルール（不変条件21件）と仕様へ腑分けし，`旧BR 006`・`015`・`023`・`025` を各分冊へ移管．11.4に操作結果の用語対応を追加し，`Q-009`・`Q-010` を修正・解決 | Antigravity |
+| 2026-12-19 | なし | `spsheet-read dependencies` と人専用の棚卸しスクリプト，実行前フックの棚卸し保護を本編と分冊へ反映 | Muse |

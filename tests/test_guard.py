@@ -361,11 +361,57 @@ class ArgumentTest(HookCase):
             (sh("spsheet-write plan --output new.json -o guard.py"), "フック", ALLOW),
         ])
 
+    def test_dependencies_operands(self):
+        repeated = ["dependencies", "--python-repo", "repo-a", "--python-repo", "repo-b",
+                    "--structure", "projects/a/shared/structure.json",
+                    "--structure", "data/structure.json",
+                    "--gas-manifest", "projects/a/sources/manifest.json",
+                    "--project", "a", "-o", "output/dependencies.json"]
+        expected = [("repo-a", False), ("repo-b", False),
+                    ("projects/a/shared/structure.json", False), ("data/structure.json", False),
+                    ("projects/a/sources/manifest.json", False), ("output/dependencies.json", True)]
+        self.assertEqual(list(guard.cli_operands("spsheet-read", repeated)), expected)
+        self.assertEqual(list(guard.cli_operands("spsheet-get", repeated)), expected)
+        aliased = ["dependencies", "--structure", "s.json", "-o", "old.json", "--output=new.json"]
+        self.assertEqual(list(guard.cli_operands("spsheet-read", aliased)),
+                         [("s.json", False), ("new.json", True)])
+        self.check([
+            (sh("uv run --locked --no-sync spsheet-read dependencies --python-repo repo "
+                "--structure projects/a/shared/structure.json "
+                "--gas-manifest projects/a/sources/manifest.json --project a "
+                "-o output/dependencies.json"), ALLOW, ALLOW),
+            (sh("spsheet-read dependencies --structure data.json --structure other.json"), ALLOW, ALLOW),
+            (sh("spsheet-read dependencies --project guard.py --structure data.json"), ALLOW, ALLOW),
+            (codex("spsheet-read", "dependencies", "--structure", "data.json"), ALLOW, ALLOW),
+            (ps("uv run spsheet-read dependencies --structure data.json --output ledger.json"),
+             ALLOW, ALLOW),
+            (sh("python -m spsheet_get.cli dependencies --structure data.json"), ALLOW, ALLOW),
+            (sh("spsheet-read dependencies --help"), ALLOW, ALLOW),
+            (sh("spsheet-read dependencies --structure projects/a/reviewed/cells.json"),
+             "reviewed", "reviewed"),
+            (sh("spsheet-read dependencies --python-repo ~/.spsheet-auto"), "許可・承認", "許可・承認"),
+            (sh("spsheet-read dependencies --gas-manifest ~/.spsheet-auto/inventory/credentials.json"),
+             "認証情報", "認証情報"),
+            (sh(f"spsheet-read dependencies --structure {HOME}/AppData/Roaming/gspread/service_account.json"),
+             "認証情報", "認証情報"),
+            (sh("spsheet-read dependencies --structure data.json -o projects/a/shared/ledger.json"),
+             "shared", "shared"),
+            (sh("spsheet-read dependencies --structure data.json --output ~/.spsheet-auto/ledger.json"),
+             "許可・承認", "許可・承認"),
+            (sh("spsheet-read dependencies --structure data.json -o token.json"), "認証情報", "認証情報"),
+            (sh("spsheet-read dependencies --structure guard.py"), "フック", ALLOW),
+            (sh("spsheet-read dependencies --structure data.json -o guard.py"), "フック", ALLOW),
+            (sh("spsheet-read dependencies --structure data.json -o packages/spsheet-read/src/ledger.json"),
+             "ソースコード", ALLOW),
+            (sh("uv run -m spsheet_get dependencies --structure data.json"), ALLOW, ALLOW),
+            (sh("uv run -m spsheet_get.dependencies --structure data.json"), "モジュール", ALLOW),
+        ])
+
     def test_signatures_match_cli_parsers(self):
         import argparse
         from spsheet_auto import cli as auto
         from spsheet_core import projects
-        from spsheet_get import check, cli, execution, review_cells, review_output, show, structure
+        from spsheet_get import check, cli, dependencies, execution, review_cells, review_output, show, structure
         from spsheet_write import cli as write
 
         # Stop before argument conversion, filesystem checks or command dispatch.
@@ -386,6 +432,7 @@ class ArgumentTest(HookCase):
             return next(a.choices for a in parser._actions if isinstance(a, argparse._SubParsersAction))
 
         actual = {"read show": signature(capture(show.main)), "read check": signature(capture(check.main)),
+                  "read dependencies": signature(capture(dependencies.main)),
                   "read review-output": signature(capture(review_output.main)),
                   "read structure": signature(structure.build_parser()),
                   "read review-cells": signature(review_cells.build_parser())}
@@ -627,6 +674,30 @@ class ProtectionTest(HookCase):
             sh("node node_modules/@google/clasp/build/src/index.js pull"),
             sh("python -c \"import subprocess; subprocess.run(['clasp', 'pull'])\""),
             sh("python -c \"import os; os.system('spsheet-auto manage')\""),
+            # The inventory script signs in as the person: every run is for a person.
+            sh("uv run --locked --no-sync python scripts/inventory.py --script-id synthetic"),
+            sh("uv run --locked --no-sync python scripts/inventory.py"),
+            sh("python scripts/inventory.py --script-id synthetic"),
+            ps(r"python scripts\inventory.py"), sh("uv run python scripts/inventory.py"),
+            sh("uv run scripts/inventory.py --script-id synthetic"),
+            sh("python -m inventory --script-id synthetic"), sh("uv run -m inventory"),
+            codex("python", "scripts/inventory.py"),
+            sh("python -c \"import subprocess; subprocess.run(['python', 'scripts/inventory.py'])\""),
+            # Module form, direct execution and path spellings reach the same script.
+            sh("python -m scripts.inventory --script-id synthetic"), sh("uv run -m scripts.inventory"),
+            sh("./scripts/inventory.py --script-id synthetic"), sh("scripts/inventory.py"),
+            sh("python scripts//inventory.py"), sh("python scripts/./inventory.py"),
+            sh("python inventory.py"), ps(r"scripts\inventory.py --script-id x"),
+            ps(r"& .\scripts\inventory.py"), codex("python", "-m", "scripts.inventory"),
+            codex("./scripts/inventory.py"),
+            # Inline execution of the module is a run, in both modes.
+            sh('python -c "import scripts.inventory"'),
+            sh('python -c "from scripts import inventory; inventory.main()"'),
+            sh('python -c "import runpy; runpy.run_path(\'scripts/inventory.py\')"'),
+            sh('python -c "import runpy; runpy.run_module(\'scripts.inventory\')"'),
+            sh('python -c "import importlib; importlib.import_module(\'scripts.inventory\')"'),
+            sh('python -c "__import__(\'scripts.inventory\')"'),
+            sh('python -c "import subprocess; subprocess.run([\'python\',\'-m\',\'scripts.inventory\'])"'),
         ]])
         self.check([(event, ALLOW, ALLOW) for event in [
             sh("clasp --help"), ps("clasp pull -h"), sh("git grep -n 'clasp pull' docs"),
@@ -634,6 +705,39 @@ class ProtectionTest(HookCase):
             sh("timeout 5 git status"), sh("nice -n 10 uv run --locked --no-sync python -m unittest"),
             sh("find . -name '*.py' -exec grep -l clasp {} +"), sh("eval 'echo ok'"), ps("iex 'Get-Date'"),
             sh("python -c \"import subprocess; subprocess.run(['git', 'status'])\""),
+            sh("uv run --locked --no-sync python scripts/inventory.py --help"),
+            sh("python scripts/inventory.py --help"), sh("uv run scripts/inventory.py --help"),
+            sh("python -m inventory --help"),
+            sh("uv run --locked --no-sync python -m unittest tests.test_inventory"),
+            sh("git grep -n 'scripts/inventory.py' docs"),
+            sh("python -m scripts.inventory --help"), sh("./scripts/inventory.py --help"),
+            sh('python -c "import runpy; runpy.run_path(\'other.py\')"'),
+            sh("python tools/inventory.py"),
+        ]])
+
+    def test_inventory_results_and_credentials_are_private(self):
+        self.check([(event, reason, reason) for event, reason in [
+            (claude("Read", file_path="inventory-20261219.json"), "棚卸しの結果"),
+            (claude("Read", file_path="output/inventory-20261219.json"), "棚卸しの結果"),
+            (sh("cat inventory-20261219.json"), "棚卸しの結果"),
+            (claude("Write", file_path="inventory-20261219.json", content="{}"), "棚卸しの結果"),
+            (claude("Read", file_path=HOME + "/.spsheet-auto/inventory/inventory-20261219.json"),
+             "許可・承認"),
+            (claude("Read", file_path=HOME + "/.spsheet-auto/inventory/credentials.json"),
+             "認証情報"),
+            (claude("Read", file_path=HOME + "/.spsheet-auto/inventory/token.json"), "認証情報"),
+            (sh("cat ~/.spsheet-auto/inventory/inventory-20261219.json"), "許可・承認"),
+            (claude("Read", file_path="inventory.json"), "棚卸しの結果"),
+            (claude("Write", file_path="inventory.json", content="{}"), "棚卸しの結果"),
+            (sh("cat inventory.json"), "棚卸しの結果"),
+            (claude("Read", file_path="inventory-my file.json"), "棚卸しの結果"),
+            (claude("Read", file_path="token file.json"), "認証情報"),
+        ]])
+        self.check([(event, ALLOW, ALLOW) for event in [
+            claude("Read", file_path="scripts/inventory.py"),
+            sh("cat scripts/inventory.py"),
+            sh("git grep -n inventory scripts/inventory.py"),
+            sh("cat inventory.py"),
         ]])
 
     def test_module_runs_follow_one_rule(self):

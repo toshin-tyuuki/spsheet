@@ -68,11 +68,11 @@ class DispatchTest(unittest.TestCase):
     def test_help_lists_every_command(self):
         code, out, _ = run_cli("--help")
         self.assertEqual(code, 0)
-        for name in ("structure", "review-cells", "review-output", "show", "check"):
+        for name in ("structure", "review-cells", "review-output", "show", "check", "dependencies"):
             self.assertIn(name, out)
 
     def test_every_command_starts_and_prints_its_own_help(self):
-        for name in ("structure", "review-cells", "review-output", "show", "check"):
+        for name in ("structure", "review-cells", "review-output", "show", "check", "dependencies"):
             with self.subTest(command=name):
                 code, out, err = run_cli(name, "--help")
                 self.assertEqual((code, err), (0, ""))

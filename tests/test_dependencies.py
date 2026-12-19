@@ -1,0 +1,660 @@
+import hashlib
+import io
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+from spsheet_get.cli import read_main
+
+BOOK = "syntheticBook1234567890"
+OTHER_BOOK = "anotherBook12345678901"
+
+
+def git(repo, *args):
+    env = {**os.environ, "GIT_AUTHOR_NAME": "Synthetic",
+           "GIT_AUTHOR_EMAIL": "synthetic@example.invalid",
+           "GIT_COMMITTER_NAME": "Synthetic",
+           "GIT_COMMITTER_EMAIL": "synthetic@example.invalid"}
+    return subprocess.run(["git", "-C", str(repo), *args], check=True,
+                          capture_output=True, text=True, env=env).stdout.strip()
+
+
+@unittest.skipUnless(shutil.which("git"), "git がない環境では実行できません")
+class DependenciesTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        git(self.repo, "init", "-q")
+        (self.repo / "main.py").write_text(
+            'raise RuntimeError("must never execute")\n'
+            f'BOOK = "{BOOK}"\n'
+            'gc.open_by_key(BOOK).worksheet("シート甲").get("A1:B2")\n'
+            'gc.open_by_key(BOOK).worksheet("存在しない表").get_all_values()\n'
+            'gc.open_by_key(config["book"])\n'
+            'gc.open_by_key(BOOK).worksheet(tab).get("A1")\n', encoding="utf-8")
+        (self.repo / "secret_token.py").write_text(
+            'gc.open_by_key("leakedBook123456789012")\n', encoding="utf-8")
+        (self.repo / "broken.py").write_text("def broken(:\n", encoding="utf-8")
+        git(self.repo, "add", "main.py", "secret_token.py", "broken.py")
+        git(self.repo, "-c", "commit.gpgsign=false", "commit", "-qm", "synthetic")
+        self.commit = git(self.repo, "rev-parse", "HEAD")
+        (self.repo / "untracked.py").write_text(
+            'gc.open_by_key("untrackedBook1234567")\n', encoding="utf-8")
+        with (self.repo / "main.py").open("a", encoding="utf-8") as out:
+            out.write('gc.open_by_key("worktreeOnlyBook123456")\n')
+
+        self.structure = self.root / "structure.json"
+        self.structure.write_text(json.dumps({
+            "format_version": 2, "disclosure": "full",
+            "extracted_at_utc": "2026-01-01T00:00:00Z",
+            "spreadsheets": [{
+                "spreadsheet_id": BOOK, "title": "合成台帳",
+                "overview": [{"sheet": "シート甲"}, {"sheet": "シート乙"}],
+                "sheets": [
+                    {"name": "シート甲", "sheet_id": 1, "rows": 2, "cols": 2,
+                     "dependencies": [
+                         {"reference": "シート乙", "ranges": ["A1"]},
+                         {"reference": {"spreadsheet_id": "importedBook12345678901",
+                                        "resolved": True}, "ranges": ["B1"]},
+                         {"reference": {"spreadsheet_id": None, "resolved": False},
+                          "ranges": ["C1"]}],
+                     "dynamic_references": ["D1"],
+                     "formula_analysis_issues": [
+                         {"cell": "E1", "resolution": "Ambiguous",
+                          "warnings": ["候補が複数あります"]},
+                         {"cell": "E2", "resolution": "Unresolved", "unparsed": True,
+                          "warnings": ["名前が未登録です"]}],
+                     "setting_dependencies": [{
+                         "location": {"validation_ranges": ["F1"]},
+                         "dependencies": {
+                             "sheets": ["シート乙"],
+                             "imports": [{"spreadsheet_id": "settingBook1234567890",
+                                          "resolved": True}],
+                             "dynamic": False, "unparsed": False}}]},
+                    {"name": "シート乙", "sheet_id": 2, "rows": 1, "cols": 1}],
+            }],
+            "unfollowed_import_ids": ["unfollowedBook1234567"],
+            "failed_imports": [{"spreadsheet_id": "failedBook12345678901"}],
+        }, ensure_ascii=False), encoding="utf-8")
+
+        self.gas_dir = self.root / "release"
+        self.gas_dir.mkdir()
+        body = "function f() {}\n"
+        (self.gas_dir / "Code.gs").write_bytes(body.encode("utf-8"))
+        self.manifest = self.gas_dir / "manifest.json"
+        self.manifest.write_text(json.dumps({
+            "format": "spsheet-gas-v1", "binding": "container", "spreadsheet": BOOK,
+            "files": [{"name": "Code.gs", "status": "shared",
+                       "sha256": hashlib.sha256(body.encode()).hexdigest()}],
+            "references": [
+                {"file": "Code.gs", "line": 3, "api": "getSheetByName",
+                 "spreadsheet": BOOK, "target": "シート乙", "resolved": True},
+                {"file": "Code.gs", "line": 5, "api": "getRange",
+                 "spreadsheet": None, "target": "〈未解決シート_abc〉", "resolved": False},
+                {"file": "Code.gs", "line": 7, "api": "openById",
+                 "spreadsheet": OTHER_BOOK, "target": None, "resolved": True}],
+        }, ensure_ascii=False), encoding="utf-8")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_ledger(self, *extra):
+        out = self.root / "ledger.json"
+        argv = ["dependencies", "--python-repo", str(self.repo),
+                "--structure", str(self.structure),
+                "--gas-manifest", str(self.manifest),
+                "--project", "合成案件", "-o", str(out), *extra]
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            code = read_main(argv)
+        return code, out
+
+    def run_custom(self, *, structures=(), repos=(), manifests=()):
+        self._seq = getattr(self, "_seq", 0) + 1
+        out = self.root / f"ledger-{self._seq}.json"
+        argv = ["dependencies"]
+        for repo in repos:
+            argv += ["--python-repo", str(repo)]
+        for given in structures:
+            argv += ["--structure", str(given)]
+        for given in manifests:
+            argv += ["--gas-manifest", str(given)]
+        argv += ["--project", "合成案件", "-o", str(out)]
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            code = read_main(argv)
+        ledger = json.loads(out.read_text(encoding="utf-8")) if code == 0 and out.exists() else None
+        return code, ledger, out
+
+    def write_json(self, name, document):
+        path = self.root / name
+        path.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+        return path
+
+    def make_repo(self, name, files):
+        repo = self.root / name
+        repo.mkdir(parents=True, exist_ok=True)
+        git(repo, "init", "-q")
+        for filename, text in files.items():
+            target = repo / filename
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text, encoding="utf-8")
+        git(repo, "add", "-A")
+        git(repo, "-c", "commit.gpgsign=false", "commit", "-qm", "synthetic")
+        return repo
+
+    def make_gas(self, dirname, files, refs):
+        folder = self.root / dirname
+        folder.mkdir(parents=True, exist_ok=True)
+        entries = []
+        for filename, body in files.items():
+            data = body.encode("utf-8") if isinstance(body, str) else body
+            target = folder / filename
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            entries.append({"name": filename, "status": "shared",
+                            "sha256": hashlib.sha256(data).hexdigest()})
+        manifest = folder / "manifest.json"
+        manifest.write_text(json.dumps({
+            "format": "spsheet-gas-v1", "binding": "container", "spreadsheet": BOOK,
+            "files": entries, "references": refs}, ensure_ascii=False), encoding="utf-8")
+        return manifest, folder
+
+    @staticmethod
+    def all_strings(value):
+        if isinstance(value, str):
+            yield value
+        elif isinstance(value, dict):
+            for item in value.values():
+                yield from DependenciesTests.all_strings(item)
+        elif isinstance(value, list):
+            for item in value:
+                yield from DependenciesTests.all_strings(item)
+
+    def test_ledger_integrates_python_structure_and_gas_without_executing(self):
+        code, out = self.run_ledger()
+        self.assertEqual(code, 0)
+        text = out.read_text(encoding="utf-8")
+        ledger = json.loads(text)
+        self.assertEqual(ledger["format"], "spsheet-dependencies-v1")
+        python_source = ledger["sources"][0]
+        self.assertEqual(python_source["commit"], self.commit)
+        self.assertEqual(python_source["files_scanned"], 1)
+        excluded = {item["path"] for item in python_source["excluded_files"]}
+        self.assertEqual(excluded, {"secret_token.py", "broken.py"})
+        self.assertNotIn("leakedBook123456789012", text)
+        self.assertNotIn("untrackedBook1234567", text)
+        self.assertNotIn("worktreeOnlyBook123456", text)
+
+        entries = ledger["dependencies"]
+        kinds = [entry["kind"] for entry in entries]
+        self.assertEqual(kinds.count("python"), 10)
+        self.assertEqual(kinds.count("gas"), 3)
+        read = [entry for entry in entries if entry["kind"] == "python"
+                and entry["api"] == "get" and entry["sheet"] == "シート甲"]
+        self.assertEqual([(entry["spreadsheet"], entry["range"]) for entry in read],
+                         [(BOOK, "A1:B2")])
+        unresolved_python = [entry for entry in entries if entry["kind"] == "python"
+                             and entry["api"] == "open_by_key" and not entry["resolved"]]
+        self.assertEqual(len(unresolved_python), 1)
+        categories = {entry["detail"]["category"] for entry in entries
+                      if entry["kind"] == "structure" and "detail" in entry}
+        self.assertTrue({"reference", "import", "dynamic", "formula-issue",
+                         "setting", "setting-import", "unfollowed", "failed"} <= categories)
+        ambiguous = [entry for entry in entries
+                     if entry.get("detail", {}).get("resolution") == "Ambiguous"]
+        self.assertEqual([(entry["sheet"], entry["range"], entry["resolved"]) for entry in ambiguous],
+                         [("シート甲", "E1", False)])
+        gas_unresolved = [entry for entry in entries if entry["kind"] == "gas"
+                          and not entry["resolved"]]
+        self.assertEqual([(entry["target"], entry["line"]) for entry in gas_unresolved],
+                         [("〈未解決シート_abc〉", 5)])
+
+    def test_proposals_offer_requests_without_executing_them(self):
+        code, out = self.run_ledger()
+        self.assertEqual(code, 0)
+        proposals = json.loads(out.read_text(encoding="utf-8"))["proposals"]
+        commands = [proposal["command"] for proposal in proposals if proposal["command"]]
+        for target in ("unfollowedBook1234567", "importedBook12345678901",
+                       "settingBook1234567890", "failedBook12345678901", OTHER_BOOK):
+            self.assertTrue(any(target in command and '--project "合成案件"' in command
+                                for command in commands), target)
+        self.assertTrue(any("request structure" in command and "--request-detail" in command
+                            for command in commands))
+        manual = [proposal for proposal in proposals if proposal["kind"] == "manual-check"]
+        self.assertTrue(any(proposal["target"] is None for proposal in manual))
+        self.assertTrue(any("複数候補" in proposal["reason"] for proposal in manual))
+        self.assertTrue(any("参照するタブが構造の入力にありません" in proposal["reason"]
+                            for proposal in manual))
+        self.assertTrue(any("タブ名が動的に決まる" in proposal["reason"]
+                            for proposal in manual))
+
+    def test_stdout_output_and_input_errors(self):
+        stdout = io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(io.StringIO()):
+            code = read_main(["dependencies", "--structure", str(self.structure)])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(stdout.getvalue())["format"], "spsheet-dependencies-v1")
+
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(read_main(["dependencies", "--python-repo",
+                                        str(self.root / "missing")]), 2)
+        with self.assertRaises(SystemExit) as caught:
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                read_main(["dependencies"])
+        self.assertEqual(caught.exception.code, 2)
+        existing = self.root / "existing.json"
+        existing.write_text("{}", encoding="utf-8")
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(read_main(["dependencies", "--structure", str(self.structure),
+                                        "-o", str(existing)]), 2)
+        self.assertEqual(existing.read_text(encoding="utf-8"), "{}")
+
+    def test_gas_manifest_digest_mismatch_is_rejected(self):
+        (self.gas_dir / "Code.gs").write_bytes(b"changed\n")
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            code = read_main(["dependencies", "--gas-manifest", str(self.manifest)])
+        self.assertEqual(code, 2)
+
+    def test_setting_resolved_is_not_an_issue_and_dynamic_dict_is_ignored(self):
+        doc = {"format_version": 2, "disclosure": "full",
+               "extracted_at_utc": "2026-01-01T00:00:00Z",
+               "spreadsheets": [{"spreadsheet_id": BOOK, "sheets": [
+                   {"name": "シート甲", "sheet_id": 1,
+                    "dynamic_references": ["D1", {"cell": "Z9", "ranges": ["Z9"]}, 42],
+                    "formula_analysis_issues": [
+                        {"cell": "E9", "resolution": "Resolved", "unparsed": False,
+                         "warnings": []}],
+                    "setting_dependencies": [
+                        {"location": {"validation_ranges": ["F1"]},
+                         "dependencies": {"sheets": [], "imports": [], "dynamic": False,
+                                          "unparsed": False, "resolution": "Resolved",
+                                          "parse_status": "parsed"}},
+                        {"location": {"validation_ranges": ["G1"]},
+                         "dependencies": {"sheets": [], "imports": [], "dynamic": False,
+                                          "unparsed": False, "resolution": "Unresolved",
+                                          "parse_status": "parsed"}}]}]}]}
+        code, ledger, _out = self.run_custom(structures=[self.write_json("setting.json", doc)])
+        self.assertEqual(code, 0)
+        issues = [e for e in ledger["dependencies"]
+                  if e.get("detail", {}).get("category") == "setting-issue"]
+        self.assertEqual([e["detail"]["resolution"] for e in issues], ["Unresolved"])
+        dynamic = [e["range"] for e in ledger["dependencies"]
+                   if e.get("detail", {}).get("category") == "dynamic"]
+        self.assertEqual(dynamic, ["D1"])
+        self.assertFalse(any(e["range"] == "E9" for e in ledger["dependencies"]))
+        self.assertTrue(any("設定内の式の参照" in p["reason"] for p in ledger["proposals"]))
+
+    def test_source_ids_are_unique_no_absolute_paths_and_origin_is_kept(self):
+        repo2 = self.make_repo("repo2", {"main.py": f'gc.open_by_key("{OTHER_BOOK}")\n'})
+        manifest2, _folder = self.make_gas("release2", {"Code.gs": "function g() {}\n"}, [
+            {"file": "Code.gs", "line": 2, "api": "openById",
+             "spreadsheet": BOOK, "target": None, "resolved": True}])
+        code, ledger, _out = self.run_custom(
+            repos=[self.repo, repo2], structures=[self.structure],
+            manifests=[self.manifest, manifest2])
+        self.assertEqual(code, 0)
+        source_ids = [source["source_id"] for source in ledger["sources"]]
+        self.assertEqual(len(source_ids), len(set(source_ids)))
+        self.assertTrue(all("path" not in source for source in ledger["sources"]))
+        self.assertEqual({e["source_id"] for e in ledger["dependencies"]
+                          if e["kind"] == "python" and e["file"] == "main.py"},
+                         {"python-repo:1", "python-repo:2"})
+        self.assertEqual({e["source_id"] for e in ledger["dependencies"]
+                          if e["kind"] == "gas" and e["file"] == "Code.gs"},
+                         {"gas-manifest:1", "gas-manifest:2"})
+        structure_entries = [e for e in ledger["dependencies"] if e["kind"] == "structure"]
+        self.assertTrue(all(e["file"] == e["source_id"] == "structure:1"
+                            for e in structure_entries))
+        for value in self.all_strings(ledger):
+            self.assertNotIn(str(self.root), value)
+        reference = next(e for e in structure_entries
+                         if e["sheet"] == "シート乙" and e["api"] == "formula")
+        self.assertEqual(reference["detail"]["origin_sheet"], "シート甲")
+        self.assertEqual(reference["detail"]["origin_spreadsheet"], BOOK)
+        self.assertEqual(reference["detail"]["ranges"], ["A1"])
+        setting_import = next(e for e in structure_entries
+                              if e["detail"]["category"] == "setting-import")
+        self.assertEqual(setting_import["detail"]["origin_sheet"], "シート甲")
+
+    def test_duplicate_book_generations_are_rejected(self):
+        def doc(sheet_name):
+            return {"format_version": 2, "disclosure": "full",
+                    "spreadsheets": [{"spreadsheet_id": BOOK,
+                                      "sheets": [{"name": sheet_name, "sheet_id": 1}]}]}
+        first = self.write_json("gen1.json", doc("シート甲"))
+        second = self.write_json("gen2.json", doc("シート乙"))
+        code, ledger, _out = self.run_custom(structures=[first, second])
+        self.assertEqual(code, 2)
+        self.assertIsNone(ledger)
+        both = doc("シート甲")
+        both["spreadsheets"].append({"spreadsheet_id": BOOK,
+                                     "sheets": [{"name": "シート乙", "sheet_id": 2}]})
+        code, ledger, _out = self.run_custom(structures=[self.write_json("both.json", both)])
+        self.assertEqual(code, 2)
+        self.assertIsNone(ledger)
+
+    def test_python_subfolder_rejected_no_fetch_and_deep_syntax_excluded(self):
+        sub = self.repo / "sub"
+        sub.mkdir(exist_ok=True)
+        code, _ledger, _out = self.run_custom(repos=[sub])
+        self.assertEqual(code, 2)
+        git(self.repo, "remote", "add", "origin", "https://invalid.invalid/repo.git")
+        code, ledger, _out = self.run_custom(repos=[self.repo])
+        self.assertEqual(code, 0)
+        deep = self.make_repo("deeprepo", {
+            "deep.py": "x = " + "(" * 5000 + "1" + ")" * 5000 + "\n",
+            "ok.py": f'gc.open_by_key("{BOOK}")\n'})
+        code, ledger, _out = self.run_custom(repos=[deep])
+        self.assertEqual(code, 0)
+        source = ledger["sources"][0]
+        self.assertEqual(source["files_scanned"], 1)
+        self.assertIn("deep.py", {item["path"] for item in source["excluded_files"]})
+        rec = self.make_repo("recrepo", {"a.py": 'gc.open_by_key("x")\n'})
+        with patch("spsheet_get.python_refs.analyze", side_effect=RecursionError):
+            code, ledger, _out = self.run_custom(repos=[rec])
+        self.assertEqual(code, 0)
+        excluded = ledger["sources"][0]["excluded_files"]
+        self.assertEqual([item["path"] for item in excluded], ["a.py"])
+        self.assertIn("深さ", excluded[0]["reason"])
+
+    def test_git_calls_disable_lazy_fetch_and_fail_safely_if_unsupported(self):
+        from spsheet_get import dependencies as deps
+        real_run = subprocess.run
+        calls = []
+
+        def recording_run(argv, **kwargs):
+            calls.append(list(argv))
+            return real_run(argv, **kwargs)
+
+        with patch.object(deps.subprocess, "run", recording_run):
+            code, _ledger, _out = self.run_custom(repos=[self.repo])
+        self.assertEqual(code, 0)
+        self.assertTrue(calls)
+        subcommands = set()
+        for argv in calls:
+            self.assertEqual(argv[0], "git")
+            self.assertIn("--no-lazy-fetch", argv)
+            self.assertNotIn("fetch", argv)
+            self.assertNotIn("pull", argv)
+            # The flag is a global option: before "-C" and the subcommand.
+            self.assertEqual(argv[1], "--no-lazy-fetch")
+            self.assertLess(argv.index("--no-lazy-fetch"), argv.index("-C"))
+            subcommands.add(argv[argv.index("-C") + 2])
+        self.assertTrue(subcommands)
+        self.assertLessEqual(subcommands, {"rev-parse", "ls-tree", "cat-file"})
+
+        failed_calls = []
+
+        def unsupported_run(argv, **kwargs):
+            failed_calls.append(list(argv))
+            return subprocess.CompletedProcess(
+                argv, 129, stdout=b"", stderr=b"unknown option: --no-lazy-fetch\n")
+
+        with patch.object(deps.subprocess, "run", unsupported_run):
+            code, ledger, _out = self.run_custom(repos=[self.repo])
+        self.assertEqual(code, 2)
+        self.assertIsNone(ledger)
+        self.assertEqual(len(failed_calls), 1)
+        self.assertIn("--no-lazy-fetch", failed_calls[0])
+
+    def test_credential_filenames_exclude_only_clear_cases(self):
+        repo = self.make_repo("credrepo", {
+            "passwords.py": 'gc.open_by_key("passwordBook123456789")\n',
+            "credentials.py": 'gc.open_by_key("credentialBook123456")\n',
+            "secret_token.py": 'gc.open_by_key("leakedBook123456789012")\n',
+            "api_key.py": 'gc.open_by_key("apiKeyBook1234567890123")\n',
+            "tokenloader.py": f'gc.open_by_key("{BOOK}")\n',
+            "token_loader.py": f'gc.open_by_key("{BOOK}")\n',
+            "main.py": f'gc.open_by_key("{BOOK}")\n'})
+        code, ledger, _out = self.run_custom(repos=[repo])
+        self.assertEqual(code, 0)
+        excluded = {item["path"] for item in ledger["sources"][0]["excluded_files"]}
+        self.assertTrue({"passwords.py", "credentials.py", "secret_token.py",
+                         "api_key.py"} <= excluded)
+        scanned_files = {e["file"] for e in ledger["dependencies"]}
+        self.assertIn("tokenloader.py", scanned_files)
+        self.assertIn("token_loader.py", scanned_files)
+        text = json.dumps(ledger, ensure_ascii=False)
+        for leaked in ("passwordBook123456789", "credentialBook123456",
+                       "leakedBook123456789012", "apiKeyBook1234567890123"):
+            self.assertNotIn(leaked, text)
+
+    def test_short_id_is_unresolved_and_env_names_are_kept_in_detail(self):
+        repo = self.make_repo("shortrepo", {
+            "main.py": 'gc.open_by_key("short123")\ngc.open_by_key(cfg["book"])\n'})
+        code, ledger, _out = self.run_custom(repos=[repo], structures=[self.structure])
+        self.assertEqual(code, 0)
+        short = [e for e in ledger["dependencies"] if e["spreadsheet"] == "short123"]
+        self.assertEqual(len(short), 1)
+        self.assertFalse(short[0]["resolved"])
+        self.assertTrue(short[0]["detail"]["invalid_id"])
+        self.assertTrue(any(p["target"] == "short123" and "IDの形式" in p["reason"]
+                            for p in ledger["proposals"]))
+        fake = [{"line": 1, "column": 1, "book": BOOK, "book_title": None, "tab": None,
+                 "range": None, "operation": "open", "method": "open_by_key",
+                 "resolved": True, "env_names": ["SYNTHETIC_BOOK_ENV"]}]
+        with patch("spsheet_get.python_refs.analyze", return_value=fake):
+            code, ledger, _out = self.run_custom(repos=[self.repo],
+                                                 structures=[self.structure])
+        self.assertEqual(code, 0)
+        entry = ledger["dependencies"][0]
+        self.assertEqual(entry["detail"]["env_names"], ["SYNTHETIC_BOOK_ENV"])
+        env_repo = self.make_repo("envrepo", {
+            "main.py": 'import os\ngc.open_by_key(os.environ["SYNTHETIC_BOOK_ENV"])\n'})
+        code, ledger, _out = self.run_custom(repos=[env_repo])
+        self.assertEqual(code, 0)
+        entry = ledger["dependencies"][0]
+        self.assertIsNone(entry["spreadsheet"])
+        self.assertEqual(entry["detail"]["env_names"], ["SYNTHETIC_BOOK_ENV"])
+        self.assertTrue(any("SYNTHETIC_BOOK_ENV" in p["reason"]
+                            for p in ledger["proposals"]))
+
+    def test_pseudonym_and_sheet_ref_get_proposals_without_guessing(self):
+        book_a = "<spreadsheet-aaaa1111>"
+        book_b = "<spreadsheet-bbbb2222>"
+        doc = {"format_version": 2, "disclosure": "limited",
+               "extracted_at_utc": "2026-01-01T00:00:00Z",
+               "spreadsheets": [
+                   {"spreadsheet_id": book_a, "sheets": [
+                       {"name": "シート_aaa", "sheet_id": 0, "dependencies": [
+                           {"reference": "シート_bbb", "ranges": ["A1"]},
+                           {"reference": "sheet_ref", "ranges": ["B1"]},
+                           {"reference": "シート_zzz", "ranges": ["C1"]},
+                           {"reference": {"spreadsheet_id": "<spreadsheet-def456>",
+                                          "resolved": True}, "ranges": ["D1"]},
+                           {"reference": {"spreadsheet_id": None, "resolved": False},
+                            "ranges": ["E1"]}],
+                        "setting_dependencies": [{
+                            "location": {"validation_ranges": ["F1"]},
+                            "dependencies": {
+                                "sheets": ["sheet_ref", "シート_ccc"],
+                                "imports": [{"spreadsheet_id": "<spreadsheet-9999cccc>",
+                                             "resolved": True}],
+                                "dynamic": False, "unparsed": False,
+                                "resolution": "Resolved"}}]},
+                       {"name": "シート_bbb", "sheet_id": 1}]},
+                   {"spreadsheet_id": book_b, "sheets": [
+                       {"name": "シート1", "sheet_id": 10, "dependencies": [
+                           {"reference": "シート2", "ranges": ["A1"]},
+                           {"reference": "シート9", "ranges": ["B1"]}]},
+                       {"name": "シート2", "sheet_id": 11}]}],
+               "unfollowed_import_ids": ["<spreadsheet-7777dddd>"],
+               "failed_imports": [{"spreadsheet_id": "<spreadsheet-8888eeee>"}]}
+        code, ledger, _out = self.run_custom(
+            structures=[self.write_json("limited.json", doc)],
+            repos=[self.repo], manifests=[self.manifest])
+        self.assertEqual(code, 0)
+        proposals = ledger["proposals"]
+        commands = [p["command"] for p in proposals if p["command"]]
+        for command in commands:
+            self.assertNotIn(BOOK, command)
+            self.assertNotIn(OTHER_BOOK, command)
+            self.assertNotIn("<spreadsheet-", command)
+        targets = {p["target"] for p in proposals}
+        self.assertTrue({"<spreadsheet-def456>", "<spreadsheet-9999cccc>",
+                         "<spreadsheet-7777dddd>", "<spreadsheet-8888eeee>"} <= targets)
+        self.assertTrue(any(p["target"] == BOOK and "入力不足" in p["reason"]
+                            for p in proposals))
+        sheet_ref_entries = [e for e in ledger["dependencies"]
+                             if e["sheet"] == "sheet_ref"]
+        self.assertTrue(sheet_ref_entries)
+        self.assertTrue(all(not e["resolved"] for e in sheet_ref_entries))
+        self.assertTrue(any("sheet_ref" in p["reason"] for p in proposals))
+        missing = [p for p in proposals
+                   if p["reason"].startswith("参照するタブが構造の入力にありません")]
+        missing_evidence = " ".join("\\n".join(p["evidence"]) for p in missing)
+        self.assertIn("シート9", missing_evidence)
+        self.assertNotIn("-> シート2", missing_evidence)
+        self.assertFalse(any(e.get("detail", {}).get("category") == "setting-issue"
+                             for e in ledger["dependencies"]))
+
+    def test_gas_target_kinds_missing_drive_and_insert_rules(self):
+        doc = {"format_version": 2, "disclosure": "full",
+               "spreadsheets": [{"spreadsheet_id": BOOK,
+                                 "named_ranges": [{"name": "消費税率", "range": "'明細'!B1"}],
+                                 "sheets": [{"name": "明細", "sheet_id": 0},
+                                            {"name": "シート甲", "sheet_id": 1},
+                                            {"name": "シート乙", "sheet_id": 2}]}]}
+        manifest, _folder = self.make_gas("kinds", {"Code.gs": "function f() {}\n"}, [
+            {"file": "Code.gs", "line": 3, "api": "getSheetByName", "spreadsheet": BOOK,
+             "target": "存在しない表", "resolved": False},
+            {"file": "Code.gs", "line": 5, "api": "getName", "spreadsheet": BOOK,
+             "target": "シート甲", "resolved": True},
+            {"file": "Code.gs", "line": 7, "api": "getRange", "spreadsheet": BOOK,
+             "target": "存在しない表", "resolved": False},
+            {"file": "Code.gs", "line": 9, "api": "getRangeByName", "spreadsheet": BOOK,
+             "target": "存在しない名前", "resolved": False},
+            {"file": "Code.gs", "line": 11, "api": "getRangeByName", "spreadsheet": BOOK,
+             "target": "消費税率", "resolved": True},
+            {"file": "Code.gs", "line": 13, "api": "insertSheet", "spreadsheet": BOOK,
+             "target": "〈未解決シート_new〉", "resolved": False},
+            {"file": "Code.gs", "line": 15, "api": "getFileById", "spreadsheet": None,
+             "target": None, "resolved": False},
+            {"file": "Code.gs", "line": 17, "api": "openById", "spreadsheet": OTHER_BOOK,
+             "target": None, "resolved": True},
+            {"file": "Code.gs", "line": 19, "api": "openByUrl", "spreadsheet": None,
+             "target": None, "resolved": False}])
+        code, ledger, _out = self.run_custom(
+            structures=[self.write_json("kinds.json", doc)], manifests=[manifest])
+        self.assertEqual(code, 0)
+        gas = {e["line"]: e for e in ledger["dependencies"] if e["kind"] == "gas"}
+        self.assertEqual({line: e["detail"]["target_kind"] for line, e in gas.items()}, {
+            3: "sheet", 5: "sheet", 7: "range", 9: "named", 11: "named",
+            13: "sheet", 15: "file", 17: "file", 19: "url"})
+        self.assertIsNone(gas[9]["sheet"])
+        self.assertEqual(gas[9]["target"], "存在しない名前")
+        self.assertEqual(gas[7]["sheet"], "存在しない表")
+        proposals = ledger["proposals"]
+        missing = [p for p in proposals
+                   if p["reason"].startswith("参照するタブが構造の入力にありません")]
+        missing_evidence = " ".join(" ".join(p["evidence"]) for p in missing)
+        self.assertIn("Code.gs:3", missing_evidence)
+        self.assertIn("Code.gs:7", missing_evidence)
+        self.assertNotIn("Code.gs:9", missing_evidence)
+        self.assertNotIn("Code.gs:13", missing_evidence)
+        self.assertNotIn("Code.gs:15", missing_evidence)
+        self.assertTrue(any("名前付き範囲が構造の入力にありません" in p["reason"]
+                            and "Code.gs:9" in " ".join(p["evidence"]) for p in proposals))
+        self.assertFalse(any("Code.gs:11" in " ".join(p["evidence"]) for p in proposals))
+        self.assertTrue(any("insertSheet" in p["reason"]
+                            and "Code.gs:13" in " ".join(p["evidence"]) for p in proposals))
+        self.assertTrue(any("Driveファイル" in p["reason"]
+                            and "Code.gs:15" in " ".join(p["evidence"]) for p in proposals))
+        self.assertTrue(any(p["command"] and OTHER_BOOK in p["command"] for p in proposals))
+
+    def test_pivot_and_named_range_dependencies_are_recorded(self):
+        doc = {"format_version": 2, "disclosure": "full",
+               "spreadsheets": [{"spreadsheet_id": BOOK,
+                                 "named_ranges": [
+                                     {"name": "消費税率", "range": "'明細'!B1"},
+                                     {"name": "範囲なし", "range": "sheet_ref!A1"},
+                                     {"name": "辞書範囲", "range": {
+                                         "sheetId": 1, "startRowIndex": 1, "endRowIndex": 3,
+                                         "startColumnIndex": 1, "endColumnIndex": 3}}],
+                                 "sheets": [
+                                     {"name": "明細", "sheet_id": 0},
+                                     {"name": "集計", "sheet_id": 1, "pivot_tables": [
+                                         {"cell": "B2", "source": {
+                                             "sheetId": 0, "startRowIndex": 0,
+                                             "endRowIndex": 100, "startColumnIndex": 0,
+                                             "endColumnIndex": 5}},
+                                         {"cell": "D2", "unsupported": True}]}]}]}
+        code, ledger, _out = self.run_custom(structures=[self.write_json("pivot.json", doc)])
+        self.assertEqual(code, 0)
+        pivots = [e for e in ledger["dependencies"]
+                  if e.get("detail", {}).get("category") == "pivot"]
+        self.assertEqual(len(pivots), 2)
+        main_pivot = next(e for e in pivots if e["detail"]["cell"] == "B2")
+        self.assertEqual((main_pivot["sheet"], main_pivot["range"], main_pivot["resolved"]),
+                         ("明細", "A1:E100", True))
+        self.assertEqual(main_pivot["detail"]["origin_sheet"], "集計")
+        unsupported = next(e for e in pivots if e["detail"]["cell"] == "D2")
+        self.assertFalse(unsupported["resolved"])
+        self.assertEqual(unsupported["range"], "D2")
+        named = {e["detail"]["name"]: e for e in ledger["dependencies"]
+                 if e.get("detail", {}).get("category") == "named-range"}
+        self.assertEqual((named["消費税率"]["sheet"], named["消費税率"]["range"],
+                          named["消費税率"]["resolved"]), ("明細", "B1", True))
+        self.assertEqual((named["範囲なし"]["sheet"], named["範囲なし"]["resolved"]),
+                         ("sheet_ref", False))
+        self.assertEqual((named["辞書範囲"]["sheet"], named["辞書範囲"]["range"]),
+                         ("集計", "B2:C3"))
+        self.assertTrue(any("ピボットテーブルの元範囲" in p["reason"]
+                            for p in ledger["proposals"]))
+        self.assertTrue(any("名前付き範囲の参照先タブ" in p["reason"]
+                            for p in ledger["proposals"]))
+
+    def test_gas_manifest_limits_duplicates_and_parent_links(self):
+        code, ledger, _out = self.run_custom(manifests=[self.manifest])
+        self.assertEqual(code, 0)
+        self.assertTrue(any("manifestに掲載されていない" in limit
+                            for limit in ledger["limits"]))
+        digest = hashlib.sha256(b"function f() {}\n").hexdigest()
+        dup_dir = self.root / "dupgas"
+        dup_dir.mkdir()
+        (dup_dir / "Code.gs").write_bytes(b"function f() {}\n")
+        dup = dup_dir / "manifest.json"
+        dup.write_text(json.dumps({
+            "format": "spsheet-gas-v1",
+            "files": [{"name": "Code.gs", "sha256": digest},
+                      {"name": "Code.gs", "sha256": digest}],
+            "references": []}), encoding="utf-8")
+        code, _ledger, _out = self.run_custom(manifests=[dup])
+        self.assertEqual(code, 2)
+        many = self.write_json("many.json", {
+            "format": "spsheet-gas-v1",
+            "files": [{"name": f"f{i}.gs", "sha256": "a" * 64} for i in range(201)],
+            "references": []})
+        code, _ledger, _out = self.run_custom(manifests=[many])
+        self.assertEqual(code, 2)
+        big_manifest, _folder = self.make_gas(
+            "biggas", {"Big.gs": b"x" * 1_000_001}, [])
+        code, _ledger, _out = self.run_custom(manifests=[big_manifest])
+        self.assertEqual(code, 2)
+        outside = self.root / "outside"
+        outside.mkdir(exist_ok=True)
+        (outside / "Code.gs").write_bytes(b"function f() {}\n")
+        link_dir = self.root / "linkgas"
+        link_dir.mkdir(exist_ok=True)
+        try:
+            (link_dir / "pathlink").symlink_to(outside, target_is_directory=True)
+        except OSError:
+            self.skipTest("directory symlinks unavailable")
+        link_manifest = link_dir / "manifest.json"
+        link_manifest.write_text(json.dumps({
+            "format": "spsheet-gas-v1",
+            "files": [{"name": "pathlink/Code.gs", "sha256": digest}],
+            "references": []}), encoding="utf-8")
+        code, _ledger, _out = self.run_custom(manifests=[link_manifest])
+        self.assertEqual(code, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

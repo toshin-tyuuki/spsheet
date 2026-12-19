@@ -18,6 +18,7 @@ description: spsheet で許可されたスプレッドシートの構造・見�
 | 入力値や計算結果を確認 | [`spsheet-read request cells`](../../../docs/operator/cells.md#依頼のしかた) に `--id` と `--suggest` を指定する．目的と必要な理由を示し，1範囲200セル以内，最大12範囲に絞る．人が選んだ値だけを使う |
 | GASの共有・照合 | [spsheet-gas](../spsheet-gas/SKILL.md) に従い `spsheet-read request gas` を使う |
 | 保存した構造を検査・閲覧 | [`spsheet-read check` と `show`](../../../docs/operator/read.md#出力を読む) |
+| 依存関係の台帳を作る | [`spsheet-read dependencies`](../../../docs/operator/read.md#依存関係の台帳をまとめる) に，人が指定したPythonリポジトリ・共有済み構造JSON・照合済みGASのmanifestを明示する．Googleには接続せず，Pythonも実行しない．台帳の提案はそのまま実行せず，対象と範囲を見直してから既存の `request` に進む |
 | 下書きから提案を作る | [`spsheet-write plan`](../../../docs/operator/write.md)．送信条件は下記 |
 
 案件操作は共通手順に従う．上記と案件操作以外のコマンド，確認画面，許可・履歴の操作は人に任せる．Googleへの直接接続，鍵や承認データの探索，管理画面や受信プロセスの起動・設定は行わない．

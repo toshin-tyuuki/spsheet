@@ -81,19 +81,20 @@ unit: core
 |---|---|
 | [test_access.py](../../tests/test_access.py) | 旧DBの保全と初期化失敗時のロールバック，処理開始後の例外分類，保存先のリンク・ハードリンク拒否 |
 | [test_guard.py](../../tests/test_guard.py) | 合成イベントの構文解析，通常・開発モードの保護判定，拒否時に入力本文を出さないこと |
+| [test_inventory.py](../../tests/test_inventory.py) | Drive列挙がメタデータに限ること，親IDと実行状況の照合，内容を取得しないこと，既存ファイルへの保存拒否 |
 | [test_migrate_v6_to_v7.py](../../tests/test_migrate_v6_to_v7.py) | v6→v7移行での設定・履歴・却下記録の保持とバックアップ |
 | [test_policy_snapshot.py](../../tests/test_policy_snapshot.py) | 版と設定の同時取得，未編集の期限切れ設定の保持 |
 | [test_sheets_contract.py](../../tests/test_sheets_contract.py) | 応答不一致時の非成功，送信回数 |
 | [test_typed_results.py](../../tests/test_typed_results.py) | 公開結果・見送り/却下位置・申し送りと機械応答の整合 |
 
-〔コード: tests/test_access.py，tests/test_guard.py，tests/test_migrate_v6_to_v7.py，tests/test_policy_snapshot.py，tests/test_sheets_contract.py，tests/test_typed_results.py〕
+〔コード: tests/test_access.py，tests/test_guard.py，tests/test_inventory.py，tests/test_migrate_v6_to_v7.py，tests/test_policy_snapshot.py，tests/test_sheets_contract.py，tests/test_typed_results.py〕
 
 ## 5. AI操作の実行前保護
 <!-- section: core-guard -->
 
 `guard.main` は標準入力のツールイベントを `read_event` で共通操作へ変換し，`decide` が保護方針を判定する．Codex・Claude Code形式とAntigravity形式を扱い，BashはTree-sitter，PowerShellは `pwsh` の構文解析器でコマンド列を取り出す．拒否時は各ハーネス形式の応答を返し，Antigravity形式では許可も明示する．対象コマンドを実行したり，指定ファイルの内容を開いたりはしない．〔コード: core/guard.py:294,1146–1204，core/guard_syntax.py:24–100〕
 
-認証情報，許可・履歴・個人保存領域，受け取った共有値の書き込み，Google APIへの直接通信，人が行う管理・適用操作を拒否する．`restricted()` は `spsheet_core.access_scopes` も制限対象とし，`ENV_PATH_COMMANDS`（`copy-item`・`move-item`・`new-item`・`add-content`・`out-file`・`rename-item`・`rni`・`test-path`・`select-string`・`sls` 等を含む）はいずれかの引数に `env:` を含む場合に全展開引数を検査する．通常モードではソース・フック本体の変更も拒否する．`SPSHEET_GUARD_DEV=1` の開発モードでは一部の開発操作を許可するが，人専用操作や認証情報の保護は残る．モードの切替は人が行う．〔コード: core/guard.py:1016-1120，core/protection.py:50〕
+認証情報，許可・履歴・個人保存領域，受け取った共有値の書き込み，Google APIへの直接通信，人が行う管理・適用操作を拒否する．`restricted()` は `spsheet_core.access_scopes` も制限対象とし，`ENV_PATH_COMMANDS`（`copy-item`・`move-item`・`new-item`・`add-content`・`out-file`・`rename-item`・`rni`・`test-path`・`select-string`・`sls` 等を含む）はいずれかの引数に `env:` を含む場合に全展開引数を検査する．通常モードではソース・フック本体の変更も拒否する．`SPSHEET_GUARD_DEV=1` の開発モードでは一部の開発操作を許可するが，人専用操作や認証情報の保護は残る．モードの切替は人が行う．棚卸しスクリプト（`scripts/inventory.py`）の実行（`--help` を除く．モジュール形式・直接実行・インラインimport等，検出はフックが扱う起動形式に限る）と，結果ファイル（`inventory-*.json`，`inventory.json`）および棚卸しの認証情報ファイル（`credentials.json`，`token.json`）へのアクセスは両モードで拒否する．保存先（結果・認証情報・トークン）はスクリプト側でも非公開フォルダ配下に制限する．これはフックが検査する操作の範囲であり，フックを通らない読み取りを防ぐものではない．〔コード: core/guard.py:1016-1120，core/protection.py:50〕
 
 イベント形式や構文を解釈できない場合と解析器が利用できない場合は拒否する．このフックは届いた操作イベントを検査する誤操作防止策であり，サンドボックスではない．設定が無効・未登録の環境や，ファイルへ保存後に実行する任意コードまでは検査できない．実ハーネスでの有効性は導入環境ごとに確認する．〔コード: core/guard.py:1176–1206，core/guard_syntax.py〕〔資料: docs/developer/hooks.md，判定の仕組み〕
 
