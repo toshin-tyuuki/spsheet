@@ -24,8 +24,6 @@ import subprocess
 import sys
 import unicodedata
 
-from pygments.lexers import get_lexer_by_name
-from pygments.token import Comment, Keyword, Name, Number, String
 from spsheet_core import access, outcome, projects
 from . import cell_exports, gas_redact
 
@@ -120,9 +118,9 @@ def write_private(root, relative_name, body):
         os.fsync(out.fileno())
 
 
-def private_root(project) -> Path:
+def private_root(project, *, create=True) -> Path:
     home = projects.direct(access.home())
-    return projects.direct(projects.direct(home / "sources") / cell_exports.gas_project_id(project))
+    return projects.direct(projects.direct(home / "sources") / cell_exports.gas_project_id(project, create=create))
 
 
 def _drop_gas_folder(project, folder):
@@ -194,10 +192,16 @@ def is_standalone(label):
 
 
 def spreadsheet_of(project, label, pseudonyms):
-    """The spreadsheet ID behind a shared folder's label; None for a standalone folder."""
+    """The spreadsheet ID behind a shared folder's label; None for a standalone folder.
+
+    A lookup only: it never registers the project or creates a folder."""
     if is_standalone(label):
         return None
-    for _, sid in _bound_folders(private_root(project)):
+    try:
+        root = private_root(project, create=False)
+    except ValueError:
+        raise ValueError("共有元のスプレッドシートを特定できません．") from None
+    for _, sid in _bound_folders(root):
         if pseudonyms.spreadsheet(sid)[1:-1] == label:
             return sid
     raise ValueError("共有元のスプレッドシートを特定できません．")
@@ -243,6 +247,27 @@ def ensure_folder(project, spreadsheet_id=None, title=None, *, standalone=STANDA
         out.write(json.dumps({"spreadsheet_id": spreadsheet_id, "title": title or ""},
                              ensure_ascii=False, indent=2).encode())
     cell_exports.gas_source_id(project, spreadsheet_id, folder)
+    return folder
+
+
+def existing_folder(project, spreadsheet_id=None, *, standalone=STANDALONE) -> Path:
+    """The existing drop folder for a spreadsheet or standalone label, resolved read-only.
+
+    Candidate verification uses this instead of ensure_folder: a proposal against a source
+    that was never shared must not create the folder or register the source. Creating and
+    registering stay with sharing (prepare/ensure_folder), which the confirmed review runs.
+    """
+    root = private_root(project, create=False)
+    if spreadsheet_id is None:
+        if not is_standalone(standalone):
+            raise ValueError("独立型スクリプトの名前を確認してください．")
+        folder = projects.direct(root / standalone)
+        if _is_link(folder) or not folder.is_dir():
+            raise ValueError("共有元の配置フォルダがありません．")
+        return folder
+    folder = find(root, spreadsheet_id)
+    if folder is None:
+        raise ValueError("共有元の配置フォルダがありません．")
     return folder
 
 
@@ -614,9 +639,14 @@ def publish(project, bundle, pseudonyms, *, publisher) -> Path:
     archive.mkdir(mode=0o700, exist_ok=True)
     if not verify_release_acl((archive,)):
         raise PublicationRejected("非公開の世代保存先を確認してください．", "gas_release_acl")
-    staging.mkdir(mode=0o700)
     may_be_visible = False
+    # Only directories this attempt itself created may be cleaned up on failure;
+    # a failed mkdir (e.g. a collision) must never delete a pre-existing folder.
+    staging_created = retained_created = False
+    retained = None
     try:
+        staging.mkdir(mode=0o700)
+        staging_created = True
         validate_relative_names([result.name for result in bundle.shared])
         for result in bundle.shared:
             write_private(staging, result.name, result.text.encode("utf-8"))
@@ -631,6 +661,7 @@ def publish(project, bundle, pseudonyms, *, publisher) -> Path:
         # An independent copy survives replacement or loss of the public directory.
         retained = projects.direct(archive / release_id)
         retained.mkdir(mode=0o700)
+        retained_created = True
         for name in ["manifest.json", *(r.name for r in bundle.shared)]:
             write_private(retained, name, (staging / name).read_bytes())
         if not verify_release_acl((retained, *retained.rglob("*"))):
@@ -654,15 +685,25 @@ def publish(project, bundle, pseudonyms, *, publisher) -> Path:
         cell_exports.gas_release(project, bundle.label, release_id, final, digest,
                                  "PUBLISHED", expected="VISIBLE_UNCONFIRMED", activate=True)
     except BaseException as exc:
-        if not may_be_visible:
+        # expose() marks may_be_visible before the rename, because the rename may
+        # take effect even when it raises. Once exposure has begun the outcome is
+        # uncertain whatever the final generation looks like now (it may since
+        # have been lost or made inaccessible), so preserve this attempt's stage
+        # and archive copy for reconciliation. Only a failure before exposure
+        # certainly left nothing visible, and only the directories this attempt
+        # itself created are removed then.
+        if may_be_visible:
+            raise PublicationUncertain("GAS公開先から見える可能性がありますが，有効世代は確定していません．") from None
+        if staging_created:
             shutil.rmtree(staging, ignore_errors=True)
-            if isinstance(exc, PublicationRejected):
-                raise
-            # A fence that stopped publication (a policy change) already knows why.
-            reason = getattr(exc, "reason", None)
-            raise PublicationRejected("GAS公開世代を確定できませんでした．公開内容は切り替えていません．",
-                                      reason if reason in outcome.REASONS else outcome.reason_for(exc)) from None
-        raise PublicationUncertain("GAS公開先から見える可能性がありますが，有効世代は確定していません．") from None
+        if retained_created:
+            shutil.rmtree(retained, ignore_errors=True)
+        if isinstance(exc, PublicationRejected):
+            raise
+        # A fence that stopped publication (a policy change) already knows why.
+        reason = getattr(exc, "reason", None)
+        raise PublicationRejected("GAS公開世代を確定できませんでした．公開内容は切り替えていません．",
+                                  reason if reason in outcome.REASONS else outcome.reason_for(exc)) from None
     return final
 
 
@@ -685,11 +726,21 @@ _FIND_LIMIT = 1000
 
 # Syntax colours are only display hints on the shared text; a lexing mistake never changes what is shared.
 _LEXERS = {"gs": "javascript", "js": "javascript", "html": "html", "htm": "html", "json": "json"}
-# Pygments token types -> preview tags; first match wins, so scriptlets (<? ?>) colour as tags, not comments.
-_SYNTAX_TOKENS = ((Comment.Preproc, "syn_tag"), (Comment, "syn_comment"), (String, "syn_string"),
-                  (Keyword, "syn_keyword"), (Number, "syn_number"), (Name.Attribute, "syn_name"),
-                  (Name.Tag, "syn_tag"))
 SYNTAX_TAGS = ("syn_comment", "syn_string", "syn_keyword", "syn_number", "syn_name", "syn_tag")
+_syntax_tokens = None
+
+
+def _syntax_token_map():
+    """Pygments token types -> preview tags, built on first use (first match wins, so
+    scriptlets (<? ?>) colour as tags, not comments). Pygments is a preview-only
+    dependency: importing this module for verification or publication must not load it."""
+    global _syntax_tokens
+    if _syntax_tokens is None:
+        from pygments.token import Comment, Keyword, Name, Number, String
+        _syntax_tokens = ((Comment.Preproc, "syn_tag"), (Comment, "syn_comment"), (String, "syn_string"),
+                          (Keyword, "syn_keyword"), (Number, "syn_number"), (Name.Attribute, "syn_name"),
+                          (Name.Tag, "syn_tag"))
+    return _syntax_tokens
 
 
 def syntax_spans(name, text):
@@ -697,10 +748,11 @@ def syntax_spans(name, text):
     alias = _LEXERS.get(name.lower().rsplit(".", 1)[-1])
     if alias is None:
         return []
+    from pygments.lexers import get_lexer_by_name
     spans = []
     # get_tokens_unprocessed keeps offsets into the original text (get_tokens would normalise newlines and tabs).
     for start, token, value in get_lexer_by_name(alias).get_tokens_unprocessed(text):
-        tag = next((tag for kind, tag in _SYNTAX_TOKENS if token in kind), None)
+        tag = next((tag for kind, tag in _syntax_token_map() if token in kind), None)
         if tag:
             spans.append((tag, start, start + len(value)))
     return spans

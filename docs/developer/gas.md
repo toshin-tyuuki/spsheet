@@ -13,7 +13,7 @@ Google Apps Script（GAS）の原本，共有版，変更候補は別々に管�
 | 隠蔽 | [gas_redact.py](../../packages/spsheet-read/src/spsheet_get/gas_redact.py) | ファイルを読まない純粋な処理．構文解析，認証情報の検出，仮名への置き換え，参照先の一覧 |
 | 仮名 | `redact.Pseudonyms`，`cell_exports.project_pseudonyms` | 案件ごとの鍵によるHMAC．限定開示の構造とGASで共通 |
 
-原本は実行側のホーム（`access.home()/sources/<ProjectId>/`）に置き，処理はメモリ上で行う．走査（`_iter_safe_files`）ではシンボリックリンクとWindowsのジャンクションを除外し，コピー時は事前に相対ファイル名を検査（`validate_relative_names`）する．確認画面で人が確定した処理済みの内容は，最初に同一ボリュームの非公開 `release-staging/` に書き，検査後に `projects/案件名/sources/<仮名>/releases/<ReleaseId>/` へrenameする．公開世代は書換・削除せず，`releases.sqlite` の `gas_active_releases` が有効世代を選ぶ．manifestは共有したファイルのSHA-256を持ち，非共有分は件数のみとする．READYと発行意図を記録し，`Publication` が権限の最終照合からrenameまで管理更新を排他する．可視化後にactive世代を確定できなければファイルを消したり旧版を再公開せず，`VISIBLE_UNCONFIRMED` を残す．想定外の例外は `errors.log` に型と位置だけを記録し（[実行方式](on-demand.md)），Tkのコールバック例外も標準エラーに出さない．
+原本は実行側のホーム（`access.home()/sources/<ProjectId>/`）に置き，処理はメモリ上で行う．走査（`_iter_safe_files`）ではシンボリックリンクとWindowsのジャンクションを除外し，コピー時は事前に相対ファイル名を検査（`validate_relative_names`）する．確認画面で人が確定した処理済みの内容は，最初に同一ボリュームの非公開 `release-staging/` に書き，検査後に `projects/案件名/sources/<仮名>/releases/<ReleaseId>/` へrenameする．公開世代は書換・削除せず，`releases.sqlite` の `gas_active_releases` が有効世代を選ぶ．manifestは共有したファイルのSHA-256を持ち，非共有分は件数のみとする．READYと発行意図を記録し，`Publication` が権限の最終照合からrenameまで管理更新を排他する．可視化後にactive世代を確定できなければファイルを消したり旧版を再公開せず，`VISIBLE_UNCONFIRMED` を残す．見える前に失敗した世代については，ステージと非公開の複製（`archive/<ReleaseId>`）も取り除く．想定外の例外は `errors.log` に型と位置だけを記録し（[実行方式](on-demand.md)），Tkのコールバック例外も標準エラーに出さない．
 
 フックは `projects/*/sources/` への書き込みを `shared/` と同様に拒否し，読み取りは許可する．配置フォルダへの直接アクセスはフックで拒否する．公開前に同一ボリュームとOSのACLを確認し，別OSユーザーでアクセスを制限する構成では，親ディレクトリを含め実際の権限を確認する．共有時は世代とmanifest digestを `releases.sqlite` に記録し，active pointerを最後に更新する．`request gas --verify` は確定済みの公開証跡とactive pointerが一致する世代だけを検査し，ファイルごとのSHA-256，欠落，余分な項目，リンクを確認する．旧固定パスは自動昇格せず，各世代の独立した複製をprivateに保全する．旧世代の公開済みファイルは自動削除されず，有効世代の変更だけでは閲覧権を取り消せない．照合は検査時点の状態に限られ，検査後の差し替えや実行側の破損・改変は防げない．`VISIBLE_UNCONFIRMED` は自動公開・ロールバックせず，管理者が可視性とactive pointerを照合する．
 
@@ -47,7 +47,7 @@ Linuxでは，公開前の作業領域と保全した世代を，所有者だけ
 
 [tree-sitter](https://tree-sitter.github.io/) と `tree-sitter-javascript` を使う（MIT）．主要なOSとPython 3.14向けのwheelがあり，uv以外のツールやコンパイラは不要．`lark` で書くJavaScriptの文法や，正規表現による字句分割より，テンプレートリテラル，正規表現リテラル，コメントの境界を正確に扱える．秘密情報検出ライブラリ（detect-secrets など）は採用しなかった．限定開示では文字列をすべて伏せるので，パターンの網羅性より構文上の位置（代入先の名前，引数の位置）の判定が重要であり，必要なパターンは少数で保守できる．
 
-確認画面のプレビュー表示には [Pygments](https://pygments.org/)（`pygments>=2.19`）の字句解析器（JavaScript，HTML，JSON）を使い，共有する本文だけに構文色分けのタグを付ける．色分けは表示補助のみであり，隠蔽や共有内容には影響しない．
+確認画面のプレビュー表示には [Pygments](https://pygments.org/)（`pygments>=2.19`）の字句解析器（JavaScript，HTML，JSON）を使い，共有する本文だけに構文色分けのタグを付ける．色分けは表示補助のみであり，隠蔽や共有内容には影響しない．字句解析器は確認画面の表示時にだけ読み込むため，照合や公開などの非GUI経路はPygmentsもTkinterも読み込まない．
 
 ## 隠蔽方式
 
@@ -68,7 +68,7 @@ Linuxでは，公開前の作業領域と保全した世代を，所有者だけ
 - 文脈：変数名・プロパティ名・オブジェクトのキーが `token`・`secret`・`passw`・`apiKey`・`auth`・`webhook`・`cookie`・`signature` などを含む値，`setProperty` の値
 - 連結：`+` でつないだ文字列全体，定数を展開した値
 
-限定開示で残す文字列は，A1形式の範囲（テンプレートリテラルの断片は `!`・`:`・`$N` を含む `TEMPLATE_A1` に限定），HTTPメソッド，MIMEタイプ，日付書式，空文字列と短い区切り文字，`getProperty` などのキー名，`newTrigger` の関数名，オブジェクトのキーである．`openById`・`openByUrl`・`getSheetByName`・`insertSheet`・`getRange`（シート名付き）・`getRangeByName` の引数と，タブの `getName()` と比べる値（`===`・`!==`・`==`・`!=`・`switch`）は，参照先のスプレッドシートが分かれば構造と共通の仮名に，分からなければ `〈未解決シート_…〉` などにする．`setFormula`・`setFormulas`・`setValue(s)` で書き込む `=` で始まる式は，構造の限定開示と同じ数式の規則（`redact._formula`）で伏せ，タブ名には同じ仮名を使う．メニューの `addItem` と `newTrigger` の関数名は残す．
+限定開示で残す文字列は，A1形式の範囲（テンプレートリテラルの断片は `!`・`:`・`$N` を含む `TEMPLATE_A1` に限定），HTTPメソッド，MIMEタイプ，日付書式，空文字列と短い区切り文字，`getProperty` などのキー名，`newTrigger` の関数名，オブジェクトのキーである．`openById`・`openByUrl`・`getSheetByName`・`insertSheet`・`getRange`（シート名付き）・`getRangeByName` の引数と，タブの `getName()` と比べる値（`===`・`!==`・`==`・`!=`・`switch`）は，参照先のスプレッドシートが分かれば構造と共通の仮名に，分からなければ `〈未解決シート_…〉` などにする．`setFormula`・`setFormulas`・`setValue(s)` で書き込む `=` で始まる式は，構造の限定開示と同じ数式の規則（`redact._formula`）で伏せ，タブ名には同じ仮名を使う．メニューの `addItem` と `newTrigger` の関数名は残す．`${}` を含まないテンプレートリテラルも，通常の文字列と同じ分類と開示判定を通す．引用符とエスケープの表記はテンプレート側の出力処理で戻す．
 
 参照先は，`SpreadsheetApp.getActiveSpreadsheet()`・`getActive()`・`getActiveSheet()`・`getActiveRange()`・トリガーの `e.source`・`e.range`（配置フォルダのスプレッドシート），`openById`・`openByUrl`（文字列か定数の引数），`getSheetByName`・`getRange`・`getSheets()[i]` などの連鎖，これらを一度だけ代入した変数，一度だけ定義したオブジェクトリテラルの1階層のメンバー（`CONFIG.SHEET_NAME`）から決める．GASの全ファイルは同じグローバルスコープなので，定数と変数は全ファイルをまとめて解決し，代入が複数あって値が異なる名前は解決しない．
 
@@ -95,7 +95,7 @@ Linuxでは，公開前の作業領域と保全した世代を，所有者だけ
 
 ### 検証
 
-1. ラベルから配置フォルダの `spreadsheet.json` を探してスプレッドシートを特定し，Sheetsの変更案と同じ `jobs`・`reservations` を使って提案ごとに予約を記録する．同じ案の過去の試行がすべて見送りで，どの試行でも変更がなければ，再送時に人が再確認する．`gas_edit` が禁止なら確認画面を開かない．
+1. ラベルから配置フォルダの `spreadsheet.json` を探してスプレッドシートを特定し，Sheetsの変更案と同じ `jobs`・`reservations` を使って提案ごとに予約を記録する．同じ案の過去の試行がすべて見送りで，どの試行でも変更がなければ，再送時に人が再確認する．`gas_edit` が禁止なら確認画面を開かない．候補の経路は既存の配置フォルダと原本の登録を読み取り専用で解決し，未登録ならフォルダや登録行を作らずに拒否する．フォルダの作成と登録は共有時の責務とし，解決済みの識別子を候補出力まで引き継ぐ．
 2. `gas.verify` で共有記録と共有ツリーを照合し，提案の `manifest` と一致することを確かめる．共有時に `releases.sqlite` の `gas_originals` に保存した原本ファイルごとのSHA-256と，現在の原本を比べる．原本のハッシュは推測照合に使えるので共有物には入れない．
 3. 共有時の開示レベルと現在の上限・name_index で原本を隠蔽し直し，ファイル集合と各SHA-256を共有一覧と比べる．上限変更や構造再取得で結果が変われば `gas_redaction_changed` で止める．原本自体の不一致（`gas_source_changed`）とは分け，原因までは断定しない．過去の索引は保存しないため，人が再共有し，AIは最新の共有から変更案を作り直す．
 4. 各変更の `old` を共有文字列中で一意に特定し，`old` と `new` を字句（伏せ字・仮名を1字句とする）に分けて差分を取る．差分の両端を字句の対応で原本の位置に戻す．端が伏せた字句の内側にある場合は拒否する．変わらない字句は原本のバイト列がそのまま残る．
@@ -120,7 +120,7 @@ Linuxでは，公開前の作業領域と保全した世代を，所有者だけ
 
 この排他は同じDBの却下・許可更新にだけ効き，外部エディタによる最後の照合後の変更は防げない．
 
-確認画面は変更ごとの原本との差分を表示し，選択が変わるたびに `compose` で合成する．同じファイルで複数の変更を選んだ場合は，合成した候補のバイト列と原本との差分（`GasReviewVM.lines`）も同じ画面に表示する．隣り合う編集は個別の差分にない結果を作り得るためである．共有後に伏せた値が見える可能性のある選択は再隠蔽検査で拒否し，その理由を同じ画面に示す．出力できるのは画面の選択と一致する合成結果だけである．元の改行コードとBOMを保って一度だけエンコードし，そのバイト列を実行側の `access.home()/sources/<ProjectId>/candidates/<candidate-id>/` に新規作成する．公開領域や配置フォルダには書き込まない．
+確認画面は変更ごとの原本との差分を表示し，選択が変わるたびに `compose` で合成する．同じファイルで複数の変更を選んだ場合は，合成した候補のバイト列と原本との差分（`GasReviewVM.lines`）も同じ画面に表示する．隣り合う編集は個別の差分にない結果を作り得るためである．共有後に伏せた値が見える可能性のある選択は再隠蔽検査で拒否し，その理由を同じ画面に示す．出力できるのは画面の選択と一致する合成結果だけである．元の改行コードとBOMを保って一度だけエンコードし，そのバイト列を実行側の `access.home()/sources/<ProjectId>/candidates/<candidate-id>/` に新規作成する．公開領域や配置フォルダには書き込まない．候補のバイト列と記録用ハッシュは同じ一度の生成結果を使い，出力確定の境界で原本・共有世代・許可を再照合する．
 
 変更ごとの却下は，変更内容のダイジェストを `write_vetoes` に記録する．バインド型のbookは `spreadsheetId`，独立型は案件内ソースの安定ID（`gas-standalone:<source-id>`）とする．却下登録（`on_reject`）で `sqlite3.Error`・`ValueError` が起きた場合は確認画面を閉じずにエラーを表示する．提案内の元の1始まり番号を維持し，AI応答の `denied_ops` に却下済みの位置を返す．選択画面の表示時と候補出力意図のトランザクション内で却下を照合するため，画面表示後に却下された編集も出力意図を通らない．管理画面の解除は該当するダイジェストだけを削除する．
 

@@ -765,11 +765,14 @@ class Redactor:
                 return
             raw = "".join(text(c) for c in run)
             value = unescape(raw)
-            if secret:
-                piece = self.secret()
-            elif static and "!" in value and any(
-                    index == 0 and FIRST_ARGUMENT.get(method) == "range" for method, _, index in self.roles(node)):
+            if static:
+                # A static template is a string literal: the same classification and
+                # disclosure rules as a quoted string, whatever the spelling. In
+                # particular string_value, not the blanket secret check above, decides
+                # (a spreadsheet ID is high-entropy yet a structural label, not a secret).
                 piece = self.string_value(node, value)
+            elif secret:
+                piece = self.secret()
             elif self.limited:
                 piece = value if TEMPLATE_A1.fullmatch(value) else self.plain(value)
             else:
@@ -867,6 +870,38 @@ def manifest(name: str, source: str, context: Context) -> Result:
     return Result(name, body, counts=redactor.counts)
 
 
+def _joined_hides_secret(value: str, *, url_attr: bool) -> bool:
+    """Whether removing scriptlet markers exposes a secret split across them.
+
+    Per-piece checks cannot see a credential or a sensitive query name that a
+    scriptlet sits inside; the joined value gets the same contains_secret and
+    URL checks url() would apply to the whole attribute value.
+    """
+    combined = re.sub(r"__spsheet_scriptlet_\d+__", "", value)
+    if contains_secret(combined):
+        return True
+    if not url_attr:
+        return False
+    if re.match(r"https?://", combined):
+        try:
+            parts = urlsplit(combined)
+            _ = parts.port
+        except ValueError:
+            return True
+        if "@" in parts.netloc or (parts.hostname or "").rstrip(".").endswith(SECRET_HOSTS):
+            return True
+        sheet = re.match(r"/spreadsheets/d/([a-zA-Z0-9_-]{20,})", parts.path) \
+            if parts.hostname == "docs.google.com" else None
+        if any(high_entropy(seg) and not (sheet and seg == sheet.group(1))
+               for seg in parts.path.split("/")):
+            return True
+        pairs = parse_qsl(parts.query, keep_blank_values=True)
+    else:
+        pairs = parse_qsl(combined.split("?", 1)[1].split("#", 1)[0] if "?" in combined else "",
+                          keep_blank_values=True)
+    return any(SENSITIVE_QUERY.search(k) or high_entropy(v) for k, v in pairs)
+
+
 class _Html(HTMLParser):
     """Rebuild an HtmlService template: tags and attribute names stay, text is treated like strings."""
 
@@ -905,6 +940,15 @@ class _Html(HTMLParser):
                 continue
             if key.startswith("on"):
                 replaced = self.code(value)
+            elif "__spsheet_scriptlet_" in value:
+                # A scriptlet inside the value must survive rebuilding; url() would
+                # drop the path, query or fragment it stands in and lose the marker.
+                # The joined value still gets the whole-value secret checks, so a
+                # credential split by a scriptlet is hidden as a whole.
+                if _joined_hides_secret(value, url_attr=key in ("href", "src", "action")):
+                    replaced = self.keep_markers(value, lambda part: self.redactor.secret())
+                else:
+                    replaced = self.value(value)
             elif key in ("href", "src", "action"):
                 replaced = self.redactor.url(value) if re.match(r"https?://", value) else self.value(value)
             elif key in self.SAFE_ATTRS and re.fullmatch(r"[A-Za-z0-9_ .:/-]{0,64}", value) and not contains_secret(value):
@@ -931,7 +975,18 @@ class _Html(HTMLParser):
         elif not data.strip():
             self.out.append(data)
         elif self.in_style and self.redactor.limited:
-            self.out.append(self.redactor.hidden("text", data, "スタイル") + "\n" * data.count("\n"))
+            r = self.redactor
+            # Only newlines inside replaced pieces are lost; whitespace-only pieces
+            # and scriptlet markers already carry theirs, so counting the whole
+            # data would double-count them and grow the shared text's line count.
+            pieces, lost = [], 0
+            for index, part in enumerate(re.split(r"(__spsheet_scriptlet_\d+__)", data)):
+                if index % 2 or not part.strip():
+                    pieces.append(part)
+                else:
+                    lost += part.count("\n")
+                    pieces.append(r.secret() if contains_secret(part) else r.hidden("text", part, "スタイル"))
+            self.out.append("".join(pieces) + "\n" * lost)
         else:
             r = self.redactor
 
@@ -939,7 +994,11 @@ class _Html(HTMLParser):
                 lead = part[:len(part) - len(part.lstrip())]
                 tail = part[len(part.rstrip()):]
                 body = part.strip()
-                return lead + (r.hidden("text", body, "テキスト") if r.limited else r.free_text(body)) + tail
+                if r.limited:
+                    shown = r.secret() if contains_secret(body) else r.hidden("text", body, "テキスト")
+                else:
+                    shown = r.free_text(body)
+                return lead + shown + tail
             self.out.append(self.keep_markers(data, replace))
 
     def handle_comment(self, data):

@@ -4,7 +4,9 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -469,6 +471,145 @@ class FolderTest(OfflineProject):
         self.assertEqual(receipt[-1], "CONFIRMED")
         self.assertEqual(receipt[3], cell_exports.gas_receipt(active))
         self.assertEqual((self.project / receipt[2]).resolve(), active.resolve())
+
+    def _publish_bundle(self):
+        folder = gas.ensure_folder(self.project, BOUND, "合成")
+        self.place(folder, {"Code.gs": "function f() { return 1; }\n"})
+        pseudonyms = cell_exports.project_pseudonyms(self.project)
+        return gas.prepare(self.project, BOUND, "limited", pseudonyms), pseudonyms
+
+    def test_readonly_gas_registration_lookup_creates_nothing(self):
+        from contextlib import closing
+        import sqlite3
+        with tempfile.TemporaryDirectory() as temporary:
+            missing_home = Path(temporary) / "no-home"
+            with patch.object(access, "home", return_value=missing_home):
+                with self.assertRaises(ValueError):
+                    cell_exports.gas_project_id(self.project, create=False)
+                with self.assertRaises(ValueError):
+                    gas.existing_folder(self.project, BOUND)
+            self.assertFalse(missing_home.exists())
+            home = Path(temporary) / "home"
+            home.mkdir()
+            registry = home / "releases.sqlite"
+            with closing(sqlite3.connect(registry)):
+                pass
+            with patch.object(access, "home", return_value=home):
+                with self.assertRaises(ValueError):
+                    cell_exports.gas_project_id(self.project, create=False)
+            with closing(sqlite3.connect(registry)) as db:
+                self.assertIsNone(db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='gas_projects'").fetchone())
+            registry.write_bytes(b"not a database")
+            with patch.object(access, "home", return_value=home):
+                with self.assertRaises(ValueError):
+                    cell_exports.gas_project_id(self.project, create=False)
+
+    def test_failed_publish_before_visibility_leaves_no_generation_or_archive(self):
+        folder = gas.ensure_folder(self.project, BOUND, "合成")
+        self.place(folder, {"Code.gs": "function f() { return 1; }\n"})
+        pseudonyms = cell_exports.project_pseudonyms(self.project)
+        bundle = gas.prepare(self.project, BOUND, "limited", pseudonyms)
+
+        def reject(path, digest, expose):
+            raise RuntimeError("synthetic fence failure")
+
+        with self.assertRaises(gas.PublicationRejected):
+            gas.publish(self.project, bundle, pseudonyms, publisher=reject)
+        label = pseudonyms.spreadsheet(BOUND)[1:-1]
+        releases = self.project / "sources" / label / "releases"
+        self.assertEqual(list(releases.iterdir()), [])
+        archive = gas.private_root(self.project) / "archive"
+        self.assertEqual(list(archive.iterdir()), [])
+        staging = gas.private_root(self.project) / "release-staging"
+        self.assertEqual(list(staging.iterdir()), [])
+
+    def test_publish_failure_after_exposure_preserves_generation_and_archive(self):
+        folder = gas.ensure_folder(self.project, BOUND, "合成")
+        self.place(folder, {"Code.gs": "function f() { return 1; }\n"})
+        pseudonyms = cell_exports.project_pseudonyms(self.project)
+        bundle = gas.prepare(self.project, BOUND, "limited", pseudonyms)
+
+        def expose_then_fail(path, digest, expose):
+            expose()
+            raise RuntimeError("synthetic failure after exposure")
+
+        with self.assertRaises(gas.PublicationUncertain):
+            gas.publish(self.project, bundle, pseudonyms, publisher=expose_then_fail)
+        label = pseudonyms.spreadsheet(BOUND)[1:-1]
+        releases = list((self.project / "sources" / label / "releases").iterdir())
+        self.assertEqual(len(releases), 1)
+        archive = gas.private_root(self.project) / "archive"
+        self.assertEqual([path.name for path in archive.iterdir()], [releases[0].name])
+        self.assertEqual((releases[0] / "Code.gs").read_bytes(),
+                         (archive / releases[0].name / "Code.gs").read_bytes())
+
+    def test_publish_exposure_rename_failure_preserves_stage_and_archive(self):
+        bundle, pseudonyms = self._publish_bundle()
+
+        def publisher(path, digest, expose):
+            with patch.object(Path, "rename", side_effect=OSError("synthetic rename failure")):
+                expose()
+
+        with self.assertRaises(gas.PublicationUncertain):
+            gas.publish(self.project, bundle, pseudonyms, publisher=publisher)
+        staging = gas.private_root(self.project) / "release-staging"
+        archive = gas.private_root(self.project) / "archive"
+        self.assertEqual(len(list(staging.iterdir())), 1)
+        self.assertEqual(len(list(archive.iterdir())), 1)
+
+    def test_publish_loss_after_exposure_preserves_archive(self):
+        bundle, pseudonyms = self._publish_bundle()
+
+        def publisher(path, digest, expose):
+            expose()
+            shutil.rmtree(path)
+            raise RuntimeError("synthetic failure after loss")
+
+        with self.assertRaises(gas.PublicationUncertain):
+            gas.publish(self.project, bundle, pseudonyms, publisher=publisher)
+        label = pseudonyms.spreadsheet(BOUND)[1:-1]
+        self.assertEqual(list((self.project / "sources" / label / "releases").iterdir()), [])
+        archive = gas.private_root(self.project) / "archive"
+        copies = list(archive.iterdir())
+        self.assertEqual(len(copies), 1)
+        self.assertTrue((copies[0] / "Code.gs").is_file())
+
+    def test_publish_staging_collision_keeps_the_existing_folder(self):
+        bundle, pseudonyms = self._publish_bundle()
+        real_mkdir = Path.mkdir
+
+        def colliding(self_path, mode=0o777, parents=False, exist_ok=False):
+            if self_path.parent.name == "release-staging" and not exist_ok:
+                real_mkdir(self_path, mode=mode, parents=parents, exist_ok=True)
+                raise FileExistsError("synthetic collision")
+            return real_mkdir(self_path, mode=mode, parents=parents, exist_ok=exist_ok)
+
+        with patch.object(Path, "mkdir", colliding):
+            with self.assertRaises(gas.PublicationRejected):
+                gas.publish(self.project, bundle, pseudonyms,
+                            publisher=lambda path, digest, expose: (_ for _ in ()).throw(AssertionError()))
+        staging = gas.private_root(self.project) / "release-staging"
+        self.assertEqual(len(list(staging.iterdir())), 1)
+
+    def test_publish_retained_collision_keeps_existing_folder_and_removes_only_own_stage(self):
+        bundle, pseudonyms = self._publish_bundle()
+        real_mkdir = Path.mkdir
+
+        def colliding(self_path, mode=0o777, parents=False, exist_ok=False):
+            if self_path.parent.name == "archive" and not exist_ok:
+                real_mkdir(self_path, mode=mode, parents=parents, exist_ok=True)
+                raise FileExistsError("synthetic collision")
+            return real_mkdir(self_path, mode=mode, parents=parents, exist_ok=exist_ok)
+
+        with patch.object(Path, "mkdir", colliding):
+            with self.assertRaises(gas.PublicationRejected):
+                gas.publish(self.project, bundle, pseudonyms,
+                            publisher=lambda path, digest, expose: (_ for _ in ()).throw(AssertionError()))
+        archive = gas.private_root(self.project) / "archive"
+        self.assertEqual(len(list(archive.iterdir())), 1)
+        staging = gas.private_root(self.project) / "release-staging"
+        self.assertEqual(list(staging.iterdir()), [])
 
     def test_confirmed_sources_are_shared_and_replaced_on_reimport(self):
         folder = gas.ensure_folder(self.project, BOUND, "売上")
@@ -991,6 +1132,86 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
             self.assertNotIn(leaked, lim.text)
         for kept in ("!A1:B2", "A1:", "!A", ":C", "$A$1:", "$10", "!A2:F"):
             self.assertIn(kept, lim.text)
+
+    def test_static_templates_follow_the_same_disclosure_rules_as_strings(self):
+        names = Pseudonyms(b"k" * 32)
+        source = (
+            "function read() {\n"
+            f"  const other = SpreadsheetApp.openById(`{MASTER}`);\n"
+            "  other.getSheetByName(`顧客台帳`);\n"
+            "  other.getRangeByName(`消費税率`);\n"
+            "  other.getRange('B2').setFormula(`=SUM('顧客台帳'!A1)`);\n"
+            "}\n"
+        )
+        full = gas_redact.process({"Code.gs": source},
+                                  gas_redact.Context(names, "full", BOUND, {BOUND}))[0]
+        self.assertIsNotNone(full.text, full.reason)
+        for leaked in (MASTER, "顧客台帳", "消費税率"):
+            self.assertNotIn(leaked, full.text)
+        self.assertIn(names.spreadsheet(MASTER), full.text)
+        self.assertIn(names.sheet(MASTER, "顧客台帳"), full.text)
+        self.assertIn(names.named_range(MASTER, "消費税率"), full.text)
+        refs = {(r["api"], r["target"]) for r in full.references}
+        self.assertIn(("getSheetByName", names.sheet(MASTER, "顧客台帳")), refs)
+        limited = gas_redact.process({"Code.gs": source},
+                                     gas_redact.Context(names, "limited", BOUND))[0]
+        self.assertIsNotNone(limited.text, limited.reason)
+        for leaked in (MASTER, "顧客台帳", "消費税率"):
+            self.assertNotIn(leaked, limited.text)
+        self.assertIn(names.spreadsheet(MASTER), limited.text)
+
+    def test_html_scriptlets_survive_in_links_and_limited_styles(self):
+        page = ("<html><head><style>.x { color: red; }<?= cssClass ?></style></head>"
+                '<body><a href="https://example.invalid/sheet/<?= rowId ?>">続き</a></body></html>\n')
+        for mode in ("limited", "full"):
+            with self.subTest(mode=mode):
+                result = processed(mode, files={"Page.html": page})["Page.html"]
+                self.assertIsNotNone(result.text, result.reason)
+                self.assertIn("<?= cssClass ?>", result.text)
+                self.assertIn("<?= rowId ?>", result.text)
+                self.assertNotIn("__spsheet_scriptlet_", result.text)
+
+    def test_html_scriptlet_split_secrets_are_hidden_as_a_whole(self):
+        page = ('<html><body><a href="https://example.invalid/sheet?tok<?= x ?>en=synthetic-secret-value">続き</a>'
+                '<span data-note="Bearer abc<?= x ?>defghijklmnopqrstuvwxyz0123456789">メモ</span></body></html>\n')
+        for mode in ("full", "limited"):
+            with self.subTest(mode=mode):
+                result = processed(mode, files={"Page.html": page})["Page.html"]
+                self.assertIsNotNone(result.text, result.reason)
+                self.assertNotIn("synthetic-secret-value", result.text)
+                self.assertNotIn("abcdefghijklmnopqrstuvwxyz0123456789", result.text)
+                self.assertNotIn("example.invalid", result.text)
+                self.assertIn("<?= x ?>", result.text)
+
+    def test_html_limited_style_line_count_matches_the_original(self):
+        page = ("<html><head><style>\n.x { color: red; }\n<?=\n  cssClass\n?>\n</style></head>"
+                "<body>本文</body></html>\n")
+        for mode in ("limited", "full"):
+            with self.subTest(mode=mode):
+                result = processed(mode, files={"Page.html": page})["Page.html"]
+                self.assertIsNotNone(result.text, result.reason)
+                self.assertEqual(result.text.count("\n"), page.count("\n"))
+                self.assertNotIn("__spsheet_scriptlet_", result.text)
+
+    def test_non_gui_gas_modules_import_without_tkinter_or_pygments(self):
+        roots = Path(__file__).resolve().parent.parent
+        sources = [roots / "packages" / name / "src" for name in
+                   ("spsheet-core", "spsheet-read", "spsheet-write")]
+        script = ("import sys\n"
+                  "sys.modules['tkinter'] = None\n"
+                  "sys.modules['pygments'] = None\n"
+                  "import spsheet_get.gas as read_gas\n"
+                  "import spsheet_write.gas as write_gas\n"
+                  "assert callable(read_gas.publish) and callable(read_gas.verified_contents)\n"
+                  "assert callable(write_gas.Change) and callable(write_gas.process)\n"
+                  "print('ok')\n")
+        env = dict(os.environ)
+        env["PYTHONPATH"] = os.pathsep.join(str(path) for path in sources)
+        with tempfile.TemporaryDirectory() as temporary:
+            result = subprocess.run([sys.executable, "-P", "-c", script], cwd=temporary,
+                                    env=env, capture_output=True, text=True, timeout=180)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("ok", result.stdout)
 
 
 class HookTest(unittest.TestCase):

@@ -41,6 +41,22 @@ def _registry():
     return closing(sqlite3.connect(projects.direct(_home() / "releases.sqlite")))
 
 
+def _registry_readonly():
+    """Open the existing registry read-only: creates no home, file or table, and writes nothing.
+
+    Mirrors access.read_history's verified-path mode=ro open. A missing or unreadable
+    registry is reported as a plain ValueError, never a sqlite3 error."""
+    path = projects.direct(access.home() / "releases.sqlite")
+    if not path.is_file():
+        raise ValueError("GASの登録記録がありません．")
+    if path.stat().st_nlink != 1:
+        raise ValueError("保存先にハードリンクは使えません．")
+    try:
+        return closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True))
+    except sqlite3.Error:
+        raise ValueError("GASの登録記録がありません．") from None
+
+
 def _identity(path, book):
     return os.path.normcase(str(path.absolute())), book
 
@@ -77,13 +93,60 @@ def _pseudonym_identity(db, project):
     return identity
 
 
-def project_pseudonyms(project):
+def _pseudonym_identity_readonly(project):
+    """The existing project identity without writing the marker or adopting legacy rows.
+
+    Falls back to the legacy absolute-path key when no marker exists yet, so a project
+    registered before the marker file was introduced still resolves read-only."""
+    root = projects.project(project.name)
+    marker = projects.direct(root / PROJECT_ID_FILE)
+    if marker.exists():
+        if marker.stat().st_nlink != 1:
+            raise ValueError("仮名生成情報にハードリンクは使えません．")
+        identity = marker.read_text(encoding="ascii").strip()
+        if not identity.startswith("project-") or not identity[8:].isalnum():
+            raise ValueError("仮名生成情報のIDファイル形式が正しくありません．")
+        return identity
+    legacy = os.path.normcase(str(root.absolute()))
+    try:
+        with _registry_readonly() as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_keys'").fetchone() \
+                    and db.execute("SELECT 1 FROM project_keys WHERE project=?", (legacy,)).fetchone():
+                return legacy
+    except (OSError, ValueError, sqlite3.Error):
+        pass
+    raise ValueError("仮名生成情報がありません．")
+
+
+def project_pseudonyms(project, *, create=True):
     """The labels used for this project's limited structures and shared Apps Script sources.
 
     The key stays with the executor: AI tools cannot read it, so a label cannot be matched against a
     guessed name. Each project, identified by the ID in its folder, has its own key.
+
+    create=False resolves the existing key and index through a read-only registry open:
+    no home, database file, table, key row or marker file is created, and a project with
+    no key yet is refused with ValueError instead of being registered.
     """
     from .redact import Pseudonyms
+
+    if not create:
+        identity = _pseudonym_identity_readonly(project)
+        try:
+            with _registry_readonly() as db:
+                if not db.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_keys'").fetchone():
+                    raise ValueError("仮名生成情報がありません．")
+                row = db.execute("SELECT key FROM project_keys WHERE project=?", (identity,)).fetchone()
+                if row is None:
+                    raise ValueError("仮名生成情報がありません．")
+                names = Pseudonyms(row[0])
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='name_index'").fetchone():
+                    names.index = {slot: json.loads(entries) for slot, entries in db.execute(
+                        "SELECT slot, entries FROM name_index WHERE project=?", (identity,))}
+        except sqlite3.Error:
+            raise ValueError("仮名生成情報がありません．") from None
+        return names
 
     with _registry() as db:
         identity = _pseudonym_identity(db, project)
@@ -161,23 +224,48 @@ def import_project_pseudonyms(project, raw):
 
 
 
-def gas_project_id(project):
+def gas_project_id(project, *, create=True):
     root = projects.project(project.name)
     if not project.samefile(root):
         raise ValueError("案件フォルダが一致しません．")
     path = os.path.normcase(str(root.resolve(strict=True)))
+    if not create:
+        try:
+            with _registry_readonly() as db:
+                if not db.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='gas_projects'").fetchone():
+                    raise ValueError("案件のGAS登録がありません．")
+                row = db.execute("SELECT id FROM gas_projects WHERE path=?", (path,)).fetchone()
+        except sqlite3.Error:
+            raise ValueError("案件のGAS登録がありません．") from None
+        if not row:
+            raise ValueError("案件のGAS登録がありません．")
+        return projects.component(row[0])
     with _registry() as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS gas_projects (path TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL)")
         db.execute("INSERT OR IGNORE INTO gas_projects VALUES (?,?)", (path, "project-" + secrets.token_hex(16)))
         return projects.component(db.execute("SELECT id FROM gas_projects WHERE path=?", (path,)).fetchone()[0])
 
 
-def gas_source_id(project, sid, folder):
-    project_id = gas_project_id(project)
+def gas_source_id(project, sid, folder, *, register=True):
+    project_id = gas_project_id(project, create=register)
     path = os.path.normcase(str(projects.direct(folder).resolve(strict=True)))
     # Each named standalone folder is its own source; the unnamed one keeps the original empty key.
     if not sid and folder.name != "独立型スクリプト":
         sid = folder.name
+    if not register:
+        try:
+            with _registry_readonly() as db:
+                if not db.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='gas_sources'").fetchone():
+                    raise ValueError("GAS原本の登録がありません．")
+                row = db.execute("SELECT id FROM gas_sources WHERE project=? AND book=? AND path=?",
+                                 (project_id, sid or "", path)).fetchone()
+        except sqlite3.Error:
+            raise ValueError("GAS原本の登録がありません．") from None
+        if not row:
+            raise ValueError("GAS原本の登録先と一致しません．")
+        return row[0]
     with _registry() as db, db:
         db.execute("""CREATE TABLE IF NOT EXISTS gas_sources (
             project TEXT, book TEXT, path TEXT UNIQUE NOT NULL, id TEXT UNIQUE NOT NULL,

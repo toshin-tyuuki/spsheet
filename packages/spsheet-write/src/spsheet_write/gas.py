@@ -131,7 +131,7 @@ class GasPlan:
 
 def _folder(project_root, name):
     project = projects.project(project_root.name)
-    pseudonyms = cell_exports.project_pseudonyms(project)
+    pseudonyms = cell_exports.project_pseudonyms(project, create=False)
     sid = share.spreadsheet_of(project, name, pseudonyms)
     return share.verified_contents(project, sid, pseudonyms, standalone=name)
 
@@ -259,14 +259,20 @@ def encoding_label(data):
 class Change:
     """A verified proposal: where each edit goes in the originals, and the state it relies on."""
 
-    def __init__(self, store, project_root, plan, pseudonyms):
+    def __init__(self, store, project_root, plan, pseudonyms, source=None):
         self.store, self.project, self.plan, self.pseudonyms = store, project_root, plan, pseudonyms
-        try:
-            self.sid = share.spreadsheet_of(project_root, plan.gas, pseudonyms)
-        except (OSError, ValueError):
-            raise ReviewError("共有元と gas のフォルダ名を確認してください．", reason="gas_source_changed") from None
-        self.folder = share.ensure_folder(project_root, self.sid, standalone=plan.gas if not self.sid else STANDALONE)
-        self.source_id = cell_exports.gas_source_id(project_root, self.sid, self.folder)
+        if source is None:
+            # Resolve the already-shared source read-only. Registration and folder
+            # creation belong to sharing, never to a candidate proposal (B2).
+            try:
+                sid = share.spreadsheet_of(project_root, plan.gas, pseudonyms)
+                folder = share.existing_folder(project_root, sid,
+                                               standalone=plan.gas if not sid else STANDALONE)
+                source_id = cell_exports.gas_source_id(project_root, sid, folder, register=False)
+            except (OSError, ValueError):
+                raise ReviewError("共有元と gas のフォルダ名を確認してください．", reason="gas_source_changed") from None
+            source = (sid, folder, source_id)
+        self.sid, self.folder, self.source_id = source
         self.title = share._metadata(self.folder).get("title", "") if self.sid else plan.gas
         manifest, self.files, self.raw = self.current()
         self.release_id = manifest["release_id"]
@@ -494,7 +500,7 @@ class Change:
         manifest = {
             "format": "spsheet-gas-candidate-v1",
             "candidate_id": candidate_id,
-            "project_id": cell_exports.gas_project_id(self.project),
+            "project_id": cell_exports.gas_project_id(self.project, create=False),
             "source_id": self.source_id,
             "release_id": self.release_id,
             "base_manifest_sha256": self.plan.manifest,
@@ -506,15 +512,25 @@ class Change:
         data["manifest.json"] = manifest_bytes
         return data, _candidate_digest(sorted(data.items()))
 
-    def export_candidate(self, changed, candidate_id, expected_digest, *, on_placed):
-        """Write an immutable private candidate without modifying the source or published copy."""
+    def export_candidate(self, changed, candidate_id, expected_digest, *, on_placed, artifact=None):
+        """Write an immutable private candidate without modifying the source or published copy.
+
+        artifact is the one (bytes, digest) generation the caller already recorded in the
+        intent; reusing it keeps the placed bytes and the recorded hash from the same
+        generation. The final rechecks below (originals, registration, permission) stay.
+        """
         check(re.fullmatch(r"[0-9a-f]{32}", candidate_id), "候補識別子を確認してください．")
-        data, artifact_digest = self.candidate_artifact(changed, candidate_id)
+        if artifact is None:
+            data, artifact_digest = self.candidate_artifact(changed, candidate_id)
+        else:
+            data, artifact_digest = artifact
+            check(changed is self.composed and changed.manifest == self.plan.manifest,
+                  "候補が変わりました．最終差分を確認し直してください．")
         check(expected_digest == artifact_digest,
               "承認済み候補の内容が変わりました．")
         home = projects.direct(access.home())
         sources = projects.direct(home / "sources")
-        private = projects.direct(share.private_root(self.project))
+        private = projects.direct(share.private_root(self.project, create=False))
         root = projects.direct(private / "candidates")
         # Create each component separately: parents=True would apply the process umask to
         # intermediate directories and can leave a readable tree under umask 022.
@@ -539,7 +555,11 @@ class Change:
             # Verify again after staging, not twice before writing. The DB
             # fence serializes local policy changes, not external editors.
             self.current()
-            if cell_exports.gas_source_id(self.project, self.sid, self.folder) != self.source_id:
+            try:
+                current_source = cell_exports.gas_source_id(self.project, self.sid, self.folder, register=False)
+            except (OSError, ValueError):
+                current_source = None
+            if current_source != self.source_id:
                 raise ReviewError("原本の登録が変更されました．", reason="gas_source_changed")
             with self.store.db:
                 self.store.db.execute("BEGIN IMMEDIATE")
@@ -827,7 +847,7 @@ def review(change, on_export, on_failure=None):
 def _candidate_effect(root, candidate_id, expected_digest):
     """After a failed placement call, distinguish absent, matching and unverifiable output."""
     try:
-        final = projects.direct(share.private_root(root) / "candidates" / candidate_id)
+        final = projects.direct(share.private_root(root, create=False) / "candidates" / candidate_id)
         try:
             final.lstat()
         except FileNotFoundError:
@@ -850,14 +870,16 @@ def process(store, plan, project, *, retry=False):
                                reason="request_invalid", stage="admission", proposed_count=total)
     try:
         root = projects.project(project)
-        pseudonyms = cell_exports.project_pseudonyms(root)
+        pseudonyms = cell_exports.project_pseudonyms(root, create=False)
         sid = share.spreadsheet_of(root, plan.gas, pseudonyms)
     except (OSError, ValueError):
         return outcome.Outcome("invalid", "共有元を特定できません．",
                                reason="gas_release_mismatch", stage="admission", proposed_count=total)
     try:
-        source_folder = share.ensure_folder(root, sid, standalone=plan.gas if not sid else STANDALONE)
-        source_id = cell_exports.gas_source_id(root, sid, source_folder)
+        # Read-only resolution, before the proposal is claimed: an unshared source is
+        # refused here without creating a folder or a registration row.
+        source_folder = share.existing_folder(root, sid, standalone=plan.gas if not sid else STANDALONE)
+        source_id = cell_exports.gas_source_id(root, sid, source_folder, register=False)
     except (OSError, ValueError):
         return outcome.Outcome("invalid", "共有元を特定できません．",
                                reason="gas_release_mismatch", stage="admission", proposed_count=total)
@@ -915,8 +937,7 @@ def process(store, plan, project, *, retry=False):
                 raise ReviewError("試行の選択件数を確定できません．", reason="history_db")
             check_policy()
             change.current()
-            _, candidate_digest = change.candidate_artifact(changed, candidate_id)
-            check_policy()
+            artifact_data, candidate_digest = change.candidate_artifact(changed, candidate_id)
             stage = "history"
             intent_started = True
             store.create_gas_candidate_intent(
@@ -925,7 +946,8 @@ def process(store, plan, project, *, retry=False):
                 check_veto=lambda: _check_gas_vetoes(store, book, plan.edits, changed.selection))
             stage = "publish"
             exporting = True
-            change.export_candidate(changed, candidate_id, candidate_digest, on_placed=acknowledge)
+            change.export_candidate(changed, candidate_id, candidate_digest, on_placed=acknowledge,
+                                    artifact=(artifact_data, candidate_digest))
             placed = True
             stage = "reconcile"
             store.finish_gas_candidate_intent(attempt_id, digest)
@@ -971,7 +993,7 @@ def process(store, plan, project, *, retry=False):
             return terminal.message + " " + outcome.REASONS[reason]
         result("gas_candidate_exported", "非公開候補を出力しました．原本への取り込みと公開は別操作です．")
         # Shown and opened only in the executor's window: the path is private to this side.
-        change.exported_folder = share.private_root(root) / "candidates" / candidate_id
+        change.exported_folder = share.private_root(root, create=False) / "candidates" / candidate_id
         return f"非公開候補を出力しました．原本への取り込みと公開は別の操作です．\n保存先　{change.exported_folder}"
 
     def on_failure():
@@ -983,7 +1005,7 @@ def process(store, plan, project, *, retry=False):
         stage = "prepare"
         if not store.transition_attempt(attempt_id, "PREPARED", "REVIEW"):
             raise ReviewError("試行状態を確認できません．", reason="history_db")
-        change = Change(store, root, plan, pseudonyms)
+        change = Change(store, root, plan, pseudonyms, source=(sid, source_folder, source_id))
         vetoed_numbers.update(store.gas_vetoes(book, plan.edits))
         if len(vetoed_numbers) == total:
             return stopped("却下済みの変更", "vetoed", "却下済みの変更は再依頼できません．")

@@ -2,8 +2,10 @@
 from dataclasses import asdict
 import json
 import os
+from pathlib import Path
 import stat
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -232,6 +234,42 @@ class GasChangeTest(OfflineProject):
         self.assertEqual(self.candidates(), [])
         self.assert_no_leak()
 
+    def test_unregistered_standalone_proposal_creates_no_folder_or_source_row(self):
+        label = share.standalone_label("未登録ミント")
+        plan = gas.GasPlan(label, "合成の目的",
+                           [{"file": "New.gs", "new": "function added() { return 1; }\n"}], manifest="0" * 64)
+        store = self.history(engine.Store)
+        root = share.private_root(self.project)
+        self.assertFalse((root / label).exists())
+        with self.assertRaises(ReviewError) as raised:
+            gas.Change(store, self.project, plan, self.names)
+        self.assertEqual(raised.exception.reason, "gas_source_changed")
+        outcome_obj = gas.process(store, plan, self.project.name)
+        payload = outcome_obj.project("write", "R-" + "3" * 32)
+        self.assertEqual((payload["status"], payload["reason"]), ("invalid", "gas_release_mismatch"))
+        self.assertFalse((root / label).exists())
+        with cell_exports._registry() as db:
+            rows = db.execute("SELECT COUNT(*) FROM gas_sources WHERE book=?", (label,)).fetchone()
+        self.assertEqual(rows[0], 0)
+        self.assertEqual(self.candidates(), [])
+
+    def test_proposal_for_project_without_pseudonyms_creates_no_registration(self):
+        bare = self.project.parent / "bare-project"
+        bare.mkdir()
+        label = share.standalone_label("未登録ミント")
+        plan = gas.GasPlan(label, "合成の目的",
+                           [{"file": "New.gs", "new": "function added() { return 1; }\n"}], manifest="0" * 64)
+        store = self.history(engine.Store)
+        with tempfile.TemporaryDirectory() as temporary:
+            missing_home = Path(temporary) / "no-home"
+            with patch.object(access, "home", return_value=missing_home):
+                outcome_obj = gas.process(store, plan, "bare-project")
+            self.assertFalse(missing_home.exists())
+        payload = outcome_obj.project("write", "R-" + "4" * 32)
+        self.assertEqual((payload["status"], payload["reason"]), ("invalid", "gas_release_mismatch"))
+        self.assertEqual(list(bare.iterdir()), [])
+        self.assertEqual(self.candidates(), [])
+
     def test_candidate_rechecks_original_and_permission_after_staging(self):
         store = self.history()
         open_private = share.private_open
@@ -258,6 +296,21 @@ class GasChangeTest(OfflineProject):
                 self.assertEqual(self.original("lib/Util.gs").decode(),
                                  UTIL.replace("1;", "7;") if event == "original" else UTIL)
                 self.assert_no_leak()
+
+    def test_candidate_artifact_is_generated_once_for_intent_and_placement(self):
+        path = self.util_plan()
+        generate = gas.Change.candidate_artifact
+        calls = []
+
+        def counting(owner, changed, candidate_id):
+            calls.append(candidate_id)
+            return generate(owner, changed, candidate_id)
+
+        with patch.object(gas.Change, "candidate_artifact", counting):
+            code, _seen = self.apply(path)
+        self.assertEqual(code, 0, self.out.getvalue() + self.err.getvalue())
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(self.candidates()), 1)
 
     def test_an_edit_exports_private_candidate_without_changing_original_or_shared_copy(self):
         text = self.shared_text()
@@ -490,7 +543,8 @@ class GasChangeTest(OfflineProject):
         path = self.util_plan()
         original_export = gas.Change.export_candidate
 
-        def inspect_intent_before_output(change, changed, candidate_id, expected_digest=None, *, on_placed=None):
+        def inspect_intent_before_output(change, changed, candidate_id, expected_digest=None, *, on_placed=None,
+                                         artifact=None):
             store = self.history()
             intent = store.gas_candidate_intent(store.db.execute(
                 "SELECT attempt_id FROM attempts WHERE action='gas'").fetchone()[0])
@@ -498,7 +552,8 @@ class GasChangeTest(OfflineProject):
             self.assertEqual(store.db.execute("SELECT state FROM attempts WHERE action='gas'").fetchone()[0],
                              "DISPATCHING")
             self.assertEqual(self.candidates(), [])
-            return original_export(change, changed, candidate_id, expected_digest, on_placed=on_placed)
+            return original_export(change, changed, candidate_id, expected_digest, on_placed=on_placed,
+                                   artifact=artifact)
 
         with (patch.object(gas.Change, "export_candidate", new=inspect_intent_before_output),
               patch.object(access.Store, "finish_gas_candidate_intent", side_effect=OSError("synthetic"))):
