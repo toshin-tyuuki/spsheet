@@ -70,14 +70,14 @@
 
 ## 共有成果物の利用
 
-`status` が `artifact_released` または `verified` の結果に含まれる `public_artifact_ref` だけを使う．`project`（案件名），`scope`，`locator`（案件フォルダからの相対パス），`sha256` を指定された案件内で照合し，場所を補ったり周辺のファイルを探したりしない．`release_handle` はGASの共有した版のIDの照合用で，これだけからファイルを特定しない．共有の証跡が残らなかった場合や履歴未確定の場合，および拒否の場合は `public_artifact_ref` は付かない．
+`status` が `artifact_released` または `verified` の結果に含まれる `public_artifact_ref` だけを使う．`project`（案件名），`scope`，`locator`（案件フォルダからの相対パス），`sha256` を指定された案件内で照合し，場所を補ったり周辺のファイルを探したりしない．`release_handle` は共有したGASの版を照合するために使う．このIDだけでファイルを特定しない．共有の証跡が残らなかった場合や履歴未確定の場合，および拒否の場合は `public_artifact_ref` は付かない．
 
 | scope | locator | 使い方 |
 | --- | --- | --- |
 | `structure` | `data/structure-YYYYMMDD-HHMMSS-ffffff.json` | [構造出力](read.md#出力を読む)として読む |
 | `header` | `shared/header-YYYYMMDD-HHMMSS-ffffff-<10桁の16進数>.json` | [共有セル](cells.md#結果)として読む |
 | `cells` | `shared/<ファイル名>.json` | 同上 |
-| `gas` | `sources/<仮名>/releases/rel-<32桁の16進数>` | [照合済みの共有した版](gas.md#共有済みの内容を使う前に)として読む |
+| `gas` | `sources/<仮名>/releases/rel-<32桁の16進数>` | [共有記録と照合した版](gas.md#共有済みの内容を使う前に)として読む |
 
 ## 入力不備の修正
 
@@ -129,4 +129,4 @@
 
 ## 受信プロセスを使う場合との関係
 
-形式は `spsheet.result/7` だけである．受信プロセスを使う場合は送信側と受信側が同じ版である必要があり，異なる版の受信側には業務依頼を送らず `unsupported` を返す．受信プロセスで接続や結果を確認できない場合も，別の形式に変えたり，受信プロセスを通さずに実行したりしない．接続待ちのタイムアウトは受信側が他の依頼を処理しているときにも起こる．受信側との対応は[受信プロセスの設計](../developer/on-demand.md#任意の受信方式)にある．
+形式は `spsheet.result/7` だけである．受信プロセスを使う場合は送信側と受信側が同じ版である必要があり，異なる版の受信側には業務依頼を送らず `unsupported` を返す．受信プロセスで接続や結果を確認できない場合も，別の形式に変えたり，受信プロセスを通さずに実行したりしない．接続待ちのタイムアウトは受信側が他の依頼を処理しているときにも起こる．受信側との対応は[受信プロセスの設計](../developer/on-demand.md#受信プロセスを使う場合)にある．
