@@ -994,6 +994,12 @@ class ProtectionTest(HookCase):
             (sh("echo {} > projects/a/shared/x.json"), "shared"),
         ]])
 
+    def test_missing_bash_parser_fails_closed_with_diagnosis(self):
+        with patch.dict("sys.modules", {"tree_sitter_bash": None}):
+            reason = inspect_event(sh("echo ok"))
+        self.assertIn("Bash構文解析器を読み込めません", reason)
+        self.assertIn("判定できなかった", reason)
+
     def test_switches_and_settings_stay_with_the_human(self):
         local = ".claude/settings.local.json"
         self.check([(event, reason, reason) for event, reason in [

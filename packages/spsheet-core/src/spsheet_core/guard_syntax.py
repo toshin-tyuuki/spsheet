@@ -87,10 +87,13 @@ def powershell(source):
 
 
 def bash(source):
-    from tree_sitter import Language, Parser
-    import tree_sitter_bash
-
-    root = Parser(Language(tree_sitter_bash.language())).parse(source.encode()).root_node
+    try:
+        from tree_sitter import Language, Parser
+        import tree_sitter_bash
+        parser = Parser(Language(tree_sitter_bash.language()))
+    except (ImportError, OSError, ValueError, TypeError):
+        raise ParserUnavailable("Bash構文解析器を読み込めません．仮想環境の依存関係と読み取り権限を確認してください") from None
+    root = parser.parse(source.encode()).root_node
     if root.has_error:
         raise ParseError("Bash")
 

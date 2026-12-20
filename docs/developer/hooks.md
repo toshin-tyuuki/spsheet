@@ -6,6 +6,8 @@
 
 棚卸し（`scripts/inventory.py`）も人専用であり，フックは検出する起動形式の実行を拒否する（`python scripts/inventory.py`，`python -m inventory`／`scripts.inventory`，直接実行，子プロセス経由，`python -c` 等のインラインimport・`runpy`・`importlib` 経由を含む．動的importと`runpy`は位置引数だけでなくキーワード引数（`name=`，`mod_name=`，`path_name=`）もみて，`from importlib import import_module`やモジュール・関数への別名（`import runpy as rp`，`from runpy import run_path as rp`等）も解決する．`./`，`//`，`name/../` 等の表記揺れは畳んで判定し，`scripts/` からの裸の `inventory.py` も拒否する．`--help` だけは許可する）．同一シェル列内の `cd`／`Set-Location` でリポジトリや`scripts/`へ移った後のコマンド，`env -C`・`uv --directory`，リポジトリ外の作業フォルダからの絶対パス指定（`runpy.run_path`の絶対パスを含む），明示された`PYTHONPATH`が行頭代入・`export`・`env`代入・`$env:`代入でリポジトリ（`scripts.inventory`）または`scripts/`（`inventory`）を指すモジュール実行とimportも対象とする．すべての起動形式を検出するものではない．このスクリプトは人のGoogleログインでDriveを列挙し，結果を非公開フォルダ（既定は `~/.spsheet-auto/inventory/`）に保存する．ソースの閲覧とファイル経由のモックテストは許可する．ただし，棚卸しモジュールをimportする本文の書き込みは通常モードで拒否し，インライン実行は両モードで拒否する．書き込み時のPython本文の検査は `.py` に加えて `.pyw` と，イベントの本文がPythonとして解析できる拡張子なしファイルにも及ぶ．拡張子なしでPythonでない本文，シェルの出力で作ったファイル，実行時に開くファイルの内容は読まない．スクリプト実行の判定は，解決後の親フォルダがこのリポジトリの `scripts/` である場合に限る．作業フォルダの基準でリポジトリ外にある同名のスクリプトやモジュールはこの人専用入口とはみなさず，リポジトリ直下や別の階層にある同名の `inventory.py` も入口ではない．実行前フックが検査する操作では，既定名の結果ファイル（生成形の `inventory-<日時>.json` と連番付きの形，累積した連番 `…Z-2-3.json` を含む，`inventory.json`）と実際の認証情報（`credentials.json`，`token.json` など）を両モードで拒否する．日付だけの名前（`inventory-20261219.json`）はスクリプトが生成しないため名前だけでは結果とせず，`inventory-data.json` のような別名や，空白をまたぐ接尾辞を持つ名前（`token file.json` など）は名前だけでは結果・認証情報としないが，非公開の保存先（既定は `~/.spsheet-auto/inventory/`）にあるファイルは名前によらず拒否する．保存先自体もスクリプトが非公開フォルダ配下に制限するため，任意の名前や任意の場所に結果やトークンを保存できない．これはツール操作時の検査であり，フックを通らないプログラムからの読み取りを防ぐものではない．手順は[棚卸し](../user/inventory.md)にある．
 
+フックの起動失敗と構文解析の失敗は分けて調べる．uvやPythonが起動できなければフック本体は理由を返せない．人が実行ファイルと仮想環境の状態を確認する．起動後にBash構文解析器の読み込みに失敗した場合は，入力内容や例外の詳細を出さず，依存関係と読み取り権限の確認を案内して操作を拒否する．
+
 ## 保護の分担
 
 | 手段 | 担うこと | 保証できないこと |
@@ -15,7 +17,7 @@
 | アプリケーション | 依頼ごとの許可判定，人の確認画面，AIに渡す範囲の制御，排他と重複防止 | 同じOSユーザーで動く別のプログラムからの直接アクセス |
 | OSユーザー・ファイル権限・受信プロセス | 鍵と許可・承認データを読めるユーザーを分ける | 人が設定しない限り何もしない |
 
-鍵を確実に隔離できるのは最後の手段だけである．フックが許可したことは，その操作が許されている根拠にならない．[受信方式](on-demand.md#任意の受信方式)と組み合わせ，別OSユーザーで鍵を管理する．
+鍵を確実に隔離できるのは最後の手段だけである．フックが許可したことは，その操作が許されている根拠にならない．[受信プロセス](on-demand.md#受信プロセスを使う場合)と組み合わせ，別OSユーザーで鍵を管理する．
 
 ## モードごとの判定
 
@@ -33,7 +35,7 @@
 | テスト，ベンチマーク，プロファイリング，依存関係の更新 | 内容による | 許可 |
 | 人専用コマンド（`spsheet-read structure`・`review-cells`，`python -m`/`uv run -m` 経由の `spsheet_get.structure`・`review_cells`，`spsheet-write review`・`apply`・`retry`，`spsheet-auto manage`・`start`，このリポジトリの `scripts/inventory.py` の実行（`python`起動・`python -m inventory`／`scripts.inventory`・直接実行・インラインimport・キーワード引数と別名を含む動的import／`runpy`・子プロセス経由，`cd`／`Set-Location`後のコマンド，リポジトリ外からの絶対パス，明示`PYTHONPATH`がリポジトリ側を指すモジュール実行を含む。`--help` を除く。リポジトリ外の同名スクリプト・モジュールと，リポジトリ直下・別階層の同名スクリプトは対象外），`npx`・`npm exec` などのパッケージ実行経由を含む `clasp` の全サブコマンド） | 拒否 | 拒否 |
 | 鍵（gspreadの保存場所，`service_account*.json`・`client_secret*.json` など，claspの `.clasprc.json`，棚卸しの `credentials.json`・`token.json`（空白をまたぐ接尾辞の名前は名前だけでは対象外），`SPSHEET_WRITE_KEY` のファイル，`.pem`・`.key`） | 拒否 | 拒否 |
-| 許可・承認・履歴・個人保存（`~/.spsheet-auto`）と受信方式の通信設定（`.spsheet-receiver`） | 拒否 | 拒否 |
+| 許可・承認・履歴・個人保存（`~/.spsheet-auto`）と受信プロセスの通信設定（`.spsheet-receiver`） | 拒否 | 拒否 |
 | `reviewed/`・旧 `output/reviewed-cells*.json` | 拒否 | 拒否 |
 | 棚卸しの結果（生成形の `inventory-<日時>.json` と連番付きの形（累積連番を含む），`inventory.json` と既定保存先の `~/.spsheet-auto/inventory/` 配下。日付だけの名前と `inventory-data.json` 等の別名は名前だけでは拒否しないが，非公開保存先にあるファイルは名前によらず拒否する） | 拒否 | 拒否 |
 | `shared/`・`sources/` への書き込み（読み取りは許可） | 拒否 | 拒否 |
