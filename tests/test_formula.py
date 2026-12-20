@@ -254,6 +254,21 @@ class FormulaBindingTest(unittest.TestCase):
         info = formula.catalog_index.cache_info()
         self.assertEqual((info.misses, info.hits), (2, 1))
 
+    def test_bind_with_shared_index_matches_bind_without_one(self):
+        meta = {"sheets": [
+            {"properties": {"sheetId": 3, "title": "Rates"}},
+            {"properties": {"sheetId": 8, "title": "Sales"}, "tables": [{"name": "orders"}]},
+        ], "namedRanges": [{"namedRangeId": "nr-rate", "name": "Rate", "range": {"sheetId": 3}}]}
+        catalog = formula.workbook_catalog(meta)
+        names = formula.workbook_names(meta)
+        index = formula.catalog_index(catalog)
+        for source in ("=Rate+A1+Sales!B3+orders[amount]", "=SUM(A:A,1:1,$B$2)", "=Missing+INDIRECT(\"Sales!A1\")"):
+            plain = formula.bind(source, 2, 2, sheet_id=8, names=names, catalog=catalog)
+            shared = formula.bind(source, 2, 2, sheet_id=8, names=names, catalog=catalog, _index=index)
+            self.assertEqual(shared.normal_form, plain.normal_form)
+            self.assertEqual(shared.references, plain.references)
+            self.assertEqual(formula.derive(shared), formula.derive(plain))
+
     def test_deep_nested_dependency_analysis_does_not_recurse(self):
         source = "=" + "SUM(" * 600 + "A1" + ")" * 600
         analysis = formula.analyze(source)

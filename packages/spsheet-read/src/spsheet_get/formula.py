@@ -321,9 +321,9 @@ def _sheet_resolution(index, title):
     return None, Resolution.AMBIGUOUS if matches else Resolution.UNRESOLVED
 
 
-def _relative_anchor(token, row, col):
+def _relative_anchor(token, row, col, *, _match=None):
     if token.type == "CELL":
-        match = _CELL_RE.fullmatch(token)
+        match = _match if _match is not None else _CELL_RE.fullmatch(token)
         return (None if match.group("row_abs") else int(match.group("row")) - row,
                 None if match.group("col_abs") else column_number(match.group("col")) - col)
     if token.type in {"COL", "COL_START"}:
@@ -334,8 +334,14 @@ def _relative_anchor(token, row, col):
 
 
 def bind(source, row=1, col=1, *, sheet_id=None, names=None,
-         catalog: WorkbookCatalog | None = None, decimal_comma=False, mode="A1", _analysis=None) -> BoundFormula:
-    """Bind one parsed formula to its workbook catalog and source coordinate."""
+         catalog: WorkbookCatalog | None = None, decimal_comma=False, mode="A1", _analysis=None,
+         _index=None) -> BoundFormula:
+    """Bind one parsed formula to its workbook catalog and source coordinate.
+
+    ``_index`` may carry a :func:`catalog_index` built once for the whole
+    workbook (see ``structure.formula_groups``); without it the index is the
+    cached one for ``catalog``.
+    """
     if row < 1 or col < 1:
         raise ValueError("row and col must be positive 1-based coordinates")
     if sheet_id is not None and (isinstance(sheet_id, bool) or not isinstance(sheet_id, int) or sheet_id < 0):
@@ -348,7 +354,7 @@ def bind(source, row=1, col=1, *, sheet_id=None, names=None,
         analysis = Analysis(warnings=("unsupported_reference_mode",))
     catalog_observed = catalog is not None
     catalog = catalog or WorkbookCatalog((), (), (), "")
-    index = catalog_index(catalog)
+    index = _index if _index is not None else catalog_index(catalog)
     named_indexes = (index.named_ranges, names[0] if names else {})
     role_by_pos = {token.start_pos: (token, role, key) for token, role, key in roles(analysis)}
     named_endpoints = {
@@ -363,10 +369,45 @@ def bind(source, row=1, col=1, *, sheet_id=None, names=None,
     prior_reference_identity = None
     call_resolutions = {}
     calls = {token.start_pos: (token, args) for token, args in analysis.calls}
+    # Assemble the normalized form during this same token walk (the rules are
+    # exactly _normalize_analysis's); a second walk would only repeat the
+    # CELL matches and column computations already done here.
+    bound = dict(analysis.bindings)
+    normalized_parts = []
+    normalized_cursor = 0
+    normalized_failed = False
+    # Once a reference is not resolved the normal form is discarded (see the
+    # end of this function), so stop assembling it at that point.
+    normalized_dead = analysis.status != "parsed"
+    checked_refs = 0
     for token in analysis.tokens:
+        if not normalized_dead and len(references) != checked_refs:
+            normalized_dead = any(ref.resolution is not Resolution.RESOLVED
+                                  for ref in references[checked_refs:])
+            checked_refs = len(references)
         item = role_by_pos.get(token.start_pos, (token, "syntax", None))
         _, role, key = item
         start, end = token.start_pos, token.end_pos
+        cell_match = _CELL_RE.fullmatch(token) if token.type == "CELL" else None
+        replacement = None
+        if normalized_dead:
+            pass
+        elif token.type == "CELL":
+            if cell_match is None:
+                normalized_failed = True
+            else:
+                replacement = _normalize_cell(cell_match, row, col)
+        elif token.type in {"COL", "COL_START", "ROW", "ROW_START"} and start not in bound:
+            label = token.lstrip("$")
+            if token.type.startswith("COL"):
+                axis, value, origin = "C", column_number(label), col
+            else:
+                axis, value, origin = "R", int(label), row
+            replacement = f"{axis}{value}" if token.startswith("$") else f"{axis}[{value-origin}]"
+        if replacement is not None:
+            normalized_parts.append(source[normalized_cursor:start])
+            normalized_parts.append(replacement)
+            normalized_cursor = end
         if token.type == "SHEET":
             title = sheet_title(token)
             identity, resolution = _sheet_resolution(index, title)
@@ -410,7 +451,7 @@ def bind(source, row=1, col=1, *, sheet_id=None, names=None,
             kind = {"CELL": "cell", "COL": "column", "COL_START": "column",
                     "ROW": "row", "ROW_START": "row"}[token.type]
             references.append(FormulaReference((start, end), kind, identity,
-                                                _relative_anchor(token, row, col), resolution))
+                                                _relative_anchor(token, row, col, _match=cell_match), resolution))
             prior_reference_end, prior_reference_identity = end, identity
         elif role == "name":
             exact = index.named(str(token))
@@ -489,12 +530,13 @@ def bind(source, row=1, col=1, *, sheet_id=None, names=None,
         if status is not None:
             references.append(FormulaReference((token.start_pos, token.end_pos), "dynamic", None, None, status))
     normalized = None
-    if analysis.status == "parsed" and all(ref.resolution is Resolution.RESOLVED for ref in references):
-        normalized = _normalize_analysis(source, analysis, row, col)
+    if analysis.status == "parsed" and not normalized_failed \
+            and all(ref.resolution is Resolution.RESOLVED for ref in references):
+        normalized = "".join(normalized_parts) + source[normalized_cursor:]
     imports = tuple((item.get("spreadsheet_id"), bool(item.get("resolved"))) for item in imports)
     return BoundFormula(source, analysis, (row, col), sheet_id, catalog.revision,
                         tuple(references), normalized, tuple(sorted(sheet_dependencies)), imports,
-                        tuple(sorted(dynamic_references - {"AMBIGUOUS_NAME_OR_COLUMN"})))
+                        tuple(sorted(dynamic_references)))
 
 
 def derive(bound: BoundFormula) -> dict:

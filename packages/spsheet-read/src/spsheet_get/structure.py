@@ -18,12 +18,11 @@ from spsheet_core.google import grid_error_status, is_grid_timeout, is_splittabl
 
 from . import compact
 from . import pivot, redact
-from .formula import analyze, bind, derive, uses_decimal_comma, workbook_catalog, workbook_names
-from .cell_selection import CellRange, parse_range
+from .formula import analyze, bind, catalog_index, derive, uses_decimal_comma, workbook_catalog, workbook_names
+from .cell_selection import parse_range
 from .grid_read import GridReadSpec, grid_cells, metadata_sheets, validate_grid_response
 from .progress import Progress
 
-READONLY = google.READONLY
 META_FIELDS = (
     "spreadsheetId,"
     "properties(title,locale,timeZone,autoRecalc,"
@@ -214,15 +213,18 @@ def grid_payloads(client, spec: GridReadSpec, chunk_rows: int | None):
         yield read(first, min(first + DEFAULT_CHUNK_ROWS - 1, row_count))
 
 
-def formula_groups(sheet, rows, names=None, decimal_comma=False, *, catalog=None, sheet_id=None):
+def formula_groups(sheet, rows, names=None, decimal_comma=False, *, catalog=None, sheet_id=None, _index=None):
     grouped = {}
     links = []
     dynamic = []
     issues = []
+    # One workbook index for every formula in this book, instead of letting
+    # bind() hash the whole catalog again for each cell.
+    index = _index if _index is not None else catalog_index(catalog) if catalog is not None else None
     for row, col, formula in rows:
         analysis = analyze(formula, decimal_comma)
         bound = bind(formula, row, col, sheet_id=sheet_id, names=names,
-                     catalog=catalog, decimal_comma=decimal_comma, _analysis=analysis)
+                     catalog=catalog, decimal_comma=decimal_comma, _analysis=analysis, _index=index)
         key = bound.normal_form
         dep = derive(bound)
         shape = tuple(t.type for t in analysis.tokens)
@@ -290,6 +292,7 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
 
     names = workbook_names(meta)
     catalog = workbook_catalog(meta)
+    shared_index = catalog_index(catalog)
     book_props = meta.get("properties", {}) if isinstance(meta.get("properties"), dict) else {}
     decimal_comma = uses_decimal_comma(book_props.get("locale", ""))
     if progress:
@@ -339,7 +342,7 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
         def record_setting_deps(rule, location):
             for formula in setting_formulas(rule):
                 dep = derive(bind(formula, sheet_id=props.get("sheetId"), names=names,
-                                  catalog=catalog, decimal_comma=decimal_comma))
+                                  catalog=catalog, decimal_comma=decimal_comma, _index=shared_index))
                 setting_deps.append({"location": location, "dependencies": dep})
                 for item in dep.get("imports", []):
                     if isinstance(item, dict) and item.get("spreadsheet_id"):
@@ -420,7 +423,7 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
                         key = json.dumps(fmt, sort_keys=True, ensure_ascii=False)
                         formats.setdefault(key, (fmt, []))[1].append((y, x))
         links, dynamic = formula_groups(sheet, rows, names, decimal_comma,
-                                        catalog=catalog, sheet_id=props.get("sheetId"))
+                                        catalog=catalog, sheet_id=props.get("sheetId"), _index=shared_index)
         sheet["errors"] = [{"type": typ, "count": len(cells), "ranges": ranges(cells)} for typ, cells in sorted(errors.items())]
         sheet["data_validations"] = [{"rule": x["rule"], "ranges": ranges(x["cells"])} for x in validations.values()]
         if formats:
@@ -445,29 +448,43 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
     if args.header:
         result["headers"] = []
         by_title = {info["properties"]["title"]: info["properties"] for info in sheets}
+        by_gid = {info["properties"]["sheetId"]: info["properties"] for info in sheets}
         for a1 in args.header:
             area = parse_range(a1)
-            props = by_title.get(area.sheet)
+            props = by_gid.get(area.sheet_id) if area.sheet_id is not None else by_title.get(area.sheet)
             if not props or props.get("sheetType") != "GRID":
                 raise ValueError("見出し取得の対象タブIDを確認できません")
-            spec = GridReadSpec(spreadsheet_id, props["sheetId"], area.sheet,
+            title = props["title"]
+            spec = GridReadSpec(spreadsheet_id, props["sheetId"], title,
                                 (area.first_row - 1, area.first_col - 1,
                                  area.last_row, area.last_col),
                                 ("userEnteredValue", "effectiveValue"), read_epoch)
-            response = fetch(client, spreadsheet_id, HEADER_FIELDS, a1)
+            escaped_title = title.replace("'", "''")
+            response = fetch(client, spreadsheet_id, HEADER_FIELDS, f"'{escaped_title}'!{area.cells_a1}")
             response = validate_grid_response(spec, response)
             for y, x, data in grid_cells(response["sheets"][0]):
                 entered = data.get("userEnteredValue", {}).get("stringValue")
                 value = data.get("effectiveValue", {}).get("stringValue", entered)
                 if value is not None:
-                    result["headers"].append({"sheet": area.sheet, "cell": cell(y, x), "value": value})
+                    result["headers"].append({"sheet": title, "cell": cell(y, x), "value": value})
     return result, imports
 
 
 def mask_ids(result, label=None):
     """Replace spreadsheet IDs. label(id) gives a stable label; by default they are numbered in this result."""
-    text = json.dumps(result, ensure_ascii=False)
-    found = set(URL_ID.findall(text))
+    # Collect IDs from string leaves only: serializing the whole document
+    # just to find URL-shaped IDs would materialize a second copy of a
+    # result that can exceed ten megabytes.
+    found = set()
+    stack = [result]
+    while stack:
+        value = stack.pop()
+        if isinstance(value, str):
+            found.update(URL_ID.findall(value))
+        elif isinstance(value, list):
+            stack.extend(value)
+        elif isinstance(value, dict):
+            stack.extend(value.values())
     found.update(s.get("spreadsheet_id") for s in result.get("spreadsheets") or ()
                  if isinstance(s, dict) and isinstance(s.get("spreadsheet_id"), str))
     found.update(item for item in (result.get("unfollowed_import_ids") or ()) if isinstance(item, str))

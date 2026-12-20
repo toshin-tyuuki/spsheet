@@ -91,6 +91,25 @@ class GridRangeTest(unittest.TestCase):
         self.assertIsNone(self.a1(startRowIndex=0, endRowIndex=1, startColumnIndex=3, endColumnIndex=3))
         self.assertIsNone(self.a1(startColumnIndex=0, endColumnIndex=0))
 
+    def test_coordinates_keep_sheet_and_range_separate_and_distinguish_shapes(self):
+        # The ledger records the tab and the coordinates in different fields,
+        # so the coordinate text alone must distinguish these shapes and a
+        # whole sheet must not collapse to the single cell A1.
+        self.assertIsNone(compact.grid_range_coordinates({"sheetId": 0}))
+        self.assertEqual(compact.grid_range_coords({"sheetId": 0}), (0, None, 0, None))
+        self.assertEqual(compact.grid_range_coordinates(
+            {"startRowIndex": 0, "endRowIndex": 1, "startColumnIndex": 0, "endColumnIndex": 1}), "A1")
+        self.assertEqual(compact.grid_range_coordinates(
+            {"startColumnIndex": 1, "endColumnIndex": 3}), "B:C")
+        self.assertEqual(compact.grid_range_coordinates(
+            {"startRowIndex": 2, "endRowIndex": 4}), "3:4")
+        self.assertIsNone(compact.grid_range_coordinates(
+            {"startRowIndex": 1, "startColumnIndex": 1}))
+        self.assertIsNone(compact.grid_range_coordinates(
+            {"startRowIndex": 1, "endRowIndex": 1, "startColumnIndex": 0, "endColumnIndex": 1}))
+        self.assertIsNone(compact.grid_range_coords(
+            {"startRowIndex": 1, "endRowIndex": 1, "startColumnIndex": 0, "endColumnIndex": 1}))
+
     def test_open_ends_that_a1_notation_cannot_write_are_left_as_they_are(self):
         self.assertIsNone(self.a1(startRowIndex=1))
         self.assertIsNone(self.a1(startColumnIndex=1))

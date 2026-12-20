@@ -40,14 +40,18 @@ GRID_KEYS = {"rowCount", "columnCount", "frozenRowCount", "frozenColumnCount", "
 _VERTICAL_RANGE = re.compile(r"([A-Z]{1,3})([0-9]+)(?::([A-Z]{1,3})([0-9]+))?")
 
 
-def grid_range_a1(grid_range, titles: dict) -> str | None:
-    """A1 notation (with the quoted sheet name) for an API GridRange, or None if it cannot be resolved."""
+def grid_range_coords(grid_range):
+    """0-based half-open ``(start_row, end_row, start_col, end_col)`` for an API GridRange.
+
+    A missing start index means 0 and a missing end index means unbounded
+    (``None``). Returns ``None`` when the value is not a GridRange dict, holds
+    a non-integer or negative index, or is empty (an end at or before its
+    start on either axis). This is the one place the half-open meaning is
+    interpreted; renderers such as :func:`grid_range_a1` and
+    :func:`grid_range_coordinates` only format these coordinates.
+    """
     if not isinstance(grid_range, dict):
         return None
-    title = titles.get(grid_range.get("sheetId", 0))
-    if not isinstance(title, str):
-        return None
-    name = "'" + title.replace("'", "''") + "'"
     values = [grid_range.get(key) for key in ("startRowIndex", "endRowIndex", "startColumnIndex", "endColumnIndex")]
     if any(value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 0) for value in values):
         return None
@@ -55,20 +59,58 @@ def grid_range_a1(grid_range, titles: dict) -> str | None:
     # A GridRange is half-open: an end at or before the start is empty, not "to the end".
     if (row1 is not None and row1 <= (row0 or 0)) or (col1 is not None and col1 <= (col0 or 0)):
         return None
-    rows_open = (row0 or 0) == 0 and row1 is None
-    cols_open = (col0 or 0) == 0 and col1 is None
+    return (row0 or 0), row1, (col0 or 0), col1
+
+
+def _coordinates_text(coords) -> str | None:
+    """Coordinate part of A1 notation for parsed GridRange coordinates.
+
+    The whole sheet has no coordinate part (``None``), as do open-ended forms
+    A1 notation cannot write (``"2:"``, ``"B:"``, ``"B2:"``); callers keep the
+    tab in a separate field or retain the raw GridRange for those.
+    """
+    row0, row1, col0, col1 = coords
+    rows_open = row0 == 0 and row1 is None
+    cols_open = col0 == 0 and col1 is None
     if rows_open and cols_open:
-        return name
-    # Open-ended forms A1 notation cannot write ("2:", "B:", "B2:", "B2:5") are left as the raw GridRange.
+        return None
     if rows_open:
-        return f"{name}!{column((col0 or 0) + 1)}:{column(col1)}" if col1 else None
+        return f"{column(col0 + 1)}:{column(col1)}" if col1 else None
     if cols_open:
-        return f"{name}!{(row0 or 0) + 1}:{row1}" if row1 else None
+        return f"{row0 + 1}:{row1}" if row1 else None
     if col1 is None:
         return None
-    start = f"{column((col0 or 0) + 1)}{(row0 or 0) + 1}"
+    start = f"{column(col0 + 1)}{row0 + 1}"
     end = f"{column(col1)}{row1 if row1 else ''}"
-    return f"{name}!{start}" if end == start else f"{name}!{start}:{end}"
+    return start if end == start else f"{start}:{end}"
+
+
+def grid_range_coordinates(grid_range) -> str | None:
+    """Coordinate part (no sheet name) for an API GridRange, or ``None``.
+
+    ``None`` covers the whole sheet as well as empty, invalid and A1-open
+    ranges; use :func:`grid_range_coords` to tell a whole sheet (valid
+    coordinates with no coordinate text) from an inexpressible range.
+    """
+    coords = grid_range_coords(grid_range)
+    return _coordinates_text(coords) if coords is not None else None
+
+
+def grid_range_a1(grid_range, titles: dict) -> str | None:
+    """A1 notation (with the quoted sheet name) for an API GridRange, or None if it cannot be resolved."""
+    coords = grid_range_coords(grid_range)
+    if coords is None:
+        return None
+    title = titles.get(grid_range.get("sheetId", 0))
+    if not isinstance(title, str):
+        return None
+    name = "'" + title.replace("'", "''") + "'"
+    text = _coordinates_text(coords)
+    if text is None:
+        # A whole sheet is written as its quoted name alone; any other range
+        # without coordinate text is left as the raw GridRange by callers.
+        return name if coords == (0, None, 0, None) else None
+    return f"{name}!{text}"
 
 
 def _value(item):

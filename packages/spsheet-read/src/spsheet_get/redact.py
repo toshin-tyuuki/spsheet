@@ -150,7 +150,11 @@ def _formula(value, sheets, names, decimal_comma=False, aliases=None):
         elif role == "variable":
             replacement = variables.setdefault(key, f"変数{len(variables)+1}")
         elif role in _PREFIX:
-            replacement = (role == "name" and names.get(str(token) if isinstance(names, ReferenceNames) else key)) or aliases(role, key)
+            # Table columns, attributes and tables correlate by name with the
+            # table metadata below, so their alias keys are folded the same
+            # way on both sides instead of comparing raw spellings.
+            alias_key = formula.normalized_name(key) if role in {"column", "attribute", "table"} else key
+            replacement = (role == "name" and names.get(str(token) if isinstance(names, ReferenceNames) else key)) or aliases(role, alias_key)
         else:
             return HIDDEN
         out.append(replacement)
@@ -282,6 +286,51 @@ def _settings(values, sheets, names, decimal_comma, aliases):
                 safe[key] = value
             # Unknown extension fields are dropped in limited mode.
         out.append(safe)
+    return out
+
+
+def _safe_setting_dependencies(values, sheets):
+    """setting_dependencies with every level type-checked before it is read.
+
+    A recorded entry whose location, sheets or imports hold the wrong type
+    (a string where a list belongs, a null location, and so on) must not
+    crash the limited rendering or leak through as repeated placeholder
+    entries; the malformed parts are dropped instead.
+    """
+    out = []
+    for item in values:
+        if not isinstance(item, dict):
+            continue
+        deps = item.get("dependencies")
+        if not isinstance(deps, dict):
+            continue
+        location = {}
+        raw_location = item.get("location")
+        if isinstance(raw_location, dict):
+            if type(raw_location.get("conditional_format_index")) is int:
+                location["conditional_format_index"] = raw_location["conditional_format_index"]
+            ranges = raw_location.get("validation_ranges")
+            if isinstance(ranges, list):
+                location["validation_ranges"] = [_ranges(v, sheets) for v in ranges]
+        dep_sheets = deps.get("sheets")
+        raw_resolution = deps.get("resolution")
+        resolution = raw_resolution if isinstance(raw_resolution, str) and raw_resolution in {"Resolved", "Ambiguous", "Unresolved", "Dynamic"} else "Unresolved"
+        raw_status = deps.get("parse_status")
+        parse_status = raw_status if isinstance(raw_status, str) and raw_status in {"parsed", "invalid", "unsupported", "ambiguous"} else "unsupported"
+        imports = deps.get("imports")
+        out.append({
+            "location": location,
+            "dependencies": {
+                "sheets": [sheets.get(s) or "sheet_ref" for s in dep_sheets if isinstance(s, str)]
+                if isinstance(dep_sheets, list) else [],
+                "imports": [_import_ref(ref) for ref in imports if isinstance(ref, dict)]
+                if isinstance(imports, list) else [],
+                "dynamic": bool(deps.get("dynamic")),
+                "unparsed": bool(deps.get("unparsed")),
+                "resolution": resolution,
+                "parse_status": parse_status,
+            },
+        })
     return out
 
 
@@ -484,8 +533,12 @@ def limited(document: dict, dialects=(), pseudonyms: Pseudonyms | None = None) -
                             if not isinstance(col, dict):
                                 continue
                             c_entry = {k: col[k] for k in ("column_index", "column_type") if k in col}
-                            if col.get("column_name"):
-                                c_entry["column_name"] = "〈伏せ字〉"
+                            if isinstance(col.get("column_name"), str) and col["column_name"]:
+                                # Same alias the structured formulas use for
+                                # this column, so the two can be correlated
+                                # without disclosing the authored name.
+                                c_entry["column_name"] = aliases(
+                                    "column", formula.normalized_name(col["column_name"]))
                             if c_entry:
                                 cols.append(c_entry)
                         if cols:
@@ -505,26 +558,8 @@ def limited(document: dict, dialects=(), pseudonyms: Pseudonyms | None = None) -
                     if meta:
                         safe[key] = meta
             if isinstance(sheet.get("setting_dependencies"), list):
-                safe["setting_dependencies"] = [
-                    {"location": {k: [_ranges(v, sheet_names) for v in val]
-                                   if k == "validation_ranges" and isinstance(val, list) else val
-                                   for k, val in x.get("location", {}).items()
-                                   if k in {"conditional_format_index", "validation_ranges"}},
-                     "dependencies": {
-                         "sheets": [sheet_names.get(s) or "sheet_ref"
-                                    for s in x.get("dependencies", {}).get("sheets", [])],
-                         "imports": [_import_ref(ref) for ref in x["dependencies"].get("imports", [])
-                                     if isinstance(ref, dict)],
-                         "dynamic": bool(x.get("dependencies", {}).get("dynamic")),
-                         "unparsed": bool(x.get("dependencies", {}).get("unparsed")),
-                         "resolution": (x.get("dependencies", {}).get("resolution")
-                                        if x.get("dependencies", {}).get("resolution")
-                                        in {"Resolved", "Ambiguous", "Unresolved", "Dynamic"} else "Unresolved"),
-                         "parse_status": (x.get("dependencies", {}).get("parse_status")
-                                          if x.get("dependencies", {}).get("parse_status")
-                                          in {"parsed", "invalid", "unsupported", "ambiguous"} else "unsupported"),
-                     }}
-                    for x in sheet["setting_dependencies"] if isinstance(x, dict) and isinstance(x.get("dependencies"), dict)]
+                safe["setting_dependencies"] = _safe_setting_dependencies(
+                    sheet["setting_dependencies"], sheet_names)
             safe_sheets.append(safe)
         out["sheets"] = safe_sheets
         spreadsheets.append(out)

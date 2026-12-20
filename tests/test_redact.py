@@ -63,6 +63,49 @@ class RedactStructureTest(unittest.TestCase):
         self.assertEqual(sheet["data_validations"][0]["values"][0], "〈伏せ字〉")
         self.assertEqual(document["spreadsheets"][0]["sheets"][0]["name"], "顧客名簿")
 
+    def test_table_column_names_share_the_formula_alias(self):
+        document = {"format_version": 2, "spreadsheets": [{"spreadsheet_id": "a" * 30,
+                    "sheets": [{"name": "Sheet1", "sheet_id": 0,
+                                "formulas": [{"formula": "=SUM(orders[Amount])+orders[amount]",
+                                              "count": 1, "ranges": ["A1"]}],
+                                "tables": [{"name": "orders", "range": "'Sheet1'!A1:B2",
+                                            "column_properties": [
+                                                {"column_index": 0, "column_name": "Amount",
+                                                 "column_type": "NUMBER"},
+                                                {"column_index": 1, "column_name": "秘密度",
+                                                 "column_type": "TEXT"}]}]}]}]}
+        result = limited(document)
+        text = str(result)
+        self.assertNotIn("Amount", text)
+        self.assertNotIn("秘密度", text)
+        sheet = result["spreadsheets"][0]["sheets"][0]
+        self.assertEqual(sheet["formulas"][0]["formula"], "=SUM(表1[項目1])+表1[項目1]")
+        columns = sheet["tables"][0]["column_properties"]
+        self.assertEqual(columns[0]["column_name"], "項目1")
+        self.assertEqual(columns[1]["column_name"], "項目2")
+
+    def test_setting_dependencies_wrong_types_do_not_break_limited_output(self):
+        document = {"format_version": 2, "spreadsheets": [{"spreadsheet_id": "a" * 30,
+                    "sheets": [{"name": "Sheet1", "sheet_id": 0, "setting_dependencies": [
+                        {"location": None, "dependencies": {"sheets": "売上", "imports": {"x": 1},
+                         "dynamic": True, "resolution": ["x"], "parse_status": 3}},
+                        {"location": {"conditional_format_index": "0", "validation_ranges": "A1"},
+                         "dependencies": {"sheets": ["売上", 1],
+                                          "imports": [{"spreadsheet_id": "<spreadsheet-abc>",
+                                                       "resolved": True}, "junk"],
+                                          "resolution": "Resolved", "parse_status": "parsed"}},
+                        "junk", {"dependencies": "nope"}]}]}]}
+        result = limited(document)
+        entries = result["spreadsheets"][0]["sheets"][0]["setting_dependencies"]
+        self.assertEqual(len(entries), 2)
+        self.assertEqual(entries[0]["location"], {})
+        self.assertEqual(entries[0]["dependencies"]["sheets"], [])
+        self.assertEqual(entries[0]["dependencies"]["imports"], [])
+        self.assertEqual(entries[0]["dependencies"]["resolution"], "Unresolved")
+        self.assertEqual(entries[0]["dependencies"]["parse_status"], "unsupported")
+        self.assertEqual(entries[1]["location"], {})
+        self.assertEqual(entries[1]["dependencies"]["resolution"], "Resolved")
+
     def test_limited_output_replaces_unknown_grid_status_with_a_fixed_value(self):
         result = limited({"format_version": 2, "spreadsheets": [{"spreadsheet_id": "a" * 30,
                          "sheets": [{"name": "private", "grid_extraction": "private/path"}]}]})

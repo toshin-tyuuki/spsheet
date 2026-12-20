@@ -392,6 +392,18 @@ class StructureTest(unittest.TestCase):
         self.assertIn("effectiveValue(stringValue)", http.calls[-1]["fields"])
         self.assertTrue(all("effectiveValue(stringValue)" not in call["fields"] for call in http.calls[:-1]))
 
+    def test_explicit_header_accepts_sheet_id_and_quotes_the_canonical_title(self):
+        http = FakeHTTP()
+        client = type("Client", (), {"http_client": http})()
+        args = argparse.Namespace(chunk_rows=500, include_setting_values=False, header=["sheet_id:1!A2:A2"])
+        result, _ = s.inspect_one(client, "abcdefghijklmnopqrstuv", args)
+        self.assertEqual(result["headers"], [{"sheet": "明細", "cell": "A2", "value": "見出し"}])
+        self.assertEqual(http.calls[-1]["ranges"], "'明細'!A2:A2")
+        # An unknown sheet_id is reported the same way as an unknown title.
+        args = argparse.Namespace(chunk_rows=500, include_setting_values=False, header=["sheet_id:99!A2:A2"])
+        with self.assertRaises(ValueError):
+            s.inspect_one(client, "abcdefghijklmnopqrstuv", args)
+
     def test_explicit_header_rejects_replaced_tab_or_shifted_range(self):
         for changes in (
             {"spreadsheetId": "z" * 24},

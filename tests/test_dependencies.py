@@ -256,6 +256,48 @@ class DependenciesTests(unittest.TestCase):
                                         "-o", str(existing)]), 2)
         self.assertEqual(existing.read_text(encoding="utf-8"), "{}")
 
+    def test_output_parent_folder_is_not_created(self):
+        # A missing parent folder is an error and is not auto-created, and
+        # a failed build leaves nothing behind at the destination.
+        missing_parent = self.root / "nope" / "sub"
+        stderr = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(stderr):
+            code = read_main(["dependencies", "--structure", str(self.structure),
+                              "-o", str(missing_parent / "out.json")])
+        self.assertEqual(code, 2)
+        self.assertIn("保存先を作成できませんでした", stderr.getvalue())
+        self.assertFalse((self.root / "nope").exists())
+
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            code = read_main(["dependencies", "--structure",
+                              str(self.root / "missing.json"),
+                              "-o", str(self.root / "badparent" / "sub" / "out.json")])
+        self.assertEqual(code, 2)
+        self.assertFalse((self.root / "badparent").exists())
+
+        out = self.root / "never-created.json"
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            code = read_main(["dependencies", "--structure",
+                              str(self.root / "missing.json"), "-o", str(out)])
+        self.assertEqual(code, 2)
+        self.assertFalse(out.exists())
+
+    def test_broken_symlink_output_is_refused_before_reading_inputs(self):
+        broken = self.root / "broken.json"
+        target = self.root / "missing-target.json"
+        try:
+            broken.symlink_to(target)
+        except OSError:
+            self.skipTest("symlinks unavailable")
+        stderr = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(stderr):
+            code = read_main(["dependencies", "--structure",
+                              str(self.root / "missing.json"), "-o", str(broken)])
+        self.assertEqual(code, 2)
+        self.assertIn("保存先は既存のファイルです", stderr.getvalue())
+        self.assertTrue(broken.is_symlink())
+        self.assertFalse(target.exists())
+
     def test_gas_manifest_digest_mismatch_is_rejected(self):
         (self.gas_dir / "Code.gs").write_bytes(b"changed\n")
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
@@ -610,6 +652,77 @@ class DependenciesTests(unittest.TestCase):
                             for p in ledger["proposals"]))
         self.assertTrue(any("名前付き範囲の参照先タブ" in p["reason"]
                             for p in ledger["proposals"]))
+
+    def test_grid_range_shapes_are_not_recorded_as_a_single_cell(self):
+        doc = {"format_version": 2, "disclosure": "full",
+               "spreadsheets": [{"spreadsheet_id": BOOK,
+                                 "named_ranges": [
+                                     {"name": "全体", "range": {"sheetId": 0}},
+                                     {"name": "開放", "range": {
+                                         "sheetId": 0, "startRowIndex": 1, "startColumnIndex": 1}},
+                                     {"name": "空", "range": {
+                                         "sheetId": 0, "startRowIndex": 1, "endRowIndex": 1,
+                                         "startColumnIndex": 0, "endColumnIndex": 2}},
+                                     {"name": "列全体", "range": {
+                                         "sheetId": 0, "startColumnIndex": 1, "endColumnIndex": 3}}],
+                                 "sheets": [
+                                     {"name": "明細", "sheet_id": 0, "pivot_tables": [
+                                         {"cell": "B2", "source": {"sheetId": 0}},
+                                         {"cell": "D2", "source": {
+                                             "sheetId": 0, "startRowIndex": 1, "startColumnIndex": 1}},
+                                         {"cell": "F2", "source": {
+                                             "sheetId": 0, "startRowIndex": 2, "endRowIndex": 2,
+                                             "startColumnIndex": 0, "endColumnIndex": 1}}]},
+                                     {"name": "集計", "sheet_id": 1}]}]}
+        code, ledger, _out = self.run_custom(structures=[self.write_json("gridranges.json", doc)])
+        self.assertEqual(code, 0)
+        pivots = {e["detail"]["cell"]: e for e in ledger["dependencies"]
+                  if e.get("detail", {}).get("category") == "pivot"}
+        # Whole sheet: the tab is identified and no coordinate is invented.
+        self.assertEqual((pivots["B2"]["sheet"], pivots["B2"]["range"], pivots["B2"]["resolved"]),
+                         ("明細", None, True))
+        self.assertNotIn("grid_range", pivots["B2"]["detail"])
+        # One-sided open and empty ranges keep the raw GridRange as evidence
+        # and are not recorded as resolved point ranges.
+        for cell in ("D2", "F2"):
+            self.assertEqual((pivots[cell]["sheet"], pivots[cell]["range"], pivots[cell]["resolved"]),
+                             ("明細", None, False))
+            self.assertIn("grid_range", pivots[cell]["detail"])
+        named = {e["detail"]["name"]: e for e in ledger["dependencies"]
+                 if e.get("detail", {}).get("category") == "named-range"}
+        self.assertEqual((named["全体"]["sheet"], named["全体"]["range"], named["全体"]["resolved"]),
+                         ("明細", None, True))
+        self.assertEqual((named["列全体"]["sheet"], named["列全体"]["range"]), ("明細", "B:C"))
+        self.assertEqual((named["開放"]["range"], named["開放"]["resolved"]), (None, False))
+        self.assertIn("grid_range", named["開放"]["detail"])
+        self.assertEqual((named["空"]["range"], named["空"]["resolved"]), (None, False))
+        self.assertIn("grid_range", named["空"]["detail"])
+
+    def test_grid_range_with_unresolved_sheet_id_keeps_raw_range(self):
+        # {"sheetId": 9} carries no coordinates, so it reads as a whole
+        # sheet; but sheet 9 is not in this book, so the raw GridRange
+        # must survive as evidence instead of disappearing behind
+        # sheet=None / range=None.
+        doc = {"format_version": 2, "disclosure": "full",
+               "spreadsheets": [{"spreadsheet_id": BOOK,
+                                 "named_ranges": [
+                                     {"name": "未知タブ全体", "range": {"sheetId": 9}}],
+                                 "sheets": [
+                                     {"name": "明細", "sheet_id": 0, "pivot_tables": [
+                                         {"cell": "B2", "source": {"sheetId": 9}}]},
+                                     {"name": "集計", "sheet_id": 1}]}]}
+        code, ledger, _out = self.run_custom(structures=[self.write_json("unresolved-gridrange.json", doc)])
+        self.assertEqual(code, 0)
+        named = {e["detail"]["name"]: e for e in ledger["dependencies"]
+                 if e.get("detail", {}).get("category") == "named-range"}
+        self.assertEqual((named["未知タブ全体"]["sheet"], named["未知タブ全体"]["range"],
+                          named["未知タブ全体"]["resolved"]), (None, None, False))
+        self.assertEqual(named["未知タブ全体"]["detail"]["grid_range"], {"sheetId": 9})
+        pivots = {e["detail"]["cell"]: e for e in ledger["dependencies"]
+                  if e.get("detail", {}).get("category") == "pivot"}
+        self.assertEqual((pivots["B2"]["sheet"], pivots["B2"]["range"], pivots["B2"]["resolved"]),
+                         (None, None, False))
+        self.assertEqual(pivots["B2"]["detail"]["grid_range"], {"sheetId": 9})
 
     def test_gas_manifest_limits_duplicates_and_parent_links(self):
         code, ledger, _out = self.run_custom(manifests=[self.manifest])

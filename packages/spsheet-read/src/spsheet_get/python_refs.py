@@ -102,6 +102,10 @@ def _split_range_text(text):
 class _Analyzer:
     def __init__(self, tree):
         self.tree = tree
+        # One preorder walk shared by every fact collector below; collectors
+        # iterate this list instead of re-traversing the tree each time.
+        self._nodes = list(_inorder(tree))
+        self._env_cache = {}
         self.values = {}          # name -> set of literal strings it may hold
         self.poisoned = set()     # names that no longer resolve to a literal
         self.dicts = {}           # name -> {key: literal} for plain dict constants
@@ -206,7 +210,7 @@ class _Analyzer:
         appears in the file.
         """
         names = set()
-        for node in _inorder(self.tree):
+        for node in self._nodes:
             if isinstance(node, (ast.Assign, ast.Delete)):
                 targets = node.targets
             elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
@@ -283,7 +287,7 @@ class _Analyzer:
         analysis).
         """
         names = set()
-        for node in _inorder(self.tree):
+        for node in self._nodes:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
                 arguments = node.args
                 params = list(arguments.posonlyargs) + list(arguments.args) + list(arguments.kwonlyargs)
@@ -316,7 +320,7 @@ class _Analyzer:
         self.shadowed = self._shadowed_names()
         for name in self.shadowed:
             self._poison(name)
-        for node in _inorder(self.tree):
+        for node in self._nodes:
             if isinstance(node, ast.Assign):
                 for target in node.targets:
                     self._assign_constant(target, node.value)
@@ -416,7 +420,7 @@ class _Analyzer:
     def _collect_bindings(self):
         assignments = []  # (name, value node) for plain name targets
         poisoned = set()
-        for node in _inorder(self.tree):
+        for node in self._nodes:
             if isinstance(node, ast.Assign):
                 assignments.extend((t.id, node.value) for t in node.targets
                                    if isinstance(t, ast.Name))
@@ -460,7 +464,7 @@ class _Analyzer:
         """Module names and constructor names bound to gspread in this file."""
         modules = {"gspread"}
         ctor_names = set()
-        for node in _inorder(self.tree):
+        for node in self._nodes:
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     if alias.name == "gspread":
@@ -499,7 +503,7 @@ class _Analyzer:
     def _collect_clients(self):
         assignments = []  # ((kind, ident), value node); ident is a name or dotted attribute
         poisoned = set()
-        for node in _inorder(self.tree):
+        for node in self._nodes:
             if isinstance(node, ast.Assign):
                 pairs = [(t, node.value) for t in node.targets]
             elif isinstance(node, ast.AnnAssign) and node.value is not None:
@@ -574,7 +578,7 @@ class _Analyzer:
         self._os_modules = {"os"}
         self._getenv_names = {"getenv"}
         self._environ_names = {"environ"}
-        for node in _inorder(self.tree):
+        for node in self._nodes:
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     if alias.name == "os":
@@ -586,16 +590,29 @@ class _Analyzer:
                     elif alias.name == "environ":
                         self._environ_names.add(alias.asname or alias.name)
         assignments = []
-        for node in _inorder(self.tree):
+        for node in self._nodes:
             if isinstance(node, ast.Assign):
                 assignments.extend((self._target_names(t), node.value) for t in node.targets)
             elif isinstance(node, ast.AnnAssign) and node.value is not None:
                 assignments.append((self._target_names(node.target), node.value))
+        # Extract each assignment's facts once (direct environment reads and
+        # referenced names); propagation then runs over these small sets
+        # instead of re-walking every right-hand side on each fixpoint round.
+        facts = []
+        for names, value in assignments:
+            if not names:
+                continue
+            refs = {child.id for child in _inorder(value) if isinstance(child, ast.Name)}
+            facts.append((names, self._direct_env_names(value), refs))
         changed = True
         while changed:
             changed = False
-            for names, value in assignments:
-                found = self._env_names_in(value)
+            for names, direct, refs in facts:
+                found = set(direct)
+                for ref in refs:
+                    found.update(self.env_taint.get(ref, ()))
+                if not found:
+                    continue
                 for name in names:
                     if not found <= self.env_taint.get(name, set()):
                         self.env_taint.setdefault(name, set()).update(found)
@@ -625,11 +642,17 @@ class _Analyzer:
         return found
 
     def _env_names_in(self, node):
-        found = self._direct_env_names(node)
-        for child in _inorder(node):
-            if isinstance(child, ast.Name):
-                found.update(self.env_taint.get(child.id, ()))
-        return found
+        # A batch call emits one reference per range from the same node, so
+        # its environment names are computed once (taint is final by then).
+        cached = self._env_cache.get(id(node))
+        if cached is None:
+            found = self._direct_env_names(node)
+            for child in _inorder(node):
+                if isinstance(child, ast.Name):
+                    found.update(self.env_taint.get(child.id, ()))
+            cached = frozenset(found)
+            self._env_cache[id(node)] = cached
+        return set(cached)
 
     def _range_entries(self, argument, batch, api):
         """Range entries for one designated range argument node.
@@ -755,7 +778,7 @@ class _Analyzer:
                 "env_names": sorted(self._env_names_in(node)),
             })
 
-        for node in _inorder(self.tree):
+        for node in self._nodes:
             if not isinstance(node, ast.Call):
                 continue
             method = self._method_of(node)
