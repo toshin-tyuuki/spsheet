@@ -12,7 +12,7 @@ from spsheet_core.permissions import PermissionEditor
 from tk_screenshot import capture_tk_window
 from tk_support import find_button, find_named, run_with_driver, select_tab, widgets
 
-WINDOWS = {"spsheet  |  権限と開示の管理": "spsheet-test-permissions-dashboard",
+WINDOWS = {"spsheet  |  許可の管理": "spsheet-test-permissions-dashboard",
            "未保存の変更": "spsheet-test-permissions-dirty"}
 original_title = tk.Wm.title
 
@@ -105,7 +105,7 @@ def probe():
                 action = find_button(root, label)
                 if action.instate(["disabled"]):
                     raise AssertionError(f"history action should be enabled for synthetic row: {label}")
-            find_button(root, "試行の詳細").invoke()
+            find_button(root, "依頼の詳細").invoke()
             select_tab(notebook, "tab_permissions")
             root.update()
             editor = next(item for item in widgets(root) if isinstance(item, PermissionEditor))

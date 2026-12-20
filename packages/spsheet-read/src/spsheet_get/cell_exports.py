@@ -311,12 +311,12 @@ def gas_release(project, label, release_id, folder, digest, state, *, expected=N
     if (expected, state, activate) not in {
             (None, "READY", False), ("READY", "VISIBLE_UNCONFIRMED", False),
             ("VISIBLE_UNCONFIRMED", "PUBLISHED", True)}:
-        raise ValueError("GAS公開世代の遷移が不正です．")
+        raise ValueError("共有する版のGASの遷移が不正です．")
     identity = gas_project_id(project)
     folder = projects.direct(Path(folder))
     target = projects.project(project.name) / "sources" / projects.component(label) / "releases" / projects.component(release_id)
     if folder.absolute() != target.absolute():
-        raise ValueError("GAS公開先が一致しません．")
+        raise ValueError("GASの共有先が一致しません．")
     path = os.path.normcase(str(folder.absolute()))
     with _registry() as db:
         db.execute("""CREATE TABLE IF NOT EXISTS gas_release_generations (
@@ -332,7 +332,7 @@ def gas_release(project, label, release_id, folder, digest, state, *, expected=N
                 unresolved = db.execute("SELECT path,state FROM gas_release_generations "
                                         "WHERE project=? AND label=? AND state!='PUBLISHED'", (identity, label))
                 if any(previous != "READY" or os.path.lexists(location) for location, previous in unresolved):
-                    raise ValueError("公開状態が未確定の世代があります．管理者に照合を依頼してください．")
+                    raise ValueError("共有の結果が不明な版があります．管理者に照合を依頼してください．")
                 db.execute("INSERT INTO gas_release_generations VALUES (?,?,?,?,?,?)",
                            (identity, label, release_id, path, digest, state))
             else:
@@ -340,10 +340,10 @@ def gas_release(project, label, release_id, folder, digest, state, *, expected=N
                                      "AND release_id=? AND state=? AND path=? AND digest=?",
                                      (state, identity, label, release_id, expected, path, digest)).rowcount
                 if changed != 1:
-                    raise ValueError("GAS公開世代の状態が変わりました．")
+                    raise ValueError("共有する版のGASの状態が変わりました．")
             if activate:
                 if state != "PUBLISHED":
-                    raise ValueError("公開確定前の世代は有効化できません．")
+                    raise ValueError("共有を確定する前の版は有効化できません．")
                 db.execute("INSERT INTO gas_active_releases VALUES (?,?,?) ON CONFLICT(project,label) "
                            "DO UPDATE SET release_id=excluded.release_id", (identity, label, release_id))
 
@@ -364,7 +364,7 @@ def active_gas_release(project, label):
     if not row:
         return None
     if row[2] != "PUBLISHED" or Path(row[0]).name != row[3]:
-        raise ValueError("有効世代とGASの公開記録が一致しません．")
+        raise ValueError("共有したGASと共有記録が一致しません．")
     return projects.direct(Path(row[0])), row[1]
 
 
@@ -373,7 +373,7 @@ def publish_bytes(path, raw, publisher, *, _state=None):
     folder = projects.direct(_home() / "release-staging")
     folder.mkdir(mode=0o700, exist_ok=True)
     if folder.stat().st_dev != path.parent.stat().st_dev:
-        raise ValueError("公開先と非公開ステージは同じボリュームに置いてください．")
+        raise ValueError("共有先と非公開の準備場所は同じボリュームに置いてください．")
     staged = folder / secrets.token_hex(16)
     digest = hashlib.sha256(raw).hexdigest()
     with open(staged, "xb", opener=lambda name, flags: os.open(name, flags, 0o600)) as output:
@@ -475,8 +475,8 @@ def verify_shared(project, name, book, *, kind="cells", store=None):
                 (gas_project_id(project), f"shared/{path.name}"),
             ).fetchall()
     except sqlite3.Error:
-        raise ValueError("公開履歴を照合できません．") from None
+        raise ValueError("共有履歴を照合できません．") from None
     if (len(rows) != 1 or rows[0][:2] != ("CONFIRMED", digest)
             or rows[0][2] not in ((kind,) if kind else ("cells", "header"))):
-        raise ValueError("履歴DBの公開証跡と一致しません．")
+        raise ValueError("履歴DBの共有の証跡と一致しません．")
     return path, digest, doc

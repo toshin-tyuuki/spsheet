@@ -211,7 +211,12 @@ class SheetsWriteAuditTest(unittest.TestCase):
         current = sheet_review.ReviewSelection(proposal, cli.approval_groups(proposal), [True])
         caption = cli.group_caption(proposal, current, [0], 0, True, set())
         self.assertIn("【削除・消去】", caption)
-        self.assertIn("1. 入力（1）", caption)
+        self.assertIn("変更 1．入力", caption)
+        pair = plan(ADD, op("write", "入力", range="A1", values=[["項目"]]))
+        pair_groups = cli.approval_groups(pair)
+        self.assertEqual(pair_groups, [[0, 1]])
+        pair_current = sheet_review.ReviewSelection(pair, pair_groups, [True])
+        self.assertIn("変更 1〜2（一緒に適用）．入力", cli.group_caption(pair, pair_current, [0, 1], 0, False, set()))
 
 
 if __name__ == "__main__":

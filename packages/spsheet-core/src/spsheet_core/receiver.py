@@ -130,7 +130,7 @@ def submit(request, *, proposals=()):
 
     issue = protection.warning()
     if issue or os.environ.get("SPSHEET_RECEIVER") != "1":
-        print(issue or "受信方式の設定を確認してください．", file=sys.stderr)
+        print(issue or "受信プロセスの設定を確認してください．", file=sys.stderr)
         return fail("not_sent")
     sent = False
     try:

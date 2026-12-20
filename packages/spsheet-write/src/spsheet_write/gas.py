@@ -50,7 +50,7 @@ def _checked_manifest(plan, raw, *, bind=False):
     digest = hashlib.sha256(raw).hexdigest()
     # Only a fresh draft can acquire a base. Never silently rebase a saved plan.
     if digest != plan.manifest and not (bind and not plan.manifest):
-        raise ReviewError("変更案と現在のGAS共有世代が異なります．照合後に変更案を作り直してください．",
+        raise ReviewError("変更案と現在共有しているGASが異なります．照合後に変更案を作り直してください．",
                           reason="gas_plan_stale")
     return digest
 
@@ -92,7 +92,7 @@ class GasPlan:
         for number, edit in enumerate(self.edits, 1):
             check(isinstance(edit, dict) and set(edit) in ({"file", "old", "new"}, {"file", "new"})
                   and all(isinstance(v, str) for v in edit.values()),
-                  f"変更{number}：file・old・new（新規ファイルは file・new）を文字列で指定してください．")
+                  f"変更 {number}：file・old・new（新規ファイルは file・new）を文字列で指定してください．")
             for field in ("old", "new"):
                 if field in edit:
                     edit[field] = edit[field].replace("\r\n", "\n")
@@ -103,14 +103,14 @@ class GasPlan:
             except ValueError:
                 parts = []
             check(parts and len(parts) <= share.MAX_DEPTH and name != share.MANIFEST,
-                  f"変更{number}：ファイル名を確認してください．")
+                  f"変更 {number}：ファイル名を確認してください．")
             if "old" in edit:
-                check(name.endswith(EDITABLE), f"変更{number}：既存のファイルで変更できるのは .gs と .js だけです．"
+                check(name.endswith(EDITABLE), f"変更 {number}：既存のファイルで変更できるのは .gs と .js だけです．"
                       "HTMLとappsscript.jsonは人が直接編集してください．")
-                check(edit["old"] and edit["old"] != edit["new"], f"変更{number}：old と new を確認してください．")
+                check(edit["old"] and edit["old"] != edit["new"], f"変更 {number}：old と new を確認してください．")
             else:
                 check(name.endswith(ADDABLE) and name not in added and edit["new"].strip(),
-                      f"変更{number}：追加できるのは内容のある .gs・.js・.html を各1件です．")
+                      f"変更 {number}：追加できるのは内容のある .gs・.js・.html を各1件です．")
                 added.add(name)
         share.validate_relative_names([edit["file"] for edit in self.edits])
 
@@ -121,9 +121,9 @@ class GasPlan:
         projects.write_new(path, data)
 
     def summary(self):
-        lines = [f"目的　{self.purpose}", f"共有元　sources/{self.gas}/releases/（照合済み世代）"]
+        lines = [f"目的　{self.purpose}", f"共有元　sources/{self.gas}/releases/（照合済みの共有した版）"]
         for number, edit in enumerate(self.edits, 1):
-            lines.append(f"変更{number}　{edit['file']}（{'変更' if 'old' in edit else '新規'}）")
+            lines.append(f"変更 {number}　{edit['file']}（{'変更' if 'old' in edit else '新規'}）")
             lines += ["- " + line for line in edit.get("old", "").splitlines()]
             lines += ["+ " + line for line in edit["new"].splitlines()]
         return "\n".join(lines)
@@ -147,20 +147,20 @@ def locate(plan, texts, names):
         name = edit["file"]
         if "old" in edit:
             text = texts.get(name)
-            check(text is not None, f"変更{number}：{name} は共有されていないため変更できません．", "gas_patch_mismatch")
+            check(text is not None, f"変更 {number}：{name} は共有されていないため変更できません．", "gas_patch_mismatch")
             start = text.find(edit["old"])
             check(start >= 0 and text.find(edit["old"], start + 1) < 0,
-                  f"変更{number}：old が {name} の中で一度だけ現れる文字列になっていません．前後の行を含めてください．", "gas_patch_mismatch")
+                  f"変更 {number}：old が {name} の中で一度だけ現れる文字列になっていません．前後の行を含めてください．", "gas_patch_mismatch")
             end = start + len(edit["old"])
             check(all(end <= s or e <= start for s, e in spans.get(name, ())),
-                  f"変更{number}：同じ箇所を変更する別の変更と重なっています．")
+                  f"変更 {number}：同じ箇所を変更する別の変更と重なっています．")
             spans.setdefault(name, []).append((start, end))
         else:
             check(name not in texts and name not in spans and not any(n.startswith(name + "/") for n in texts),
-                  f"変更{number}：{name} は既にあります．", "gas_patch_mismatch")
+                  f"変更 {number}：{name} は既にあります．", "gas_patch_mismatch")
             # A file the person did not share must not be confirmed by name to the AI.
             check(name not in names and not any(n.startswith(name + "/") for n in names),
-                  f"変更{number}：このファイル名では追加できません．", "gas_patch_mismatch")
+                  f"変更 {number}：このファイル名では追加できません．", "gas_patch_mismatch")
             start = end = 0
         located.append((name, start, end, edit["new"]))
     return located
@@ -170,7 +170,7 @@ def with_base(project_root, plan):
     """Check a draft against the current shared copy and record which release it is written against."""
     if receiver.enabled():
         if not plan.manifest:
-            raise ReviewError("受信方式でGAS変更案を作成するには，--verify で得た public_artifact_ref.sha256 "
+            raise ReviewError("受信プロセスを使ってGASの変更案を作成するには，--verify で得た public_artifact_ref.sha256 "
                               "を下書きの manifest に指定してください．", reason="write_arguments_invalid")
         # Only the receiver can resolve the active release and verify its receipt.
         return plan
@@ -178,11 +178,11 @@ def with_base(project_root, plan):
         _, raw, files = _folder(project_root, plan.gas)
         texts = {name: data.decode("utf-8") for name, data in files.items()}
     except share.VerifyFailed as exc:
-        raise ReviewError("再公開せず，管理者にGASの公開履歴の照合を依頼してください．", reason=exc.reason) from None
+        raise ReviewError("再共有せず，管理者にGASの共有履歴の照合を依頼してください．", reason=exc.reason) from None
     except sqlite3.Error:
-        raise ReviewError("GASの公開記録を読み出せません．管理者に確認してください．", reason="history_db") from None
+        raise ReviewError("GASの共有記録を読み出せません．管理者に確認してください．", reason="history_db") from None
     except (OSError, ValueError, KeyError, TypeError):
-        raise ReviewError("gas のフォルダ名と公開記録を確認してください．", reason="gas_release_mismatch") from None
+        raise ReviewError("gas のフォルダ名と共有記録を確認してください．", reason="gas_release_mismatch") from None
     digest = _checked_manifest(plan, raw, bind=True)
     locate(plan, texts, set(texts))
     return replace(plan, manifest=digest)
@@ -201,7 +201,7 @@ class Script:
             self.orig.append(self.orig[-1] + len(before))
             self.verbatim.append(before == after)
         if self.out[-1] != len(self.text) or self.orig[-1] != len(original):
-            raise ReviewError("隠蔽結果と原本の対応を確認できません．", reason="gas_redaction_changed")
+            raise ReviewError("伏せた結果と原本の対応を確認できません．", reason="gas_redaction_changed")
 
     def position(self, offset):
         """The original offset for a shared offset, or None inside a hidden token."""
@@ -284,8 +284,8 @@ class Change:
         found = {name: hashlib.sha256(results[name].text.encode()).hexdigest()
                  for name in expected if name in results and results[name].text is not None}
         if found != expected:
-            raise ReviewError("共有時の隠蔽結果を再現できません．開示上限を変更した場合や，構造を再取得して"
-                              "仮名が変わった場合があります．人が共有範囲を確認し，最新の共有から案を作り直してください．",
+            raise ReviewError("共有時の伏せた結果を再現できません．渡せる範囲の上限を変更した場合や，構造を再取得して"
+                              "仮名が変わった場合があります．人がAIに渡す範囲を確認し，最新の共有から案を作り直してください．",
                               reason="gas_redaction_changed")
         aliases = {}
         approved = set(expected)
@@ -322,7 +322,7 @@ class Change:
                                                      standalone=self.plan.gas if not self.sid else STANDALONE)
             recorded = cell_exports.gas_originals(shared)
         except share.VerifyFailed as exc:
-            raise ReviewError("再公開せず，管理者にGASの公開履歴の照合を依頼してください．", reason=exc.reason) from None
+            raise ReviewError("再共有せず，管理者にGASの共有履歴の照合を依頼してください．", reason=exc.reason) from None
         except (OSError, ValueError):
             raise ReviewError("共有記録と照合できません．管理者に確認してください．", reason="gas_release_mismatch") from None
         _checked_manifest(self.plan, raw)
@@ -371,7 +371,7 @@ class Change:
                 continue
             first, last = script.position(offsets[i1]), script.position(offsets[i2])
             check(first is not None and last is not None,
-                  f"変更{number}：{name} の伏せ字・仮名の一部だけを変更しています．伏せた値はまとめて残すか置き換えてください．")
+                  f"変更 {number}：{name} の伏せ字・仮名の一部だけを変更しています．伏せた値はまとめて残すか置き換えてください．")
             for i in range(bisect_left(script.orig, first), bisect_left(script.orig, last)):
                 if not script.verbatim[i] and script.orig[i + 1] <= last:
                     edit.hidden_removed += 1
@@ -636,14 +636,14 @@ def review(change, on_export, on_failure=None):
     layout = review_frame.build(outer, "GAS変更候補を確認", [
         (f"案件　{change.project.name}　｜　対象　{target}", "CardStrong.TLabel"),
         (f"提案の目的　{change.plan.purpose}", "Card.TLabel"),
-        ("候補の保存先　実行側の非公開フォルダ．原本への取り込みと公開は別の操作です．", "CardHint.TLabel"),
+        ("候補の保存先　spsheetの非公開フォルダ．原本への取り込みと共有は別の操作です．", "CardHint.TLabel"),
     ])
     frame = layout.body
     status = tk.StringVar(root, value="候補に含める変更を選んでください．原本と共有済みの内容は変わりません．")
     status_label = ttk.Label(frame, textvariable=status, wraplength=1000)
     status_label.pack(side="bottom", anchor="w", pady=(6, 0))
     ui.wrap_to(status_label, frame, 40)
-    feedback = Feedback(layout.options, [f"変更{edit.number}" for edit in change.edits])
+    feedback = Feedback(layout.options, [f"変更 {edit.number}" for edit in change.edits])
 
     body = ttk.PanedWindow(frame, orient="horizontal")
     body.pack(fill="both", expand=True)
@@ -689,7 +689,7 @@ def review(change, on_export, on_failure=None):
         details.mark_set(f"edit{edit.number}", "end-1c")
         details.mark_gravity(f"edit{edit.number}", "left")
         kind = "新規ファイル" if edit.added else "変更"
-        details.insert("end", f"変更{edit.number}　{edit.file}（{kind}）\n", "heading")
+        details.insert("end", f"変更 {edit.number}　{edit.file}（{kind}）\n", "heading")
         if edit.problem:
             details.insert("end", f"適用できません　{edit.problem}\n", "remove")
         if edit.hidden_removed:
@@ -708,7 +708,7 @@ def review(change, on_export, on_failure=None):
         # One hit target: the name toggles the edit and shows its diff. An edit that cannot apply
         # stays clickable for viewing, but its selection never changes.
         ttk.Checkbutton(choices.inner, variable=selected[edit.number],
-                        text=f"変更{edit.number}　{edit.file}（{'却下済み' if blocked else '適用不可' if edit.problem else kind}）",
+                        text=f"変更 {edit.number}　{edit.file}（{'却下済み' if blocked else '適用不可' if edit.problem else kind}）",
                         state="disabled" if blocked else "normal",
                         command=lambda e=edit: show_edit(e)).pack(anchor="w", fill="x", pady=2)
     details.configure(state="disabled")
@@ -809,7 +809,7 @@ def review(change, on_export, on_failure=None):
         if not numbers or on_reject is None:
             return
         labels = "，".join(str(number) for number in numbers)
-        if not messagebox.askyesno("変更案を却下", f"変更{labels}を却下しますか？\n却下した変更は再依頼できません．",
+        if not messagebox.askyesno("変更案を却下", f"変更 {labels}を却下しますか？\n却下した変更は再依頼できません．",
                                   parent=root, default="no"):
             return
         try:
@@ -823,7 +823,7 @@ def review(change, on_export, on_failure=None):
             selected[number].set(False)
         # Disable the corresponding controls while preserving original IDs.
         for child in choices.inner.winfo_children():
-            if any(child.cget("text").startswith(f"変更{number}　") for number in numbers):
+            if any(child.cget("text").startswith(f"変更 {number}　") for number in numbers):
                 child.configure(state="disabled")
         refresh()
 
@@ -866,7 +866,7 @@ def process(store, plan, project, *, retry=False):
         return outcome.Outcome("invalid", "GASの変更案は案件の changes/ に保存してください．",
                                reason="request_invalid", stage="admission", proposed_count=total)
     if not plan.manifest:
-        return outcome.Outcome("invalid", "GASの変更案には照合済み世代の manifest が必要です．",
+        return outcome.Outcome("invalid", "GASの変更案には照合済みの共有した版の manifest が必要です．",
                                reason="request_invalid", stage="admission", proposed_count=total)
     try:
         root = projects.project(project)
@@ -934,7 +934,7 @@ def process(store, plan, project, *, retry=False):
             selected = selected_count
             if (not store.update_attempt_selection(attempt_id, selected, total - selected)
                     or not store.transition_attempt(attempt_id, "REVIEW", "READY")):
-                raise ReviewError("試行の選択件数を確定できません．", reason="history_db")
+                raise ReviewError("依頼の選択件数を確定できません．", reason="history_db")
             check_policy()
             change.current()
             artifact_data, candidate_digest = change.candidate_artifact(changed, candidate_id)
@@ -991,10 +991,10 @@ def process(store, plan, project, *, retry=False):
                 stopped("候補出力前に拒否" if isinstance(exc, ReviewError) else "候補出力前に停止", reason)
             # The executor's window may show more than the terminal message sent to the AI.
             return terminal.message + " " + outcome.REASONS[reason]
-        result("gas_candidate_exported", "非公開候補を出力しました．原本への取り込みと公開は別操作です．")
+        result("gas_candidate_exported", "非公開候補を出力しました．原本への取り込みと共有は別操作です．")
         # Shown and opened only in the executor's window: the path is private to this side.
         change.exported_folder = share.private_root(root, create=False) / "candidates" / candidate_id
-        return f"非公開候補を出力しました．原本への取り込みと公開は別の操作です．\n保存先　{change.exported_folder}"
+        return f"非公開候補を出力しました．原本への取り込みと共有は別の操作です．\n保存先　{change.exported_folder}"
 
     def on_failure():
         if terminal is None:
@@ -1004,7 +1004,7 @@ def process(store, plan, project, *, retry=False):
         check_policy()
         stage = "prepare"
         if not store.transition_attempt(attempt_id, "PREPARED", "REVIEW"):
-            raise ReviewError("試行状態を確認できません．", reason="history_db")
+            raise ReviewError("依頼の状態を確認できません．", reason="history_db")
         change = Change(store, root, plan, pseudonyms, source=(sid, source_folder, source_id))
         vetoed_numbers.update(store.gas_vetoes(book, plan.edits))
         if len(vetoed_numbers) == total:

@@ -241,7 +241,7 @@ class ConfirmDialog(tk.Toplevel):
                 info_lines.append("　｜　".join(target_parts))
             info_lines.append("「保存のみ」は個人用フォルダに保存し，AIには共有しません．")
             if mask_sheet_names:
-                info_lines.append("限定開示のため，AIにはシートの仮名とタブID（sheet_id）で渡します．")
+                info_lines.append("シート名や文字を伏せるため，AIにはシートの仮名とタブID（sheet_id）で渡します．")
         info_lines.append("シート名，タブID，位置，スプレッドシートID，観測期間，値の種類・由来・表示も保存します．")
         summary = ttk.Frame(frame)
         summary.pack(fill="x", pady=(2, 8))
@@ -2577,7 +2577,7 @@ class CellReview:
             if getattr(self, "pseudonyms", None) is None and getattr(self, "pseudonyms_factory", None) is not None:
                 self.pseudonyms = self.pseudonyms_factory()
             if getattr(self, "pseudonyms", None) is None:
-                self.status.set("限定開示に必要な仮名設定を読み込めないため，共有を中止しました．")
+                self.status.set("シート名や文字を伏せるために必要な仮名設定を読み込めないため，共有を中止しました．")
                 return
             self.pseudonyms.remember(spreadsheet_id, {
                 "sheets": [{"name": s.title, "sheet_id": s.id} for s in self.sheets if s.id >= 0],

@@ -40,7 +40,7 @@ def _is_link(path):
 
 
 MARKERS = {
-    "〈秘密〉": "認証情報と判断して伏せた値．どの開示レベルでも伏せる",
+    "〈秘密〉": "認証情報と判断して伏せた値．渡す範囲によらず常に伏せる",
     "〈文字列_…〉": "伏せた文字列．同じ値は同じ表記",
     "〈テキスト_…〉": "伏せたHTMLの本文",
     "〈未解決シート_…〉": "どのスプレッドシートのタブか確定できなかったタブ名",
@@ -48,10 +48,10 @@ MARKERS = {
     "〈ファイルID_…〉・〈スクリプトID_…〉": "スプレッドシート以外のファイルやライブラリのID",
     "〈正規表現_…〉・〈コメント〉・〈パス〉・〈クエリ〉": "伏せた正規表現，コメント，URLのパスとクエリ",
     "〈不明〉": "解析できなかった字句",
-    "<spreadsheet-…>・シート_…・名前付き範囲_…": "限定開示の構造と共通の仮名．同じ仮名は同じ対象を指す",
+    "<spreadsheet-…>・シート_…・名前付き範囲_…": "シート名や文字を伏せる構造と共通の仮名．同じ仮名は同じ対象を指す",
 }
 LIMITS = [
-    "隠蔽後のソースは実行用ではない．JavaScriptの行番号は原本に対応する．",
+    "伏せた後のソースは実行用ではない．JavaScriptの行番号は原本に対応する．",
     "参照先の解決は，SpreadsheetApp.getActiveSpreadsheet()，openById()，openByUrl() と，一度だけ代入される定数に限る．",
     "文字列の生成や外部データから組み立てた値は検出できない場合がある．構文を解析できないファイルは共有しない．",
     "関数名・変数名・プロパティ名は原本のまま残る．",
@@ -569,18 +569,18 @@ def verified_contents(project, sid, pseudonyms, *, store=None, standalone=STANDA
     label = pseudonyms.spreadsheet(sid)[1:-1] if sid else standalone
     active = cell_exports.active_gas_release(project, label)
     if active is None:
-        raise VerifyFailed("有効なGAS公開世代がありません．案件と実行ユーザーを確認してください．", "gas_release_missing")
+        raise VerifyFailed("共有したGASがありません．案件と実行ユーザーを確認してください．", "gas_release_missing")
     folder, expected_digest = active
     expected = projects.project(project.name).absolute() / "sources" / projects.component(label) / "releases"
     if folder.absolute().parent != expected or not folder.is_dir():
-        raise VerifyFailed("GAS公開世代の配置が記録と一致しません．", "gas_release_mismatch")
+        raise VerifyFailed("共有したGASの配置が記録と一致しません．", "gas_release_mismatch")
     if not verify_release_acl((expected.parent.parent, expected.parent, expected, folder, *folder.rglob("*"))):
-        raise VerifyFailed("GAS公開世代のアクセス制限を確認できません．管理者に確認してください．", "gas_release_acl")
+        raise VerifyFailed("共有したGASのアクセス制限を確認できません．管理者に確認してください．", "gas_release_acl")
     digest = cell_exports.gas_receipt(folder)
     if not digest:
         raise VerifyFailed("共有記録がありません．", "gas_receipt_missing")
     if digest != expected_digest:
-        raise VerifyFailed("有効世代と共有記録が一致しません．", "gas_release_mismatch")
+        raise VerifyFailed("共有したGASと共有記録が一致しません．", "gas_release_mismatch")
     # Registry activation can precede the main ledger commit. Offline planning
     # must not initialize or migrate the ledger when checking that commit.
     locator = folder.absolute().relative_to(project.absolute()).as_posix()
@@ -590,13 +590,13 @@ def verified_contents(project, sid, pseudonyms, *, store=None, standalone=STANDA
                 "SELECT digest,state FROM publication_intents WHERE project_id=? AND scope='gas' AND locator=?",
                 (cell_exports.gas_project_id(project), locator)).fetchall()
     except sqlite3.Error:
-        raise VerifyFailed("GAS公開履歴を照合できません．", "history_db") from None
+        raise VerifyFailed("GASの共有履歴を照合できません．", "history_db") from None
     if receipts != [(digest, "CONFIRMED")]:
-        raise VerifyFailed("GAS公開履歴が未確定です．再公開せず管理者に照合を依頼してください．",
+        raise VerifyFailed("GASの共有履歴が確定していません．再共有せず管理者に照合を依頼してください．",
                            "gas_history_unconfirmed")
     raw, files = _verify_tree(folder, digest)
     if json.loads(raw).get("release_id") != folder.name:
-        raise VerifyFailed("公開世代と共有記録が一致しません．", "gas_release_mismatch")
+        raise VerifyFailed("共有した版と共有記録が一致しません．", "gas_release_mismatch")
     return folder, raw, files
 
 
@@ -632,13 +632,13 @@ def publish(project, bundle, pseudonyms, *, publisher) -> Path:
     staging = projects.direct(private / token)
     final = projects.direct(releases / release_id)
     if staging.parent.stat().st_dev != releases.stat().st_dev:
-        raise PublicationRejected("非公開ステージと公開先が同じボリュームではありません．", "gas_publish_volume")
+        raise PublicationRejected("非公開のステージと共有先が同じボリュームではありません．", "gas_publish_volume")
     if not verify_release_acl((root, base, parent, releases, private.parent, private)):
-        raise PublicationRejected("GAS公開先のアクセス制限を確認できません．", "gas_release_acl")
+        raise PublicationRejected("GASの共有先のアクセス制限を確認できません．", "gas_release_acl")
     archive = projects.direct(private.parent / "archive")
     archive.mkdir(mode=0o700, exist_ok=True)
     if not verify_release_acl((archive,)):
-        raise PublicationRejected("非公開の世代保存先を確認してください．", "gas_release_acl")
+        raise PublicationRejected("共有する版の非公開の保存先を確認してください．", "gas_release_acl")
     may_be_visible = False
     # Only directories this attempt itself created may be cleaned up on failure;
     # a failed mkdir (e.g. a collision) must never delete a pre-existing folder.
@@ -657,7 +657,7 @@ def publish(project, bundle, pseudonyms, *, publisher) -> Path:
         _verify_tree(staging, digest)
         if not verify_release_acl((parent, releases, private, staging,
                                    *staging.rglob("*"))):
-            raise PublicationRejected("GAS公開世代のアクセス制限を確認できません．", "gas_release_acl")
+            raise PublicationRejected("共有する版のGASのアクセス制限を確認できません．", "gas_release_acl")
         # An independent copy survives replacement or loss of the public directory.
         retained = projects.direct(archive / release_id)
         retained.mkdir(mode=0o700)
@@ -665,7 +665,7 @@ def publish(project, bundle, pseudonyms, *, publisher) -> Path:
         for name in ["manifest.json", *(r.name for r in bundle.shared)]:
             write_private(retained, name, (staging / name).read_bytes())
         if not verify_release_acl((retained, *retained.rglob("*"))):
-            raise PublicationRejected("世代の保存先のアクセス制限を確認できません．", "gas_release_acl")
+            raise PublicationRejected("保存先のアクセス制限を確認できません．", "gas_release_acl")
         _verify_tree(retained, digest)
         cell_exports.gas_release(project, bundle.label, release_id, final, digest, "READY")
 
@@ -677,7 +677,7 @@ def publish(project, bundle, pseudonyms, *, publisher) -> Path:
 
         publisher(final, digest, expose)
         if not verify_release_acl((parent, releases, final, *final.rglob("*"))):
-            raise PublicationUncertain("GAS公開先から見える可能性があります．アクセス制限を管理者が確認してください．")
+            raise PublicationUncertain("GASの共有先から見える可能性があります．アクセス制限を管理者が確認してください．")
         cell_exports.gas_release(project, bundle.label, release_id, final, digest,
                                  "VISIBLE_UNCONFIRMED", expected="READY")
         _verify_tree(final, digest)
@@ -693,7 +693,7 @@ def publish(project, bundle, pseudonyms, *, publisher) -> Path:
         # certainly left nothing visible, and only the directories this attempt
         # itself created are removed then.
         if may_be_visible:
-            raise PublicationUncertain("GAS公開先から見える可能性がありますが，有効世代は確定していません．") from None
+            raise PublicationUncertain("GASの共有先から見える可能性がありますが，共有した版の切り替えは確定していません．") from None
         if staging_created:
             shutil.rmtree(staging, ignore_errors=True)
         if retained_created:
@@ -702,7 +702,7 @@ def publish(project, bundle, pseudonyms, *, publisher) -> Path:
             raise
         # A fence that stopped publication (a policy change) already knows why.
         reason = getattr(exc, "reason", None)
-        raise PublicationRejected("GAS公開世代を確定できませんでした．公開内容は切り替えていません．",
+        raise PublicationRejected("共有する版のGASを確定できませんでした．共有内容は切り替えていません．",
                                   reason if reason in outcome.REASONS else outcome.reason_for(exc)) from None
     return final
 
@@ -835,27 +835,27 @@ class GasReview:
         # Disclosure level switcher (supports switching between limited and full in place)
         # The ceiling permits a choice; it is not consent to the detailed preview.
         self.choice = tk.StringVar(root, value="limited")
-        levels = ttk.LabelFrame(frame, text="開示レベル（認証情報は常に伏せます）", padding=(10, 6))
+        levels = ttk.LabelFrame(frame, text="AIに渡す範囲（認証情報は常に伏せます）", padding=(10, 6))
         levels.pack(fill="x", pady=(0, 8))
         row_limited = ttk.Frame(levels)
         row_limited.pack(fill="x")
         ttk.Radiobutton(
-            row_limited, text="限定　文字列・コメント・タブ名などを伏せる",
+            row_limited, text="シート名や文字を伏せる　文字列・コメント・タブ名などを伏せる",
             variable=self.choice, value="limited", command=self._on_level_change,
         ).pack(side="left")
         if spreadsheet_id:
             self.lower_limit_button = ttk.Button(
-                row_limited, text="開示上限を「限定」に戻す",
+                row_limited, text="渡せる範囲の上限を「シート名や文字を伏せる」に戻す",
                 command=self._lower_limit,
             )
             if self.maximum == "full" and self.on_update_disclosure is not None:
                 self.lower_limit_button.pack(side="right")
         else:
             self.lower_limit_button = None
-        detail = "詳細" if spreadsheet_id else "詳細（今回のみ）"
+        detail = "シート名や文字も渡す" if spreadsheet_id else "シート名や文字も渡す（今回のみ）"
         ttk.Radiobutton(
             levels,
-            text=f"{detail}　認証情報以外の文字列とコメントを含める（参照先のタブ名やIDはそのファイルの上限に従う）",
+            text=f"{detail}　認証情報以外の文字列とコメントを含める（参照先のタブ名やIDはそのファイルの渡せる範囲の上限に従う）",
             variable=self.choice, value="full", command=self._on_level_change,
         ).pack(anchor="w", pady=(3, 0))
 
@@ -867,7 +867,7 @@ class GasReview:
             ("〈秘密〉認証情報", ui.DANGER_BG, ui.DANGER_FG),
             ("〈文字列…〉伏せ字", ui.OK_BG, ui.OK_FG),
             ("シート_… 共通仮名", ui.TINT, ui.BLUE),
-            ("〈未解決…〉未確定参照", ui.WARN_BG, ui.WARN_FG),
+            ("〈未解決…〉未解決の参照", ui.WARN_BG, ui.WARN_FG),
         ):
             tk.Label(legend, text=f" {text} ", bg=bg, fg=fg, font="TkDefaultFont").pack(side="left", padx=(4, 0))
 
@@ -987,16 +987,16 @@ class GasReview:
             from tkinter import messagebox
             if self.on_update_disclosure is None:
                 messagebox.showinfo(
-                    "開示上限の変更が必要です",
-                    "このファイルの開示上限は現在「限定」です．管理画面で開示上限を「詳細」に変更してください．",
+                    "渡せる範囲の上限の変更が必要です",
+                    "このファイルの渡せる範囲の上限は現在「シート名や文字を伏せる」です．管理画面で渡せる範囲の上限を「シート名や文字も渡す」に変更してください．",
                     parent=self.root,
                 )
                 self.choice.set("limited")
                 return
             if not messagebox.askyesno(
-                "開示上限を「詳細」に変更",
-                "このファイルの開示上限を「詳細」に変更して詳細プレビューを表示しますか？\n"
-                "（認証情報以外の文字列やコメントも含まれます．あとから「限定」に戻せます．）",
+                "渡せる範囲の上限を「シート名や文字も渡す」に変更",
+                "このファイルの渡せる範囲の上限を「シート名や文字も渡す」に変更して，シート名や文字も渡す形のプレビューを表示しますか？\n"
+                "（認証情報以外の文字列やコメントも含まれます．あとから「シート名や文字を伏せる」に戻せます．）",
                 parent=self.root, default="no",
             ):
                 self.choice.set("limited")
@@ -1005,7 +1005,7 @@ class GasReview:
                 ok = self.on_update_disclosure("full")
             except Exception as exc:
                 access.record_error(exc)
-                messagebox.showerror("変更できません", "開示上限を変更できませんでした．", parent=self.root)
+                messagebox.showerror("変更できません", "渡せる範囲の上限を変更できませんでした．", parent=self.root)
                 self.choice.set("limited")
                 return
             if not ok:
@@ -1029,7 +1029,7 @@ class GasReview:
                 self.reload()
         except Exception as exc:
             access.record_error(exc)
-            messagebox.showerror("変更できません", "開示上限を変更できませんでした．", parent=self.root)
+            messagebox.showerror("変更できません", "渡せる範囲の上限を変更できませんでした．", parent=self.root)
 
     def failed(self, _type, exc, _traceback):
         access.record_error(exc)
@@ -1290,7 +1290,7 @@ class GasReview:
         from tkinter import messagebox
         if self.bundle is None or messagebox.askyesno(
                 "GAS共有の見送り", "今回はAIに共有せずに終了しますか？\n"
-                "「いいえ」で確認画面に戻ります．変更済みの開示上限は元に戻りません．",
+                "「いいえ」で確認画面に戻ります．変更済みの渡せる範囲の上限は元に戻りません．",
                 parent=self.root, default="no"):
             if not self.feedback.commit():
                 return
@@ -1311,9 +1311,9 @@ class GasReview:
         included = frozenset(self.included)
         if not bundle or not included:
             return
-        level = "詳細" if bundle.disclosure == "full" else "限定"
-        if messagebox.askyesno("AIに共有", f"{self.target.cget('text')}\n{len(included)} ファイルを{level}開示でAIに共有します．"
-                               "新しい世代を公開します．以前に共有した世代も残ります．", parent=self.root, default="no"):
+        level = "シート名や文字も渡す" if bundle.disclosure == "full" else "シート名や文字を伏せる"
+        if messagebox.askyesno("AIに共有", f"{self.target.cget('text')}\n{len(included)} ファイルを{level}形でAIに共有します．"
+                               "新しい版を共有します．以前に共有した版も残ります．", parent=self.root, default="no"):
             if bundle is not self.bundle or included != self.included:
                 return  # A reload during the dialog invalidates this confirmation.
             if not self.feedback.commit():

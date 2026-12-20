@@ -373,7 +373,7 @@ def main(argv=None, prog=None) -> int:
             print(compact.dumps(summary, depth=4), end="")
         else:
             if "disclosure" in document:
-                print("取得時の開示範囲　" + ("詳細" if document["disclosure"] == "full" else "限定"))
+                print("取得時のAIに渡す範囲　" + ("シート名や文字も渡す" if document["disclosure"] == "full" else "シート名や文字を伏せる"))
             print(render_overview(spreadsheet, document.get("extracted_at_utc"), document.get("unfollowed_import_ids", [])))
         return 0
     by_name = {sheet.get("name"): sheet for sheet in sheets if isinstance(sheet, dict)}

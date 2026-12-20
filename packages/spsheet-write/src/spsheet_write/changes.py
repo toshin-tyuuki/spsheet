@@ -251,7 +251,7 @@ class _CompileState:
                 from spsheet_core.outcome import validate_public_artifact_ref
                 ref = guard["artifact"]
                 validate_public_artifact_ref(ref)
-                check(ref["scope"] in ("cells", "header"), "照合にはセル共有の公開参照を指定してください．")
+                check(ref["scope"] in ("cells", "header"), "照合にはセル共有の参照を指定してください．")
             batch.observations.append((0, name, grid, guard))
         self.touched, self.structural, self.written = set(), set(), set()
         self.append_only, self.cond_state = {}, {}
@@ -555,7 +555,7 @@ def compile_changes(plan, meta=None, *, allocations=None, titles=None):
                         "delete": "条件付き書式を削除"}[item.get("action", "add")]
             if op == "validation" and item.get("clear"):
                 desc = "入力規則を解除"
-            line = f"{number}．{desc}　{show(name)}"
+            line = f"変更 {number}．{desc}　{show(name)}"
             if op in ("add", "duplicate"):
                 line += f"　配置：{placement}"
             if op == "duplicate":
@@ -615,7 +615,7 @@ def compile_changes(plan, meta=None, *, allocations=None, titles=None):
             batch.compiled[index] = request
         except (ValueError, TypeError, KeyError, OverflowError) as exc:
             text = str(exc) if isinstance(exc, ReviewError) else "変更の種類と指定値を確認してください．"
-            raise ReviewError(f"{number} 件目：{text}", reason=getattr(exc, "reason", "request_invalid")) from None
+            raise ReviewError(f"変更 {number}：{text}", reason=getattr(exc, "reason", "request_invalid")) from None
     check(sum((g["endRowIndex"] - g["startRowIndex"]) * (g["endColumnIndex"] - g["startColumnIndex"])
               for _, _, g, _ in batch.observations) <= 5000,
           "照合・設定・並べ替えは合計5,000セル以内に分割してください．")
@@ -1300,7 +1300,7 @@ def _bounds(a, size):
 def _impact(impacts, number, text):
     # Without a review collector the caller cannot obtain additional consent.
     if impacts is None:
-        raise ReviewError(f"{number} 件目　{text}には追加承認が必要です．", reason="manual_review_required")
+        raise ReviewError(f"変更 {number}　{text}には追加承認が必要です．", reason="manual_review_required")
     check(len(impacts) < 2000, "影響先が多すぎます．削除範囲を分けてください．", "manual_review_required")
     impacts.append((number, text))
 
@@ -1595,7 +1595,7 @@ def selected_plan(plan, groups, selected, *, _analysis_cache=None):
           "選択肢が元の提案と一致しません．")
     indices = {i for group, on in zip(groups, selected, strict=True) if on for i in group}
     changes = [item for i, item in enumerate(plan.changes) if i in indices]
-    check(changes, "適用する操作を選んでください．")
+    check(changes, "適用する変更を選んでください．")
     selected_plan = ChangePlan(plan.spreadsheet_id, plan.purpose, dict(plan.tabs), changes, plan.checks)
     ids = getattr(plan, "_op_ids", range(len(plan.changes)))
     object.__setattr__(selected_plan, "_op_ids", tuple(ids[i] for i in sorted(indices)))

@@ -53,8 +53,8 @@ class ManageTest(unittest.TestCase):
         self.store.db.execute("INSERT INTO publication_intents VALUES(?,?,?,?,?,?,?,?)",
                               (pending, "id", "demo", "gas", "sources/X/releases/rel-x", "b" * 64, "{}", "PENDING"))
         text = cli.attempt_evidence(self.store, pending, "VISIBLE_UNCONFIRMED")
-        self.assertIn("未確定", text)
-        self.assertNotIn("公開の記録", text)
+        self.assertIn("共有の結果不明", text)
+        self.assertNotIn("共有の記録", text)
 
     def test_attempt_notes_show_what_was_read_and_why_it_stopped(self):
         attempt = self.store.create_attempt("book", "read", state="ABORTED_PRE_SEND")
@@ -513,7 +513,7 @@ class ManageTest(unittest.TestCase):
                 find_button(window, "このタブへの追記を許可").invoke()
                 find_button(window, "保存").invoke()
             else:
-                find_button(window, "見出し・追記の範囲を設定").invoke()
+                find_button(window, "取得・追記できる範囲を設定").invoke()
                 find_button(window, "設定を確認").invoke()
                 find_button(window, "キャンセル").invoke()
 
@@ -581,7 +581,7 @@ class ManageTest(unittest.TestCase):
             root.update()
             hist_btn = find_button(root, "選択したファイルの権限を開く")
             self.assertTrue(hist_btn.winfo_ismapped())
-            for label in ("照合番号をコピー", "試行の詳細", "診断情報をコピー", "IDをコピー",
+            for label in ("依頼番号をコピー", "依頼の詳細", "診断情報をコピー", "IDをコピー",
                           "シートを開く", "変更案を人が再確認", "現在値と提案を照合", "却下を解除"):
                 control = find_button(root, label)
                 self.assertTrue(control.winfo_ismapped(), label)
@@ -593,36 +593,36 @@ class ManageTest(unittest.TestCase):
             self.enterContext(patch.object(root, "clipboard_clear"))
             copied = self.enterContext(patch.object(root, "clipboard_append"))
             hist_filter = find_named(root, "history_filter")
-            for reference, label in ((proposal_ref, "結果未確認"), (applied_ref, "適用済み")):
+            for reference, label in ((proposal_ref, "結果不明"), (applied_ref, "適用済み")):
                 hist_filter.insert(0, reference.upper())
                 root.update()
                 matches = table.get_children()
                 self.assertEqual([tree_row(table, i)["status"] for i in matches], [label])
                 table.selection_set(matches[0])
                 root.update()
-                find_button(root, "照合番号をコピー").invoke()
+                find_button(root, "依頼番号をコピー").invoke()
                 copied.assert_called_with(reference)
                 hist_filter.delete(0, "end")
                 root.update()
             # Redrawing the list clears the selection, so row actions must be disabled too.
-            for label in ("試行の詳細", "照合番号をコピー", "選択したファイルの権限を開く"):
+            for label in ("依頼の詳細", "依頼番号をコピー", "選択したファイルの権限を開く"):
                 self.assertTrue(find_button(root, label).instate(["disabled"]), label)
             for label, expected in (
-                ("結果未確認", ("UNKNOWN", "再送せず", "未選択", "1件")),
-                ("公開済み", ("data/structure-20261215-123456-123456.json", "公開の記録", "CONFIRMED", "d" * 64)),
+                ("結果不明", ("UNKNOWN", "再送せず", "未選択", "1件")),
+                ("共有済み", ("data/structure-20261215-123456-123456.json", "共有の記録", "CONFIRMED", "d" * 64)),
             ):
                 table.selection_set(tree_find(table, "status", label))
                 root.update()
                 with patch("tkinter.messagebox.showinfo") as detail:
-                    find_button(root, "試行の詳細").invoke()
+                    find_button(root, "依頼の詳細").invoke()
                     detail.assert_called_once()
                     for text in expected:
                         self.assertIn(text, detail.call_args.args[1])
-                    if label == "結果未確認":
-                        self.assertNotIn("公開の記録", detail.call_args.args[1])
-                        find_button(root, "照合番号をコピー").invoke()
+                    if label == "結果不明":
+                        self.assertNotIn("共有の記録", detail.call_args.args[1])
+                        find_button(root, "依頼番号をコピー").invoke()
                         copied.assert_called_with(request_ref)
-            table.selection_set(tree_find(table, "status", "結果未確認"))
+            table.selection_set(tree_find(table, "status", "結果不明"))
             root.update()
             with patch.object(root, "clipboard_clear"), patch.object(root, "clipboard_append") as copied_id, \
                  patch.object(cli.webbrowser, "open") as open_url:

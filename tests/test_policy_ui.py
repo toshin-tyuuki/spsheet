@@ -84,7 +84,7 @@ class PolicyEditorTest(unittest.TestCase):
                 capture_tk_window(root, "policy-expired-permission.png")
             self.assertEqual(editor.controls["structure"].get(), "許可")
             editor.duration.set("7日")
-            editor.disclosure_choice.set("詳細")
+            editor.disclosure_choice.set(permissions.DISCLOSURE_FULL)
             self.assertTrue(editor.save())
         self.assertEqual(saved["__dirty_fields__"], ("ceiling",))
         self.assertEqual(saved["__changes__"], {})

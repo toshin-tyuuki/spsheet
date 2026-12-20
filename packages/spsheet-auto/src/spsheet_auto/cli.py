@@ -12,16 +12,16 @@ from spsheet_core import access, extract_id, management_reads, outcome
 
 RECOVERY = {
     "DISPATCHING": "処理が続いている可能性があります．再送せず，実行側で処理が終わったかを確認し，対象の状態を調べてください．",
-    "UNKNOWN": "再送せず，照合番号で依頼を特定し，対象の変更履歴を確認してください．",
+    "UNKNOWN": "再送せず，依頼番号で特定し，対象の変更履歴を確認してください．",
     "HISTORY_PENDING": "履歴が確定していません．再実行せず，処理結果と保存先，履歴DBの状態を確認してください．",
-    "VISIBLE_UNCONFIRMED": "すでに公開された可能性があります．再公開せず，公開先のファイルと共有記録を照合してください．",
+    "VISIBLE_UNCONFIRMED": "すでに共有された可能性があります．再共有せず，共有先のファイルと共有記録を照合してください．",
 }
 # Display names for recorded codes. The code itself stays visible where people reconcile records.
 ATTEMPT_STATES = {
-    "DISPATCHING": "送信中・要照合", "UNKNOWN": "結果未確認", "VISIBLE_UNCONFIRMED": "公開状態未確定",
+    "DISPATCHING": "送信中・要照合", "UNKNOWN": "結果不明", "VISIBLE_UNCONFIRMED": "共有の結果不明",
     "APPLIED": "適用済み", "REJECTED_NOT_APPLIED": "送信拒否", "ABORTED_PRE_SEND": "適用前に停止",
     "NOOP": "変更なし", "DECLINED": "見送り", "EXPORTED": "候補出力済み",
-    "PRIVATE_STAGE": "非公開で準備中", "READY": "公開準備済み", "PUBLISHED": "公開済み",
+    "PRIVATE_STAGE": "非公開で準備中", "READY": "共有準備済み", "PUBLISHED": "共有済み",
     "PREPARED": "準備中", "REVIEW": "確認中",
 }
 STANDALONE_GAS = "gas-standalone:"  # History key of a standalone script, not a spreadsheet ID.
@@ -34,13 +34,13 @@ def retry_offered(action, state):
 
 
 ATTEMPT_ACTIONS = {"sheets_write": "Sheets変更", "pivot_create": "ピボット作成",
-                   "read": "データ取得", "gas": "GAS候補", "release": "公開"}
+                   "read": "データ取得", "gas": "GAS候補", "release": "共有"}
 EFFECTS = {"none": "反映なし", "applied": "適用済み", "unknown": "不明", "exported": "候補出力済み",
-           "published": "公開済み", "possibly_visible": "公開された可能性あり"}
+           "published": "共有済み", "possibly_visible": "共有された可能性あり"}
 RESOLUTIONS = {"unresolved": "未照合", "verified_applied": "適用を確認済み",
                "verified_not_applied": "未適用を確認済み", "manual_review": "人が照合中"}
 PHASES = {"INTENT": "出力前の記録", "EXPORTED": "出力済み", "ABORTED": "中止",
-          "PENDING": "未確定", "CONFIRMED": "確定"}
+          "PENDING": "確定待ち", "CONFIRMED": "確定"}
 
 
 def labelled(names, code):
@@ -89,7 +89,7 @@ def history_labels(store, row, *, vetoed=None):
     else:
         reason = None
     count = attempt_counts(selected, unselected)
-    operation = ATTEMPT_ACTIONS.get(action, "操作")
+    operation = ATTEMPT_ACTIONS.get(action, "内容")
     return attempt_state(state, effect, action, reason), f"{operation}（{count}）" if count else operation
 
 
@@ -125,13 +125,13 @@ def attempt_notes(store, attempt_id):
         except (ValueError, TypeError):
             basis = None
         if isinstance(basis, dict) and basis.get("disclosure") in ("full", "limited") and type(basis.get("confirmed")) is bool:
-            level = "詳細" if basis["disclosure"] == "full" else "限定"
-            decision = "人が確認" if basis["confirmed"] else "自動取得"
+            level = "渡す" if basis["disclosure"] == "full" else "伏せる"
+            decision = "人が確認" if basis["confirmed"] else "確認なしで取得"
             if basis.get("detail_requested") is True:
-                decision += "・詳細開示の依頼あり"
-            lines += f"\n公開前の開示判断　{level}（{decision}）"
+                decision += "・シート名や文字も渡すよう依頼あり"
+            lines += f"\n共有前のAIに渡す範囲の判断　{level}（{decision}）"
         else:
-            lines += "\n公開前の開示判断　記録なし／判定不能"
+            lines += "\n共有前のAIに渡す範囲の判断　記録なし／判定不能"
     job = store.db.execute("SELECT operations FROM jobs WHERE digest=?", (attempt_id,)).fetchone()
     if job and job[0]:
         lines += f"\n内容　{job[0]}"
@@ -158,17 +158,17 @@ def attempt_evidence(store, attempt_id, state):
     candidate = store.gas_candidate_intent(attempt_id)
     if candidate:
         ident, digest, base, phase = candidate
-        return (f"\n\nGAS候補の記録　{labelled(PHASES, phase)}\n候補ID　{ident}\n基準世代　{base}\nSHA-256　{digest}"
+        return (f"\n\nGAS候補の記録　{labelled(PHASES, phase)}\n候補ID　{ident}\n元にした版　{base}\nSHA-256　{digest}"
                 + ("\n出力の有無と内容を照合し，再出力しないでください．" if phase == "INTENT" else ""))
     receipt = store.publication_receipt(attempt_id)
     if not receipt:
         return ""
     project, scope, locator, digest, phase = receipt
     if state == "PUBLISHED" and phase == "CONFIRMED":
-        return (f"\n\n公開の記録　{labelled(PHASES, phase)}\n案件　{project}\n範囲　{scope}\n"
+        return (f"\n\n共有の記録　{labelled(PHASES, phase)}\n案件　{project}\n範囲　{scope}\n"
                 f"保存先　{locator}\nSHA-256　{digest}")
     if phase == "PENDING":
-        return f"\n\n公開状態未確定\n案件　{project}\n範囲　{scope}\n照合先　{locator}\nSHA-256　{digest}"
+        return f"\n\n共有の結果不明\n案件　{project}\n範囲　{scope}\n照合先　{locator}\nSHA-256　{digest}"
     return ""
 
 
@@ -220,7 +220,7 @@ def diagnostic_text(attempt, *, version, platform_name, stage=None, reason=None)
     return (f"spsheet-auto {version}\nOS {platform_name}\n"
             f"attempt={attempt[0]}\naction={attempt[5]}\nstate={attempt[6]}\n"
             f"stage={stage or '-'}\nreason={reason or '-'}\n"
-            f"effect={attempt[9] or '未確定'}\nresolution={attempt[10] or 'unresolved'}")
+            f"effect={attempt[9] or '結果不明'}\nresolution={attempt[10] or 'unresolved'}")
 
 
 class _ActiveTkProbe:
@@ -285,7 +285,7 @@ def prepare_unresolved_write(store, attempt_id, plan):
     attempt = store.attempt(attempt_id)
     if (not attempt or attempt[5] != "sheets_write" or attempt[6] not in ("UNKNOWN", "DISPATCHING")
             or not isinstance(plan, ChangePlan) or plan.spreadsheet_id != attempt[3] or not attempt[2]):
-        raise ValueError("試行と変更案が一致しないため，比較しません．")
+        raise ValueError("依頼と変更案が一致しないため，比較しません．")
     # A partial-send reservation keeps the original proposal digest and operation IDs.
     owners = store.db.execute(
         "SELECT DISTINCT selected_op_ids FROM reservation_owners WHERE owner_attempt=? AND proposal_ref=?",
@@ -443,8 +443,8 @@ def _short_id(book):
 def _summary_from_snapshot(book, title, policy):
     allowed = sum(policy.mode(action) == "許可" for action, _, _ in policy.rules)
     denied = sum(1 for _action, mode, _until in policy.rules if mode == "禁止")
-    limit = "詳細" if policy.ceiling == "full" else "限定"
-    auto = "詳細" if policy.auto == "full" else "限定"
+    limit = "渡す" if policy.ceiling == "full" else "伏せる"
+    auto = "渡す" if policy.auto == "full" else "伏せる"
     display = f"{title}（{_short_id(book)}）" if title else book
     return {"book": book, "title": title, "display": display, "limit": limit,
             "auto": auto, "grants": f"{allowed} / {denied}"}
@@ -462,7 +462,7 @@ def dashboard(store, *, auto_fetch=True):
     from spsheet_core.review_style import ThreadWorker
 
     root = tk.Tk()
-    root.title("spsheet  |  権限と開示の管理")
+    root.title("spsheet  |  許可の管理")
     ui.configure(root)
     # fit_window caps both sizes to the screen, so a small or scaled display still fits.
     ui.fit_window(root, 1120, 720, min_width=900, min_height=560)
@@ -487,7 +487,7 @@ def dashboard(store, *, auto_fetch=True):
     # Top header & global pause banner
     top = ttk.Frame(outer)
     top.pack(fill="x", pady=(0, 8))
-    ttk.Label(top, text="権限と開示の管理", style="Title.TLabel").pack(side="left")
+    ttk.Label(top, text="許可の管理", style="Title.TLabel").pack(side="left")
     env_check_button = ttk.Button(top, text="動作環境を確認")
     env_check_button.pack(side="right")
     env_status = tk.StringVar(root)
@@ -553,7 +553,7 @@ def dashboard(store, *, auto_fetch=True):
 
     # --- Tab 1: Permissions & Disclosure (primary view) ---
     perm_tab = ttk.Frame(notebook, name="tab_permissions", padding=(0, 8, 0, 0))
-    notebook.add(perm_tab, text="  権限と開示  ")
+    notebook.add(perm_tab, text="  許可の管理  ")
 
     # Add / register bar
     add_bar = ttk.Frame(perm_tab)
@@ -593,8 +593,8 @@ def dashboard(store, *, auto_fetch=True):
 
     book_table = table(left, (
         ("target", "ファイル名 / ID", 150, True),
-        ("limit", "開示上限", 68, False),
-        ("auto", "自動取得", 68, False),
+        ("limit", "渡せる範囲の上限", 120, False),
+        ("auto", "確認なしで取得", 105, False),
         ("grants", "許可/禁止", 72, False),
     ), minwidth=44, name="book_table")
 
@@ -645,7 +645,7 @@ def dashboard(store, *, auto_fetch=True):
 
     # --- Tab 2: Execution History (independent view) ---
     hist_tab = ttk.Frame(notebook, name="tab_history", padding=(0, 8, 0, 0))
-    notebook.add(hist_tab, text="  実行履歴  ")
+    notebook.add(hist_tab, text="  依頼の記録  ")
     notebook.add(names_tab, text="  仮名の共有  ")
 
     hist_bar = ttk.Frame(hist_tab)
@@ -657,7 +657,7 @@ def dashboard(store, *, auto_fetch=True):
     hist_status_filter = tk.StringVar(root, value="すべて")
     hist_status_combo = ttk.Combobox(
         hist_bar, textvariable=hist_status_filter, state="readonly", width=16,
-        values=("すべて", "取得・適用", "見送り・禁止・停止", "未確認・失敗"),
+        values=("すべて", "取得・適用", "見送り・禁止・停止", "結果不明・失敗"),
     )
     hist_status_combo.pack(side="left", padx=(6, 0))
     hist_actions = ttk.Frame(hist_tab)
@@ -670,13 +670,13 @@ def dashboard(store, *, auto_fetch=True):
     history_more.pack(side="right", padx=(6, 0))
     copy_diagnostic = ttk.Button(hist_bar, text="診断情報をコピー")
     copy_diagnostic.pack(side="right", padx=(6, 0))
-    attempt_details = ttk.Button(hist_refs, text="試行の詳細", state="disabled")
+    attempt_details = ttk.Button(hist_refs, text="依頼の詳細", state="disabled")
     attempt_details.pack(side="left")
     open_from_hist = ttk.Button(hist_refs, text="選択したファイルの権限を開く", style="Soft.TButton", state="disabled")
     open_from_hist.pack(side="left", padx=(6, 0))
     open_sheet = ttk.Button(hist_refs, text="シートを開く", style="Soft.TButton", state="disabled")
     open_sheet.pack(side="left", padx=(6, 0))
-    copy_reference = ttk.Button(hist_refs, text="照合番号をコピー", state="disabled")
+    copy_reference = ttk.Button(hist_refs, text="依頼番号をコピー", state="disabled")
     copy_reference.pack(side="right")
     copy_book_id = ttk.Button(hist_refs, text="IDをコピー", state="disabled")
     copy_book_id.pack(side="right", padx=(0, 6))
@@ -691,8 +691,8 @@ def dashboard(store, *, auto_fetch=True):
     hist_table = table(hist_tab, (
         ("date", "日時", 150, False),
         ("status", "結果", 125, False),
-        ("ops", "操作", 165, True),
-        ("reference", "照合番号", 185, True),
+        ("ops", "内容", 165, True),
+        ("reference", "依頼番号", 185, True),
         ("name", "ファイル名", 155, True),
         ("id", "スプレッドシートID", 190, True),
     ), minwidth=80, name="history_table")
@@ -924,7 +924,7 @@ def dashboard(store, *, auto_fetch=True):
         if reset:
             history_rows.clear()
         category = {"取得・適用": "applied", "見送り・禁止・停止": "failure",
-                    "未確認・失敗": "unresolved_or_failure"}.get(hist_status_filter.get())
+                    "結果不明・失敗": "unresolved_or_failure"}.get(hist_status_filter.get())
         cursor = (history_rows[-1][4], history_rows[-1][0]) if history_rows else None
         rows = search_history(store, hist_filter.get(), status_class=category, cursor=cursor)
         history_rows.extend(rows)
@@ -1073,8 +1073,8 @@ def dashboard(store, *, auto_fetch=True):
         if isinstance(result, Exception):
             messagebox.showerror("再確認できません", f"変更案を再確認できませんでした．\n{type(result).__name__}", parent=root)
             return
-        footer_status.set("変更案の再確認が終わりました．結果は「実行履歴」で確認してください．" if result == 0
-                          else "変更の適用や候補の出力を確認できません．再送せず「実行履歴」で結果を確認してください．")
+        footer_status.set("変更案の再確認が終わりました．結果は「依頼の記録」で確認してください．" if result == 0
+                          else "変更の適用や候補の出力を確認できません．再送せず「依頼の記録」で結果を確認してください．")
         load_history_page(reset=True)
 
     def compare_selected_proposal():
@@ -1223,7 +1223,7 @@ def dashboard(store, *, auto_fetch=True):
         if reference:
             root.clipboard_clear()
             root.clipboard_append(reference)
-            footer_status.set("照合番号をコピーしました．")
+            footer_status.set("依頼番号をコピーしました．")
 
     def show_attempt_details():
         attempt_id, _ = selected_history()
@@ -1232,12 +1232,12 @@ def dashboard(store, *, auto_fetch=True):
             evidence = attempt_evidence(store, attempt_id, row[6])
             reason = store.attempt_reason(attempt_id) if row[6] == "DECLINED" else None
             messagebox.showinfo(
-                "試行の詳細",
-                f"状態　{attempt_state(row[6], row[9], row[5], reason)}（{row[6]}）\n照合番号　{row[1] or '未設定'}\n"
-                f"試行ID　{row[0]}\n操作　{labelled(ATTEMPT_ACTIONS, row[5])}"
+                "依頼の詳細",
+                f"状態　{attempt_state(row[6], row[9], row[5], reason)}（{row[6]}）\n依頼番号　{row[1] or '未設定'}\n"
+                f"履歴ID　{row[0]}\n種類　{labelled(ATTEMPT_ACTIONS, row[5])}"
                 f"{attempt_notes(store, attempt_id)}\n"
                 f"{attempt_counts(row[7], row[8], detail=True)}"
-                f"処理結果　{labelled(EFFECTS, row[9]) if row[9] else '未確定'}"
+                f"処理結果　{labelled(EFFECTS, row[9]) if row[9] else '結果不明'}"
                 + (f"\n照合結果　{labelled(RESOLUTIONS, row[10])}" if row[10] else "")
                 + ("\n\n送信は拒否されました．再送せず，履歴DBを確認してください．"
                    if row[6] == "HISTORY_PENDING" and row[9] == "none"

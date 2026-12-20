@@ -20,7 +20,7 @@ KINDS = {
     "structure": "構造・数式・直接書式を取得し，案件の data/ に保存．引数は ID（URL不可） [--request-detail 理由] [--reviewed-cells ファイル名] [--format-range 範囲 | --no-formats]",
     "header": "許可範囲の見出し値を取得し，案件の shared/ に保存．引数は --id ID --suggest 範囲 [...]（照合は --verify ファイル名）",
     "cells": "人が共有を確定したセル値を shared/ に保存．引数は --id ID (--suggest 範囲 | --search-suggest RANGE MODE QUERY COLUMNS) [--reason 理由 ...]（照合は --verify ファイル名）",
-    "gas": "人が配置したGASソースを隠蔽し，共有を確定した内容を sources/ に保存．引数は --id ID または --standalone [名前]．共有済みの照合は --verify を追加",
+    "gas": "人が配置したGASソースを伏せ，共有を確定した内容を sources/ に保存．引数は --id ID または --standalone [名前]．共有済みの照合は --verify を追加",
 }
 
 
@@ -52,7 +52,7 @@ def request_parser(kind, prog="spsheet-read request"):
     prog = f"{prog} {kind}"
     if kind == "structure":
         parser = structure.build_parser(prog, delegated=True)
-        parser.add_argument("--request-detail", metavar="理由", help="今回だけ詳細開示の確認を求める（200文字以内）")
+        parser.add_argument("--request-detail", metavar="理由", help="今回だけ「シート名や文字も渡す」ことの確認を求める（200文字以内）")
     elif kind == "gas":
         parser = gas_parser(prog)
     else:
@@ -71,7 +71,7 @@ def read_request(kind, argv):
     if kind == "structure":
         reason = args.request_detail
         if reason is not None and (not reason.strip() or len(reason) > 200 or not reason.isprintable()):
-            raise Rejected("詳細開示の理由は改行のない1～200文字で指定してください．")
+            raise Rejected("シート名や文字も渡す理由は改行のない1～200文字で指定してください．")
         if args.header or args.follow_id or args.output or args.include_setting_values:
             raise Rejected("構造の依頼には案件名，ID，--reviewed-cells，--chunk-rows，--mask-ids，--format-range，--no-formats，--request-detail だけを指定できます．")
         if getattr(args, "no_formats", False) and getattr(args, "format_range", []):
@@ -128,7 +128,7 @@ def read_request(kind, argv):
 def gas_parser(prog):
     import argparse
 
-    parser = argparse.ArgumentParser(prog=prog, description="人が配置したGASソースを確認画面で隠蔽し，共有を確定した内容を案件の sources/ に保存します．")
+    parser = argparse.ArgumentParser(prog=prog, description="人が配置したGASソースを確認画面で伏せ，共有を確定した内容を案件の sources/ に保存します．")
     projects.add_project_option(parser, required=True)
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--id", dest="spreadsheet_id", action="append", metavar="ID_OR_URL",
@@ -329,7 +329,7 @@ class _FullBooks:
 
     def check(self, books):
         if any(self.versions.get(book) != self.store.policy_revision(book) for book in books):
-            raise Rejected("参照先の開示設定が変更されました．再確認してください．", "policy_changed")
+            raise Rejected("参照先のAIに渡す範囲の設定が変更されました．再確認してください．", "policy_changed")
 
 
 def publish_gas(store, project, bundle, pseudonyms, *, publisher):
@@ -339,7 +339,7 @@ def publish_gas(store, project, bundle, pseudonyms, *, publisher):
     if bundle.disclosure == "full" and sid is not None:
         books.add(sid)
     if any(store.disclosure(book) != "full" for book in books):
-        raise Rejected("開示上限が変更されたため，詳細なGASソースの共有を中止しました．", "policy_changed")
+        raise Rejected("渡せる範囲の上限が変更されたため，シート名や文字も渡すGASソースの共有を中止しました．", "policy_changed")
     return gas.publish(project, bundle, pseudonyms, publisher=publisher)
 
 
@@ -356,7 +356,7 @@ def _perform(store, kind, args, mode, before_publish, policy):
         if kind == "structure" and getattr(args, "disclosure", "limited") == "full" and require_stored_full:
             current_limit = store.disclosure(sid)
             if current_limit != "full":
-                raise Rejected("開示上限が変更されたため，詳細な構造の取得を中止しました．", "policy_changed")
+                raise Rejected("渡せる範囲の上限が変更されたため，シート名や文字も渡す構造の取得を中止しました．", "policy_changed")
 
     def fence():
         check()
@@ -406,7 +406,7 @@ def _perform(store, kind, args, mode, before_publish, policy):
             if decision.get("update_limit") is not None:
                 updated = store.compare_update(sid, policy, {"disclosure"}, {}, disclosure=decision["update_limit"])
                 if not isinstance(updated, access.PolicyUpdated):
-                    raise Rejected("開示設定が変更されました．", "policy_changed")
+                    raise Rejected("AIに渡す範囲の設定が変更されました．", "policy_changed")
                 policy = updated.snapshot
             # Persist future auto-grants only after the structure read succeeds.
             before_publish.basis.update(book_rev=policy.book_rev)
@@ -455,7 +455,7 @@ def _perform(store, kind, args, mode, before_publish, policy):
                                           locator=locator,
                                           sha256=hashlib.sha256(raw).hexdigest())
             except (OSError, ValueError) as exc:
-                raise Rejected("GAS共有記録と照合できません．再公開せず管理者に照合を依頼してください．",
+                raise Rejected("GAS共有記録と照合できません．再共有せず管理者に照合を依頼してください．",
                                getattr(exc, "reason", "gas_release_mismatch"), "revalidate") from None
             return {"ok": True, "release_handle": folder.name,
                     "status": f"GAS共有記録と一致しました　{locator}/"}
@@ -494,7 +494,7 @@ def _perform(store, kind, args, mode, before_publish, policy):
         try:
             folder = publish_gas(store, args.project, bundle, pseudonyms, publisher=before_publish)
         except gas.PublicationRejected as exc:
-            raise Rejected("GASの公開前に停止しました．旧版と公開先を確認してください．",
+            raise Rejected("GASの共有前に停止しました．旧版と共有先を確認してください．",
                            exc.reason, "publish") from None
         withheld = len(bundle.results) - len(bundle.shared)
         return {"ok": True, "release_handle": folder.name, "status": (
@@ -509,7 +509,7 @@ def _perform(store, kind, args, mode, before_publish, policy):
             locator = f"shared/{path.name}"
             before_publish.ref = dict(project=args.project.name, scope=kind, locator=locator, sha256=digest)
         except (OSError, ValueError, sqlite3.Error):
-            raise Rejected("共有したセルを公開記録と照合できません．再公開せず，管理者に照合を依頼してください．",
+            raise Rejected("共有したセルを共有記録と照合できません．再共有せず，管理者に照合を依頼してください．",
                            "cells_release_mismatch", "revalidate") from None
         label = "見出し共有記録" if kind == "header" else "セル共有記録"
         return {"ok": True, "selected_count": len(doc["cells"]),
@@ -610,7 +610,7 @@ def execute(store, kind, args, *, report=print):
             reason, stage = "forbidden", "admission"
         else:
             result = _perform(store, kind, args, mode, publication, policy)
-        status = "取得" if result["ok"] else "索引未確定" if result.get("partial") else result["status"]
+        status = "取得" if result["ok"] else "索引を保存できなかった" if result.get("partial") else result["status"]
     except Exception as exc:
         explicitly_uncertain = isinstance(exc, gas.PublicationUncertain)
         uncertain = publication.exposure_started or explicitly_uncertain
@@ -620,8 +620,8 @@ def execute(store, kind, args, *, report=print):
         if publication.visible or uncertain:
             known = publication.visible and not explicitly_uncertain
             verdict = "published_unrecorded" if known else "publication_unknown"
-            report("ファイルは公開先に保存済みです．再送せず，公開先の内容と履歴を照合してください．" if known else
-                   "公開されたか確認できません．すでに共有先から読める可能性があります．再送せず，公開先と履歴を照合してください．", file=sys.stderr)
+            report("ファイルは共有先に保存済みです．再送せず，共有先の内容と履歴を照合してください．" if known else
+                   "共有されたか確認できません．すでに共有先から読める可能性があります．再送せず，共有先と履歴を照合してください．", file=sys.stderr)
             return outcome.finish(outcome.Outcome(verdict, attempt_id=attempt, backend=kind,
                                                   reason=outcome.reason_for(exc),
                                                   stage="history" if known else "publish"))
@@ -673,7 +673,7 @@ def execute(store, kind, args, *, report=print):
             raise
         # The confirmed receipt remains authoritative if the handoff cannot be encoded.
         result_code = outcome.Outcome(verdict, attempt_id=attempt, backend=kind, **counts)
-        report("公開済みです．再送せず，履歴で公開記録を確認してください．", file=sys.stderr)
+        report("共有済みです．再送せず，履歴で共有記録を確認してください．", file=sys.stderr)
     return outcome.finish(result_code)
 
 

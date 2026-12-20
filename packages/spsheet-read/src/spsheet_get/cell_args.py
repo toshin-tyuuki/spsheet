@@ -45,7 +45,7 @@ def build_parser(prog=None, *, kind=None) -> argparse.ArgumentParser:
                         if kind == "header" else "保存するファイル名の候補")
     if kind in ("cells", "header"):
         parser.add_argument("--verify", metavar="FILE",
-                            help="共有済みのセルファイルを公開証跡と独立照合する（Googleへ接続しない）")
+                            help="共有済みのセルファイルを共有の証跡と独立照合する（Googleへ接続しない）")
     return parser
 
 

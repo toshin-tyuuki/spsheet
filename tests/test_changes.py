@@ -176,8 +176,8 @@ class ChangesTest(unittest.TestCase):
                 self.assertEqual(cli.main(["plan", "--changes", str(draft), "-o", str(dest)]), 0)
             handoff = output.getvalue()
             self.assertIn(str(dest.resolve()), handoff)
-            self.assertIn("変更案 2 件", handoff)
-            self.assertIn("削除・消去を含む操作 0 件", handoff)
+            self.assertIn("変更 1 件", handoff)
+            self.assertIn("削除・消去を含む 0 件", handoff)
             self.assertIn("uv run --locked --no-sync spsheet-write apply", handoff)
             self.assertNotIn("項目", handoff)
             self.assertEqual(load_plan(dest), proposal)
@@ -464,7 +464,7 @@ class ChangesTest(unittest.TestCase):
         self.assertEqual(sheet_review.ReviewSelection(original, [], []).feedback_labels(), {})
         meta = metadata()
         meta["sheets"].append({"properties": {"title": "入力", "sheetId": 7}})
-        with self.assertRaisesRegex(ReviewError, "^2 件目"):
+        with self.assertRaisesRegex(ReviewError, "^変更 2："):
             compile_changes(remaining, meta)
 
     def test_feedback_returns_each_original_number_in_one_group(self):

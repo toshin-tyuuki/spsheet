@@ -32,7 +32,7 @@ class Publication:
         parts = relative.parts
         if self.scope == "gas":
             if len(parts) != 4 or parts[0] != "sources" or parts[2] != "releases":
-                raise ValueError("共有世代の配置が不正です．")
+                raise ValueError("共有した版の配置が不正です．")
         elif len(parts) != 2 or parts[0] != ("data" if self.scope == "structure" else "shared"):
             raise ValueError("保存先が不正です．")
         for part in parts:
@@ -60,7 +60,7 @@ class Publication:
         with db:
             db.execute("BEGIN IMMEDIATE")
             if self._validate(path) != locator or not os.path.samestat(path.parent.stat(), parent):
-                raise ValueError("公開先が変わりました．")
+                raise ValueError("共有先が変わりました．")
             if os.path.lexists(path):
                 raise FileExistsError
             self.check()

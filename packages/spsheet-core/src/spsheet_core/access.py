@@ -395,10 +395,10 @@ class Store:
             before = self._policy_fields(book)
             if disclosure is not None:
                 if disclosure not in {"limited", "full"}:
-                    raise ValueError("開示レベルを確認してください．")
+                    raise ValueError("AIに渡す範囲の設定を確認してください．")
                 self.db.execute("INSERT OR REPLACE INTO disclosures VALUES(?,?)", (book, disclosure))
             if auto_disclosure is not None and auto_disclosure not in {"limited", "full"}:
-                raise ValueError("自動取得の開示レベルを確認してください．")
+                raise ValueError("確認なしで取得するときに渡す範囲の設定を確認してください．")
             if disclosure == "limited" or auto_disclosure is not None:
                 effective = auto_disclosure if (disclosure or before[0]) == "full" else "limited"
                 self.db.execute("INSERT OR REPLACE INTO disclosure_prefs VALUES(?,?)", (book, effective))
@@ -495,7 +495,7 @@ class Store:
     def create_attempt(self, book, action, *, request_ref=None, proposal_ref=None,
                        state="PREPARED", selected_count=0, unselected_count=0, in_transaction=False):
         if action not in {"read", "write", "gas", "release", "sheets_write", "pivot_create"} or state not in ATTEMPT_STATES:
-            raise ValueError("試行の種類を確認してください．")
+            raise ValueError("依頼の種類を確認してください．")
         if request_ref is not None and (not isinstance(request_ref, str) or not re.fullmatch(r"R-[0-9a-f]{32}", request_ref)):
             raise ValueError("依頼参照を確認してください．")
         if proposal_ref is not None and (not isinstance(proposal_ref, str) or not re.fullmatch(r"[0-9a-f]{64}", proposal_ref)):
@@ -511,7 +511,7 @@ class Store:
 
     def transition_attempt(self, attempt_id, expected, state, *, effect=None, resolution=None):
         if state not in ATTEMPT_STATES or effect not in (None, *ATTEMPT_EFFECTS) or resolution not in (None, *ATTEMPT_RESOLUTIONS):
-            raise ValueError("試行状態を確認してください．")
+            raise ValueError("依頼の状態を確認してください．")
         with self.db:
             return self.db.execute(
                 "UPDATE attempts SET state=?, effect=COALESCE(?,effect), resolution=COALESCE(?,resolution) "
@@ -549,7 +549,7 @@ class Store:
                     "UPDATE attempts SET state='DISPATCHING',selected_count=?,unselected_count=? "
                     "WHERE attempt_id=? AND action='gas' AND state='READY'",
                     (selected_count, unselected_count, attempt_id)).rowcount:
-                raise sqlite3.DatabaseError("GAS候補の試行状態を確認できません．")
+                raise sqlite3.DatabaseError("GAS候補の依頼の状態を確認できません．")
             if not self.db.execute(
                     "UPDATE jobs SET status='候補出力中' WHERE digest=?", (job_digest,)).rowcount:
                 raise sqlite3.DatabaseError("GAS候補の受付記録を確認できません．")
@@ -575,7 +575,7 @@ class Store:
             if not self.db.execute(
                     "UPDATE attempts SET state=?,effect=? WHERE attempt_id=? AND action='gas' AND state='DISPATCHING'",
                     (state, effect, attempt_id)).rowcount:
-                raise sqlite3.DatabaseError("GAS候補の試行履歴を確定できません．")
+                raise sqlite3.DatabaseError("GAS候補の依頼の記録を確定できません．")
             if not self.db.execute(
                     "UPDATE jobs SET status=? WHERE digest=?", (status, job_digest)).rowcount:
                 raise sqlite3.DatabaseError("GAS候補の受付履歴を確定できません．")

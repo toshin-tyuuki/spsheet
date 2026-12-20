@@ -108,7 +108,7 @@ def _subset_plan(plan, prepared, selected):
     """selected_plan over verified groups, without recomputing them."""
     indices = sorted(i for group, on in zip(prepared.groups, selected, strict=True) if on for i in group)
     if not indices:
-        raise ReviewError("適用する操作を選んでください．", reason="request_invalid")
+        raise ReviewError("適用する変更を選んでください．", reason="request_invalid")
     subset = ChangePlan(plan.spreadsheet_id, plan.purpose, dict(plan.tabs),
                         [plan.changes[i] for i in indices], plan.checks)
     ids = getattr(plan, "_op_ids", range(len(plan.changes)))
@@ -490,7 +490,7 @@ class Store(access.Store):
         row = self.db.execute("SELECT owner_attempt FROM reservation_owners WHERE digest=?",
                               (digest,)).fetchone()
         if not row:
-            raise sqlite3.IntegrityError("試行の予約所有者を確認できません．")
+            raise sqlite3.IntegrityError("依頼の予約所有者を確認できません．")
         return row[0]
 
     def close_attempt(self, digest, attempt_id, status, state):
@@ -508,7 +508,7 @@ class Store(access.Store):
                 if not self.db.execute(
                         f"UPDATE attempts SET state=?,effect=? WHERE attempt_id=? AND {expected}",
                         (state, effect, attempt_id)).rowcount:
-                    raise sqlite3.DatabaseError("試行状態を確定できません．")
+                    raise sqlite3.DatabaseError("依頼の状態を確定できません．")
                 if not self.db.execute("UPDATE jobs SET status=? WHERE digest=?", (status, digest)).rowcount:
                     raise sqlite3.DatabaseError("受付状態を確定できません．")
             return True
@@ -601,7 +601,7 @@ class Store(access.Store):
                     if not authorization or history != "applied" or owner != new_append_after:
                         raise ReviewError("追記の再入力承認と対象が一致しません．", reason="approval_mismatch")
                 elif history != "none" and not (retry_of and history == "rejected"):
-                    raise ReviewError("同一の追記または未確定の予約があります．履歴を照合してください．", reason="already_submitted")
+                    raise ReviewError("同一の追記または処理中の予約があります．履歴を照合してください．", reason="already_submitted")
             elif new_append_after is not None:
                 raise ReviewError("承認対象に追記がありません．", reason="approval_mismatch")
             reservation_digest = (digest if new_append_after is not None
@@ -613,7 +613,7 @@ class Store(access.Store):
                     "INSERT INTO append_attempts VALUES(?,?,?,?)",
                     (attempt_id, plan.spreadsheet_id, append_key, int(time.time())),
             ).rowcount:
-                raise ReviewError("追記試行を記録できません．", reason="history_db")
+                raise ReviewError("追記の依頼を記録できません．", reason="history_db")
             self.db.execute("UPDATE jobs SET status=?, operations=? WHERE digest=?",
                             ("送信中・結果未確認", operations(plan), digest))
             if not self.db.execute(
@@ -621,7 +621,7 @@ class Store(access.Store):
                     "WHERE attempt_id=? AND state='REVIEW'",
                     (operation_count(plan), max((total_count or operation_count(plan))-operation_count(plan), 0),
                      attempt_id)).rowcount:
-                raise ReviewError("試行状態が変わったため送信を中止しました．", reason="history_db")
+                raise ReviewError("依頼の状態が変わったため送信を中止しました．", reason="history_db")
 
     def rejected(self, digest, plan, retry_of, attempt_id):
         """Close a send that Sheets refused. Nothing was applied, so the selection may be retried."""
@@ -638,7 +638,7 @@ class Store(access.Store):
             if not self.db.execute(
                     "UPDATE attempts SET state='REJECTED_NOT_APPLIED',effect='none' "
                     "WHERE attempt_id=? AND state='DISPATCHING'", (attempt_id,)).rowcount:
-                raise sqlite3.DatabaseError("拒否された試行状態を確認できません．")
+                raise sqlite3.DatabaseError("拒否された依頼の状態を確認できません．")
             self.release_append_reservation(attempt_id)
 
     def sent(self, digest, plan, reviewed, gid, status, attempt_id):
@@ -657,7 +657,7 @@ class Store(access.Store):
             if not self.db.execute(
                     "UPDATE attempts SET state='APPLIED',effect='applied' WHERE attempt_id=? AND state='DISPATCHING'",
                     (attempt_id,)).rowcount:
-                raise sqlite3.DatabaseError("試行履歴を確定できません．")
+                raise sqlite3.DatabaseError("依頼の記録を確定できません．")
             self.release_append_reservation(attempt_id)
 
     def mark_unrecorded(self, digest, attempt_id, *, applied):
@@ -672,7 +672,7 @@ class Store(access.Store):
                     "UPDATE attempts SET state='HISTORY_PENDING',effect=? "
                     "WHERE attempt_id=? AND state IN ('DISPATCHING','HISTORY_PENDING')",
                     ("applied" if applied else "none", attempt_id)).rowcount:
-                raise sqlite3.DatabaseError("試行状態を確認できません．")
+                raise sqlite3.DatabaseError("依頼の状態を確認できません．")
             if not self.db.execute("UPDATE jobs SET status=? WHERE digest=?", (status, digest)).rowcount:
                 raise sqlite3.DatabaseError("受付記録を確認できません．")
 
@@ -789,7 +789,7 @@ class Session:
             raise ReviewError(outcome.REASONS["selection_changed"], reason="selection_changed")
         self.approved_count = count
         if not self.store.update_attempt_selection(self.attempt_id, count, total - count):
-            raise ReviewError("試行の選択件数を確定できません．", reason="history_db")
+            raise ReviewError("依頼の選択件数を確定できません．", reason="history_db")
 
     def applied(self, gid):
         chosen, reviewed = self.submitted
@@ -898,7 +898,7 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
 
     def unknown(reason):
         store.close_attempt(digest, attempt_id, "結果未確認", "UNKNOWN")
-        return result("unknown", "結果未確認", reason, "dispatch")
+        return result("unknown", "結果不明", reason, "dispatch")
 
     def show_manual_review(http, reviewed=None):
         from .cli import review
@@ -947,7 +947,7 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
         session.stage = "prepare"
         http = connect()
         if not store.transition_attempt(attempt_id, "PREPARED", "REVIEW"):
-            raise ReviewError("試行状態を確認できません．", reason="history_db")
+            raise ReviewError("依頼の状態を確認できません．", reason="history_db")
         if decision != "許可" or require_review:
             groups = session.prepared.groups if session.prepared is not None else approval_groups(
                 plan, _analysis_cache=session.formula_analyses)

@@ -46,15 +46,20 @@ def review_page(lines, query="", page=0):
 
 
 def group_caption(plan, current, group, index, danger, rejected_groups):
-    """One picker row: original operation IDs, explicit labels and live tab titles."""
+    """One picker row: a 変更 heading from the original operation numbers, explicit labels, tab titles."""
     names = list(dict.fromkeys(current.tab_title(plan.changes[i]["sheet"]) for i in group))
     labels = list(dict.fromkeys(plan.changes[i]["group"] for i in group if "group" in plan.changes[i]))
     caption = "・".join(labels + names)
-    caption = (caption[:31] + "…" if len(caption) > 32 else caption) + f"（{len(group)}）"
+    caption = caption[:31] + "…" if len(caption) > 32 else caption
     prefix = "【却下済み】" if index in rejected_groups else "【削除・消去】" if danger else ""
-    numbers = [str(current.op_ids[i] + 1) for i in group]
-    ids = "・".join(numbers[:3]) + ("…" if len(numbers) > 3 else "")
-    return f"{prefix}{ids}. {caption}"
+    numbers = sorted(current.op_ids[i] + 1 for i in group)
+    if len(numbers) == 1:
+        heading = f"変更 {numbers[0]}"
+    elif numbers == list(range(numbers[0], numbers[0] + len(numbers))):
+        heading = f"変更 {numbers[0]}〜{numbers[-1]}（一緒に適用）"
+    else:
+        heading = "変更 " + "・".join(map(str, numbers)) + "（一緒に適用）"
+    return f"{prefix}{heading}．{caption}"
 
 
 def warning_banner(ticket, batch):
@@ -341,8 +346,8 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         ticket = reviewed.ticket if reviewed else None
         shown = current.approvable()
         if choosable:
-            count = sum(len(g) for g, on in zip(groups, current.selected) if on)
-            summary.configure(text=f"選択 {count} / {len(plan.changes)} 操作")
+            count = sum(1 for on in current.selected if on)
+            summary.configure(text=f"選択 {count} / {len(groups)} 件")
         warn_banner.pack_forget()
         if shown and ticket and ticket.warnings:
             danger, text = warning_banner(ticket, batch)
@@ -603,7 +608,7 @@ def choose_plan():
 
 
 RETRY_ON_RECEIVER = ("再確認は受信側の端末で人が実行してください．"
-                     "受信プロセスと同じフォルダで，受信方式の設定がない端末から spsheet-write retry を実行します．")
+                     "受信プロセスと同じフォルダで，受信プロセスの設定がない端末から spsheet-write retry を実行します．")
 
 
 def send(proposal, *, require_review=False, project=None, retry=False, new_append_after=None):
@@ -630,15 +635,23 @@ def execute_local(proposal, *, require_review, project, report=print, retry=Fals
             outcome = engine.process(store, proposal, google.writer, require_review=require_review,
                                      project=project, retry=retry,
                                      new_append_after=new_append_after)
-        message = f"実行結果　{outcome.message}"
+        message = f"結果　{outcome.message}"
         if outcome.reason:
             message += f"　理由: {results.REASONS[outcome.reason]}"
         if outcome.unselected_count and outcome.effect in ("applied", "exported"):
-            message += f"　選択 {outcome.selected_count} 件，未選択 {outcome.unselected_count} 件"
+            selected_shown, unselected_shown = outcome.selected_count, outcome.unselected_count
+            if isinstance(proposal, ChangePlan) and outcome.applied_ops:
+                # Report the picker rows applied, not the operations inside them; the
+                # JSON counts (selected_count / proposed_count) stay operation-based.
+                all_groups = approval_groups(proposal)
+                group_of = {op + 1: at for at, group in enumerate(all_groups) for op in group}
+                selected_shown = len({group_of[op] for op in outcome.applied_ops if op in group_of})
+                unselected_shown = len(all_groups) - selected_shown
+            message += f"　選択 {selected_shown} 件，未選択 {unselected_shown} 件"
         if outcome.applied_ops:
             message += "　適用した原案番号 " + ", ".join(map(str, outcome.applied_ops))
         if outcome.grant_result in ("failed", "conflict"):
-            message += "　今後の許可は保存されていません．今回の操作は再送しないでください．"
+            message += "　今後の許可は保存されていません．今回の変更は再送しないでください．"
         if outcome.stage:
             message += f"　段階: {results.STAGES[outcome.stage]}"
         code = results.finish(outcome)
@@ -687,8 +700,8 @@ def _main(argv, *, expected_ref=None):
     plan.add_argument("--result-format", choices=("json",), help="機械可読の結果を1行で表示")
     projects.add_project_option(plan)
     delivery = plan.add_mutually_exclusive_group()
-    delivery.add_argument("--send", action="store_true", help="許可設定に従って変更案を実行する")
-    delivery.add_argument("--send-for-review", action="store_true", help="許可済みの変更も，今回は人の確認を経て実行する")
+    delivery.add_argument("--send", action="store_true", help="許可設定に従って変更案を適用する")
+    delivery.add_argument("--send-for-review", action="store_true", help="許可済みの変更も，今回は人の確認を経て適用する")
     plan.description = "--changes と -o が必須です．GASの変更案には --project も必要です．"
     plan.add_argument("--changes", required=True, help="Sheets または GAS の変更案を記述したJSONファイル．既存タブの固定範囲・表示・タブ色には sheet_id:番号 を使えます．checks には照合専用の範囲を指定します")
     plan.add_argument("-o", "--output", required=True,
@@ -700,8 +713,8 @@ def _main(argv, *, expected_ref=None):
     retry_parser = commands.add_parser("retry", help="適用前に停止した変更の再確認，または人による追記の再入力")
     retry_parser.add_argument("file", type=Path, help="前回と同じ提案ファイル")
     retry_parser.add_argument("--new-append", action="store_true",
-                              help="--after-attempt と併用し，指定した試行で適用済みの追記と同じ内容を人が再入力する")
-    retry_parser.add_argument("--after-attempt", help="直前に適用した追記の試行IDを指定します（--new-append と併用）")
+                              help="--after-attempt と併用し，指定した依頼で適用済みの追記と同じ内容を人が再入力する")
+    retry_parser.add_argument("--after-attempt", help="直前に適用した追記の履歴IDを指定します（--new-append と併用）")
     plan_json = results.request_ref.get() is not None and argv[:1] == ["plan"]
     if plan_json:
         import contextlib
@@ -759,7 +772,7 @@ def _main(argv, *, expected_ref=None):
                 except ReviewError as exc:
                     if results.request_ref.get() is None:
                         raise
-                    hint = ("受信方式でGAS変更案を作成するには，--verify で得た public_artifact_ref.sha256 "
+                    hint = ("受信プロセスを使ってGASの変更案を作成するには，--verify で得た public_artifact_ref.sha256 "
                             "を下書きの manifest に指定してください．"
                             if exc.reason == "write_arguments_invalid" else None)
                     return results.finish(results.Outcome("invalid", reason=exc.reason, stage="prepare",
@@ -777,10 +790,16 @@ def _main(argv, *, expected_ref=None):
                 parser.error("提案ファイルを読み書きできません．")
             if isinstance(proposal, GasPlan):
                 names = "・".join(dict.fromkeys(edit["file"] for edit in proposal.edits))
-                print(f"GASの変更案 {len(proposal.edits)} 件（{names}）")
+                print(f"GASの変更 {len(proposal.edits)} 件（{names}）")
             else:
-                count = sum(destructive(item, proposal.tabs) for item in proposal.changes)
-                print(f"変更案 {len(proposal.changes)} 件（削除・消去を含む操作 {count} 件）")
+                try:
+                    change_groups = approval_groups(proposal)
+                except Exception as exc:  # Display counts only: fall back to one row per change.
+                    access.record_error(exc)
+                    change_groups = [[index] for index in range(len(proposal.changes))]
+                count = sum(any(destructive(proposal.changes[i], proposal.tabs) for i in group)
+                            for group in change_groups)
+                print(f"変更 {len(change_groups)} 件（削除・消去を含む {count} 件）")
             print(f"提案の保存先　{path.resolve()}")
         else:
             path = args["file"]

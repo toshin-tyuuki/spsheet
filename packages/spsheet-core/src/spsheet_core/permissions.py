@@ -24,12 +24,16 @@ def date(seconds):
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(seconds))
 
 
+DISCLOSURE_LIMITED = "シート名や文字を伏せる"
+DISCLOSURE_FULL = "シート名や文字も渡す"
+
+
 def _disclosure_label(level):
-    return "詳細" if level == "full" else "限定"
+    return DISCLOSURE_FULL if level == "full" else DISCLOSURE_LIMITED
 
 
 def _disclosure_code(label):
-    return "full" if label == "詳細" else "limited"
+    return "full" if label == DISCLOSURE_FULL else "limited"
 
 
 def _shown_mode(action, mode, until, *, now=None):
@@ -71,7 +75,7 @@ def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tab
     footer.pack(side="bottom", fill="x", pady=(10, 0))
     ui.divider(outer, side="bottom", pady=(8, 0))
 
-    ttk.Label(outer, text="自動取得・追記を許可する範囲", style="Subtitle.TLabel").pack(anchor="w")
+    ttk.Label(outer, text="確認なしで取得・追記できる範囲", style="Subtitle.TLabel").pack(anchor="w")
     ttk.Label(
         outer,
         text="許可はタブIDで保存するため，タブ名の変更後も対象を特定できます．",
@@ -89,8 +93,8 @@ def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tab
     tree = ttk.Treeview(table_frame, name="scope_tree", columns=("type", "target"), show="headings", height=7)
     tree.heading("type", text="操作", anchor="w")
     tree.heading("target", text="タブと範囲", anchor="w")
-    tree.column("type", width=155, stretch=False)
-    tree.column("target", width=440)
+    tree.column("type", width=205, stretch=False)
+    tree.column("target", width=390)
     ui.scroll_when_needed(tree)
     tree.pack(side="left", fill="both", expand=True)
 
@@ -103,7 +107,7 @@ def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tab
         rows.clear()
         for gid, row, first, last in sorted(scope_headers):
             key = tree.insert("", "end", values=(
-                "見出しの自動取得",
+                "登録した範囲を確認なしで取得",
                 f"{tab_label(gid)}　{access_scopes.column_label(first)}{row}:{access_scopes.column_label(last)}{row}",
             ))
             rows[key] = ("header", (gid, row, first, last))
@@ -351,7 +355,7 @@ class PermissionEditor(ttk.Frame):
         # Disclosure & scopes section
         if self.store is not None:
             if not self.future:
-                disc_box = ttk.LabelFrame(box, text="構造・GAS取得の開示設定", padding=(12, 8))
+                disc_box = ttk.LabelFrame(box, text="構造・GAS取得でAIに渡す範囲", padding=(12, 8))
                 disc_box.pack(fill="x", pady=(0, 10))
 
                 def selector(label, value, pady):
@@ -359,29 +363,29 @@ class PermissionEditor(ttk.Frame):
                     row.pack(fill="x", pady=pady)
                     ttk.Label(row, text=label).pack(side="left")
                     choice = tk.StringVar(self, value=_disclosure_label(value))
-                    combo = ttk.Combobox(row, textvariable=choice, state="readonly", width=12,
-                                         values=("限定", "詳細"))
+                    combo = ttk.Combobox(row, textvariable=choice, state="readonly", width=18,
+                                         values=(DISCLOSURE_LIMITED, DISCLOSURE_FULL))
                     combo.pack(side="right")
                     combo.bind("<<ComboboxSelected>>", self._sync_disclosure_ui)
                     return choice, combo
 
                 self.disclosure_choice, _ = selector(
-                    "管理上の開示上限（詳細を許可できる最大範囲）", self.policy_snapshot.ceiling, 2)
+                    "渡せる範囲の上限（「シート名や文字も渡す」を許可するか）", self.policy_snapshot.ceiling, 2)
                 self.auto_disclosure_choice, self.auto_disclosure_control = selector(
-                    "自動取得時の既定レベル（確認なしで取得するとき）", self.policy_snapshot.auto, (6, 2))
+                    "確認なしで取得するときに渡す範囲", self.policy_snapshot.auto, (6, 2))
 
                 self.disclosure_hint = ttk.Label(disc_box, style="Hint.TLabel", wraplength=530)
                 self.disclosure_hint.pack(anchor="w", pady=(6, 0))
                 ui.wrap_to(self.disclosure_hint, disc_box, 28)
                 self._sync_disclosure_ui()
 
-            scope_box = ttk.LabelFrame(box, text="見出し自動取得・追記の許可範囲", padding=(12, 8))
+            scope_box = ttk.LabelFrame(box, text="確認なしで取得・追記できる範囲", padding=(12, 8))
             scope_box.pack(fill="x", pady=(0, 10))
             scope_row = ttk.Frame(scope_box)
             scope_row.pack(fill="x")
             self.scope_summary_var = tk.StringVar(self)
             ttk.Label(scope_row, textvariable=self.scope_summary_var).pack(side="left")
-            ttk.Button(scope_row, text="見出し・追記の範囲を設定", command=self.edit_scopes).pack(side="right")
+            ttk.Button(scope_row, text="取得・追記できる範囲を設定", command=self.edit_scopes).pack(side="right")
             self.scope_detail_var = tk.StringVar(self)
             scope_detail = ttk.Label(scope_box, textvariable=self.scope_detail_var, style="Hint.TLabel",
                                      wraplength=530, justify="left")
@@ -433,21 +437,21 @@ class PermissionEditor(ttk.Frame):
             return
         limit = _disclosure_code(self.disclosure_choice.get())
         if limit == "limited":
-            self.auto_disclosure_choice.set("限定")
+            self.auto_disclosure_choice.set(DISCLOSURE_LIMITED)
             self.auto_disclosure_control.configure(state="disabled")
             self.disclosure_hint.configure(
-                text="シート名，数式内の文字列，設定値を伏せます．構造の取得時は，確認画面で今回だけ「詳細」を選べます．"
+                text="シート名，数式内の文字列，設定値を伏せます．構造の取得時は，確認画面で今回だけ「シート名や文字も渡す」を選べます．"
             )
         else:
             self.auto_disclosure_control.configure(state="readonly")
             auto = _disclosure_code(self.auto_disclosure_choice.get())
             if auto == "full":
                 self.disclosure_hint.configure(
-                    text="構造の自動取得にもシート名，数式内の文字列，設定値を含めます．通常のセル値は含めません．"
+                    text="確認なしで構造を取得するときにもシート名，数式内の文字列，設定値を含めます．通常のセル値は含めません．"
                 )
             else:
                 self.disclosure_hint.configure(
-                    text="自動取得には「限定」を使います．確認画面では「詳細」も選べます．"
+                    text="確認なしで取得するときには「シート名や文字を伏せる」を使います．確認画面では「シート名や文字も渡す」も選べます．"
                 )
 
     def _refresh_scope_summary(self):
@@ -467,7 +471,7 @@ class PermissionEditor(ttk.Frame):
             lines.append(f"追記：{name}")
         if a_count > 3:
             lines.append(f"  ほか追記 {a_count - 3} 件")
-        self.scope_detail_var.set("\n".join(lines) if lines else "未登録（見出し自動取得や追記を許可する場合に登録します）")
+        self.scope_detail_var.set("\n".join(lines) if lines else "未登録（確認なしで取得や追記を許可する場合に登録します）")
 
     def update_cached_tabs(self, tabs, *, title=None):
         self.cached_tabs = list(tabs)
@@ -596,9 +600,9 @@ class PermissionEditor(ttk.Frame):
         changes = [name for name in sorted(before.keys() | after.keys()) if before.get(name) != after.get(name)]
         details = "変更された許可項目　" + ("，".join(LABELS.get(name, name) for name in changes) if changes else "なし")
         if base.ceiling != current.ceiling:
-            details += f"\n開示上限　{_disclosure_label(base.ceiling)} → {_disclosure_label(current.ceiling)}"
+            details += f"\n渡せる範囲の上限　{_disclosure_label(base.ceiling)} → {_disclosure_label(current.ceiling)}"
         if base.auto != current.auto:
-            details += f"\n自動取得の既定　{_disclosure_label(base.auto)} → {_disclosure_label(current.auto)}"
+            details += f"\n確認なしで取得するときに渡す範囲　{_disclosure_label(base.auto)} → {_disclosure_label(current.auto)}"
         if base.header_ranges != current.header_ranges:
             details += "\n見出し範囲　変更あり"
         if base.append_tabs != current.append_tabs:
@@ -638,7 +642,7 @@ class PermissionEditor(ttk.Frame):
         scopes_changed = "headers" in changed or "append_tabs" in changed
         if self.store is not None and not revoke:
             for action, scope, error in (
-                ("header", self.header_values, "見出しの自動取得を許可するには，対象範囲を登録してください．"),
+                ("header", self.header_values, "確認なしで取得を許可するには，対象範囲を登録してください．"),
                 ("append", self.append_values, "追記を許可するには，対象タブを登録してください．"),
             ):
                 if self.controls[action].get() == "許可" and not scope:
@@ -674,9 +678,9 @@ class PermissionEditor(ttk.Frame):
                 lines.append("追記タブ")
                 lines.extend(f"  {tab_name(gid)}（タブID {gid}）" for gid in sorted(self.append_values))
             if "ceiling" in changed:
-                lines.append(f"開示上限　{_disclosure_label(changed['ceiling'])}")
+                lines.append(f"渡せる範囲の上限　{_disclosure_label(changed['ceiling'])}")
             if "auto" in changed:
-                lines.append(f"自動取得時の既定レベル　{_disclosure_label(changed['auto'])}")
+                lines.append(f"確認なしで取得するときに渡す範囲　{_disclosure_label(changed['auto'])}")
             prompt = "今回の適用に成功した後，次の設定を保存しますか？" if self.future else "次の設定を保存しますか？"
             if not messagebox.askyesno("設定の確認", prompt + "\n\n" + "\n".join(lines),
                                        parent=self.winfo_toplevel(), default="no"):

@@ -170,12 +170,12 @@ class OnDemandTest(OfflineProject):
             self.assertTrue(basis["confirmed"])
             self.assertTrue(basis["detail_requested"])
             self.assertNotIn(request[-1], json.dumps(basis, ensure_ascii=False))
-            self.assertIn("詳細（人が確認", attempt_notes(self.store, attempt))
+            self.assertIn("渡す（人が確認", attempt_notes(self.store, attempt))
             self.assertEqual(read.main(self.request), 0)
             self.assertEqual(fetch.call_args.args[1].disclosure, "limited")
             automatic, = self.store.db.execute("SELECT attempt_id FROM publication_intents WHERE attempt_id<>?",
                                                 (attempt,)).fetchone()
-            self.assertIn("限定（自動取得", attempt_notes(self.store, automatic))
+            self.assertIn("伏せる（確認なしで取得", attempt_notes(self.store, automatic))
             choose.return_value = None
             self.assertNotEqual(read.main(request), 0)
             self.store.update(SID, {"structure": ("禁止", 0)})

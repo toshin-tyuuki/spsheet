@@ -35,15 +35,15 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
     if reviewed_cells:
         ttk.Label(card, text=f"結合する共有済みセル　{reviewed_cells.name}", style="CardHint.TLabel",
                   wraplength=540).pack(anchor="w", pady=(2, 0))
-    limit_label = "詳細" if maximum == "full" else "限定"
-    auto_label = "詳細" if auto_level == "full" else "限定"
+    limit_label = perm._disclosure_label(maximum)
+    auto_label = perm._disclosure_label(auto_level)
     ttk.Label(
         card,
-        text=f"現在の管理設定　開示上限：{limit_label}　／　自動取得時の既定：{auto_label}",
+        text=f"現在の管理設定　渡せる範囲の上限：{limit_label}　／　確認なしで取得するときに渡す範囲：{auto_label}",
         style="CardHint.TLabel", wraplength=540,
     ).pack(anchor="w", pady=(4, 0))
     if detail_reason:
-        ttk.Label(card, text=f"AIが今回だけ詳細を求める理由（AIの記述）　{detail_reason}",
+        ttk.Label(card, text=f"AIが今回だけシート名や文字も渡すことを求める理由（AIの記述）　{detail_reason}",
                   wraplength=540).pack(anchor="w", pady=(4, 0))
     for label in card.winfo_children():
         ui.wrap_to(label, card, 28)
@@ -54,12 +54,12 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
     choice = tk.StringVar(root, value="limited")
     ttk.Radiobutton(
         level_box,
-        text="限定（今回のみ）　シート名，数式内の文字列，設定値を伏せる",
+        text="シート名や文字を伏せる（今回のみ）　シート名，数式内の文字列，設定値が対象",
         variable=choice, value="limited",
     ).pack(anchor="w")
     ttk.Radiobutton(
         level_box,
-        text="詳細（今回のみ）　シート名，数式内の文字列，設定値も含める",
+        text="シート名や文字も渡す（今回のみ）　シート名，数式内の文字列，設定値も含める",
         variable=choice, value="full",
     ).pack(anchor="w", pady=(5, 0))
 
@@ -74,7 +74,7 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
     update_limit_var = tk.BooleanVar(root, value=False)
     auto_grant_var = tk.StringVar(root, value="once")
     grant_duration_var = tk.StringVar(root, value="30日")
-    auto_default_var = tk.StringVar(root, value="詳細" if auto_level == "full" else "限定")
+    auto_default_var = tk.StringVar(root, value=perm._disclosure_label(auto_level))
     limit_check = None
     auto_default_combo = None
     grant_dur_combo = None
@@ -105,7 +105,7 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
         grant_row.pack(fill="x", pady=(4, 0))
         ttk.Radiobutton(
             grant_row, variable=auto_grant_var, value="allow",
-            text="今後の構造取得を自動で許可する",
+            text="今後の構造取得を確認せずに許可する",
         ).pack(side="left")
         ttk.Label(grant_row, text="期限", style="Hint.TLabel").pack(side="left", padx=(10, 4))
         grant_dur_combo = ttk.Combobox(
@@ -113,10 +113,10 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
             values=tuple(perm.DURATIONS),
         )
         grant_dur_combo.pack(side="left")
-        ttk.Label(grant_row, text="自動取得の既定", style="Hint.TLabel").pack(side="left", padx=(10, 4))
+        ttk.Label(grant_row, text="確認なしで渡す範囲", style="Hint.TLabel").pack(side="left", padx=(10, 4))
         auto_default_combo = ttk.Combobox(
-            grant_row, textvariable=auto_default_var, state="readonly", width=6,
-            values=("限定", "詳細"),
+            grant_row, textvariable=auto_default_var, state="readonly", width=18,
+            values=(perm.DISCLOSURE_LIMITED, perm.DISCLOSURE_FULL),
         )
         auto_default_combo.pack(side="left")
 
@@ -138,28 +138,28 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
         if limit_check is not None:
             if selected == "full" and maximum != "full":
                 limit_check.configure(
-                    text="次回以降の選択肢として，このファイルの開示上限も「詳細」に更新する",
+                    text="次回以降の選択肢として，このファイルの渡せる範囲の上限も「シート名や文字も渡す」に更新する",
                     state="normal",
                 )
             elif selected == "limited" and maximum == "full":
                 limit_check.configure(
-                    text="このファイルの開示上限を「限定」に引き下げる（外したままなら上限「詳細」を維持）",
+                    text="このファイルの渡せる範囲の上限を「シート名や文字を伏せる」に引き下げる（外したままなら上限「シート名や文字も渡す」を維持）",
                     state="normal",
                 )
             else:
                 if update_limit_var.get():
                     update_limit_var.set(False)
                 limit_check.configure(
-                    text=f"管理上の開示上限は現在「{limit_label}」のまま維持します",
+                    text=f"管理上の渡せる範囲の上限は現在「{limit_label}」のまま維持します",
                     state="disabled",
                 )
         if grant_dur_combo is not None and auto_default_combo is not None:
             allowing = auto_grant_var.get() == "allow"
             summary = []
             if update_limit_var.get():
-                summary.append("上限を" + ("詳細" if selected == "full" else "限定") + "に変更")
+                summary.append("上限を" + perm._disclosure_label(selected) + "に変更")
             if allowing:
-                summary.append(f"自動取得 {auto_default_var.get()}・{grant_duration_var.get()}")
+                summary.append(f"確認なしで取得 {auto_default_var.get()}・{grant_duration_var.get()}")
             toggle.configure(text=("− " if policy_box.winfo_manager() else "＋ ") +
                              "次回以降の設定" + ("　" + " / ".join(summary) if summary else ""))
             grant_dur_combo.configure(state="readonly" if allowing else "disabled")
@@ -167,8 +167,8 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
             if not allowing:
                 auto_default_combo.configure(state="disabled")
             elif future_limit != "full":
-                if auto_default_var.get() != "限定":
-                    auto_default_var.set("限定")
+                if auto_default_var.get() != perm.DISCLOSURE_LIMITED:
+                    auto_default_var.set(perm.DISCLOSURE_LIMITED)
                 auto_default_combo.configure(state="disabled")
             else:
                 auto_default_combo.configure(state="readonly")
@@ -219,7 +219,7 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
                 if auto_grant_var.get() == "allow":
                     grant = ("許可", perm.expiry(grant_duration_var.get()))
                     effective_limit = update_limit or maximum
-                    auto_pref = "full" if (effective_limit == "full" and auto_default_var.get() == "詳細") else "limited"
+                    auto_pref = "full" if (effective_limit == "full" and auto_default_var.get() == perm.DISCLOSURE_FULL) else "limited"
             result = {
                 "disclosure": selected,
                 "update_limit": update_limit,

@@ -330,7 +330,7 @@ class RemoteGasAndDiagnosticsTest(OfflineProject):
         self.assertEqual(code, 2)
         self.assertEqual((data["status"], data["reason"], data["stage"], data["safe_next"]),
                          ("invalid", "write_arguments_invalid", "prepare", "correct_arguments"))
-        self.assertIn("2 件目：", data["hint"])
+        self.assertIn("変更 2：", data["hint"])
         self.assertIn("A1:C5", data["hint"])
         self.assertNotIn(canary, json.dumps(data, ensure_ascii=False))
         self.assertNotIn(canary, err)

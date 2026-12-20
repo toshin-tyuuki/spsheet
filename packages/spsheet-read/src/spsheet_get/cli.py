@@ -12,7 +12,7 @@ COMMANDS = {
     "review-output": "人が共有前にファイルの内容を確認",
     "show": "既定出力の概要やシートごとの内容を表示",
     "check": "値を表示せずに既定出力の形式か判定",
-    "dependencies": "Python・構造JSON・GAS manifestを統合した依存関係台帳を作成（Googleに接続しない）",
+    "dependencies": "Python・構造JSON・GAS manifestを統合した依存関係の一覧を作成（Googleに接続しない）",
 }
 
 

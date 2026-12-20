@@ -211,7 +211,7 @@ class GasChangeTest(OfflineProject):
         store = self.history()
         with store.db:
             self.assertEqual(store.db.execute("UPDATE publication_intents SET state='PENDING'").rowcount, 1)
-        with self.assertRaisesRegex(ValueError, "未確定"):
+        with self.assertRaisesRegex(ValueError, "確定していません"):
             gas._folder(self.project, self.label)
         code, seen = self.apply(path)
         self.assertNotEqual(code, 0)

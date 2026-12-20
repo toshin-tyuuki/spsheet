@@ -61,10 +61,10 @@ _GAS_TARGET_KINDS = {
 LIMITS = [
     "Pythonは実行せず，構文だけを解析する．動的に組み立てたIDやメソッド名は未解決として残る．",
     "Gitの作業ツリーではなくHEADの内容を読むため，未コミットの変更は反映されない．",
-    "構造JSONの見出しと承認済みセル値は台帳に含めない．未知の項目にある参照は検出できない．",
+    "構造JSONの見出しと承認済みセル値は依存関係の一覧に含めない．未知の項目にある参照は検出できない．",
     "GAS manifestの記録との照合は行わない．ファイルとmanifest内のダイジェストの一致だけを確認する．",
     "GASはmanifestに掲載されたファイルとreferencesだけが対象です．manifestに掲載されていないファイルの参照は検出できません．",
-    "提案コマンドは実行しない．取得するかどうかと開示範囲は既存の依頼で人が決める．",
+    "提案コマンドは実行しない．取得するかどうかとAIに渡す範囲は既存の依頼で人が決める．",
 ]
 
 
@@ -708,7 +708,7 @@ def load_structure(given, source_id=None):
         book_id = book.get("spreadsheet_id") if isinstance(book.get("spreadsheet_id"), str) else None
         if book_id:
             if book_id in seen_books:
-                raise ValueError("同じブックの構造が重複しています．1つの世代だけを指定してください．")
+                raise ValueError("同じブックの構造が重複しています．1つの構造だけを指定してください．")
             seen_books.add(book_id)
             keys.add(book_id)
         names = set()
@@ -1013,7 +1013,7 @@ class _Proposer:
     def propose_book_not_included(self, entry, target, missing_reason):
         if self.limited_inputs:
             self.propose("manual-check", target,
-                         "限定開示の構造だけでは実IDと照合できないため入力不足です．"
+                         "シート名や文字を伏せた構造だけでは実IDと照合できないため入力不足です．"
                          "推測で対応付けず，実IDの構造を入力するか人と確認してください．",
                          None, entry)
         else:
@@ -1021,7 +1021,7 @@ class _Proposer:
 
     def propose_pseudonym_book(self, entry, target):
         self.propose("manual-check", target,
-                     "限定開示の仮名のブックで，実IDを特定できません．仮名では取得を依頼できないため，"
+                     "シート名や文字を伏せた構造の仮名のブックでは，実IDを特定できません．仮名では取得を依頼できないため，"
                      "推測で対応付けず，入力不足として実IDの構造を入力するか人と確認してください．",
                      None, entry)
 
@@ -1063,7 +1063,7 @@ class _Proposer:
             if _is_real_id(spreadsheet) and spreadsheet not in self.structure_keys:
                 self.propose_book_not_included(entry, spreadsheet,
                                           "Pythonから参照するブックの構造が入力にありません．"
-                                          "必要なら既存の依頼で構造を取得してから台帳を作り直してください．")
+                                          "必要なら既存の依頼で構造を取得してから依存関係の一覧を作り直してください．")
             elif _is_pseudonym_book(spreadsheet):
                 if self.pseudonym_info(entry) is None:
                     self.propose_pseudonym_book(entry, spreadsheet)
@@ -1089,7 +1089,7 @@ class _Proposer:
                 self.propose("manual-check", None, reason, None, entry)
             else:
                 reason = ("IDが設定や引数から決まり，静的には特定できません．認証情報は読まず，"
-                          "値の出所を人と確認して対象を特定してから台帳を作り直してください．")
+                          "値の出所を人と確認して対象を特定してから依存関係の一覧を作り直してください．")
                 env_names = detail.get("env_names")
                 if env_names:
                     reason += f"使われている環境変数名: {', '.join(env_names)}．"
@@ -1133,10 +1133,10 @@ class _Proposer:
             if not entry["resolved"] and not pseudonym_matched \
                     and not pseudonym_sheet_missing:
                 if entry["api"] == "get_worksheet":
-                    reason = ("タブをインデックスで選択する参照です．台帳ではタブ名を"
+                    reason = ("タブをインデックスで選択する参照です．依存関係の一覧ではタブ名を"
                               "特定できないため，そのインデックスがどのタブか人と確認してください．")
                 elif entry["api"] == "get_worksheet_by_id":
-                    reason = ("タブをタブIDで選択する参照です．台帳ではタブ名を"
+                    reason = ("タブをタブIDで選択する参照です．依存関係の一覧ではタブ名を"
                               "特定できないため，そのタブIDがどのタブか人と確認してください．")
                 elif entry["api"] in ("batchGet", "batch_get", "batchClear",
                                       "batchUpdate", "batch_update") \
@@ -1203,7 +1203,7 @@ class _Proposer:
         if _is_real_id(spreadsheet) and spreadsheet not in self.structure_keys:
             self.propose_book_not_included(entry, spreadsheet,
                                       "GASから参照するブックの構造が入力にありません．"
-                                      "必要なら既存の依頼で構造を取得してから台帳を作り直してください．")
+                                      "必要なら既存の依頼で構造を取得してから依存関係の一覧を作り直してください．")
         elif _is_pseudonym_book(spreadsheet) and self.pseudonym_info(entry) is None:
             self.propose_pseudonym_book(entry, spreadsheet)
 
@@ -1215,13 +1215,13 @@ class _Proposer:
             if detail.get("unparsed"):
                 if _is_real_id(spreadsheet):
                     self.propose("request-structure-detail", spreadsheet,
-                            "解析できなかった数式があります．必要なら今回だけ詳細開示を依頼し，台帳を作り直してください．",
-                            self.command_for(spreadsheet, "依存関係の台帳で解析できなかった数式を確認するため"),
+                            "解析できなかった数式があります．必要なら今回だけシート名や文字も渡すよう依頼し，依存関係の一覧を作り直してください．",
+                            self.command_for(spreadsheet, "依存関係の一覧で解析できなかった数式を確認するため"),
                             entry)
                 else:
                     self.propose("manual-check", spreadsheet,
                             "解析できなかった数式があります．対象範囲を特定できていないため，"
-                            "詳細開示の可否も含めて人と確認してください．", None, entry)
+                            "シート名や文字も渡すかどうかも含めて人と確認してください．", None, entry)
             elif detail.get("resolution") == "Ambiguous":
                 self.propose("manual-check", spreadsheet,
                         "参照先が複数候補で確定できないセルがあります．候補を同一視せず，"
@@ -1232,7 +1232,7 @@ class _Proposer:
                         None, entry)
         elif category == "dynamic":
             self.propose("manual-check", spreadsheet,
-                    "動的参照があります．値を確かめる必要がある場合だけ，対象範囲を決めて既存の依頼で開示してください．",
+                    "動的参照があります．値を確かめる必要がある場合だけ，対象範囲を決めて既存の依頼でAIに渡してください．",
                     None, entry)
         elif category in {"reference", "setting"}:
             if _is_unconfirmed_sheet(entry["sheet"]):
@@ -1304,7 +1304,7 @@ def main(argv=None, prog=None) -> int:
         sys.stderr.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(
         prog=prog,
-        description="指定したPythonリポジトリ・構造JSON・GAS manifestから依存関係台帳をまとめます．"
+        description="指定したPythonリポジトリ・構造JSON・GAS manifestから依存関係の一覧をまとめます．"
                     "Googleには接続せずPythonは実行しません．提案は実行せず，取得は既存の依頼で行います．")
     parser.add_argument("--python-repo", action="append", default=[], metavar="PATH",
                         help="信頼するローカルGitクローン．HEADの追跡.pyだけを静的解析（複数可）")
@@ -1322,7 +1322,7 @@ def main(argv=None, prog=None) -> int:
         try:
             projects.component(args.project)
         except ValueError as exc:
-            print(f"台帳を作成できません: {exc}", file=sys.stderr)
+            print(f"依存関係の一覧を作成できません: {exc}", file=sys.stderr)
             return 2
     if args.output:
         # Refuse an existing or uncreatable destination before scanning any
@@ -1331,11 +1331,11 @@ def main(argv=None, prog=None) -> int:
         # folders behind when a later input error aborts the build.
         output_path = Path(args.output)
         if output_path.is_symlink() or output_path.exists():
-            print("台帳を作成できません: 保存先は既存のファイルです．新しい名前を指定してください．",
+            print("依存関係の一覧を作成できません: 保存先は既存のファイルです．新しい名前を指定してください．",
                   file=sys.stderr)
             return 2
         if not output_path.parent.is_dir():
-            print("台帳を作成できません: 保存先を作成できませんでした．", file=sys.stderr)
+            print("依存関係の一覧を作成できません: 保存先を作成できませんでした．", file=sys.stderr)
             return 2
     try:
         sources, entries, inventory, structure_keys = [], [], {}, set()
@@ -1355,7 +1355,7 @@ def main(argv=None, prog=None) -> int:
             entries.extend(found)
             for key, info in books.items():
                 if key in inventory:
-                    raise ValueError("同じブックの構造が複数指定されています．1つの世代だけを指定してください．")
+                    raise ValueError("同じブックの構造が複数指定されています．1つの構造だけを指定してください．")
                 inventory[key] = info
             structure_keys.update(keys)
         for given in args.gas_manifest:
@@ -1368,18 +1368,18 @@ def main(argv=None, prog=None) -> int:
             try:
                 projects.write_new(Path(args.output), text.encode("utf-8"))
             except FileExistsError:
-                print("台帳を作成できません: 保存先は既存のファイルです．新しい名前を指定してください．",
+                print("依存関係の一覧を作成できません: 保存先は既存のファイルです．新しい名前を指定してください．",
                       file=sys.stderr)
                 return 2
             except OSError:
-                print("台帳を作成できません: 保存先を作成できませんでした．", file=sys.stderr)
+                print("依存関係の一覧を作成できません: 保存先を作成できませんでした．", file=sys.stderr)
                 return 2
             print(f"依存関係 {ledger['summary']['dependencies']} 件，"
                   f"提案 {ledger['summary']['proposals']} 件を保存しました．")
         else:
             sys.stdout.write(text)
     except ValueError as exc:
-        print(f"台帳を作成できません: {exc}", file=sys.stderr)
+        print(f"依存関係の一覧を作成できません: {exc}", file=sys.stderr)
         return 2
     return 0
 

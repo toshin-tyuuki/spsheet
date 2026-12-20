@@ -1029,7 +1029,7 @@ class AutoTest(unittest.TestCase):
         second = other.claim(plan(*selected.changes, dict(ADD, rows=5)))
         second_attempt = other.attempt_for(second)
         other.transition_attempt(second_attempt, "PREPARED", "REVIEW")
-        with self.assertRaisesRegex(ReviewError, "追記または未確定"):
+        with self.assertRaisesRegex(ReviewError, "追記または処理中"):
             other.start_send(second, selected, attempt_id=second_attempt)
         self.assertEqual(other.attempt(second_attempt)[6], "REVIEW")
         self.assertIsNone(self.store.claim(selected))
@@ -1149,14 +1149,14 @@ class AutoTest(unittest.TestCase):
             return original_finish(shell, value)
 
         cases = (
-            ("見送る", None, None, "見送り", "DECLINED", 1),
-            ("照合失敗", ConnectionError("private-canary"), None, "適用前に停止", "ABORTED_PRE_SEND", 1),
-            ("送信拒否", None, self.rejection(400), "送信拒否", "REJECTED_NOT_APPLIED", 1),
-            ("結果不明", None, TimeoutError(), "結果未確認", "UNKNOWN", 3),
+            ("見送る", None, None, "見送り", "見送り", "DECLINED", 1),
+            ("照合失敗", ConnectionError("private-canary"), None, "適用前に停止", "適用前に停止", "ABORTED_PRE_SEND", 1),
+            ("送信拒否", None, self.rejection(400), "送信拒否", "送信拒否", "REJECTED_NOT_APPLIED", 1),
+            ("結果不明", None, TimeoutError(), "結果不明", "結果未確認", "UNKNOWN", 3),
         )
         with patch.object(tk.Tk, "mainloop", drive), patch.object(
                 TaskReviewShell, "finish", capture_before_finish):
-            for clicks, check_error, send_error, label, state, exit_code in cases:
+            for clicks, check_error, send_error, label, stored, state, exit_code in cases:
                 with self.subTest(clicks=clicks):
                     shown.clear()
                     busy_close_disabled.clear()
@@ -1175,7 +1175,7 @@ class AutoTest(unittest.TestCase):
                     raise_first(errors)
                     self.assertTrue(shown, "確認画面が操作結果を表示して終了する")
                     self.assertIn(label, reports[-1])
-                    self.assertEqual(store.history()[0][2], label)
+                    self.assertEqual(store.history()[0][2], stored)
                     self.assertEqual(store.db.execute("SELECT state FROM attempts").fetchall(), [(state,)])
                     self.assertEqual(code, exit_code)
                     self.assertEqual(self.http.batch_update.call_count, int(send_error is not None))
