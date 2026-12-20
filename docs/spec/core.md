@@ -42,27 +42,32 @@ unit: core
 
 〔コード: core/access.py:364–419，core/access_scopes.py，core/projects.py，read/publication.py〕
 
-`projects.direct` は検査対象のシンボリックリンクとジャンクションを拒否する．`projects.component` は非文字列も拒否する．`_private_file` は非メモリの履歴DB，`errors.log`，`execution.lock` について同じリンク検査に加え，既存ハードリンクも拒否する．`exclusive` は拡張エラーコードを含めて `exc.sqlite_errorcode & 0xFF` を `SQLITE_BUSY`・`SQLITE_LOCKED` と照合する．`access.run` は保存領域の作成前後に検査する．〔コード: core/projects.py:11-24，core/access.py:113,755-779〕
+`PermissionEditor` を保存先なし（`store=None`）で開く場合は，読み込み時点の表示モード（期限切れと常時確認を反映した `_loaded_modes`）を `_rule_modes` に固定する．画面を開いている間に許可の期限が来ても基準は変えず，未変更判定と保存時の変更集合にも固定値を使うため，期限切れだけでは未変更の許可を延長しない．保存先がある場合は `snapshot_policy` の版を基準に `compare_update` で競合と期限切れを判定する．〔コード: core/permissions.py の _shown_mode・_loaded_modes・PermissionEditor.__init__・_baseline_mode・_edited・save〕
+
+`projects.direct` は検査対象のシンボリックリンクとジャンクションを拒否する．`projects.component` は非文字列も拒否する．`_private_file` は非メモリの履歴DB，`errors.log`，`execution.lock` について同じリンク検査に加え，既存ハードリンクも拒否する．`exclusive` は拡張エラーコードを含めて `exc.sqlite_errorcode & 0xFF` を `SQLITE_BUSY`・`SQLITE_LOCKED` と照合する．`access.run` は保存領域の作成前後に検査する．`projects.write_new` は同じフォルダの一時ファイルへ書いて `fsync` してから公開し，既存の同名ファイルを上書きしない（Windowsは `rename` の失敗，POSIXは `link` の失敗で止まる）．仮名生成情報の移出はデータを生成してからこの経路で `0o600` を指定して公開する．〔コード: core/projects.py:11-24，97-116，core/access.py:113,755-779，auto/cli.py の save_project_pseudonyms〕
 
 ## 3. 永続化と復旧
 <!-- section: core-ledger -->
 
-`Store` は接続時に `PRAGMA foreign_keys = ON` を有効化（`attempts(attempt_id)` への `REFERENCES` を宣言する `gas_candidate_intents`，`append_attempts`，`new_append_authorizations`，`publication_intents`，`attempt_reasons`，`attempt_stages` の6テーブルに適用）し，空のDBを `BEGIN IMMEDIATE` で初期化して SQLite の `user_version` を7に設定する．既存DBを開く場合は版7であることを確認する．形式が違う場合は変更せずに拒否し，初期化に失敗した場合は接続を閉じて例外を返す．`find_attempt` は同一秒の試行を安定して選ぶため `ORDER BY created DESC, attempt_id DESC` とする．v6（v0.6.0）からの更新には一度限りの移行スクリプトを使う．〔コード: core/access.py:148-163,261-284,592-596〕
+`Store`（`access.Store` を基底とし，書き込み側はその派生クラスを使う）は接続時に `PRAGMA foreign_keys = ON` を有効化（`attempts(attempt_id)` への `REFERENCES` を宣言する `gas_candidate_intents`，`append_attempts`，`new_append_authorizations`，`publication_intents`，`attempt_reasons`，`attempt_stages` の6テーブルに適用）し，空のDBを `BEGIN IMMEDIATE` で初期化して SQLite の `user_version` を7に設定する．補助表（`write_vetoes`・`write_veto_labels`・`write_veto_members`・`retry_attempts`）の定義は `AUXILIARY_DDL` 一箇所にあり，新規DBではスキーマの一部として作成する．既存のv7 DBを開く場合は `_ensure_auxiliary_tables()` が欠落した補助表だけを追加し，既存の行は保つ．版が7でなく空DBでもない場合は変更せずに拒否し，初期化に失敗した場合は接続を閉じて例外を返す．却下の記録・一覧・解除も基底クラスが持つ（`reject_read`・`read_vetoed`・`list_vetoes`・`veto_labels`・`restore_veto`．`restore_veto` はラベル・メンバー・本体の行を1トランザクションで削除し，削除できたかを返す）．`find_attempt` は同一秒の試行を安定して選ぶため `ORDER BY created DESC, attempt_id DESC` とする．移行は一度限りのスクリプト（`scripts/migrate_v5_to_v6.py`，`scripts/migrate_v6_to_v7.py`）で行い，共通の整合性検査は `scripts/_history_check.py` にある．v5→v6は現行スキーマの雛形（`access.Store(":memory:")`）から再構築して版6で止めるため，続けてv6→v7の移行が必要である．v6→v7のスクリプト自体は補助表を追加せず，バックアップを取ってテーブルと件数が移行前後で一致することを確認したうえで版番号だけを7へ更新する．補助表がないv6 DBでは，次に `Store` で開いたときに欠落分が追加される．〔コード: core/access.py:149-169,187-222,255-330，scripts/migrate_v5_to_v6.py，scripts/migrate_v6_to_v7.py，scripts/_history_check.py〕
 
 | 記録 | 対応関係 | 確認する記録 |
 |---|---|---|
 | `jobs`，`attempts` | 受付済みの変更と個々の試行．依頼，変更案，試行の識別子 | 再確認のたびに新しい試行を作る |
 | `reservation_owners`，`append_reservations` | 選択した操作や追記内容を，予約した試行に紐づける | 一部だけ適用した場合は元の変更案と選択した操作の両方を確認する |
 | `write_vetoes`，`write_veto_members`，`write_veto_labels` | 却下したSheetsの変更の組と各組に含まれる操作，GASの編集，読み取り却下（`read:structure`，`read:gas`），管理画面に出す却下内容の要約（補助表のDDLは版付きスキーマに含まれ，`access.Store._ensure_auxiliary_tables()` が接続時に欠落分を作成） | 管理画面から解除するまで再依頼を止める．要約は人の画面だけに表示．v6→v7移行でも保持 |
+| `retry_attempts` | 再試行の試行と元の提案指紋の対応 | v6→v7移行スクリプトでは作らず，次に `Store` で開いたときに欠落分として追加する |
 | `publication_intents` | 案件識別子，種別，相対位置，ダイジェスト，判断根拠と状態 | 公開予定の記録と公開完了の記録を区別する |
 | `gas_candidate_intents` | 試行，候補識別子，候補ダイジェスト，元世代 | 配置処理が中断した場合の照合材料 |
 | `attempt_reasons`，`attempt_stages` | 試行と理由・処理段階 | 画面の説明と機械可読形式の結果を結ぶ |
 
 〔コード: core/access.py:181,210,420,459,549，write/engine.py:76–91，read/publication.py〕
 
+管理画面の一覧表示は `management_reads` の読取モデルで一括取得する．`overview` はブック一覧（`books`・`jobs`・`rules`・`headers`・`appends`・`disclosures`・`managed`・`attempts` の和集合とタイトル），全規則，開示設定，一時停止の4クエリでブックごとの表示用要約（`PolicySnapshot`）を作る．この要約は表示専用で版は0であり，`compare_update` の期待版として使わない．`vetoed_attempt_ids` は理由が `vetoed` の試行IDを1クエリで集め，履歴の表示と検索で行ごとに引かない．〔コード: core/management_reads.py，auto/cli.py の search_history・refresh_lists_only・refresh〕
+
 ### 3.1 依頼者に返す情報
 
-`Outcome.project` は内部の試行記録から依頼者に返す項目（`spsheet.result/7`）を選ぶ．`json_requested` は `--` より前の `--result-format=json` または連続する `--result-format json` のみに反応する．応答には依頼照合番号 `request_ref` を含める．内部の試行IDは返さない．`phase=terminal` は応答の終了を表す．変更や公開の結果は `effect`，履歴の確定状況は `history`，次の対応は `safe_next` で確認する．読み取りで共有しなかったセルの位置は `denied_cells` と `skipped_cells`，書き込みで却下した操作は `denied_ops` として返す．確認画面の任意の申し送り（旧BR 023 仕様）は [feedback.py](../../packages/spsheet-core/src/spsheet_core/feedback.py) で検証する（1件につき1行で500文字以内，合計4,000文字以内，`target` は全体 `0` または1始まりの個別番号．Sheets変更では組にかかわらず操作単位）．`outcome.run_json` でも `notes.validate` を通し，共有・承認・見送り・却下を明示した同一 `request_ref` の `feedback` だけで返して履歴DBには保存しない（`Esc`/×は破棄確認のみ）．〔コード: core/outcome.py の Outcome.project・json_requested・run_json，core/feedback.py〕
+`Outcome.project` は内部の試行記録から依頼者に返す項目（`spsheet.result/7`）を選ぶ．`json_requested` は `--` より前の `--result-format=json` または連続する `--result-format json` のみに反応する．応答には依頼照合番号 `request_ref` を含める．内部の試行IDは返さない．`phase=terminal` は応答の終了を表す．変更や公開の結果は `effect`，履歴の確定状況は `history`，次の対応は `safe_next` で確認する．読み取りで共有しなかったセルの位置は `denied_cells` と `skipped_cells`，書き込みで却下した操作は `denied_ops` として返す．確認画面の任意の申し送り（旧BR 023 仕様）は [feedback.py](../../packages/spsheet-core/src/spsheet_core/feedback.py) で検証する（1件につき1行で500文字以内，合計4,000文字以内，`target` は全体 `0` または1始まりの個別番号．Sheets変更では組にかかわらず操作単位）．`outcome.run_json` でも `notes.validate` を通し，共有・承認・見送り・却下を明示した同一 `request_ref` の `feedback` だけで返して履歴DBには保存しない（`Esc`/×は破棄確認のみ）．`run_json` は結果が確定（`finish`）した後に例外・`KeyboardInterrupt` が出ても確定済みの結果と終了コードを保持し，例外は `stage="execute"` で記録する．確定前の例外では `unknown` を返し，確定前の `SystemExit` は終了コードから結果を決めるが，確定後の `SystemExit` では確定済みの結果を優先する．申し送りが不正で `validate` に失敗した場合も結果と終了コードは変えず，`feedback` だけを除いて記録する．投影は1回だけ作り，`invalid` 時のヒント表示とJSON出力で同じ内容を使う．受信方式の送信側（`receiver.submit`）も，受け取った `feedback` が不正か操作数を超える対象を指す場合は `stage="reconcile"` で記録して除き，結果自体は保持する．〔コード: core/outcome.py の Outcome.project・json_requested・run_json・resolved，core/feedback.py，core/receiver.py の submit〕
 
 | 状況 | 応答の例 | 解釈 |
 |---|---|---|
@@ -79,15 +84,17 @@ unit: core
 
 | テスト | 変更後に確認する事象 |
 |---|---|
-| [test_access.py](../../tests/test_access.py) | 旧DBの保全と初期化失敗時のロールバック，処理開始後の例外分類，保存先のリンク・ハードリンク拒否 |
+| [test_access.py](../../tests/test_access.py) | 旧DBの保全と初期化失敗時のロールバック，補助表が欠落した既存v7 DBへの追加と行の保持，`restore_veto` による却下解除，処理開始後の例外分類，保存先のリンク・ハードリンク拒否 |
 | [test_guard.py](../../tests/test_guard.py) | 合成イベントの構文解析，通常・開発モードの保護判定，拒否時に入力本文を出さないこと |
 | [test_inventory.py](../../tests/test_inventory.py) | Drive列挙がメタデータに限ること，親IDと実行状況の照合，内容を取得しないこと，既存ファイルへの保存拒否 |
-| [test_migrate_v6_to_v7.py](../../tests/test_migrate_v6_to_v7.py) | v6→v7移行での設定・履歴・却下記録の保持とバックアップ |
+| [test_migrate_v6_to_v7.py](../../tests/test_migrate_v6_to_v7.py) | v6→v7移行での設定・履歴・却下記録の保持とバックアップ，補助表がないv6 DBの移行後に `Store` で開いて欠落表を追加すること |
 | [test_policy_snapshot.py](../../tests/test_policy_snapshot.py) | 版と設定の同時取得，未編集の期限切れ設定の保持 |
 | [test_sheets_contract.py](../../tests/test_sheets_contract.py) | 応答不一致時の非成功，送信回数 |
-| [test_typed_results.py](../../tests/test_typed_results.py) | 公開結果・見送り/却下位置・申し送りと機械応答の整合 |
+| [test_typed_results.py](../../tests/test_typed_results.py) | 公開結果・見送り/却下位置・申し送りと機械応答の整合，確定後の例外・`SystemExit`・不正な申し送りで結果を保持すること |
+| [test_policy_ui.py](../../tests/test_policy_ui.py) | 保存先なしの表示で期限切れを「確認」とし，開いている間に期限が来ても基準を固定して未変更の許可を延長しないこと |
+| [test_manage.py](../../tests/test_manage.py) | `management_reads.overview` の4クエリの一括取得と表示要約の一致，履歴検索での却下理由の一括取得 |
 
-〔コード: tests/test_access.py，tests/test_guard.py，tests/test_inventory.py，tests/test_migrate_v6_to_v7.py，tests/test_policy_snapshot.py，tests/test_sheets_contract.py，tests/test_typed_results.py〕
+〔コード: tests/test_access.py，tests/test_guard.py，tests/test_inventory.py，tests/test_migrate_v6_to_v7.py，tests/test_policy_snapshot.py，tests/test_policy_ui.py，tests/test_sheets_contract.py，tests/test_typed_results.py，tests/test_manage.py〕
 
 ## 5. AI操作の実行前保護
 <!-- section: core-guard -->
