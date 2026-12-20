@@ -53,7 +53,7 @@ unit: core
 |---|---|---|
 | `jobs`，`attempts` | 受付済みの変更と個々の試行．依頼，変更案，試行の識別子 | 再確認のたびに新しい試行を作る |
 | `reservation_owners`，`append_reservations` | 選択した操作や追記内容を，予約した試行に紐づける | 一部だけ適用した場合は元の変更案と選択した操作の両方を確認する |
-| `write_vetoes`，`write_veto_members`，`write_veto_labels` | 却下したSheetsの変更の組と各組に含まれる操作，GASの編集，読み取り却下（`read:structure`，`read:gas`），管理画面に出す却下内容の要約（`write_vetoes` と `write_veto_labels` のDDLは `access.Store._ensure_veto_tables()` で共有） | 管理画面から解除するまで再依頼を止める．要約は人の画面だけに表示．v6→v7移行でも保持 |
+| `write_vetoes`，`write_veto_members`，`write_veto_labels` | 却下したSheetsの変更の組と各組に含まれる操作，GASの編集，読み取り却下（`read:structure`，`read:gas`），管理画面に出す却下内容の要約（補助表のDDLは版付きスキーマに含まれ，`access.Store._ensure_auxiliary_tables()` が接続時に欠落分を作成） | 管理画面から解除するまで再依頼を止める．要約は人の画面だけに表示．v6→v7移行でも保持 |
 | `publication_intents` | 案件識別子，種別，相対位置，ダイジェスト，判断根拠と状態 | 公開予定の記録と公開完了の記録を区別する |
 | `gas_candidate_intents` | 試行，候補識別子，候補ダイジェスト，元世代 | 配置処理が中断した場合の照合材料 |
 | `attempt_reasons`，`attempt_stages` | 試行と理由・処理段階 | 画面の説明と機械可読形式の結果を結ぶ |

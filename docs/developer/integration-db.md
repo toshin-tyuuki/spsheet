@@ -1,6 +1,6 @@
 # 履歴DBの更新と復旧
 
-履歴，許可設定，変更の試行記録は `history.sqlite` に保存し，GAS公開世代の記録は `releases.sqlite` に保存する．`history.sqlite` の現行スキーマはv7である．空のDBだけを初期化する．旧版のDBは変更せず，依頼を受け付ける前に処理を止める．
+履歴，許可設定，変更の試行記録は `history.sqlite` に保存し，GAS公開世代の記録は `releases.sqlite` に保存する．`history.sqlite` の現行スキーマはv7である．空のDBだけを版付きスキーマで初期化する．既存のv7 DBでは，欠けた補助表（却下と再試行の表）だけを空で作成し，既存の行は書き換えない．旧版（v5・v6）のDBは変更せず，依頼を受け付ける前に処理を止める．
 
 ## 更新時の手順
 
@@ -43,7 +43,7 @@ uv run --locked --no-sync python scripts/migrate_v5_to_v6.py
 停止済みであることを確認し，`yes` と入力する．[移行スクリプト](../../scripts/migrate_v5_to_v6.py)はホームの `.spsheet-auto/history.sqlite` だけを対象にする．処理中は管理画面やほかのコマンドを開かない．
 
 - v0.5.1のv5に対応する．許可・禁止，履歴，送信予約，再確認の記録，公開の記録を引き継ぐ．旧版の設定変更を制限していたトリガーと専用設定は引き継がない．`releases.sqlite`，案件のファイル，GASの原本や候補には触れない．
-- SQLiteで旧DBのコピーを作り，現行の初期化処理から得たテーブル定義で履歴DBを作り直す．件数と整合性の検査が終わるまで変更を確定しない．成功時は `.spsheet-auto/backup-v5-…/history.sqlite` の保存先が表示される．このファイルには許可設定と履歴が含まれるため，共有しない．
+- SQLiteで旧DBのコピーを作り，現行coreスキーマのテーブル定義（`access.Store` の初期化で得る定義）で履歴DBを作り直す．移行先には却下と再試行の補助表も含まれるが，移行元のv5に無い表は空で作られ，移行元にある `retry_attempts` の内容は引き継ぐ．補助表の例外一覧（`POST_V5_TABLES`）は移行入力の検証に必要な間は残す．件数と整合性の検査が終わるまで変更を確定しない．成功時は `.spsheet-auto/backup-v5-…/history.sqlite` の保存先が表示される．このファイルには許可設定と履歴が含まれるため，共有しない．
 - **移行を拒否された場合**は，処理中の依頼の有無，元のDBの版，表示された理由を確認する．古い追記キー，旧形式の提案との対応記録，持ち主の試行を特定できない予約などは，v6で重複を判定できないため移行しない．該当行を消してやり直さず，旧環境で履歴と適用先を照合する．
 - **処理が途中で止まった場合**は，作業用の `incomplete.sqlite` を復元に使わない．旧DBを戻す前に，移行が確定したか，その後の依頼がないかを確認する．
 
@@ -57,7 +57,7 @@ v5からv6への移行後は，続けてv6からv7へ移す．両方の移行後
 
 ## 保存される状態
 
-- 接続時（`access.Store.__init__`）に `PRAGMA foreign_keys = ON` を有効化する（`attempts(attempt_id)` への `REFERENCES` を宣言する `gas_candidate_intents`，`append_attempts`，`new_append_authorizations`，`publication_intents`，`attempt_reasons`，`attempt_stages` の6テーブルに適用）．`write_vetoes` と `write_veto_labels` のDDLは `access.Store._ensure_veto_tables()` で共有する．
+- 接続時（`access.Store.__init__`）に `PRAGMA foreign_keys = ON` を有効化する（`attempts(attempt_id)` への `REFERENCES` を宣言する `gas_candidate_intents`，`append_attempts`，`new_append_authorizations`，`publication_intents`，`attempt_reasons`，`attempt_stages` の6テーブルに適用）．却下と再試行の補助表（`write_vetoes`，`write_veto_labels`，`write_veto_members`，`retry_attempts`）は版付きスキーマに含まれ，接続時に `access.Store._ensure_auxiliary_tables()` が欠落分だけを作成する（既存v7への表追加であり，旧版DBには適用されない）．却下一覧・表示要約・解除（`list_vetoes`，`veto_labels`，`restore_veto`）もcoreのStoreが持つ．
 - `find_attempt` は同一秒の試行を安定して並べるため `ORDER BY created DESC, attempt_id DESC` で引く．SQLiteのビジー・ロック判定は拡張エラーコードを含め `exc.sqlite_errorcode & 0xFF` を `SQLITE_BUSY`・`SQLITE_LOCKED` と照合する．
 - 権限にはブックごとの版と全体版を持つ．保存時は読み取った両方の版を比較し，競合があれば草稿を保って保存を止める．期限が自然に切れた許可は，別項目の保存で延長・再付与されない．
 - 試行記録にはID，提案参照，ブック，操作種別，選択件数，状態と安全な結果分類を保存する．セル値，数式，GAS本文，送信payloadは保存しない．

@@ -97,7 +97,8 @@ class AutoTest(unittest.TestCase):
         allowed, denied = self.store.without_vetoed_groups(renamed)
         self.assertEqual((len(allowed.changes), denied), (1, [1]))
         self.assertEqual(list(self.store.veto_labels(SID).values()), ["入力：add"])  # For the person's release list.
-        self.store.restore_groups(renamed, [1])
+        for digest, _ in self.store.list_vetoes(SID):  # Production release path.
+            self.assertTrue(self.store.restore_veto(SID, digest))
         self.assertEqual(self.store.blocked_groups(renamed), [])
         self.assertEqual(self.store.veto_labels(SID), {})
 
@@ -114,7 +115,8 @@ class AutoTest(unittest.TestCase):
         merged = ChangePlan(SID, "説明", {}, [a, b, op("add", "集計", rows=10, cols=2, group="together")])
         self.assertEqual(self.store.blocked_groups(merged), [(1, (1, 2, 3))])
         self.assertEqual(self.store.blocked_groups(ChangePlan("different-book" * 3, "説明", {}, [b])), [])
-        self.store.restore_groups(original, [1])
+        for digest, _ in self.store.list_vetoes(SID):  # Production release path.
+            self.assertTrue(self.store.restore_veto(SID, digest))
         self.assertEqual(self.store.blocked_groups(split), [])
 
     def test_mixed_veto_only_sends_unblocked_groups(self):
@@ -140,6 +142,109 @@ class AutoTest(unittest.TestCase):
         [(digest, _)] = self.store.list_vetoes(SID)
         self.assertTrue(self.store.restore_veto(SID, digest))
         self.assertEqual(self.store.gas_vetoes(SID, [b]), [])
+
+    def test_read_or_gas_veto_alone_never_recomputes_groups(self):
+        # A1 acceptance: 2 groups, structure veto present -> approval_groups once.
+        proposal = plan(op("add", "設定", rows=10, cols=2, group="one"),
+                        op("write", "明細", range="A1",
+                           values=[[{"formula": "='設定'!A1"}]], group="one"),
+                        op("add", "入力", rows=10, cols=2, group="two"))
+        self.store.reject_read(SID, "structure")
+        with patch.object(engine, "approval_groups", wraps=engine.approval_groups) as groups:
+            self.assertEqual(self.store.blocked_groups(proposal), [])
+            self.assertEqual(self.store.blocked_groups(proposal), [])
+            allowed, denied = self.store.without_vetoed_groups(proposal)
+            self.assertIs(allowed, proposal)
+            self.assertEqual(denied, [])
+        self.assertEqual(groups.call_count, 1)
+        # A GAS edit veto alone must not trigger the legacy fingerprint path either.
+        gas_book = "gas-book-for-veto-test"
+        self.store.reject_gas_edits(gas_book, [{"file": "Code.gs", "old": "f();", "new": "g();"}], [1])
+        gas_plan = ChangePlan(gas_book, "説明", {"明細": 0}, [
+            op("add", "設定", rows=10, cols=2, group="one"),
+            op("write", "明細", range="A1", values=[[{"formula": "='設定'!A1"}]], group="one"),
+            op("add", "入力", rows=10, cols=2, group="two"),
+        ])
+        with patch.object(engine, "approval_groups", wraps=engine.approval_groups) as groups:
+            self.assertEqual(self.store.blocked_groups(gas_plan), [])
+        self.assertEqual(groups.call_count, 1)
+
+    def test_legacy_sheets_veto_without_members_still_blocks(self):
+        proposal = plan(op("add", "設定", rows=10, cols=2, group="one"),
+                        op("add", "入力", rows=10, cols=2, group="two"))
+        legacy_digest = engine.fingerprint(selected_plan(proposal, approval_groups(proposal), [True, False]))
+        with self.store.db:
+            self.store.db.execute("INSERT INTO write_vetoes VALUES(?,?,1)", (SID, legacy_digest))
+            self.store.db.execute("INSERT INTO write_veto_labels VALUES(?,?,?)",
+                                  (SID, legacy_digest, "設定：add"))
+        self.assertEqual(self.store.blocked_groups(proposal), [(1, (1,))])
+        # A missing label (oldest records) is still matched by fingerprint.
+        with self.store.db:
+            self.store.db.execute("DELETE FROM write_veto_labels WHERE digest=?", (legacy_digest,))
+        self.assertEqual(self.store.blocked_groups(proposal), [(1, (1,))])
+        self.assertTrue(self.store.restore_veto(SID, legacy_digest))
+        self.assertEqual(self.store.blocked_groups(proposal), [])
+        # A sheet literally named GAS keeps its legacy veto: its operation
+        # label is not a GAS file label, so format checks must not drop it.
+        gas_named = plan(op("add", "GAS", rows=10, cols=2, group="one"),
+                         op("add", "入力", rows=10, cols=2, group="two"))
+        gas_digest = engine.fingerprint(selected_plan(gas_named, approval_groups(gas_named), [True, False]))
+        with self.store.db:
+            self.store.db.execute("INSERT INTO write_vetoes VALUES(?,?,1)", (SID, gas_digest))
+            self.store.db.execute("INSERT INTO write_veto_labels VALUES(?,?,?)", (SID, gas_digest, "GAS：add"))
+        self.assertEqual(self.store.blocked_groups(gas_named), [(1, (1,))])
+        self.assertTrue(self.store.restore_veto(SID, gas_digest))
+
+    def test_mutated_plan_dicts_are_rechecked(self):
+        # Acceptance 1: mutating the same plan/dicts in place must not leave a
+        # stale veto decision. The content stamp forces a rebuild.
+        proposal = plan(op("add", "設定", rows=10, cols=2, group="one"),
+                        op("add", "入力", rows=10, cols=2, group="two"))
+        self.store.reject_groups(proposal, [1])
+        self.assertEqual(self.store.blocked_groups(proposal), [(1, (1,))])
+        proposal.changes[0]["rows"] = 99  # Same dict, new content and veto key.
+        self.assertEqual(self.store.blocked_groups(proposal), [])
+        self.assertTrue(self.store.restore_veto(SID, self.store.list_vetoes(SID)[0][0]))
+
+        grouped = plan(op("add", "設定", rows=10, cols=2, group="together"),
+                       op("add", "入力", rows=10, cols=2, group="together"))
+        self.store.reject_groups(grouped, [1])
+        self.assertEqual(self.store.blocked_groups(grouped), [(1, (1, 2))])
+        grouped.changes[1]["group"] = "apart"  # Regrouping the same dicts splits the veto.
+        self.assertEqual(self.store.blocked_groups(grouped), [(1, (1,)), (2, (2,))])
+
+    def test_preparation_is_eager_before_send_and_retry_locks(self):
+        # Acceptance 2: after claim prepared the plan outside any transaction,
+        # neither start_send nor claim_retry may recompute groups under BEGIN.
+        proposal = plan(op("add", "設定", rows=10, cols=2, group="one"),
+                        op("write", "明細", range="A1",
+                           values=[[{"formula": "='設定'!A1"}]], group="one"))
+        digest = self.store.claim(proposal)
+        attempt = self.store.attempt_for(digest)
+        self.assertTrue(self.store.transition_attempt(attempt, "PREPARED", "REVIEW"))
+        self.allow("create")
+        with patch.object(engine, "approval_groups", side_effect=AssertionError("recomputed under lock")):
+            self.store.start_send(digest, proposal, attempt_id=attempt)
+            self.store.rejected(digest, proposal, None, attempt)
+            retry = self.store.claim_retry(proposal)
+        self.assertIsNotNone(retry)
+
+    def test_duplicate_reports_vetoed_retry_reason(self):
+        proposal = plan(op("add", "設定", rows=10, cols=2), ADD)
+
+        def reject_all(chosen, http, *, session, project=None):
+            session.store.reject_groups(chosen, range(1, len(approval_groups(chosen)) + 1))
+            session.decline_veto = True
+            return 1
+
+        with patch.object(cli, "review", reject_all):
+            self.assertEqual(self.process(proposal).status, "declined")
+        outcome = self.store.duplicate(proposal, retry=True)
+        self.assertEqual((outcome.status, outcome.reason), ("duplicate", "vetoed"))
+        self.assertIn("却下", outcome.message)
+        for digest, _ in self.store.list_vetoes(SID):
+            self.store.restore_veto(SID, digest)
+        self.assertEqual(self.store.duplicate(proposal).reason, "retry_available")
 
     def test_rejection_blocks_retry_until_released_then_requires_review(self):
         proposal = plan(op("add", "設定", rows=10, cols=2), ADD)

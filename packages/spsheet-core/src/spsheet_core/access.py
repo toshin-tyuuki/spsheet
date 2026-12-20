@@ -159,6 +159,11 @@ class Store:
                 if not check_history(self.db, initialize=True):
                     self._create_schema()
                     self.db.execute(f"PRAGMA user_version={HISTORY_VERSION}")
+                else:
+                    # Existing v7 files may predate the auxiliary tables in the
+                    # schema. Only missing tables are created; rows stay intact.
+                    # (Fresh files got them from _create_schema already.)
+                    self._ensure_auxiliary_tables()
         except BaseException:
             self.db.close()
             raise
@@ -175,24 +180,48 @@ class Store:
             raise ValueError("却下する取得の種類を確認してください．")
         digest = f"read:{kind}"
         with self.db:
-            self._ensure_veto_tables()
             self.db.execute("INSERT OR IGNORE INTO write_vetoes VALUES(?,?,?)", (book, digest, int(time.time())))
             self.db.execute("INSERT OR IGNORE INTO write_veto_labels VALUES(?,?,?)",
                             (book, digest, self.READ_VETOES[kind]))
 
-    def _ensure_veto_tables(self):
-        self.db.execute("""CREATE TABLE IF NOT EXISTS write_vetoes (
+    # Single source for the auxiliary table definitions. Fresh databases
+    # execute them via _create_schema; existing v7 files only gain tables
+    # that are missing, via the IF NOT EXISTS form derived from this text.
+    AUXILIARY_DDL = (
+        """CREATE TABLE write_vetoes (
             book TEXT NOT NULL, digest TEXT NOT NULL, created INTEGER NOT NULL,
-            PRIMARY KEY(book, digest)
-        )""")
-        self.db.execute("""CREATE TABLE IF NOT EXISTS write_veto_labels (
+            PRIMARY KEY(book, digest))""",
+        """CREATE TABLE write_veto_labels (
             book TEXT NOT NULL, digest TEXT NOT NULL, summary TEXT NOT NULL,
-            PRIMARY KEY(book, digest)
-        )""")
+            PRIMARY KEY(book, digest))""",
+        """CREATE TABLE write_veto_members (
+            book TEXT NOT NULL, digest TEXT NOT NULL, member TEXT NOT NULL,
+            PRIMARY KEY(book, digest, member))""",
+        """CREATE TABLE retry_attempts (
+            digest TEXT PRIMARY KEY, proposal_digest TEXT NOT NULL, created INTEGER NOT NULL)""",
+    )
+
+    def _ensure_auxiliary_tables(self):
+        for sql in self.AUXILIARY_DDL:
+            self.db.execute(sql.replace("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ", 1))
+
+    def list_vetoes(self, book):
+        """Return opaque rejection identifiers and timestamps for the human dashboard."""
+        return self.db.execute("SELECT digest,created FROM write_vetoes WHERE book=? "
+                               "ORDER BY created DESC,digest", (book,)).fetchall()
+
+    def veto_labels(self, book):
+        return dict(self.db.execute("SELECT digest,summary FROM write_veto_labels WHERE book=?", (book,)))
+
+    def restore_veto(self, book, digest):
+        """Release exactly the chosen rejection, without sending any operation."""
+        with self.db:
+            self.db.execute("DELETE FROM write_veto_labels WHERE book=? AND digest=?", (book, digest))
+            self.db.execute("DELETE FROM write_veto_members WHERE book=? AND digest=?", (book, digest))
+            return bool(self.db.execute("DELETE FROM write_vetoes WHERE book=? AND digest=?",
+                                        (book, digest)).rowcount)
 
     def read_vetoed(self, book, kind):
-        if not self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='write_vetoes'").fetchone():
-            return False
         return bool(self.db.execute("SELECT 1 FROM write_vetoes WHERE book=? AND digest=?",
                                     (book, f"read:{kind}")).fetchone())
 
@@ -282,6 +311,7 @@ class Store:
                 attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id), reason TEXT NOT NULL)""",
             """CREATE TABLE attempt_stages (
                 attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id), stage TEXT NOT NULL)""",
+            *self.AUXILIARY_DDL,
         ):
             self.db.execute(sql)
         self.db.execute("INSERT INTO policy_global VALUES(1,0)")
@@ -555,9 +585,6 @@ class Store:
         return self.db.execute(
             "SELECT candidate_id,candidate_digest,base_release_id,state "
             "FROM gas_candidate_intents WHERE attempt_id=?", (attempt_id,)).fetchone()
-
-    def unresolved_attempts(self, *, book=None, ref=None, limit=50, before=None):
-        return self._history_page("unresolved", book, ref, None, limit, before=before, proposal=False)
 
     def attempt_history_page(self, *, status_class=None, book=None, ref=None, cursor=None, limit=100, matches=None):
         return self._history_page(status_class, book, ref, cursor, limit, matches=matches)

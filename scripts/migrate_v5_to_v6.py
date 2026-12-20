@@ -6,18 +6,11 @@ import sys
 import tempfile
 
 from spsheet_core import access
-from spsheet_write.engine import Store
 
-
-def check(db):
-    if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)] or db.execute(
-        "PRAGMA foreign_key_check"
-    ).fetchone():
-        raise ValueError("履歴DBの整合性を確認できません．")
-
-
-def tables(db):
-    return {name for name, in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+try:
+    from scripts._history_check import check, tables
+except ImportError:  # Run as `python scripts/migrate_v5_to_v6.py`.
+    from _history_check import check, tables
 
 
 POST_V5_TABLES = frozenset({"write_vetoes", "write_veto_members", "write_veto_labels"})
@@ -88,7 +81,7 @@ def migrate(folder):
             or not path.is_file() or path.stat().st_nlink != 1):
         raise ValueError("移行元の history.sqlite が見つからないか，リンクになっています．")
     uri = path.absolute().as_uri()
-    with access.exclusive(folder), closing(Store(":memory:").db) as template, closing(
+    with access.exclusive(folder), closing(access.Store(":memory:").db) as template, closing(
         sqlite3.connect(uri + "?mode=rw", uri=True, timeout=0)
     ) as db, db:
         db.execute("PRAGMA trusted_schema=OFF")

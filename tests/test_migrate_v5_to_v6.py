@@ -319,7 +319,7 @@ class MigrationTest(unittest.TestCase):
             self.assertEqual(store.attempt(self.meta["write_attempt"])[6], "APPLIED")
             self.assertEqual(store.attempt(self.meta["write_attempt"])[9], "applied")
             self.assertEqual(store.attempt(self.meta["append_attempt"])[6], "DISPATCHING")
-            unresolved_ids = {row[0] for row in store.unresolved_attempts(book=BOOK)}
+            unresolved_ids = {row[0] for row in store.attempt_history_page(status_class="unresolved", book=BOOK)}
             self.assertIn(self.meta["append_attempt"], unresolved_ids)
             self.assertIn(self.meta["gas_attempt"], unresolved_ids)
             self.assertEqual(store.attempt_reason(self.meta["append_attempt"]), "connection")
@@ -374,7 +374,8 @@ class MigrationTest(unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM write_veto_members").fetchone(), (0,))
             store.reject_groups(write_plan, [1])
             self.assertEqual(store.blocked_groups(write_plan), [(1, (1,))])
-            store.restore_groups(write_plan, [1])
+            for digest, _ in store.list_vetoes(BOOK):  # Production release path.
+                self.assertTrue(store.restore_veto(BOOK, digest))
             self.assertEqual(store.blocked_groups(write_plan), [])
 
     def test_read_only_installation_and_wal_v5_to_v6_to_v7(self):

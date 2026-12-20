@@ -94,7 +94,7 @@ def probe():
             notebook = find_named(root, "dashboard_tabs")
             select_tab(notebook, "tab_history")
             root.update()
-            if len(store.unresolved_attempts()) != 1:
+            if len(store.attempt_history_page(status_class="unresolved")) != 1:
                 raise AssertionError("synthetic unresolved attempt missing from management history")
             capture_tk_window(root, "v070-synthetic-permissions-unresolved-history.png")
             history = find_named(root, "history_table")

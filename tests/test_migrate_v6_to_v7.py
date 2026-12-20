@@ -48,6 +48,25 @@ class MigrationV6ToV7Test(unittest.TestCase):
         with self.assertRaises(ValueError):
             migration.migrate(self.folder)
 
+    def test_v6_without_auxiliary_tables_migrates_and_reopens(self):
+        auxiliary = ("write_vetoes", "write_veto_labels", "write_veto_members", "retry_attempts")
+        with closing(sqlite3.connect(self.path)) as db:
+            for name in auxiliary:
+                db.execute(f"DROP TABLE {name}")
+        saved = migration.migrate(self.folder)
+        with closing(sqlite3.connect(saved)) as old:
+            self.assertEqual(old.execute("PRAGMA user_version").fetchone(), (6,))
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (7,))
+            tables = {name for name, in db.execute(
+                "SELECT name FROM sqlite_schema WHERE type='table'")}
+            self.assertTrue(set(auxiliary).isdisjoint(tables))  # Migration itself adds nothing.
+        store = access.Store(self.path)
+        with closing(store.db) as db:
+            self.assertEqual(db.execute("SELECT mode FROM rules WHERE action='delete'").fetchone(), ("禁止",))
+            self.assertEqual(store.list_vetoes("book"), [])
+            self.assertEqual(db.execute("SELECT count(*) FROM retry_attempts").fetchone(), (0,))
+
     def test_unsupported_version_is_untouched(self):
         with closing(sqlite3.connect(self.path)) as db:
             db.execute("PRAGMA user_version=5")

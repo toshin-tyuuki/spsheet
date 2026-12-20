@@ -2,6 +2,7 @@
 import hashlib
 import json
 import math
+import re
 import secrets
 import sqlite3
 import time
@@ -10,7 +11,7 @@ from decimal import Decimal, InvalidOperation
 from spsheet_core import access
 from spsheet_core import outcome
 from . import sheet_review
-from .changes import ChangePlan, OPERATIONS, ReviewError, SendRejected, approval_groups, destructive, selected_plan
+from .changes import ChangePlan, OPERATIONS, ReviewError, SendRejected, approval_groups, destructive
 from .plan import proposal_fields
 
 
@@ -45,10 +46,111 @@ def fingerprint(plan):
     return _digest(_retarget(data, {k: f"sheet_id:{v}" for k, v in data["tabs"].items()}))
 
 
-def _veto_members(plan):
-    # Use the same book and stable tab identity as the reservation, without the proposal's grouping.
-    data = _retarget(proposal_fields(plan), {k: f"sheet_id:{v}" for k, v in plan.tabs.items()})
-    return tuple(map(_digest, data["changes"]))
+def _subset_fingerprint(data, indices):
+    """Fingerprint of one whole-group subset of normalized _operation_fields data."""
+    changes = [data["changes"][i] for i in indices]
+    used = {item["sheet"] for item in changes}
+    used.update(item["source"] for item in changes if item["op"] in ("pivot", "duplicate"))
+    subset = dict(data, tabs={name: gid for name, gid in data["tabs"].items() if name in used},
+                  changes=changes)
+    return _digest(_retarget(subset, {k: f"sheet_id:{v}" for k, v in subset["tabs"].items()}))
+
+
+def _plan_stamp(plan):
+    # Content stamp over everything the group/veto computation reads: book,
+    # tabs, checks and the full operation dicts (nested values and explicit
+    # group keys included). _prepare recomputes this hash-only stamp on every
+    # call, so mutating the same plan or its dicts in place is rechecked
+    # exactly as the uncached code re-read the current content.
+    return _digest([plan.spreadsheet_id, plan.tabs, plan.changes, plan.checks])
+
+
+class _Prepared:
+    """Approval groups and veto keys for one plan content, computed once, eagerly.
+
+    Formula analysis, group fingerprints and the normalized operation data
+    are plan-closed work. _prepare runs them outside any DB transaction;
+    callers then reuse the result for admission, partial selection, retry
+    and the pre-send recheck, which inside its transaction only re-reads
+    SQL rows. Nothing expensive is computed lazily under a lock: locked
+    paths either receive this object or hit the cache _prepare validated
+    by content stamp before the transaction began.
+    """
+
+    __slots__ = ("analyses", "groups", "keys", "fingerprint", "group_fingerprints", "stamp", "_base")
+
+    def __init__(self, plan, stamp=None):
+        self.analyses = {}
+        self.groups = tuple(tuple(group) for group in
+                            approval_groups(plan, _analysis_cache=self.analyses))
+        # Normalized once: full-plan fingerprint, per-operation veto keys and
+        # per-group fingerprints all derive from this single representation,
+        # with the same book and stable tab identity as the reservation.
+        base = _operation_fields(plan)
+        retargeted = _retarget(base, {k: f"sheet_id:{v}" for k, v in base["tabs"].items()})
+        self.fingerprint = _digest(retargeted)
+        self.keys = tuple(map(_digest, retargeted["changes"]))
+        self.group_fingerprints = tuple(_subset_fingerprint(base, group) for group in self.groups)
+        self._base = base
+        self.stamp = stamp if stamp is not None else _plan_stamp(plan)
+
+
+def _prepare(plan):
+    stamp = _plan_stamp(plan)
+    prepared = getattr(plan, "_prepared_veto", None)
+    if prepared is None or prepared.stamp != stamp:
+        prepared = _Prepared(plan, stamp)
+        object.__setattr__(plan, "_prepared_veto", prepared)
+    return prepared
+
+
+def _subset_plan(plan, prepared, selected):
+    """selected_plan over verified groups, without recomputing them."""
+    indices = sorted(i for group, on in zip(prepared.groups, selected, strict=True) if on for i in group)
+    if not indices:
+        raise ReviewError("適用する操作を選んでください．", reason="request_invalid")
+    subset = ChangePlan(plan.spreadsheet_id, plan.purpose, dict(plan.tabs),
+                        [plan.changes[i] for i in indices], plan.checks)
+    ids = getattr(plan, "_op_ids", range(len(plan.changes)))
+    object.__setattr__(subset, "_op_ids", tuple(ids[i] for i in indices))
+    object.__setattr__(subset, "_source_proposal", getattr(plan, "_source_proposal", plan))
+    sub = _Prepared.__new__(_Prepared)
+    sub.analyses, sub.stamp = prepared.analyses, _plan_stamp(subset)
+    sub._base = _operation_fields(subset)
+    positions = {old: new for new, old in enumerate(indices)}
+    sub.groups = tuple(tuple(positions[i] for i in group)
+                       for group, on in zip(prepared.groups, selected, strict=True) if on)
+    sub.keys = tuple(prepared.keys[i] for i in indices)
+    sub.fingerprint = _subset_fingerprint(sub._base, tuple(range(len(indices))))
+    sub.group_fingerprints = tuple(fp for fp, on in
+                                   zip(prepared.group_fingerprints, selected, strict=True) if on)
+    object.__setattr__(subset, "_prepared_veto", sub)
+    return subset
+
+
+_READ_LABELS = frozenset(access.Store.READ_VETOES.values())
+
+
+def _legacy_sheets_digest(digest, label):
+    """Whether a memberless veto row can be a pre-members Sheets fingerprint.
+
+    Past Sheets vetoes are plan fingerprints: 64 lowercase hex digits, which
+    read vetoes (``read:...``) never match. GAS edit vetoes share that hex
+    shape, so their rows are recognised by the file-label shape as well; a
+    legacy veto on a sheet literally named GAS keeps matching because an
+    operation label never looks like a file name. A missing label is treated
+    as legacy: the fingerprint comparison itself decides, at worst costing
+    the cached computation once.
+    """
+    if not re.fullmatch(r"[0-9a-f]{64}", digest):
+        return False
+    if label in _READ_LABELS:
+        return False
+    if label:
+        head, sep, rest = label.partition("：")
+        if head == "GAS" and sep and "." in rest and "：" not in rest:
+            return False
+    return True
 
 
 def classify(plan, managed):
@@ -74,66 +176,60 @@ def classify(plan, managed):
 
 
 class Store(access.Store):
-    def __init__(self, path):
-        super().__init__(path)
-        with self.db:
-            self.db.execute("""CREATE TABLE IF NOT EXISTS retry_attempts (
-                digest TEXT PRIMARY KEY, proposal_digest TEXT NOT NULL, created INTEGER NOT NULL
-            )""")
-            self._ensure_veto_tables()
-            self.db.execute("""CREATE TABLE IF NOT EXISTS write_veto_members (
-                book TEXT NOT NULL, digest TEXT NOT NULL, member TEXT NOT NULL,
-                PRIMARY KEY(book, digest, member)
-            )""")
+    """Write-side veto/group decisions. Table storage lives in access.Store."""
 
-    def blocked_groups(self, plan):
+    def blocked_groups(self, plan, _prepared=None):
         """Return vetoed approval groups and original 1-based operation IDs."""
         if not isinstance(plan, ChangePlan):
             return []
-        groups = approval_groups(plan)
+        prepared = _prepared if _prepared is not None else _prepare(plan)
         veto_rows = self.db.execute(
             "SELECT v.digest, EXISTS(SELECT 1 FROM write_veto_members m "
-            "WHERE m.book=v.book AND m.digest=v.digest) FROM write_vetoes v WHERE v.book=?",
+            "WHERE m.book=v.book AND m.digest=v.digest), l.summary "
+            "FROM write_vetoes v LEFT JOIN write_veto_labels l "
+            "ON l.book=v.book AND l.digest=v.digest WHERE v.book=?",
             (plan.spreadsheet_id,),
         ).fetchall()
-        vetoed = {digest for digest, _ in veto_rows}
-        if not vetoed:
+        if not veto_rows:
             return []
-        legacy_vetoes = any(not has_members for _, has_members in veto_rows)
         members = {row[0] for row in self.db.execute(
             "SELECT m.member FROM write_veto_members m JOIN write_vetoes v "
             "ON v.book=m.book AND v.digest=m.digest WHERE m.book=?", (plan.spreadsheet_id,))}
-        keys = _veto_members(plan)
+        legacy = {digest for digest, has_members, label in veto_rows
+                  if not has_members and _legacy_sheets_digest(digest, label)}
+        group_fingerprints = prepared.group_fingerprints if legacy else ()
         ids = getattr(plan, "_op_ids", tuple(range(len(plan.changes))))
         return [(number, tuple(int(ids[i]) + 1 for i in group))
-                for number, group in enumerate(groups, 1)
-                if any(keys[i] in members for i in group)
-                or (legacy_vetoes and fingerprint(selected_plan(plan, groups, [j == number - 1 for j in range(len(groups))])) in vetoed)]
+                for number, group in enumerate(prepared.groups, 1)
+                if any(prepared.keys[i] in members for i in group)
+                or (legacy and group_fingerprints[number - 1] in legacy)]
 
-    def without_vetoed_groups(self, plan):
-        blocked = self.blocked_groups(plan)
+    def without_vetoed_groups(self, plan, _prepared=None):
+        prepared = _prepared if _prepared is not None else (
+            _prepare(plan) if isinstance(plan, ChangePlan) else None)
+        blocked = self.blocked_groups(plan, _prepared=prepared)
         if not blocked:
             return plan, []
-        groups = approval_groups(plan)
         vetoed = {number for number, _ in blocked}
-        selected = [i + 1 not in vetoed for i in range(len(groups))]
+        selected = [i + 1 not in vetoed for i in range(len(prepared.groups))]
         denied = sorted({op for _, ops in blocked for op in ops})
         if not any(selected):
             return None, denied
-        return selected_plan(plan, groups, selected), denied
+        return _subset_plan(plan, prepared, selected), denied
 
     def reject_groups(self, plan, group_numbers):
         """Persist explicit rejection of whole dependency groups, scoped to a spreadsheet."""
         if not isinstance(plan, ChangePlan):
             raise ValueError("この変更案では変更単位の却下を利用できません．")
-        groups = approval_groups(plan)
-        if any(type(number) is not int or not 1 <= number <= len(groups) for number in group_numbers):
+        prepared = _prepare(plan)
+        if any(type(number) is not int or not 1 <= number <= len(prepared.groups) for number in group_numbers):
             raise ValueError("却下する変更を確認してください．")
-        keys = _veto_members(plan)
+        numbers = sorted(set(group_numbers))
+        group_fingerprints = prepared.group_fingerprints
         rejected = [
-            (fingerprint(selected_plan(plan, groups, [i == number - 1 for i in range(len(groups))])),
-             {keys[i] for i in groups[number - 1]})
-            for number in sorted(set(group_numbers))
+            (group_fingerprints[number - 1],
+             {prepared.keys[i] for i in prepared.groups[number - 1]})
+            for number in numbers
         ]
         with self.db:
             self.db.executemany("INSERT OR IGNORE INTO write_vetoes VALUES(?,?,?)",
@@ -144,36 +240,8 @@ class Store(access.Store):
             self.db.executemany("INSERT OR IGNORE INTO write_veto_labels VALUES(?,?,?)",
                                 [(plan.spreadsheet_id, digest,
                                   "，".join(f"{plan.changes[i]['sheet']}：{plan.changes[i]['op']}"
-                                           for i in groups[number - 1]))
-                                 for (digest, _), number in zip(rejected, sorted(set(group_numbers)))])
-
-    def restore_groups(self, plan, group_numbers):
-        """Remove explicit group rejections without sending the change."""
-        if not isinstance(plan, ChangePlan):
-            raise ValueError("この変更案では変更単位の却下を利用できません．")
-        groups = approval_groups(plan)
-        if any(type(number) is not int or not 1 <= number <= len(groups) for number in group_numbers):
-            raise ValueError("解除する変更を確認してください．")
-        digests = [fingerprint(selected_plan(plan, groups, [i == number - 1 for i in range(len(groups))]))
-                   for number in sorted(set(group_numbers))]
-        keys = [(plan.spreadsheet_id, digest) for digest in digests]
-        with self.db:
-            self.db.executemany("DELETE FROM write_veto_labels WHERE book=? AND digest=?", keys)
-            self.db.executemany("DELETE FROM write_veto_members WHERE book=? AND digest=?", keys)
-            self.db.executemany("DELETE FROM write_vetoes WHERE book=? AND digest=?", keys)
-
-    def list_vetoes(self, book):
-        """Return opaque rejection identifiers and timestamps for the human dashboard."""
-        return self.db.execute("SELECT digest,created FROM write_vetoes WHERE book=? "
-                               "ORDER BY created DESC,digest", (book,)).fetchall()
-
-    def restore_veto(self, book, digest):
-        """Release exactly the chosen rejection, without sending any operation."""
-        with self.db:
-            self.db.execute("DELETE FROM write_veto_labels WHERE book=? AND digest=?", (book, digest))
-            self.db.execute("DELETE FROM write_veto_members WHERE book=? AND digest=?", (book, digest))
-            return bool(self.db.execute("DELETE FROM write_vetoes WHERE book=? AND digest=?",
-                                        (book, digest)).rowcount)
+                                           for i in prepared.groups[number - 1]))
+                                 for (digest, _), number in zip(rejected, numbers)])
 
     def gas_vetoes(self, book, edits):
         vetoes = {digest for digest, _ in self.list_vetoes(book)}
@@ -189,9 +257,6 @@ class Store(access.Store):
             self.db.executemany("INSERT OR IGNORE INTO write_veto_labels VALUES(?,?,?)",
                                 [(book, _digest(["gas-edit", edits[i - 1]]), f"GAS：{edits[i - 1]['file']}")
                                  for i in sorted(set(numbers))])
-
-    def veto_labels(self, book):
-        return dict(self.db.execute("SELECT digest,summary FROM write_veto_labels WHERE book=?", (book,)))
 
     def required(self, plan):
         managed = set(self.db.execute("SELECT gid,name FROM managed WHERE book=?", (plan.spreadsheet_id,)))
@@ -277,7 +342,7 @@ class Store(access.Store):
         return attempt_id
 
     def claim(self, plan, book=None):
-        digest = fingerprint(plan)
+        digest = _prepare(plan).fingerprint if isinstance(plan, ChangePlan) else fingerprint(plan)
         with self.db:
             if not self.db.in_transaction:
                 self.db.execute("BEGIN IMMEDIATE")
@@ -285,32 +350,34 @@ class Store(access.Store):
                 return digest
         return None
 
-    def _vetoed(self, plan, book=None):
+    def _vetoed(self, plan, book=None, _prepared=None):
         if isinstance(plan, ChangePlan):
-            return bool(self.blocked_groups(plan))
+            return bool(self.blocked_groups(plan, _prepared=_prepared))
         return not book or bool(self.gas_vetoes(book, plan.edits))
 
-    def _retry_history(self, digest, plan=None, book=None):
-        """Read-only decision shared by duplicate guidance and the locked human retry.
+    def _retry_history_detail(self, digest, plan=None, book=None):
+        """(retryable, reason) for duplicate guidance and the locked human retry.
 
         The caller holds the execution lock. A previous review left unfinished
         by an interrupted process did not cross the dispatch boundary. A human
-        rejection stops retries until every rejection on the plan is released.
+        rejection stops retries until every rejection on the plan is released;
+        that case reports ``vetoed`` instead of the generic duplicate reason.
+        Plan-closed group work runs in _prepare, before any transaction here.
         """
         owner = self.db.execute(
             "SELECT owner_attempt FROM reservation_owners WHERE digest=?", (digest,)
         ).fetchone()
         if not owner and self.db.execute("SELECT 1 FROM reservations WHERE digest=?", (digest,)).fetchone():
-            return False
+            return False, "already_submitted"
         attempts = self.db.execute(
             "SELECT attempt_id,state,effect FROM attempts WHERE proposal_ref=?", (digest,),
         ).fetchall()
         if not attempts or (owner and not any(identifier == owner[0] for identifier, _, _ in attempts)):
-            return False
+            return False, "already_submitted"
         safe = {"PREPARED", "REVIEW", "READY", "REJECTED_NOT_APPLIED",
                 "ABORTED_PRE_SEND", "DECLINED", "NOOP"}
         if any(state not in safe or effect not in ("", "none") for _, state, effect in attempts):
-            return False
+            return False, "already_submitted"
         statuses = self.db.execute(
             """SELECT status FROM jobs
                WHERE digest=? OR digest IN
@@ -321,13 +388,18 @@ class Store(access.Store):
                      "確認中", "再確認中", "変更なし", "未適用を確認"}
         vetoes = {"却下", "一部却下", "却下済みの変更"}  # Unsent; retryable only after the human releases them.
         if any(status in vetoes for status, in statuses):
-            if plan is None or self._vetoed(plan, book):
-                return False
+            prepared = _prepare(plan) if isinstance(plan, ChangePlan) else None
+            if plan is None or self._vetoed(plan, book, prepared):
+                return False, "vetoed"
             retryable |= vetoes
-        return all(status in retryable for status, in statuses)
+        retryable_ok = all(status in retryable for status, in statuses)
+        return retryable_ok, "retry_available" if retryable_ok else "already_submitted"
+
+    def _retry_history(self, digest, plan=None, book=None):
+        return self._retry_history_detail(digest, plan, book)[0]
 
     def _only_declined(self, plan):
-        digest = fingerprint(plan)
+        digest = _prepare(plan).fingerprint if isinstance(plan, ChangePlan) else fingerprint(plan)
         attempts = self.db.execute(
             "SELECT state,effect FROM attempts WHERE proposal_ref=?", (digest,)
         ).fetchall()
@@ -335,24 +407,35 @@ class Store(access.Store):
 
     def duplicate(self, plan, *, retry=False, new_append_after=None, book=None):
         """This request has no selection, no effect and no new attempt."""
-        digest = fingerprint(plan)
-        review = not retry and new_append_after is None and self._retry_history(digest, plan, book)
+        prepared = _prepare(plan) if isinstance(plan, ChangePlan) else None
+        digest = prepared.fingerprint if prepared is not None else fingerprint(plan)
+        _retryable, why = ((False, "already_submitted") if new_append_after is not None
+                           else self._retry_history_detail(digest, plan, book))
+        review = not retry and new_append_after is None and _retryable
         if review and (keys := append_keys(plan)):
             # A numerically equivalent append may already have succeeded or be
             # unresolved even when this exact proposal failed before sending.
             history, _ = self.append_history(plan.spreadsheet_id, *keys)
             review = history in ("none", "rejected")
-        message = ("指定した適用済み追記を確認できないか，すでに使用済みです"
-                   if new_append_after is not None else
-                   "前回の状態を確認できないため，再確認できません" if retry else "受付済み")
+        if review:
+            message, reason = "受付済み", "retry_available"
+        elif why == "vetoed":
+            message = "却下済みの変更が含まれているため，再確認できません．管理画面で却下を解除してください．"
+            reason = "vetoed"
+        elif new_append_after is not None:
+            message, reason = "指定した適用済み追記を確認できないか，すでに使用済みです", "already_submitted"
+        elif retry:
+            message, reason = "前回の状態を確認できないため，再確認できません", "already_submitted"
+        else:
+            message, reason = "受付済み", "already_submitted"
         count = operation_count(plan)
         return outcome.Outcome("duplicate", message, unselected_count=count, proposed_count=count,
                                backend="gas" if hasattr(plan, "edits") else "sheets",
-                               reason="retry_available" if review else "already_submitted", stage="admission")
+                               reason=reason, stage="admission")
 
     def claim_retry(self, plan, book=None):
         """Create a human-confirmed attempt only after a known pre-send outcome."""
-        digest = fingerprint(plan)
+        digest = _prepare(plan).fingerprint if isinstance(plan, ChangePlan) else fingerprint(plan)
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             if not self._retry_history(digest, plan, book):
@@ -382,7 +465,7 @@ class Store(access.Store):
         if not keys:
             return None
         digest = "newappend-" + secrets.token_hex(24)
-        proposal_ref = fingerprint(plan)
+        proposal_ref = _prepare(plan).fingerprint
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             self.legacy_append_review(plan)  # Stop before consuming authorization if unresolved.
@@ -470,7 +553,16 @@ class Store(access.Store):
 
     def start_send(self, digest, plan, *, attempt_id, automatic=False, retry_of=None,
                    total_count=None, policy_snapshot=None, new_append_after=None, backup=False):
-        selected = fingerprint(plan)
+        # Plan-closed work (formula analysis, groups, append keys) runs here,
+        # before the transaction. Inside BEGIN IMMEDIATE only SQL rechecks run:
+        # policy revisions, veto rows and reservation ownership are re-read
+        # under the lock, so changes made during review still stop the send.
+        prepared = _prepare(plan) if isinstance(plan, ChangePlan) else None
+        selected = prepared.fingerprint if prepared is not None else fingerprint(plan)
+        try:
+            keys = append_keys(plan)
+        except (ValueError, OverflowError):
+            raise ReviewError("追記値の重複照合に失敗したため適用を中止しました．", reason="request_invalid") from None
         with self.db:
             # A manager can change grants during a review or a network read.
             # Check the final selection and reserve it under the same short lock.
@@ -490,14 +582,11 @@ class Store(access.Store):
             if verdict == "禁止" or (automatic and verdict != "許可"):
                 raise ReviewError("許可が変更されたか期限が切れました．適用を中止しました．",
                                   reason="forbidden" if verdict == "禁止" else "policy_changed")
-            if self.blocked_groups(plan):
+            if self.blocked_groups(plan, _prepared=prepared):
                 raise ReviewError("却下された変更が含まれているため，送信を中止しました．", reason="vetoed")
-            proposal_ref = fingerprint(original)
+            proposal_ref = (prepared.fingerprint if original is plan and prepared is not None
+                            else fingerprint(original))
             op_ids = selected_op_ids(plan)
-            try:
-                keys = append_keys(plan)
-            except (ValueError, OverflowError):
-                raise ReviewError("追記値の重複照合に失敗したため適用を中止しました．", reason="request_invalid") from None
             append_key = keys[0] if keys else None
             if append_key is not None:
                 if self.legacy_append_review(plan) and automatic:
@@ -667,6 +756,7 @@ class Session:
         self.approved_count = 0
         self.reviewed = None
         self.reviewed_plan = None
+        self.prepared = None
         self.formula_analyses = {}
         self.review_shell = None
         self.automatic = False
@@ -759,9 +849,15 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
     if not digest:
         return store.duplicate(plan, retry=retry, new_append_after=new_append_after)
     attempt_id = store.attempt_for(digest)
-    session = Session(store, digest, retry_of=fingerprint(plan) if retry else None,
+    session = Session(store, digest,
+                      retry_of=_prepare(plan).fingerprint if retry and isinstance(plan, ChangePlan)
+                      else fingerprint(plan) if retry else None,
                       attempt_id=attempt_id, proposal=original_plan, new_append_after=new_append_after)
-    total = session.total
+    # Admission already prepared this (possibly veto-filtered) plan outside any
+    # transaction; hand its analyses to the review so formulas parse once.
+    session.prepared = _prepare(plan) if isinstance(plan, ChangePlan) else None
+    if session.prepared is not None:
+        session.formula_analyses = session.prepared.analyses
 
     def result(status, message, reason=None, stage=None):
         selected = session.approved_count
@@ -853,7 +949,8 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
         if not store.transition_attempt(attempt_id, "PREPARED", "REVIEW"):
             raise ReviewError("試行状態を確認できません．", reason="history_db")
         if decision != "許可" or require_review:
-            groups = approval_groups(plan, _analysis_cache=session.formula_analyses)
+            groups = session.prepared.groups if session.prepared is not None else approval_groups(
+                plan, _analysis_cache=session.formula_analyses)
             if len(groups) > 1 or any(destructive(item, plan.tabs) for item in plan.changes):
                 return show_manual_review(http)
         reviewed = sheet_review.target(http, plan)

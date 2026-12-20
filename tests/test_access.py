@@ -94,6 +94,32 @@ class AccessTest(unittest.TestCase):
             self.store()
         self.assertEqual(self.store().db.execute("PRAGMA user_version").fetchone(), (7,))
 
+    def test_auxiliary_tables_join_the_schema_and_existing_v7_is_kept(self):
+        auxiliary = ("write_vetoes", "write_veto_labels", "write_veto_members", "retry_attempts")
+        store = self.store()
+        tables = {name for name, in store.db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        self.assertTrue(set(auxiliary) <= tables)
+        store.update("book", {"structure": ("許可", 0)})
+        store.reject_read("book", "gas")
+        self.assertTrue(store.read_vetoed("book", "gas"))
+        store.db.close()
+
+        # A v7 file written before the auxiliary tables joined the schema:
+        # reopening creates only the missing tables and keeps every row.
+        with closing(sqlite3.connect(self.path)) as db:
+            for name in auxiliary:
+                db.execute(f"DROP TABLE {name}")
+        reopened = self.store()
+        self.assertEqual(reopened.mode("book", "structure"), "許可")  # Existing rows survive reopening.
+        self.assertEqual(reopened.list_vetoes("book"), [])
+        self.assertFalse(reopened.read_vetoed("book", "gas"))
+        reopened.reject_read("book", "structure")
+        self.assertTrue(reopened.read_vetoed("book", "structure"))
+        [(digest, _)] = reopened.list_vetoes("book")
+        self.assertTrue(reopened.restore_veto("book", digest))
+        self.assertEqual(reopened.list_vetoes("book"), [])
+
     def test_unexpected_errors_are_logged_without_their_content(self):
         def fail(_store):
             try:
@@ -273,9 +299,9 @@ with exclusive(Path(sys.argv[1])):
         row = store.attempt(attempt)
         self.assertEqual(row[:3], (attempt, "R-" + "1" * 32, "a" * 64))
         self.assertEqual(row[6:9], ("DISPATCHING", 2, 1))
-        self.assertEqual(store.unresolved_attempts()[0], row)
+        self.assertEqual(store.attempt_history_page(status_class="unresolved")[0], row)
         self.assertTrue(store.transition_attempt(attempt, "DISPATCHING", "APPLIED", effect="applied"))
-        self.assertEqual(store.unresolved_attempts(), [])
+        self.assertEqual(store.attempt_history_page(status_class="unresolved"), [])
         second = store.create_attempt("synthetic-book", "read", request_ref="R-" + "2" * 32, state="UNKNOWN")
         self.assertEqual(store.find_attempt("R-" + "2" * 32)[0], second)
         self.assertEqual(store.attempt_history_page(status_class="unresolved", ref="R-" + "2" * 32)[0][0], second)
