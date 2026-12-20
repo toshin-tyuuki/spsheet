@@ -213,6 +213,23 @@ class RedactionTest(unittest.TestCase):
                 with self.assertRaises(OSError):
                     gas._grant_gas_reader((sample,), gas._gas_reader())
 
+    @unittest.skipUnless(os.name == "nt", "Windows ACL")
+    def test_staged_tree_grant_is_one_call_and_deny_fails_verification(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"SPSHEET_GAS_READER": "*S-1-5-11"}):
+            folder = Path(tmp) / "sources" / "demo" / "releases"
+            folder.parent.mkdir(parents=True)
+            folder.mkdir(mode=0o700)
+            for i in range(200):
+                (folder / f"{i}.gs").touch()
+            paths = (folder, *folder.iterdir())
+            with patch.object(gas.subprocess, "run", wraps=gas.subprocess.run) as run:
+                gas._grant_gas_reader(paths, gas._gas_reader(), staged_tree=True)
+                self.assertEqual(run.call_count, 1)
+            self.assertTrue(gas.verify_release_acl(paths))
+            gas.subprocess.run(["icacls.exe", str(paths[1]), "/deny", "*S-1-5-11:(R)"],
+                               capture_output=True, check=True, timeout=10)
+            self.assertFalse(gas.verify_release_acl(paths))
+
     def test_release_relative_names_reject_portability_and_prefix_collisions(self):
         for names in (("Code.gs", "code.GS"), ("é.gs", "e\u0301.gs"),
                       ("lib", "lib/Code.gs"), ("a.gs/b.js", "A.GS")):
@@ -601,6 +618,37 @@ class FolderTest(OfflineProject):
                 self.assertEqual((retained / "Code.gs").stat().st_mode & 0o777, 0o600)
         # Without the setting, the same shared tree no longer passes the strict check.
         self.assertFalse(gas.verify_release_acl(shared))
+
+    def test_reader_change_or_removal_stops_before_grant(self):
+        bundle, pseudonyms = self._publish_bundle()
+        name = "*S-1-5-11" if os.name == "nt" else gas_reader_name()
+        with patch.dict(os.environ, {"SPSHEET_GAS_READER": name}):
+            first = gas.publish(self.project, bundle, pseudonyms, publisher=lambda p, d, expose: expose())
+            with patch.object(gas, "_grant_gas_reader") as grant:
+                for replacement in ("*S-1-5-32-545", None):
+                    if replacement:
+                        if os.name != "nt":
+                            continue
+                        os.environ["SPSHEET_GAS_READER"] = replacement
+                    else:
+                        del os.environ["SPSHEET_GAS_READER"]
+                    with self.assertRaises(gas.PublicationRejected) as caught:
+                        gas.publish(self.project, bundle, pseudonyms, publisher=self.fail)
+                    self.assertEqual(caught.exception.reason, "gas_release_acl")
+                    grant.assert_not_called()
+            os.environ["SPSHEET_GAS_READER"] = name
+            self.assertTrue(gas.verify_release_acl((first, *first.rglob("*"))))
+
+    @unittest.skipUnless(os.name == "nt", "Windows ACL")
+    def test_reader_timeout_and_missing_grant_stop_publication(self):
+        bundle, pseudonyms = self._publish_bundle()
+        with patch.dict(os.environ, {"SPSHEET_GAS_READER": "*S-1-5-11"}):
+            for effect in (gas.subprocess.TimeoutExpired("icacls", 60),
+                           SimpleNamespace(returncode=0)):
+                with patch.object(gas.subprocess, "run", side_effect=[effect] * 3), \
+                        self.assertRaises(gas.PublicationRejected) as caught:
+                    gas.publish(self.project, bundle, pseudonyms, publisher=self.fail)
+                self.assertEqual(caught.exception.reason, "gas_release_acl")
 
     def test_gas_reader_empty_or_unknown_stops_publish_before_sharing(self):
         bundle, pseudonyms = self._publish_bundle()

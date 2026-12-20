@@ -121,7 +121,7 @@ class GasPlan:
         projects.write_new(path, data)
 
     def summary(self):
-        lines = [f"目的　{self.purpose}", f"共有元　sources/{self.gas}/releases/（照合済みの共有した版）"]
+        lines = [f"目的　{self.purpose}", f"共有元　sources/{self.gas}/releases/（共有記録と照合済み）"]
         for number, edit in enumerate(self.edits, 1):
             lines.append(f"変更 {number}　{edit['file']}（{'変更' if 'old' in edit else '新規'}）")
             lines += ["- " + line for line in edit.get("old", "").splitlines()]
@@ -866,7 +866,7 @@ def process(store, plan, project, *, retry=False):
         return outcome.Outcome("invalid", "GASの変更案は案件の changes/ に保存してください．",
                                reason="request_invalid", stage="admission", proposed_count=total)
     if not plan.manifest:
-        return outcome.Outcome("invalid", "GASの変更案には照合済みの共有した版の manifest が必要です．",
+        return outcome.Outcome("invalid", "GASの変更案には，共有記録と照合した版のマニフェストが必要です．",
                                reason="request_invalid", stage="admission", proposed_count=total)
     try:
         root = projects.project(project)

@@ -480,8 +480,6 @@ def _win32_acl_api():
 
 @dataclass(frozen=True)
 class _GasReader:
-    value: str            # the configured name, stripped
-    account: str          # the name handed to icacls (Windows) or the group name (POSIX)
     sid: str | None = None
     gid: int | None = None
 
@@ -538,30 +536,35 @@ def _gas_reader():
         raise ValueError(_READER_MESSAGE)
     if os.name == "nt" and re.fullmatch(r"\*?S-\d+(?:-\d+)+", value, re.IGNORECASE):
         sid = value.lstrip("*").upper()
-        return _GasReader(value, "*" + sid, sid=sid)
+        return _GasReader(sid=sid)
     if any(c in '"<>|?*/:' for c in value):
         raise ValueError(_READER_MESSAGE)
     if os.name == "nt":
         if value.count("\\") > 1 or value.endswith((".", "\\")):
             raise ValueError(_READER_MESSAGE)
-        return _GasReader(value, value, sid=_windows_account_sid(value))
+        return _GasReader(sid=_windows_account_sid(value))
     import grp
 
     try:
         group = grp.getgrnam(value)
     except KeyError:
         raise ValueError(_READER_MESSAGE) from None
-    return _GasReader(value, value, gid=group.gr_gid)
+    return _GasReader(gid=group.gr_gid)
 
 
-def _grant_gas_reader(paths, reader):
+def _grant_gas_reader(paths, reader, *, staged_tree=False):
     """Grant the reader read/execute only: icacls on Windows, group + modes on POSIX."""
     paths = [projects.direct(Path(path)) for path in paths]
     if os.name == "nt":
-        for path in paths:
-            result = subprocess.run(
-                ["icacls.exe", str(path), "/grant:r", f"{reader.account}:(RX)"],
-                capture_output=True, text=True, timeout=60)
+        # Only the freshly built private stage can be traversed as a whole.
+        for path in paths[:1] if staged_tree else paths:
+            args = ["icacls.exe", str(path), "/grant:r", f"*{reader.sid}:(RX)"]
+            if staged_tree:
+                args.extend(["/T", "/L"])
+            try:
+                result = subprocess.run(args, capture_output=True, timeout=60)
+            except subprocess.TimeoutExpired as exc:
+                raise OSError(_READER_MESSAGE) from exc
             if result.returncode != 0:
                 raise OSError(f"icacls failed for {path}: {result.stderr.strip()}")
         return
@@ -608,12 +611,12 @@ def _gas_shared_keys(paths):
     return keys
 
 
-def verify_release_acl(paths, *, read_only_parents=()):
+def verify_release_acl(paths, *, read_only_parents=(), before_grant=False, staged_tree=False):
     """Require private paths, allowing read and traverse on designated Windows ancestors.
 
     When SPSHEET_GAS_READER is set, the shared release tree (sources/, its label,
-    releases/ and the release below them) may also grant that one account
-    read/execute only, and the project folder's other-principal check is skipped
+    releases/ and the release below them) must grant that one account read/execute
+    (optional on parents before grant), and the project folder's other-principal check is skipped
     because the sending user also writes there. Every other path stays owner-only.
     """
     paths = [projects.direct(Path(path)) for path in paths]
@@ -621,9 +624,13 @@ def verify_release_acl(paths, *, read_only_parents=()):
         reader = _gas_reader()
     except ValueError:
         return False
+    shared = _gas_shared_keys(paths) if reader else set()
+    if staged_tree:
+        if not reader or paths[0].parent.name != "release-staging":
+            return False
+        shared = {_path_key(path) for path in paths if path.is_relative_to(paths[0])}
     if os.name != "nt":
         owner = os.geteuid()
-        shared = _gas_shared_keys(paths) if reader else set()
         for path in paths:
             if not path.exists() or path.is_symlink() or not (path.is_dir() or path.is_file()):
                 return False
@@ -634,10 +641,12 @@ def verify_release_acl(paths, *, read_only_parents=()):
             if reader and _is_project_root(path) and path.is_dir():
                 continue
             if reader and _path_key(path) in shared:
+                if before_grant and stat.st_mode & 0o777 == 0o700:
+                    continue
                 if stat.st_gid != reader.gid:
                     return False
                 allowed = 0o750 if path.is_dir() else 0o640
-                if stat.st_mode & 0o777 & ~allowed:
+                if stat.st_mode & 0o777 != allowed:
                     return False
                 continue
             if stat.st_mode & 0o777 != (0o700 if path.is_dir() else 0o600):
@@ -675,7 +684,8 @@ def verify_release_acl(paths, *, read_only_parents=()):
 
         trusted = {current_sid, "S-1-5-18", "S-1-5-32-544", "S-1-3-4"}
         reader_sid = reader.sid if reader else None
-        shared = _gas_shared_keys(paths) if reader else set()
+        if reader_sid in trusted:
+            return False
         read_execute = 0x001200A9  # FILE_GENERIC_READ | FILE_GENERIC_EXECUTE
         allow_types = {0, 5, 9, 11}  # standard, object, callback and callback-object allow ACEs
         non_allow_types = {1, 2, 3, 6, 7, 8, 10, 12, 13, 16, 17, 18, 19, 20, 21}
@@ -699,11 +709,15 @@ def verify_release_acl(paths, *, read_only_parents=()):
                 if reader and _is_project_root(path):
                     continue
                 info = AclSizeInformation()
+                needs_reader = reader_sid is not None and _path_key(path) in shared
+                readable = False
                 require(get_acl_info(dacl, ctypes.byref(info), ctypes.sizeof(info), 2))
                 for index in range(info.AceCount):
                     ace = ctypes.c_void_p()
                     require(get_ace(dacl, index, ctypes.byref(ace)))
                     header = ctypes.cast(ace, ctypes.POINTER(AceHeader)).contents
+                    if needs_reader and header.AceType in (1, 6, 10, 12):
+                        return False
                     if header.AceType in non_allow_types:
                         continue
                     if header.AceType not in allow_types:
@@ -713,14 +727,19 @@ def verify_release_acl(paths, *, read_only_parents=()):
                         flags = ctypes.cast(ace.value + 8, ctypes.POINTER(wintypes.DWORD)).contents.value
                         sid_offset = 12 + (16 if flags & 1 else 0) + (16 if flags & 2 else 0)
                     sid = sid_string(ctypes.c_void_p(ace.value + sid_offset))
+                    if needs_reader and sid == reader_sid:
+                        mask = ctypes.cast(ace.value + 4, ctypes.POINTER(wintypes.DWORD)).contents.value
+                        if mask & ~read_execute:
+                            return False
+                        if header.AceType == 0 and not header.AceFlags & 8 and mask == read_execute:
+                            readable = True
+                        continue
                     if sid not in trusted:
                         mask = ctypes.cast(ace.value + 4, ctypes.POINTER(wintypes.DWORD)).contents.value
-                        if reader_sid is not None and sid == reader_sid and _path_key(path) in shared:
-                            if mask & ~read_execute:
-                                return False
-                            continue
                         if path not in read_only_parents or not path.is_dir() or mask & ~read_execute:
                             return False
+                if needs_reader and not before_grant and not readable:
+                    return False
             finally:
                 local_free(descriptor)
         return True
@@ -800,7 +819,9 @@ def publish(project, bundle, pseudonyms, *, publisher) -> Path:
     parent.mkdir(mode=0o700, exist_ok=True)
     releases = projects.direct(parent / "releases")
     releases.mkdir(mode=0o700, exist_ok=True)
-    if reader:
+    if reader and not verify_release_acl((base, parent, releases)):
+        if not verify_release_acl((base, parent, releases), before_grant=True):
+            raise PublicationRejected(_READER_MESSAGE, "gas_release_acl")
         try:
             _grant_gas_reader((base, parent, releases), reader)
         except (OSError, ValueError):
@@ -818,7 +839,7 @@ def publish(project, bundle, pseudonyms, *, publisher) -> Path:
     archive = projects.direct(private.parent / "archive")
     archive.mkdir(mode=0o700, exist_ok=True)
     if not verify_release_acl((archive,)):
-        raise PublicationRejected("共有する版の非公開の保存先を確認してください．", "gas_release_acl")
+        raise PublicationRejected("共有前のGASを保管する非公開フォルダを確認してください．", "gas_release_acl")
     may_be_visible = False
     # Only directories this attempt itself created may be cleaned up on failure;
     # a failed mkdir (e.g. a collision) must never delete a pre-existing folder.
@@ -837,7 +858,7 @@ def publish(project, bundle, pseudonyms, *, publisher) -> Path:
         _verify_tree(staging, digest)
         if not verify_release_acl((parent, releases, private, staging,
                                    *staging.rglob("*"))):
-            raise PublicationRejected("共有する版のGASのアクセス制限を確認できません．", "gas_release_acl")
+            raise PublicationRejected("共有前のGASのアクセス権を確認できません．", "gas_release_acl")
         # An independent copy survives replacement or loss of the public directory.
         retained = projects.direct(archive / release_id)
         retained.mkdir(mode=0o700)
@@ -850,7 +871,10 @@ def publish(project, bundle, pseudonyms, *, publisher) -> Path:
         if reader:
             # Grant on the stage so the release is readable the moment the rename exposes it.
             try:
-                _grant_gas_reader((staging, *staging.rglob("*")), reader)
+                staged = (staging, *staging.rglob("*"))
+                _grant_gas_reader(staged, reader, staged_tree=True)
+                if not verify_release_acl(staged, staged_tree=True):
+                    raise PublicationRejected(_READER_MESSAGE, "gas_release_acl")
             except (OSError, ValueError):
                 raise PublicationRejected(_READER_MESSAGE, "gas_release_acl") from None
         cell_exports.gas_release(project, bundle.label, release_id, final, digest, "READY")
@@ -888,7 +912,7 @@ def publish(project, bundle, pseudonyms, *, publisher) -> Path:
             raise
         # A fence that stopped publication (a policy change) already knows why.
         reason = getattr(exc, "reason", None)
-        raise PublicationRejected("共有する版のGASを確定できませんでした．共有内容は切り替えていません．",
+        raise PublicationRejected("共有するGASの版を確定できませんでした．共有内容は切り替えていません．",
                                   reason if reason in outcome.REASONS else outcome.reason_for(exc)) from None
     return final
 

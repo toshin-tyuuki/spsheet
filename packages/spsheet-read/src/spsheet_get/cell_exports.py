@@ -311,7 +311,7 @@ def gas_release(project, label, release_id, folder, digest, state, *, expected=N
     if (expected, state, activate) not in {
             (None, "READY", False), ("READY", "VISIBLE_UNCONFIRMED", False),
             ("VISIBLE_UNCONFIRMED", "PUBLISHED", True)}:
-        raise ValueError("共有する版のGASの遷移が不正です．")
+        raise ValueError("GASの共有状態を指定の状態に変更できません．")
     identity = gas_project_id(project)
     folder = projects.direct(Path(folder))
     target = projects.project(project.name) / "sources" / projects.component(label) / "releases" / projects.component(release_id)
@@ -340,7 +340,7 @@ def gas_release(project, label, release_id, folder, digest, state, *, expected=N
                                      "AND release_id=? AND state=? AND path=? AND digest=?",
                                      (state, identity, label, release_id, expected, path, digest)).rowcount
                 if changed != 1:
-                    raise ValueError("共有する版のGASの状態が変わりました．")
+                    raise ValueError("GASの共有状態が変わりました．")
             if activate:
                 if state != "PUBLISHED":
                     raise ValueError("共有を確定する前の版は有効化できません．")
