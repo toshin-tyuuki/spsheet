@@ -22,10 +22,12 @@ from tkinter import filedialog, font, messagebox, ttk
 
 from spsheet_core import google, outcome, projects, review_style as ui
 from spsheet_core.review_style import ThreadWorker
-from .cell_args import (MAX_REASON, MAX_SUGGESTIONS, Suggestion, build_parser,
-                        extract_spreadsheet_id, group_name, suggestion_from_args)
-from . import cell_exports, structure
+from .cell_args import (MAX_REASON, MAX_SUGGESTIONS, SEARCH_MODES, SearchSuggestion, Suggestion, build_parser,
+                        extract_spreadsheet_id, group_name, result_columns as parse_result_columns,
+                        suggestion_from_args)
+from . import cell_exports, cell_search, structure
 from .cell_grid import GridView, MASKED_FG
+from .cell_search_panel import SearchRun, normalize_search_suggestions, result_ranges
 from .cell_selection import (
     DEFAULT_GROUP, MAX_COLUMN, MAX_FETCH_CELLS, TILE_COLS, TILE_ROWS,
     Candidate, CellRange, SheetInfo, SelectionStore, approved_payload, cell,
@@ -241,7 +243,7 @@ def denial_candidates(store, areas, bounds: dict[str, tuple[int, int]]) -> list[
 
 def resolve_suggestion(suggestion: Suggestion, sheets: list[SheetInfo]) -> Suggestion:
     """Resolve sheet_id-based ranges/notes/groups against loaded sheets for human review."""
-    if not suggestion.ranges:
+    if not suggestion.ranges and not suggestion.search_suggestions:
         return suggestion
     resolved_ranges = []
     mapping = {}
@@ -256,8 +258,11 @@ def resolve_suggestion(suggestion: Suggestion, sheets: list[SheetInfo]) -> Sugge
                             for area, name in suggestion.groups)
     resolved_rules = tuple((resolve_range(area, sheets) or area, group, mode, query)
                            for area, group, mode, query in suggestion.mask_rules)
+    # Search areas stay a separate field: they never join ranges, denials or reports.
+    resolved_searches = tuple(
+        replace(item, area=resolve_range(item.area, sheets) or item.area) for item in suggestion.search_suggestions)
     return replace(suggestion, ranges=tuple(resolved_ranges), notes=resolved_notes, groups=resolved_groups,
-                   mask_rules=resolved_rules)
+                   mask_rules=resolved_rules, search_suggestions=resolved_searches)
 
 
 class ConfirmDialog(tk.Toplevel):
@@ -549,6 +554,12 @@ class CellReview:
                  pseudonyms_factory=None):
         self.root = root
         self.suggestion = suggestion or Suggestion()
+        self._search_views = normalize_search_suggestions(self.suggestion.search_suggestions)
+        self._search_runs: dict[int, SearchRun] = {}
+        self._search_token = None
+        self._manual_search_open = False
+        self._search_active = 0
+        self._search_result_selection: dict[int, set] = {}
         self._resolved_suggestion: Suggestion | None = None
         self.ignore_proposed_masks = False
         self.ignore_masks_button: ttk.Button | None = None
@@ -675,6 +686,7 @@ class CellReview:
 
         # AI proposal panel
         self._build_suggestions(outer)
+        self._build_search_suggestions(outer)
 
         # One A1 target for every operation. Navigation never commits a change.
         sel_bar = ttk.Frame(outer)
@@ -962,6 +974,263 @@ class CellReview:
             return
         self.range_choices.current(ranges.index(area))
 
+    # --- AI search proposals (separate from ranges and from the selection) ----
+    def _build_search_suggestions(self, parent) -> None:
+        self.search_proposal = ttk.Frame(parent)
+        self.search_proposal.pack(fill="x")
+        self._search_editors: dict[int, dict[str, tk.StringVar]] = {}
+        self._search_buttons: dict[str, ttk.Button] = {}
+        self.refresh_search_suggestions()
+
+    def refresh_search_suggestions(self) -> None:
+        if not hasattr(self, "search_proposal"):
+            return
+        for child in self.search_proposal.winfo_children():
+            child.destroy()
+        self._search_buttons = {}
+        self._search_views = normalize_search_suggestions(self.suggestion.search_suggestions, self.sheets)
+        self._search_editors = {
+            index: {
+                "area": tk.StringVar(self.root, value=view.area.a1),
+                "query": tk.StringVar(self.root, value=view.query),
+                "mode": tk.StringVar(self.root, value=view.mode),
+                "columns": tk.StringVar(self.root, value=",".join(column_label(col) for col in view.result_columns)),
+            }
+            for index, view in enumerate(self._search_views)
+        }
+        for editors in self._search_editors.values():
+            for editor in editors.values():
+                editor.trace_add("write", lambda *_: self._sync_search_panel())
+        self._search_result_selection = {}
+        if not self._search_views:
+            return
+        self._search_active = min(getattr(self, "_search_active", 0), len(self._search_views) - 1)
+        card = ttk.Frame(self.search_proposal, style="Card.TFrame", padding=(10, 7))
+        card.pack(fill="x", pady=(0, 8))
+        header = ttk.Frame(card, style="CardRow.TFrame")
+        header.pack(fill="x")
+        ttk.Label(header, text="検索提案", style="Proposal.TLabel", background=ui.SUBTLE).pack(side="left", padx=(0, 8))
+        ttk.Label(header, text=f"{len(self._search_views)} 件（選んで対象と条件を確認・修正してから開始）",
+                  style="Hint.TLabel").pack(side="left")
+        # One compact list plus one detail block: twelve proposals never squeeze the grid.
+        self._search_list = tk.Listbox(
+            card, height=min(len(self._search_views), 4), exportselection=False, selectmode="browse",
+            activestyle="none", font="TkDefaultFont", highlightthickness=1,
+            highlightbackground=ui.LINE, highlightcolor=ui.BLUE)
+        ui.scroll_when_needed(self._search_list)
+        for view in self._search_views:
+            self._search_list.insert("end", view.summary() + (f"（{view.error}）" if view.error else ""))
+        self._search_list.pack(fill="x", pady=(4, 0))
+        self._search_list.bind("<<ListboxSelect>>", lambda _e: self._search_list_selected())
+        self._search_detail = ttk.Frame(card, style="CardRow.TFrame")
+        self._search_detail.pack(fill="x", pady=(4, 0))
+        self._search_list.selection_set(self._search_active)
+        self._search_list.see(self._search_active)
+        self._rebuild_search_detail()
+        self._sync_search_panel()
+
+    def _search_list_selected(self) -> None:
+        selection = self._search_list.curselection()
+        if selection and selection[0] != self._search_active:
+            self.select_search_suggestion(selection[0])
+
+    def select_search_suggestion(self, index: int) -> None:
+        if not 0 <= index < len(self._search_views):
+            return
+        self._search_active = index
+        if hasattr(self, "_search_list"):
+            self._search_list.selection_clear(0, "end")
+            self._search_list.selection_set(index)
+            self._search_list.see(index)
+        self._rebuild_search_detail()
+        self._sync_search_panel()
+
+    def _rebuild_search_detail(self) -> None:
+        if not hasattr(self, "_search_detail"):
+            return
+        for child in self._search_detail.winfo_children():
+            child.destroy()
+        self._search_buttons = {}
+        if not self._search_views:
+            return
+        index = self._search_active
+        view = self._search_views[index]
+        editors = self._search_editors[index]
+        row = ttk.Frame(self._search_detail, style="CardRow.TFrame")
+        row.pack(fill="x")
+        ttk.Label(row, text="対象", style="Hint.TLabel").pack(side="left", padx=(0, 4))
+        ttk.Entry(row, textvariable=editors["area"], width=24).pack(side="left")
+        ttk.Label(row, text="条件", style="Hint.TLabel").pack(side="left", padx=(8, 4))
+        ttk.Entry(row, textvariable=editors["query"], width=16).pack(side="left")
+        ttk.Combobox(row, textvariable=editors["mode"], state="readonly", width=10,
+                     values=SEARCH_MODES).pack(side="left", padx=(4, 0))
+        ttk.Label(row, text="追加列", style="Hint.TLabel").pack(side="left", padx=(8, 4))
+        ttk.Entry(row, textvariable=editors["columns"], width=12).pack(side="left")
+        row2 = ttk.Frame(self._search_detail, style="CardRow.TFrame")
+        row2.pack(fill="x", pady=(3, 0))
+        self._search_status_var = tk.StringVar(self.root, value=self._search_status_text(index, view))
+        ttk.Label(row2, textvariable=self._search_status_var, style="Hint.TLabel").pack(side="left")
+        buttons = {
+            "start": ttk.Button(row2, text="検索を開始", style="Soft.TButton",
+                                command=lambda i=index: self.start_search_suggestion(i)),
+            "cancel": ttk.Button(row2, text="検索中止", command=lambda i=index: self.cancel_search_suggestion(i)),
+            "goto": ttk.Button(row2, text="移動", width=5,
+                               command=lambda i=index: self._goto_selected_search_match(i)),
+            "add_selected": ttk.Button(row2, text="選んだ行を追加", style="Soft.TButton",
+                                       command=lambda i=index: self.add_selected_search_result_columns(i)),
+            "add_all": ttk.Button(row2, text="全一致行を追加",
+                                  command=lambda i=index: self.add_search_result_columns(i)),
+        }
+        for name in ("add_all", "add_selected", "goto", "cancel", "start"):
+            buttons[name].pack(side="right", padx=(4, 0) if name != "add_all" else 0)
+        self._search_buttons = buttons
+        ttk.Label(self._search_detail, text="一致した行（選ぶと移動します）", style="Hint.TLabel").pack(
+            anchor="w", pady=(4, 0))
+        result_frame = ttk.Frame(self._search_detail, style="CardRow.TFrame")
+        result_frame.pack(fill="x")
+        self._search_results = tk.Listbox(
+            result_frame, height=5, selectmode="multiple", exportselection=False, activestyle="none",
+            font="TkDefaultFont", highlightthickness=1, highlightbackground=ui.LINE, highlightcolor=ui.BLUE)
+        ui.scroll_when_needed(self._search_results)
+        self._search_results.pack(side="left", fill="x", expand=True)
+        self._search_results.bind("<<ListboxSelect>>", lambda _e: self._search_results_selected())
+        self._search_result_keys: list = []
+        self._refresh_search_results()
+
+    def _refresh_search_results(self) -> None:
+        if not hasattr(self, "_search_results"):
+            return
+        index = self._search_active
+        run = self._search_runs.get(index)
+        keys = sorted(run.matches) if run else []
+        self._search_result_keys = keys
+        self._search_results.delete(0, "end")
+        for key in keys:
+            candidate = run.matches[key]
+            self._search_results.insert("end", f"{key[0]}!{cell(*key[1:])}　{one_line(candidate.display_value, 48)}")
+        chosen = self._search_result_selection.get(index, set())
+        self._search_results_active = False
+        try:
+            for position, key in enumerate(keys):
+                if key in chosen:
+                    self._search_results.selection_set(position)
+        finally:
+            self._search_results_active = True
+
+    def _search_results_selected(self) -> None:
+        if getattr(self, "_search_results_active", True) is False:
+            return
+        chosen = {self._search_result_keys[i] for i in self._search_results.curselection()}
+        self._search_result_selection[self._search_active] = chosen
+        self._sync_search_panel()
+        if chosen:
+            self._goto_search_match(sorted(chosen)[0])
+
+    def _goto_search_match(self, key) -> None:
+        sheet, row, col = key
+        info = self._sheet_by_title(sheet)
+        if info is None:
+            self.status.set("移動できるシートがありません．")
+            return
+        if self.current is None or self.current.title != sheet:
+            self._open_sheet(info, (row, col))
+        else:
+            self.grid.move_to(row, col)
+
+    def _goto_selected_search_match(self, index: int) -> None:
+        chosen = self._search_result_selection.get(index, set())
+        if chosen:
+            self._goto_search_match(sorted(chosen)[0])
+
+    def _edited_search_view(self, index: int):
+        """Re-validate the panel's current range/conditions; edits never touch the selection."""
+        base = self._search_views[index]
+        editors = getattr(self, "_search_editors", {}).get(index)
+        if editors is None:
+            return base
+        try:
+            area = parse_range(editors["area"].get().strip(), max_cells=None)
+        except ValueError:
+            return replace(base, error="検索範囲はシート指定の1列のA1範囲で入力してください．")
+        column_text = editors["columns"].get().replace("，", ",").replace("、", ",").replace(" ", "").upper()
+        if column_text:
+            try:
+                columns = parse_result_columns(column_text)
+            except ValueError:
+                return replace(base, error="追加する列は，A,F のような列文字で入力してください．")
+        else:
+            columns = ()
+        edited = SearchSuggestion(area, editors["mode"].get(), editors["query"].get(), columns)
+        return normalize_search_suggestions([edited], self.sheets)[0]
+
+    def _search_status_text(self, index: int, view=None) -> str:
+        view = view if view is not None else self._search_views[index]
+        if view.error:
+            return view.error
+        run = self._search_runs.get(index)
+        if run is None:
+            return "未開始（対象と条件を確認して開始してください）"
+        done, total, found = run.progress
+        if run.is_running:
+            return f"検索中… {done}/{total} バッチ，一致 {found} 件"
+        if run.is_complete:
+            return "完了しました．一致するセルはありません（全範囲を検索済み）" if not found else f"完了しました．一致 {found} 件"
+        if run.error == "中止":
+            return f"中止しました（{done}/{total} バッチまで）。一致 {found} 件は暫定です"
+        return f"途中で失敗しました（{done}/{total} バッチ）。一致 {found} 件は暫定です"
+
+    def _sync_search_panel(self) -> None:
+        if getattr(self, "_screen_closing", False) or not getattr(self, "_search_views", None):
+            return
+        try:
+            index = self._search_active
+            view = self._search_views[index]
+            run = self._search_runs.get(index)
+            effective = self._edited_search_view(index)
+            changed = run is not None and effective != view
+            if hasattr(self, "_search_status_var"):
+                status = self._search_status_text(index, effective)
+                if changed and effective.valid and not run.is_running:
+                    status = "検索提案を編集しました．変更後の条件で検索してください．"
+                self._search_status_var.set(status)
+            if hasattr(self, "_search_list"):
+                for position, item in enumerate(self._search_views):
+                    text = item.summary() + (f"（{item.error}）" if item.error else "")
+                    if self._search_list.get(position) != text:
+                        self._search_list.delete(position)
+                        self._search_list.insert(position, text)
+                if self._search_list.curselection() != (index,):
+                    self._search_list.selection_set(index)
+                    self._search_list.see(index)
+            busy = self._search_pending() or self._batch_job is not None or self._selection_job is not None
+            start_ok = (effective.valid and self.store.spreadsheet_id is not None
+                        and self._sheet_by_title(effective.area.sheet) is not None and not busy)
+            chosen = {key for key in self._search_result_selection.get(index, set())
+                      if run is not None and key in run.matches}
+            addable = run is not None and not run.is_running and not changed and bool(view.result_columns)
+            states = {
+                "start": "normal" if start_ok else "disabled",
+                "cancel": "normal" if run is not None and run.is_running else "disabled",
+                "goto": "normal" if chosen else "disabled",
+                "add_selected": "normal" if addable and chosen else "disabled",
+                "add_all": "normal" if addable and run.matches else "disabled",
+            }
+            for name, state in states.items():
+                button = self._search_buttons.get(name)
+                if button is not None:
+                    button.configure(state=state)
+        except tk.TclError:
+            return
+
+    def _active_search_run(self):
+        for index, run in (getattr(self, "_search_runs", None) or {}).items():
+            if run.is_running:
+                return index, run
+        return None, None
+
+    def _search_pending(self) -> bool:
+        return self._active_search_run()[1] is not None
+
     def show_suggested(self, requested: CellRange) -> None:
         if self.suggestion.spreadsheet_id not in (None, self.store.spreadsheet_id):
             self.status.set("AIが指定したスプレッドシートを開いてください．")
@@ -980,6 +1249,169 @@ class CellReview:
             self._sync_proposal_choice(requested)
             self.grid.move_to(requested.first_row, requested.first_col)
         self.range_text.set(requested.cells_a1)
+
+    def start_search_suggestion(self, index: int) -> None:
+        """Start one confirmed search; batches are read through the validated fetch path."""
+        if not 0 <= index < len(self._search_views):
+            return
+        view = self._edited_search_view(index)
+        if view.error:
+            self.status.set(view.error)
+            if index == self._search_active and hasattr(self, "_search_status_var"):
+                self._search_status_var.set(view.error)
+            return
+        if self._batch_job or self._selection_job or self._search_pending() or self._manual_search_open:
+            self.status.set("処理が完了するか，中止してから検索してください．")
+            return
+        if self.store.spreadsheet_id is None or self._sheet_by_title(view.area.sheet) is None:
+            self.status.set("先に対象のスプレッドシートを読み込んでください．")
+            return
+        try:
+            batches = tuple(cell_search.search_batches(view.area))
+        except Exception:
+            self.status.set("検索する範囲を準備できませんでした．対象を確認して再試行してください．")
+            return
+        run = SearchRun(batches, query=view.query, mode=view.mode)
+        run.start()
+        self._search_views = tuple(view if i == index else item for i, item in enumerate(self._search_views))
+        self._search_runs[index] = run
+        self._search_result_selection[index] = set()
+        self.grid.set_matches(())
+        button = getattr(self, "cancel_load_button", None)
+        if button is not None:
+            button.configure(text="検索中止")
+        self._show_cancel_load(True)
+        self._sync_search_panel()
+        self._refresh_search_results()
+        if run.is_complete:
+            self._finish_search(index)
+        else:
+            self._advance_search()
+
+    def _search_worker(self, spreadsheet_id, batch, expected_gid, epoch, query, mode):
+        """Fetch and match off the Tk thread; search batches never enter the selection store."""
+        candidates = fetch_candidates(self._client(), spreadsheet_id, batch, expected_gid=expected_gid, epoch=epoch)
+        return cell_search.match_candidates(candidates, query, mode)
+
+    def _advance_search(self) -> bool:
+        index, run = self._active_search_run()
+        if run is None or self.fetching or getattr(self, "_screen_closing", False):
+            return False
+        if not self.root.winfo_exists():
+            return False
+        batch = run.next_batch()
+        if batch is None:
+            return False
+        spreadsheet_id = self.store.spreadsheet_id
+        if spreadsheet_id is None:
+            run.cancel()
+            self._finish_search(index)
+            return False
+        epoch = getattr(self, "read_epoch", "") or self.store.epoch or str(self.request_id)
+        sheet = self._sheet_by_title(batch.sheet)
+        expected_gid = sheet.id if sheet and sheet.id >= 0 else None
+        token = object()
+        self._search_token = token
+        self.fetching = True
+        self.loading_box = batch
+        self.loading_epoch = epoch
+        self._busy(f"検索中… {batch.sheet} {batch.cells_a1}（{run.done_batches + 1}/{run.total_batches} バッチ）")
+        generation = run.generation
+        query, mode = run.query, run.mode
+        self.worker.submit(
+            lambda: self._search_worker(spreadsheet_id, batch, expected_gid, epoch, query, mode),
+            lambda result, exc: self._search_batch_loaded(token, index, run, generation, spreadsheet_id, batch, epoch, result, exc),
+        )
+        return True
+
+    def _search_batch_loaded(self, token, index, expected_run, generation, spreadsheet_id, batch, epoch, matched, exc) -> None:
+        if getattr(self, "_search_token", None) is token:
+            self._search_token = None
+            self.fetching = False
+            self.loading_box = None
+            self.loading_epoch = None
+        run = self._search_runs.get(index)
+        current_epoch = getattr(self, "read_epoch", "")
+        if (run is not expected_run or run.generation != generation or not run.is_running
+                or getattr(self, "_screen_closing", False)
+                or (epoch and current_epoch and epoch != current_epoch)
+                or spreadsheet_id != self.store.spreadsheet_id):
+            self._fetch_view()       # the fetch slot is free again: resume view or pending search
+            self._advance_search()
+            return  # stale response from a cancelled or superseded search
+        if exc is not None:
+            # Fetch and match both ran in the worker; the run stays incomplete, never "no matches".
+            run.fail(generation, str(exc) if isinstance(exc, ValueError) else describe_error(exc))
+            self._finish_search(index)
+            self._fetch_view()
+            return
+        if not run.accept(generation, batch, matched):
+            self._fetch_view()
+            self._advance_search()
+            return
+        found = {key for item in self._search_runs.values() for key in item.matches}
+        self.grid.set_matches(found)
+        self.grid.refresh()
+        self._refresh_search_results()
+        self._sync_search_panel()
+        if run.is_complete:
+            self._finish_search(index)
+            return
+        # The visible window keeps priority: _fetch_view reads it first and the
+        # search resumes from its completion hook when nothing there is unread.
+        self._fetch_view()
+        self._advance_search()
+
+    def _finish_search(self, index: int) -> None:
+        button = getattr(self, "cancel_load_button", None)
+        if button is not None:
+            button.configure(text="読み込み中止")
+        self._show_cancel_load(False)
+        self._refresh_search_results()
+        self._sync_search_panel()
+        run = self._search_runs.get(index)
+        if run is not None and not getattr(self, "_screen_closing", False):
+            self.status.set(self._search_status_text(index))
+
+    def cancel_search_suggestion(self, index: int | None = None) -> None:
+        if index is None:
+            index, run = self._active_search_run()
+        else:
+            run = self._search_runs.get(index)
+        if run is None or not run.cancel():
+            return
+        self._finish_search(index)
+
+    def add_search_result_columns(self, index: int, keys=None) -> None:
+        """Offer matched rows' result columns through the normal load/select path."""
+        if not 0 <= index < len(self._search_views):
+            return
+        view = self._search_views[index]
+        if self._edited_search_view(index) != view:
+            self.status.set("検索提案を編集しました．変更後の条件で検索してください．")
+            return
+        run = self._search_runs.get(index)
+        if run is None or run.is_running or not run.matches:
+            self.status.set("一致したセルがまだありません．検索を完了してから追加してください．")
+            return
+        chosen = {key: run.matches[key] for key in (run.matches if keys is None else keys) if key in run.matches}
+        if not chosen:
+            self.status.set("追加する一致行がありません．一覧で一致行を選んでください．")
+            return
+        result_keys = view.result_keys(chosen)
+        if not result_keys:
+            self.status.set("追加する列が指定されていません．一致の表示だけを残します．")
+            return
+        self._add_ranges(result_ranges(result_keys))
+
+    def add_selected_search_result_columns(self, index: int | None = None) -> None:
+        if index is None:
+            index = self._search_active
+        keys = self._search_result_selection.get(index, set())
+        if not keys:
+            self.status.set("追加する行を一覧で選んでください．")
+            return
+        self.add_search_result_columns(index, keys)
 
     def _active_mask_proposal(self) -> Suggestion | None:
         if self.ignore_proposed_masks:
@@ -1374,6 +1806,9 @@ class CellReview:
         self.store.reset(spreadsheet_id, [sheet.title for sheet in sheets], epoch=self.read_epoch,
                          sheet_ids={sheet.title: sheet.id for sheet in sheets if sheet.id >= 0})
         self.ignore_proposed_masks = False
+        self._search_runs.clear()
+        self._search_token = None
+        self.grid.set_matches(())
         self._undo_stack.clear()
         self._redo_stack.clear()
         self._sync_undo_buttons()
@@ -1383,6 +1818,7 @@ class CellReview:
         self.sheets = sheets
         self._resolved_suggestion = resolve_suggestion(self.suggestion, sheets)
         self.refresh_suggestions()
+        self.refresh_search_suggestions()
         self.group.set(DEFAULT_GROUP)
         self.range_text.set("")
         self.current = None
@@ -1548,7 +1984,8 @@ class CellReview:
                 btn.pack_forget()
 
     def cancel_batch_load(self, *, quiet: bool = False) -> None:
-        had_job = getattr(self, "_batch_job", None) is not None or getattr(self, "_selection_job", None) is not None
+        had_job = (getattr(self, "_batch_job", None) is not None or getattr(self, "_selection_job", None) is not None
+                   or self._search_pending())
         selection = getattr(self, "_selection_job", None)
         if selection:
             if selection.get("timer"):
@@ -1559,6 +1996,12 @@ class CellReview:
                 self.store.apply_delta(delta)
             if not getattr(self, "_screen_closing", False) and getattr(self, "cancel_load_button", None) is not None:
                 self.cancel_load_button.configure(text="読み込み中止")
+        _search_index, search_run = self._active_search_run()
+        if search_run is not None:
+            search_run.cancel()
+            if not getattr(self, "_screen_closing", False) and getattr(self, "cancel_load_button", None) is not None:
+                self.cancel_load_button.configure(text="読み込み中止")
+            self._sync_search_panel()
         self._batch_job = None
         if hasattr(self, "_batch_token"):
             self._batch_token += 1
@@ -1656,6 +2099,9 @@ class CellReview:
         box = self.store.plan(wanted, self.grid.n_rows, self.grid.n_cols)
         if box is not None and box != self.failed_box:
             self._read_box(spreadsheet_id, box)
+            return
+        # The window is loaded (or unreadable): a confirmed search resumes before background prefetch.
+        if self._search_pending() and self._advance_search():
             return
         # Current view is loaded: quietly prefetch any remaining AI-suggested ranges.
         while self._prefetch_queue:
@@ -1781,6 +2227,7 @@ class CellReview:
             ("Ctrl + クリック", "セル，行，列を追加．橙枠内のセルは枠から外す"),
             ("Ctrl + ドラッグ", "離れた範囲を橙枠に追加"),
             ("Esc / Ctrl+F", "橙枠を解除 / 追加済みのセルを元の値で検索"),
+            ("検索提案", "内容を確認して開始．一致の表示だけでは選択されず，指定列を追加したときだけ読み込んで選択します"),
             ("Space", "フォーカス中のセルを選択範囲にする"),
             ("列 / 行見出しクリック", "列・行を選択範囲にする（Shiftで複数）"),
             ("列見出し境界ドラッグ", "その列の幅だけを変更（ダブルクリックで戻す）"),
@@ -1806,10 +2253,15 @@ class CellReview:
         dialog.focus_force()
 
     # --- selection & masking ---------------------------------------------
+    def _search_snapshot(self, sheet, areas):
+        """Copy the candidates for one manual search scope on the Tk thread."""
+        return self.store.search_snapshot(sheet=sheet, areas=areas)
+
     def search_cells(self, _event=None):
-        if self._batch_job or self._selection_job or not self.current:
+        if self._batch_job or self._selection_job or self._search_pending() or not self.current:
             self.status.set("読み込みや処理が完了してから検索してください．")
             return "break"
+        self._manual_search_open = True
         origin, target = self.current, self.range_text.get()
         origin_focus = self.grid.focus_pos or (1, 1)
         origin_highlight = self.grid.highlight
@@ -1846,8 +2298,8 @@ class CellReview:
             nonlocal search_generation
             search_generation += 1
             hits.clear()
+            self.grid.matches.difference_update(originals)
             originals.clear()
-            self.grid.matches.clear()
             self.grid._schedule()
             result.configure(text="検索語を入力して Enter を押してください．")
             original.set("")
@@ -1913,9 +2365,10 @@ class CellReview:
                 if generation != search_generation or not dialog.winfo_exists():
                     return
                 try:
+                    # Snapshot on this thread so the worker never scans live store dicts.
+                    snapshot = self._search_snapshot(search_sheet, search_areas)
                     self.worker.submit(
-                        lambda: self.store.search_matches(search_query, search_mode, sheet=search_sheet,
-                                                          areas=search_areas),
+                        lambda: cell_search.match_candidates(snapshot, search_query, search_mode),
                         searched,
                     )
                 except Exception:
@@ -1931,7 +2384,8 @@ class CellReview:
         def close(_event=None):
             if self._batch_job:
                 self.cancel_batch_load()
-            self.grid.matches.clear()
+            self.grid.matches.difference_update(originals)
+            self._manual_search_open = False
             if self.current != origin:
                 self._open_sheet(origin, origin_focus, origin_highlight)
             else:
@@ -2197,7 +2651,7 @@ class CellReview:
         )
 
     def save(self) -> None:
-        if getattr(self, "_batch_job", None) or getattr(self, "_selection_job", None):
+        if getattr(self, "_batch_job", None) or getattr(self, "_selection_job", None) or self._search_pending():
             self.status.set("追加が完了するか，読み込みを中止してから確認してください．")
             return
         if extract_spreadsheet_id(self.id_text.get()) != self.store.spreadsheet_id:

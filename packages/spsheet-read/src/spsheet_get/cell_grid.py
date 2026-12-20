@@ -441,6 +441,11 @@ class GridView(ttk.Frame):
         self.on_context_menu(event, pos[0], pos[1])
         return "break"
 
+    def set_matches(self, keys) -> None:
+        """Replace the search-match highlight. Highlights never change the selection."""
+        self.matches = set(keys)
+        self._schedule()
+
     def set_targets(self, text, areas):
         if text != self._gesture_text:
             self._shift_anchor = self._header_anchor = self.anchor = None
@@ -449,7 +454,7 @@ class GridView(ttk.Frame):
         self._schedule()
 
     def _clear_target(self, _event):
-        had_target = self.anchor is not None
+        had_target = self.anchor is not None or bool(self.targets) or bool(self._gesture_text)
         self._shift_anchor = self._header_anchor = self.anchor = None
         self.on_target("")
         # With nothing selected, Esc goes on to the window (close as 見送り).

@@ -13,7 +13,8 @@ def main(argv, prog):
     if not argv or argv[0] not in execution.KINDS:
         asked = argv[:1] in (["-h"], ["--help"])
         command_help(prog, f"{prog} <種類> --project 案件名 [引数]", execution.KINDS,
-                     "全種類で --project が必須です．header と cells は --id と --suggest も必須です．"
+                     "全種類で --project が必須です．header は --id と --suggest，"
+                     "cells は --id と --suggest または --search-suggest も必須です．"
                      ).print_help(sys.stdout if asked else sys.stderr)
         return 0 if asked else 2
     kind, rest = argv[0], argv[1:]
@@ -32,6 +33,7 @@ def _read_hint(kind, message):
         ("案件", "--project に既存の案件名を指定してください．新しい案件は spsheet-read project init で作成します．"),
         ("1行", "header の --suggest は1行の範囲にしてください．複数行は cells を使います．"),
         ("--suggest", "header と cells には --project，--id，--suggest が必要です．範囲と理由の形式も確認してください．"),
+        ("--search-suggest", "--search-suggest は範囲・MODE・検索語・列を指定してください．範囲と列の形式も確認してください．"),
         ("範囲", "header と cells には --project，--id，--suggest が必要です．範囲と理由の形式も確認してください．"),
         ("--standalone", "gas には --project と，--id または --standalone の一方が必要です．"),
         ("--reviewed-cells", "--reviewed-cells には案件の shared/ 内のファイル名を指定してください．"),

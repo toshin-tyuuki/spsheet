@@ -4,11 +4,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import re
 
-from spsheet_core import extract_id, projects
+from spsheet_core import column as column_label, column_number, extract_id, projects
 from . import cell_exports
-from .cell_selection import CellRange, parse_range
+from .cell_selection import CellRange, MAX_COLUMN, parse_range
 
 MAX_REASON = 600
+SEARCH_MODES = ("部分一致", "完全一致", "正規表現")
+MAX_SEARCH_ROWS = 10_000_000  # Google Sheets' natural row limit
+MAX_SEARCH_COLUMNS = 26  # result columns per search proposal
+MAX_SEARCH_SUGGESTIONS = 12
 
 
 def build_parser(prog=None, *, kind=None) -> argparse.ArgumentParser:
@@ -23,6 +27,10 @@ def build_parser(prog=None, *, kind=None) -> argparse.ArgumentParser:
                         help="スプレッドシートのIDまたはURL")
     parser.add_argument("--suggest", action="append", default=[], metavar="RANGE", required=False,
                         help=f"確認を提案する範囲　例 \"'Sheet1'!A1:D1\" または \"sheet_id:0!A1:D1\"（各200セル以下，最大{MAX_SUGGESTIONS}件）")
+    if kind != "header":
+        parser.add_argument("--search-suggest", nargs=4, action="append", default=[],
+                            metavar=("RANGE", "MODE", "QUERY", "COLUMNS"),
+                            help="確認を提案する検索（単一列の範囲・部分一致/完全一致/正規表現・検索語・カンマ区切りの結果列）")
     parser.add_argument("--purpose", default="", help="調査の目的（100文字まで）")
     parser.add_argument("--range-note", nargs=2, action="append", default=[], metavar=("RANGE", "TEXT"),
                         help="提案した範囲ごとの用途（200文字まで）")
@@ -51,6 +59,16 @@ SAFE_SAVE_AS = re.compile(r"[\w .\-/\\:~]+")
 
 
 @dataclass(frozen=True)
+class SearchSuggestion:
+    """A proposed value search in one bounded column and the columns to return with a match."""
+
+    area: CellRange
+    mode: str
+    query: str
+    result_columns: tuple[int, ...]
+
+
+@dataclass(frozen=True)
 class Suggestion:
     """What the AI proposes on the command line. It only pre-fills the screen: the person selects and confirms."""
 
@@ -64,6 +82,7 @@ class Suggestion:
     project: Path | None = field(default=None, compare=False)
     verify: str | None = None
     mask_rules: tuple[tuple[CellRange, str, str, str], ...] = ()
+    search_suggestions: tuple[SearchSuggestion, ...] = ()
 
     def description(self) -> str:
         lines = []
@@ -78,7 +97,24 @@ class Suggestion:
             lines.append(f"仮名化の提案　{group}　{areas}")
         for area, group, mode, query in self.mask_rules:
             lines.append(f"仮名化の提案　{group}　{area.a1}　{mode}「{query}」")
+        for search in self.search_suggestions:
+            columns = ",".join(column_label(index) for index in search.result_columns)
+            lines.append(f"検索の提案　{search.area.a1}　{search.mode}「{search.query}」　列 {columns}")
         return "\n".join(lines)
+
+
+def result_columns(text: str) -> tuple[int, ...]:
+    """Parse comma-separated upper-case column labels into unique 1-based column numbers."""
+    if not isinstance(text, str) or not text:
+        raise ValueError
+    parts = text.split(",")
+    if (len(parts) > MAX_SEARCH_COLUMNS
+            or any(re.fullmatch(r"[A-Z]{1,3}", part) is None for part in parts)):
+        raise ValueError
+    columns = tuple(column_number(part) for part in parts)
+    if any(not 1 <= value <= MAX_COLUMN for value in columns) or len(set(columns)) != len(columns):
+        raise ValueError
+    return columns
 
 
 def group_name(text: str) -> str:
@@ -107,7 +143,8 @@ def suggestion_from_args(parser: argparse.ArgumentParser, args: argparse.Namespa
         fail("--save-as に保存先を指定してください")
     verify = getattr(args, "verify", None)
     if verify is not None:
-        if any((args.suggest, args.range_note, args.mask_group, args.mask_if, args.save_as,
+        if any((args.suggest, args.range_note, args.mask_group, args.mask_if,
+                getattr(args, "search_suggest", ()), args.save_as,
                 args.purpose.strip(), args.reason.strip())):
             fail("--verify では --project，--id，--verify だけを指定してください")
         if args.project and share:
@@ -124,6 +161,31 @@ def suggestion_from_args(parser: argparse.ArgumentParser, args: argparse.Namespa
             ranges.append(parse_range(text))
         except ValueError:
             fail(f"--suggest {len(ranges)+1}件目はシート指定と矩形A1範囲（200セル以下）を確認してください")
+    search_suggestions = []
+    raw_searches = getattr(args, "search_suggest", ())
+    if len(raw_searches) > MAX_SEARCH_SUGGESTIONS:
+        fail(f"--search-suggest は{MAX_SEARCH_SUGGESTIONS}件までです")
+    for index, (text, mode, query, columns) in enumerate(raw_searches, 1):
+        try:
+            area = parse_range(text, max_cells=None)
+        except ValueError:
+            fail(f"--search-suggest {index}件目のRANGEは，シート指定と単一列の有界なA1範囲（{MAX_SEARCH_ROWS:,}行以内）を確認してください")
+        if area.first_col != area.last_col or area.last_row > MAX_SEARCH_ROWS:
+            fail(f"--search-suggest {index}件目のRANGEは，シート指定と単一列の有界なA1範囲（{MAX_SEARCH_ROWS:,}行以内）を確認してください")
+        if mode not in SEARCH_MODES:
+            fail("--search-suggest のMODEは部分一致・完全一致・正規表現のいずれかを指定してください")
+        if not 1 <= len(query) <= 200 or not query.isprintable():
+            fail("--search-suggest のQUERYは印字可能な1〜200文字で指定してください")
+        if mode == "正規表現":
+            try:
+                re.compile(query)
+            except (re.error, RecursionError, OverflowError):
+                fail("--search-suggest の正規表現を確認してください")
+        try:
+            parsed_columns = result_columns(columns)
+        except ValueError:
+            fail(f"--search-suggest {index}件目のCOLUMNSはカンマ区切りの列（大文字A〜ZZZ，重複なし，{MAX_SEARCH_COLUMNS}列まで）を確認してください")
+        search_suggestions.append(SearchSuggestion(area, mode, query, parsed_columns))
     reason = re.sub(r"\s+", " ", args.reason).strip()
     if len(reason) > MAX_REASON:
         fail(f"--reason は{MAX_REASON}文字までです")
@@ -178,4 +240,5 @@ def suggestion_from_args(parser: argparse.ArgumentParser, args: argparse.Namespa
         except ValueError:
             fail("--save-as は案件内のJSONファイル名を指定してください")
     return Suggestion(spreadsheet_id, tuple(ranges), reason, Path(args.save_as) if args.save_as else None,
-                      purpose, tuple(notes.items()), tuple(groups), args.project, mask_rules=tuple(rules))
+                      purpose, tuple(notes.items()), tuple(groups), args.project, mask_rules=tuple(rules),
+                      search_suggestions=tuple(search_suggestions))

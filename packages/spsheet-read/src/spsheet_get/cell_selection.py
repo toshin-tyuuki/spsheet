@@ -733,27 +733,24 @@ class SelectionStore:
     def search_selected(self, query, mode, *, sheet=None, areas=None):
         return list(self.search_matches(query, mode, sheet=sheet, areas=areas))
 
-    def search_matches(self, query, mode, *, sheet=None, areas=None):
-        """Keep the values actually matched so a later refresh cannot change the result."""
-        if not query:
-            return {}
-        eligible = {}
+    def search_snapshot(self, *, sheet=None, areas=None) -> tuple[Candidate, ...]:
+        """Copy eligible candidates in review order for matching away from live store edits."""
         cells = self._selected if areas is None else self._cells
+        keys = []
         for key, item in cells.items():
             if not item.selectable or item.value_type not in ("string", "number") or (sheet is not None and key[0] != sheet):
                 continue
             if areas is not None and not any(area.contains(key) for area in areas):
                 continue
-            eligible[key] = item
-        if mode == "正規表現":
-            from .regex_search import match_indices
-            indices = match_indices(query, [str(item.value) for item in eligible.values()])
-            keys = list(eligible)
-            found = [keys[index] for index in indices]
-        else:
-            matches = query.__eq__ if mode == "完全一致" else lambda value: query in value
-            found = [key for key, item in eligible.items() if matches(str(item.value))]
-        return {key: eligible[key] for key in self._ordered(found)}
+            keys.append(key)
+        return tuple(cells[key] for key in self._ordered(keys))
+
+    def search_matches(self, query, mode, *, sheet=None, areas=None):
+        """Keep the values actually matched so a later refresh cannot change the result."""
+        if not query:
+            return {}
+        from .cell_search import match_candidates
+        return match_candidates(self.search_snapshot(sheet=sheet, areas=areas), query, mode)
 
     def aliases(self) -> dict:
         """Use project-keyed labels so equal typed values match across releases and books."""

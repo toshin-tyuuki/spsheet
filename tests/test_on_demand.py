@@ -259,6 +259,34 @@ class OnDemandTest(OfflineProject):
             self.assertEqual(read.main(request), 1)
         self.assertNotIn("private.json", self.out.getvalue() + self.err.getvalue())
 
+    def test_search_only_request_publishes_only_the_confirmed_cells(self):
+        command = ["request", "cells", "--project", "demo", "--id", SID,
+                   "--search-suggest", "Tab!B2:B10000", "完全一致", "private-canary", "F",
+                   "--result-format=json"]
+        cell = dict(sheet="Tab", cell="F8001", source="input", value_type="string",
+                    value="confirmed", display_value="confirmed")
+        payload = dict(format_version=2, spreadsheet_id=SID, cells=[cell])
+        for ok, status in ((False, "declined"), (True, "artifact_released")):
+            with self.subTest(status=status), patch.object(
+                execution, "_review_cells", return_value={
+                    "ok": ok, "status": "見送り", "declined": not ok, "release": (payload, None),
+                },
+            ) as review:
+                self.assertEqual(read.main(command), 0 if ok else 1)
+                proposal = review.call_args.args[0]
+                self.assertEqual(proposal.ranges, ())
+                self.assertEqual(proposal.search_suggestions[0].area.last_row, 10000)
+                result = self.result(status, "F8001")
+                self.assertFalse(result.get("proposed_count"))
+                self.assertNotIn("skipped_cells", result)
+                self.assertNotIn("denied_cells", result)
+                files = list((self.project / "shared").glob("*.json"))
+                if ok:
+                    saved, = files
+                    self.assertEqual(json.loads(saved.read_text(encoding="utf-8"))["cells"], [cell])
+                else:
+                    self.assertEqual(files, [])
+
     def test_dismissing_cell_request_auto_loads_without_sharing(self):
         self.reader.return_value.http_client.fetch_sheet_metadata.return_value = {
             "spreadsheetId": SID,

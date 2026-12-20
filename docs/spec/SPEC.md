@@ -364,7 +364,8 @@ spsheet の実行場所と接続設定は人が管理する．〔資料: AGENTS.
 | `SPSHEET_RECEIVER` | BR-020 の方式選択 | 方式指定 |〔コード: core/receiver.py〕|
 | `SPSHEET_WRITE_KEY` | 書き込み用の認証ファイルを指定する場合は絶対パスを使う | 認証先情報 |〔コード: core/google.py:197〕|
 | `SPSHEET_GUARD_DEV` | 開発用モードの選択．人が環境を用意する | 保護設定 |〔コード: core/protection.py:50，core/guard.py〕〔資料: docs/developer/README.md〕|
-| `SPSHEET_CAPTURE_TK` | 合成画面の撮影用 | テスト設定 |〔資料: docs/developer/README.md，2026-12-17〕|
+| `SPSHEET_RUN_GUI_TESTS` | `1` でTkを使うGUIテストを実行 | テスト設定 |〔資料: docs/developer/README.md，2026-12-20〕|
+| `SPSHEET_CAPTURE_TK` | `1` で合成画面の撮影を有効化 | テスト設定 |〔資料: docs/developer/README.md，2026-12-17〕|
 
 ## 14. 要確認・課題一覧
 <!-- section: issues -->

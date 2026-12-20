@@ -19,10 +19,11 @@ uv run --locked --no-sync spsheet-read request header --project "案件名" --id
 uv run --locked --no-sync spsheet-read request cells --project "案件名" --id SPREADSHEET_ID --suggest "sheet_id:12345!A1:D5" --purpose "集計の仕組みを説明する" --reason "見出しだけでは単位が判断できません．" --range-note "sheet_id:12345!A1:D5" "見出しと先頭4行" --result-format=json
 ```
 
-- 新しく共有を依頼するときは `--project`，`--id`（スプレッドシートのIDまたはURL），`--suggest` が必須である．
+- 新しく共有を依頼するときは `--project`，`--id`（スプレッドシートのIDまたはURL）と，`--suggest` または `--search-suggest` を指定する．
 - `--suggest` は `sheet_id:<ID>!A1:D10` または `'シート名'!A1:D10`．各200セル以下で1〜12件．範囲ごとに繰り返す．`header` では各範囲を1行にする．
 - `--purpose`（100文字まで）に調査の目的，`--reason`（600文字まで）に構造・数式から分かったこと，まだ判断できないこと，値の使い道を書く．不要な情報や仮名にできる項目も示す．空欄が分析に必要ならその旨も書く．
 - `--range-note RANGE TEXT` で各 `--suggest` と同じ範囲に用途を添える（1範囲1件，200文字まで）．
+- `--search-suggest RANGE MODE QUERY COLUMNS` で，検索条件に一致した行の列を提案できる．指定と例は[検索で一致する行の列を依頼する](#検索で一致する行の列を依頼する)を参照する．
 - 照合用のIDなどは仮名化を提案できる．
   - `--mask-group NAME RANGE` で範囲ごとの仮名化，`--mask-if NAME RANGE MODE QUERY` で条件付きの仮名化を指定する．どちらも範囲は `--suggest` の内側に限る．`MODE` は `部分一致`・`完全一致`・`正規表現`，`QUERY` は印字可能な1〜200文字で，`--mask-if` は最大12件である．同じセルに異なる仮名グループは指定できない．
   - 「この範囲を追加」「全提案を追加」では範囲の追加とAIの仮名化提案がまとめて適用され，仮名化提案を使わない場合は「AIの仮名化を無視」で切り替えられる．手動の仮名化は提案と同名でも残る．最終確認で値を確かめるよう案内する．
@@ -47,6 +48,18 @@ uv run --locked --no-sync spsheet-read request cells --project "案件名" --id 
 共有されたセルはタブIDと行番号で対応付ける．配列の順番で組にすると，一方の列に未共有のセルがあるときに行がずれる．まず列ごとに空欄や値の型を確かめ，両方の値がそろった行で日付別にIDの重複を調べる．集計できなかった行は件数と理由を分けて報告する．
 
 同じ列に複数種類のIDが混じる場合は，`--mask-if "利用者" "sheet_id:42!A2:A101" "正規表現" "^N[0-9]{7}$"` のように条件付き仮名化を提案できる．確認画面では人も[検索で一致したセルだけを仮名にできる](../user/cells.md#nに続く数字が7桁のidだけを仮名にする)．
+
+### 検索で一致する行の列を依頼する
+
+値で行を絞り込み，一致した行の必要な列だけを依頼するときは，`--search-suggest RANGE MODE QUERY COLUMNS` を使う．`RANGE` にはタブ指定の明示的なA1単一列（行範囲を明示する．例 `sheet_id:42!A2:A101`，`A:A` は不可），`MODE` には `部分一致`・`完全一致`・`正規表現`，`QUERY` には印字可能な1〜200文字の検索語，`COLUMNS` には結果の行から提案する列を `A,F` のように大文字の列名のカンマ区切り（重複なし，最大26列）で指定する．`--search-suggest` は検索ごとに繰り返せる（最大12件）．`--suggest` と併用してもよい．`request header` では使えない．
+
+例えば，A列の個人IDが `^N[0-9]{7}$` に一致する行のA列とF列だけを確認する場合は，次のように依頼する．
+
+```text
+uv run --locked --no-sync spsheet-read request cells --project "案件名" --id SPREADSHEET_ID --search-suggest "sheet_id:42!A2:A101" "正規表現" "^N[0-9]{7}$" "A,F" --purpose "対象IDの行の受付日を確認する" --reason "対象IDの行だけの受付日を確認したいため，列全体は求めず検索条件で絞ります．" --result-format=json
+```
+
+確認画面では，人が検索を開始し，一致した行のうち必要な列だけを共有対象に追加して最終確認で共有を確定する．検索提案は候補を示すだけで，検索結果の行や列が自動で共有されることはない．`review-cells` でも同じ `--search-suggest` を指定できる．
 
 ## 結果
 
@@ -74,7 +87,7 @@ uv run --locked --no-sync spsheet-read request cells --project "案件名" --id 
 uv run --locked --no-sync spsheet-read request header --project "案件名" --id SPREADSHEET_ID --verify "header-20261217-120000-123456-abcdef1234.json" --result-format=json
 ```
 
-照合時は `--project`，`--id`，`--verify ファイル名` と `--result-format=json` を指定する．例のファイル名は共有済みの実際の名前に置き換える．`--suggest`，`--mask-group`，`--mask-if`，`--save-as` などの取得用オプションは併用しない．`verified` で，返された `public_artifact_ref` の `locator` と `sha256` が案件メモの記録（人が指定した場合はそのファイル）と一致するときだけ，その内容を読む．`cells_release_mismatch` など照合に失敗したら，そのファイルを使わず人に記録の確認を頼む．
+照合時は `--project`，`--id`，`--verify ファイル名` と `--result-format=json` を指定する．例のファイル名は共有済みの実際の名前に置き換える．`--suggest`，`--search-suggest`，`--mask-group`，`--mask-if`，`--save-as` などの取得用オプションは併用しない．`verified` で，返された `public_artifact_ref` の `locator` と `sha256` が案件メモの記録（人が指定した場合はそのファイル）と一致するときだけ，その内容を読む．`cells_release_mismatch` など照合に失敗したら，そのファイルを使わず人に記録の確認を頼む．
 
 照合は共有時点の記録との一致を示すだけで，現在のシートとの一致は保証しない．内容は `observed_period` 時点の観測として扱い，報告でも現在値と区別する．現在値が判断に必要なら，改めてセルの共有を依頼する．変更案の根拠にする場合は `checks` の `artifact` で共有時点の値に結び付け，送信直前に現在値と照合させる．
 

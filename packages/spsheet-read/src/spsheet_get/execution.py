@@ -16,7 +16,7 @@ from .publication import Publication
 KINDS = {
     "structure": "構造・数式・直接書式を取得し，案件の data/ に保存．引数は ID（URL不可） [--request-detail 理由] [--reviewed-cells ファイル名] [--format-range 範囲 | --no-formats]",
     "header": "許可範囲の見出し値を取得し，案件の shared/ に保存．引数は --id ID --suggest 範囲 [...]（照合は --verify ファイル名）",
-    "cells": "人が共有を確定したセル値を shared/ に保存．引数は --id ID --suggest 範囲 [--reason 理由 ...]（照合は --verify ファイル名）",
+    "cells": "人が共有を確定したセル値を shared/ に保存．引数は --id ID (--suggest 範囲 | --search-suggest RANGE MODE QUERY COLUMNS) [--reason 理由 ...]（照合は --verify ファイル名）",
     "gas": "人が配置したGASソースを隠蔽し，共有を確定した内容を sources/ に保存．引数は --id ID または --standalone [名前]．共有済みの照合は --verify を追加",
 }
 
@@ -35,8 +35,14 @@ def parse(parser, argv):
         with contextlib.redirect_stderr(errors), contextlib.redirect_stdout(io.StringIO()):
             return parser.parse_args(argv)
     except SystemExit:
-        lines = errors.getvalue().strip().splitlines()
-        raise Rejected("依頼の引数が不正です．" + (lines[-1] if lines else "")) from None
+        diagnostic = errors.getvalue().strip()
+        lines = diagnostic.splitlines()
+        message = lines[-1] if lines else ""
+        if any(arg.partition("=")[0] == "--search-suggest" for arg in argv):
+            # A parser failure can include supplied tokens, including the search query.
+            message = ("unrecognized arguments" if "unrecognized arguments" in diagnostic
+                       else "--search-suggest の引数を確認してください．")
+        raise Rejected("依頼の引数が不正です．" + message) from None
 
 
 def request_parser(kind, prog="spsheet-read request"):
@@ -101,8 +107,12 @@ def read_request(kind, argv):
             if not sid:
                 raise Rejected("スプレッドシートのIDを指定してください．")
         else:
-            if not sid or not args.ranges:
+            if not sid:
                 raise Rejected("スプレッドシートのIDと範囲（--suggest）を指定してください．")
+            if kind == "header" and not args.ranges:
+                raise Rejected("スプレッドシートのIDと範囲（--suggest）を指定してください．")
+            if kind == "cells" and not (args.ranges or args.search_suggestions):
+                raise Rejected("スプレッドシートのIDと範囲（--suggest または --search-suggest）を指定してください．")
             if kind == "header" and any(r.first_row != r.last_row for r in args.ranges):
                 raise Rejected("見出し行の依頼では，各範囲を1行にしてください．複数行は cells で依頼します．")
     if not args.project:

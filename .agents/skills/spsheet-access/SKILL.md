@@ -15,7 +15,7 @@ description: spsheet で許可されたスプレッドシートの構造・見�
 | --- | --- |
 | 全タブの数式・設定 | [`spsheet-read request structure`](../../../docs/operator/read.md) の直後にURLから抜き出したファイルIDを置く．`--id` は付けない |
 | 列の意味を特定 | [`spsheet-read request header`](../../../docs/operator/cells.md) に `--id` と `--suggest "sheet_id:42!A1:D1"`．各範囲は1行 |
-| 入力値や計算結果を確認 | [`spsheet-read request cells`](../../../docs/operator/cells.md#依頼のしかた) に `--id` と `--suggest` を指定する．目的と必要な理由を示し，1範囲200セル以内，最大12範囲に絞る．人が選んだ値だけを使う |
+| 入力値や計算結果を確認 | [`spsheet-read request cells`](../../../docs/operator/cells.md#依頼のしかた) に `--id` と，`--suggest` または `--search-suggest` を指定する．目的と必要な理由を示し，1範囲200セル以内，最大12範囲に絞る．検索提案の指定と例は[検索で一致する行の列を依頼する](../../../docs/operator/cells.md#検索で一致する行の列を依頼する)を参照する．人が選んだ値だけを使う |
 | GASの共有・照合 | [spsheet-gas](../spsheet-gas/SKILL.md) に従い `spsheet-read request gas` を使う |
 | 保存した構造を検査・閲覧 | [`spsheet-read check` と `show`](../../../docs/operator/read.md#出力を読む) |
 | 依存関係の台帳を作る | [`spsheet-read dependencies`](../../../docs/operator/read.md#依存関係の台帳をまとめる) に，人が指定したPythonリポジトリ・共有済み構造JSON・照合済みGASのmanifestを明示する．Googleには接続せず，Pythonも実行しない．台帳の提案はそのまま実行せず，対象と範囲を見直してから既存の `request` に進む |
@@ -33,6 +33,8 @@ description: spsheet で許可されたスプレッドシートの構造・見�
 ## 追加で依頼するとき
 
 明細表では，調査に使う列と行を指定する．例えば，A列のIDとF列の受付日を照合するなら，`A2:A101` と `F2:F101` を同じ依頼で提案する．IDの一致だけ分かればよい場合は，ID列に `--mask-group` や条件付きの `--mask-if` を指定して仮名化を提案する．[列の選び方と依頼例](../../../docs/operator/cells.md#離れた列を照合する)を参照する．
+
+値で対象の行を絞れる場合は，列全体を求めず `--search-suggest` で検索条件と結果の行から必要な列を提案する．指定と例は[検索で一致する行の列を依頼する](../../../docs/operator/cells.md#検索で一致する行の列を依頼する)を参照する．
 
 前の依頼が終わり，結果を照合してから，まだ判断できない点に合わせて次の対象や範囲を選ぶ．たとえば，見出しから集計日と入力日の列が分かったら，月末の集計漏れを検証するために両列の月末前後の値を依頼する．見送り・却下・禁止された内容を範囲や方法を変えて求め直さない．
 

@@ -3,9 +3,15 @@ import os
 import unittest
 
 
-def tk_root():
+def _require_gui():
     if os.environ.get("SPSHEET_SKIP_GUI_TESTS"):
         raise unittest.SkipTest("GUI disabled")
+    if os.environ.get("SPSHEET_RUN_GUI_TESTS") != "1" and os.environ.get("SPSHEET_CAPTURE_TK") != "1":
+        raise unittest.SkipTest("GUI tests require SPSHEET_RUN_GUI_TESTS=1")
+
+
+def tk_root():
+    _require_gui()
     import tkinter as tk
     try:
         return tk.Tk()
@@ -120,6 +126,7 @@ def wait_until(root, predicate, *, timeout=3.0, interval=0.01):
 
 
 def run_with_driver(driver, action, *, timeout_ms=15000):
+    _require_gui()
     import tkinter as tk
     from unittest.mock import patch
 

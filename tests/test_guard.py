@@ -348,6 +348,42 @@ class ArgumentTest(HookCase):
                     (sh("spsheet-read show input.json --sheet S --section errors --limit 2"), ALLOW, ALLOW),
                     (sh("spsheet-read show guard.py --sheet name"), "フック", ALLOW)])
 
+    def test_search_suggest_contract(self):
+        import argparse
+        sample = ["--search-suggest", "sheet_id:42!A2:A101", "正規表現", "^N[0-9]{7}$", "A,F"]
+        self.assertIn("--search-suggest", guard.CLI_APPEND)
+        for command in ("read request cells", "read review-cells"):
+            with self.subTest(command=command):
+                self.assertEqual(guard.CLI_ARGS[command].get("--search-suggest"), 4)
+                parsed = guard.cli_parser(guard.CLI_ARGS[command]).parse_args(
+                    sample + ["--search-suggest", "sheet_id:42!B2:B101", "完全一致", "受付済", "A,B"])
+                self.assertEqual(parsed.search_suggest, [
+                    ["sheet_id:42!A2:A101", "正規表現", "^N[0-9]{7}$", "A,F"],
+                    ["sheet_id:42!B2:B101", "完全一致", "受付済", "A,B"],
+                ])
+        self.assertNotIn("--search-suggest", guard.CLI_ARGS["read request header"])
+        with self.assertRaises(argparse.ArgumentError):
+            guard.cli_parser(guard.CLI_ARGS["read request header"]).parse_args(sample)
+        for args in (
+            ["request", "cells", "--project", "a", "--id", "x",
+             "--search-suggest", "sheet_id:42!A2:A101", "正規表現", "^N[0-9]{7}$", "A,F"],
+            ["request", "cells", "--project", "a", "--id", "x", "--suggest", "sheet_id:42!A1:F1",
+             "--search-suggest", "sheet_id:42!A2:A101", "部分一致", "guard.py", "A,F"],
+            ["review-cells", "--id", "x", "--search-suggest", "sheet_id:42!A2:A101", "部分一致", "guard.py", "A,F"],
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(list(guard.cli_operands("spsheet-read", args)), [])
+        self.check([
+            (sh("spsheet-read request cells --project a --id x "
+                "--search-suggest 'sheet_id:42!A2:A101' '正規表現' '^N[0-9]{7}$' 'A,F' --reason r"), ALLOW, ALLOW),
+            (sh("spsheet-read request cells --project a --id x --suggest 'sheet_id:42!A1:F1' "
+                "--search-suggest 'sheet_id:42!A2:A101' '部分一致' 'guard.py' 'A,F' --reason r"), ALLOW, ALLOW),
+            (sh("spsheet-read review-cells --search-suggest 'sheet_id:42!A2:A101' '部分一致' 'x' 'A,F'"),
+             "人だけが実行", "人だけが実行"),
+            (sh("python -m spsheet_get.review_cells --search-suggest 'sheet_id:42!A2:A101' '部分一致' 'x' 'A,F'"),
+             "人だけが実行", "人だけが実行"),
+        ])
+
     def test_aliases_and_repeated_values(self):
         for name, prefix in [("spsheet-write", ["plan"]), ("spsheet-read", ["structure", "ID"])]:
             for options in [["-o", "old", "--output=new"], ["--output", "old", "-onew"]]:
