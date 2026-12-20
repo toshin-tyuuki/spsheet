@@ -15,7 +15,7 @@ description: spsheet で許可されたスプレッドシートの構造・見�
 | --- | --- |
 | 全タブの数式・設定 | [`spsheet-read request structure`](../../../docs/operator/read.md) の直後にURLから抜き出したファイルIDを置く．`--id` は付けない |
 | 列の意味を特定 | [`spsheet-read request header`](../../../docs/operator/cells.md) に `--id` と `--suggest "sheet_id:42!A1:D1"`．各範囲は1行 |
-| 入力値や計算結果を確認 | [`spsheet-read request cells`](../../../docs/operator/cells.md#依頼のしかた) に `--id` と，`--suggest` または `--search-suggest` を指定する．目的と必要な理由を示し，1範囲200セル以内，最大12範囲に絞る．検索提案の指定と例は[検索で一致する行の列を依頼する](../../../docs/operator/cells.md#検索で一致する行の列を依頼する)を参照する．人が選んだ値だけを使う |
+| 入力値や計算結果を確認 | [`spsheet-read request cells`](../../../docs/operator/cells.md#依頼のしかた) に `--id` と，`--suggest`（1範囲200セル以内，最大12件）または `--search-suggest`（単一列の範囲と結果列，最大12件）を指定する．目的と必要な理由を示す．検索提案の指定と例は[検索で一致する行の列を依頼する](../../../docs/operator/cells.md#検索で一致する行の列を依頼する)を参照する．人が選んだ値だけを使う |
 | GASの共有・照合 | [spsheet-gas](../spsheet-gas/SKILL.md) に従い `spsheet-read request gas` を使う |
 | 保存した構造を検査・閲覧 | [`spsheet-read check` と `show`](../../../docs/operator/read.md#出力を読む) |
 | 依存関係の台帳を作る | [`spsheet-read dependencies`](../../../docs/operator/read.md#依存関係の台帳をまとめる) に，人が指定したPythonリポジトリ・共有済み構造JSON・照合済みGASのmanifestを明示する．Googleには接続せず，Pythonも実行しない．台帳の提案はそのまま実行せず，対象と範囲を見直してから既存の `request` に進む |
@@ -34,7 +34,7 @@ description: spsheet で許可されたスプレッドシートの構造・見�
 
 明細表では，調査に使う列と行を指定する．例えば，A列のIDとF列の受付日を照合するなら，`A2:A101` と `F2:F101` を同じ依頼で提案する．IDの一致だけ分かればよい場合は，ID列に `--mask-group` や条件付きの `--mask-if` を指定して仮名化を提案する．[列の選び方と依頼例](../../../docs/operator/cells.md#離れた列を照合する)を参照する．
 
-値で対象の行を絞れる場合は，列全体を求めず `--search-suggest` で検索条件と結果の行から必要な列を提案する．指定と例は[検索で一致する行の列を依頼する](../../../docs/operator/cells.md#検索で一致する行の列を依頼する)を参照する．
+値で対象の行を絞れる場合は，列全体を求めず `--search-suggest` で検索条件と結果の行から必要な列を提案する．検索する単一列の範囲と共有候補にする結果列を分けて指定し，座標が分からない検索では `--suggest` を併用しなくてよい．指定と例は[検索で一致する行の列を依頼する](../../../docs/operator/cells.md#検索で一致する行の列を依頼する)を参照する．
 
 前の依頼が終わり，結果を照合してから，まだ判断できない点に合わせて次の対象や範囲を選ぶ．たとえば，見出しから集計日と入力日の列が分かったら，月末の集計漏れを検証するために両列の月末前後の値を依頼する．見送り・却下・禁止された内容を範囲や方法を変えて求め直さない．
 
@@ -47,6 +47,8 @@ uv run --locked --no-sync spsheet-write plan --project "案件名" --changes dra
 ```
 
 提案だけなら上の例で止める．人の確認を経た適用，またはGAS候補の出力まで依頼された場合は `--send-for-review` を付ける．Sheetsで自動適用まで明示的に委任された場合だけ `--send` を使う．送信も依頼された場合は保存と送信を同じ `plan` で行う．セルの開示は変更の承認にならない．
+
+変更案は1タブ18,278列以内，タブとブック全体のセル数はそれぞれ1,000万セル以内に収まるよう，大きな変更は操作や範囲を分ける．バックアップを追加する場合は複製と本体を合わせた合計で確認される．
 
 ## 結果を確かめる
 

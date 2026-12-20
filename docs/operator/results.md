@@ -46,7 +46,7 @@
 |1|mixed|一部の変更を人が却下し，残りは適用・候補出力せずに閉じた（`denied_ops` が却下分）|
 |1|duplicate|同じ変更案の受付済み記録があり停止|
 |1|unsupported|受信側の版の不一致．依頼は送られていない|
-|2|invalid|引数・変更案の形式が不正|
+|2|invalid|引数または変更案の形式が不正，GASの共有元を特定できない|
 |3|unknown / publication_unknown|反映・可視化の有無が不明|
 |3|applied_unrecorded / exported_unrecorded / published_unrecorded|反映・候補出力・公開は済んだが，履歴や索引が未確定|
 |4|busy|別の依頼が実行中で，この依頼は実行されていない|
@@ -115,7 +115,7 @@
 |retry_available|同じ案に適用・候補出力のない履歴がある．以前の停止位置や，今回が再送されたことは意味しない|
 |already_submitted|同じ変更案を受付済み．以前の試行を人が照合する|
 |cells_release_mismatch|共有セル・見出しの照合失敗．再公開せず人に記録の確認を依頼する|
-|gas_release_missing / gas_release_acl / gas_receipt_missing / gas_history_unconfirmed / gas_release_mismatch|GAS照合の失敗．有効世代なし／アクセス制限を確認できない／共有記録なし／履歴未確定／内容不一致|
+|gas_release_missing / gas_release_acl / gas_receipt_missing / gas_history_unconfirmed / gas_release_mismatch|GAS照合の失敗．有効世代なし／アクセス制限を確認できない／共有記録なし／履歴未確定／内容不一致・共有元を特定できない|
 |protection / interrupted / local_io|保護状態を確認できず受付停止／中断／ローカル入出力の失敗|
 |selection_changed / observation_changed / payload_mismatch / approval_mismatch|選択／観測前提／送信内容／承認表示・注意事項の不一致．人の再確認が必要|
 |gas_plan_stale / gas_source_changed / gas_redaction_changed / gas_candidate_acl / gas_publish_volume|旧世代に対する案／原本の変化・照合不能／伏せ方の不一致／候補のアクセス制限／配置先が別ボリューム|
@@ -125,7 +125,7 @@
 
 - `skipped_cells` は共有を見送った提案セルの位置を示す．形式は `denied_cells` と同じである．見送りの理由や未共有の値を推測しない．
 - `denied_ops` は却下された変更を原案の1始まりの操作番号で示す．該当操作を再提案しない．`mixed` では `denied_ops` 以外の操作は見送りで，未送信である．
-- `feedback` は同じ `request_ref` の確認画面から返る任意の申し送りである．各要素の `target` は依頼全体なら0，個別なら原案の提案範囲・操作番号（1始まり）で，`text` が本文である．新たな開示・変更の承認には使わない．
+- `feedback` は同じ `request_ref` の確認画面から返る任意の申し送りである．各要素の `target` は依頼全体なら0，個別なら原案の提案範囲・操作番号（1始まり）で，`text` が本文である．新たな開示・変更の承認には使わない．`feedback` の形式が不正な場合は結果に含めず，確定済みの結果を保持して `errors.log` に記録する．
 
 ## 受信方式との関係
 

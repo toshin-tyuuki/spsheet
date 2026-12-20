@@ -51,7 +51,7 @@ uv run --locked --no-sync spsheet-read request cells --project "案件名" --id 
 
 ### 検索で一致する行の列を依頼する
 
-値で行を絞り込み，一致した行の必要な列だけを依頼するときは，`--search-suggest RANGE MODE QUERY COLUMNS` を使う．`RANGE` にはタブ指定の明示的なA1単一列（行範囲を明示する．例 `sheet_id:42!A2:A101`，`A:A` は不可），`MODE` には `部分一致`・`完全一致`・`正規表現`，`QUERY` には印字可能な1〜200文字の検索語，`COLUMNS` には結果の行から提案する列を `A,F` のように大文字の列名のカンマ区切り（重複なし，最大26列）で指定する．`--search-suggest` は検索ごとに繰り返せる（最大12件）．`--suggest` と併用してもよい．`request header` では使えない．
+値で行を絞り込み，一致した行の必要な列だけを依頼するときは，`--search-suggest RANGE MODE QUERY COLUMNS` を使う．`RANGE` にはタブ指定の明示的なA1単一列（行範囲を明示する．例 `sheet_id:42!A2:A101`，`A:A` は不可，終了行は10,000,000行まで），`MODE` には `部分一致`・`完全一致`・`正規表現`，`QUERY` には印字可能な1〜200文字の検索語，`COLUMNS` には結果の行から提案する列を `A,F` のように大文字の列名のカンマ区切り（重複なし，最大26列）で指定する．`--search-suggest` は検索ごとに繰り返せる（最大12件）．`--suggest` と併用してもよい．`request header` では使えない．
 
 例えば，A列の個人IDが `^N[0-9]{7}$` に一致する行のA列とF列だけを確認する場合は，次のように依頼する．
 
@@ -59,7 +59,7 @@ uv run --locked --no-sync spsheet-read request cells --project "案件名" --id 
 uv run --locked --no-sync spsheet-read request cells --project "案件名" --id SPREADSHEET_ID --search-suggest "sheet_id:42!A2:A101" "正規表現" "^N[0-9]{7}$" "A,F" --purpose "対象IDの行の受付日を確認する" --reason "対象IDの行だけの受付日を確認したいため，列全体は求めず検索条件で絞ります．" --result-format=json
 ```
 
-確認画面では，人が検索を開始し，一致した行のうち必要な列だけを共有対象に追加して最終確認で共有を確定する．検索提案は候補を示すだけで，検索結果の行や列が自動で共有されることはない．`review-cells` でも同じ `--search-suggest` を指定できる．
+確認画面では，人が検索を開始し，一致した行のうち必要な列だけを共有対象に追加して最終確認で共有を確定する．条件を直した場合は，その条件で検索し直してから結果を追加する．一覧から行を選ぶと表が該当セルに移動する．途中で中止または失敗した場合は検索済みの範囲までの暫定の結果になり，完了や一致なしとは区別される．検索提案は候補を示すだけで，検索結果の行や列が自動で共有されることはない．検索提案は `--suggest` の提案範囲として数えず，`proposed_count`・`denied_cells`・`skipped_cells` の対象に含まれない．`review-cells` でも同じ `--search-suggest` を指定できる．
 
 ## 結果
 

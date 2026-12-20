@@ -32,4 +32,6 @@ uv run --locked --no-sync spsheet-read request gas --project "案件名" --id SP
 
 作成直前に再照合し，[下書き例と編集条件](../../../docs/operator/gas.md#gasの変更案を作る)に従う．シート変更とは提案を分ける．`gas` に共有先名，`manifest` に照合結果の `public_artifact_ref.sha256`，`purpose` に目的，`edits` に対象ファイルと差分を書く．既存の `.gs`・`.js` は一度だけ現れる `old` を `new` に置き換える．伏せ字の一部や用途を変えない．古い案は最新の共有版から検討し直す．
 
+変更案は共有済みのソースにだけ作れる．対象が未共有（配置フォルダ，原本の登録，案件の仮名生成情報がない）の場合，`plan` は「共有元を特定できません．」で拒否される（`gas_release_mismatch`）．登録や仮名生成情報を作らず，別の手段で補わず，人に `request gas` での共有を頼んでから照合し直す．
+
 保存には `spsheet-write plan` を使い，候補の出力まで頼まれた場合だけ `--send-for-review` を付ける．`--send` は使わない．候補を出力したら，選択された変更と未反映の作業を伝える．原本への取り込み，Apps Scriptへの反映，再共有は人が行う．再共有後は返された `public_artifact_ref` の世代を読む（再利用時・変更案の作成前は `--verify` で照合する）．

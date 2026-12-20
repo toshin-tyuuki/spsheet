@@ -17,7 +17,7 @@ git diff --check
 
 テストは，何を読み・承認し・送信し・公開し・記録するかという契約，安全性，健全性に限る．画面の配置，ボタンの文言，クリック手順に依存するテストは新たに置かない．画面に関わる安全上の判断（既定の選択など）は関数に切り出して試験する．既存の画面テストは，変更で壊れた場合や対象の機能がなくなった場合に限って書き換えるか削除する．
 
-通常のテストは画面を開かない．Tkとデスクトップ環境でGUIテストも実行するときは，その実行の環境に `SPSHEET_RUN_GUI_TESTS=1` を設定して，同じ `unittest discover` コマンドを使う．GUIテストではウィンドウが前面に出ることがある．Windowsで合成画面を撮影する場合は，`SPSHEET_CAPTURE_TK=1` を設定して次を実行する．撮影先は `docs/_build/screenshots/` で，対象窓の識別条件は[撮影ヘルパー](../../tests/tk_screenshot.py)にある．
+通常のテストは画面を開かず，GUIテストはスキップされる．Tkとデスクトップ環境でGUIテストを実行するときは，`SPSHEET_RUN_GUI_TESTS=1` を設定した統合テスト実行（同じ `unittest discover` コマンド）に限る．GUIテストではウィンドウが前面に出ることがある．Windowsで合成画面を撮影する場合は，`SPSHEET_CAPTURE_TK=1` を設定して次を実行する．撮影先は `docs/_build/screenshots/` で，対象窓の識別条件は[撮影ヘルパー](../../tests/tk_screenshot.py)にある．
 
 ```text
 uv run --locked --no-sync python tests/test_review_cells.py
@@ -40,7 +40,7 @@ uv run --locked --no-sync python -m unittest discover -s tests -k test_structure
 
 ## 依存関係の保守
 
-Python 3.14以降を使う．直接使うライブラリは該当パッケージで宣言する．棚卸しスクリプトのOAuth依存 `google-auth-oauthlib` は `spsheet-core` の常時依存に含めず，ルートの任意依存 `inventory` で管理する．棚卸しを使う環境では `uv sync --locked --extra inventory` で同期する．更新時は `uv lock --upgrade-package パッケージ名` で対象を絞り，`uv sync --locked`，全テスト，必要な性能測定を行う．`uv.lock` を更新し，利用者に影響する変更と更新手順を[変更履歴](../../CHANGELOG.md)に記す．
+Python 3.14以降を使う．直接使うライブラリは該当パッケージで宣言する．棚卸しスクリプトのOAuth依存 `google-auth-oauthlib` は `spsheet-core` の直接依存に含めず，ルートの任意依存 `inventory` で管理する．棚卸しを使う環境では `uv sync --locked --extra inventory` で同期する（現行の gspread が推移的に要求するため，通常の同期でもインストールされる）．更新時は `uv lock --upgrade-package パッケージ名` で対象を絞り，`uv sync --locked`，全テスト，必要な性能測定を行う．`uv.lock` を更新し，利用者に影響する変更と更新手順を[変更履歴](../../CHANGELOG.md)に記す．
 
 ## パッケージ
 
