@@ -96,6 +96,20 @@ class ShowCommandTest(unittest.TestCase):
         self.assertNotIn("private/path", out)
         self.assertIn("unavailable_grid_state", out)
 
+    def test_formula_count_excludes_booleans_and_direct_formats_start_after_a_blank_line(self):
+        sheet = {
+            "name": "S", "rows": 1, "cols": 1,
+            "formulas": [
+                {"formula": "=A1", "count": True, "ranges": ["A1"]},
+                {"formula": "=A2", "count": 2, "ranges": ["A2"]},
+                {"formula": "=A3", "count": False, "ranges": ["A3"]},
+            ],
+            "cell_formats": [{"ranges": ["A1"], "format": {"bold": True}}],
+        }
+        text = show.render_sheet(sheet)
+        self.assertIn("## 数式（3 種類，2 セル）", text)
+        self.assertIn("\n\n## 直接書式", text)
+
     def test_errors_show_the_omission_summary(self):
         document = raw_structure_output()
         ranges = [f"G{row}" for row in range(1, 120, 2)]

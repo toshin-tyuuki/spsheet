@@ -24,7 +24,7 @@
 - 行・列の削除を確認する画面で，照合用に読み取った削除範囲外のセルが削除対象に混ざる問題を修正した．
 - v0.5.1の履歴DBをv5からv6に移す[手動移行スクリプト](docs/developer/integration-db.md#更新時の手順)を追加した．通常の起動時には移行しない．
 - `spsheet-read dependencies` を追加した．人が指定したローカルGitクローンのHEADの追跡 `.py` を実行せずに静的解析し，共有済み構造JSONと照合済みGAS manifestの参照を統合した依存関係台帳と次の調査提案を生成する．Googleには接続せず，取得は従来の依頼で行う．
-- 人専用の棚卸しスクリプト `scripts/inventory.py` を追加した．人のGoogleログインでDrive上のスプレッドシートと独立型GASを列挙し，指定したscriptIdの親IDと実行状況を照合して，非公開フォルダ（既定は `~/.spsheet-auto/inventory/`）に保存する．セル値とGASのソースは取得しない．既定名の結果ファイルと認証情報ファイルは実行前フックが拒否する．手順は[棚卸し](docs/user/inventory.md)を参照する．
+- 人専用の棚卸しスクリプト `scripts/inventory.py` を追加した．人のGoogleログインでDrive上のスプレッドシートと独立型GASを列挙し，指定したscriptIdの親IDと実行状況を照合して，非公開フォルダ（既定は `~/.spsheet-auto/inventory/`）に保存する．セル値とGASのソースは取得しない．既定名の結果ファイルと認証情報ファイルは実行前フックが拒否する．棚卸しのOAuth依存はルートの任意依存 `inventory` に分け，使う前に `uv sync --locked --extra inventory` を実行する．手順は[棚卸し](docs/user/inventory.md)を参照する．
 
 ## 0.6.0（2026-12-17）
 

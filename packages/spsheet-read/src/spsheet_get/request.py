@@ -27,6 +27,10 @@ def main(argv, prog):
 
 def _read_hint(kind, message):
     """Map pre-effect read argument errors to a safe fixed hint without echoing raw inputs."""
+    if kind == "structure" and "--format-range" in message:
+        if "同時に指定できません" in message:
+            return "--no-formats と --format-range は同時に指定できません．"
+        return "--format-range はタブ名か sheet_id:番号を指定し，範囲を絞る場合は !A1:B2 の形式にしてください．"
     for token, text in (
         ("--save-as", "--save-as に共有JSONファイル名を指定してください．"),
         ("--project", "--project に既存の案件名を指定してください．新しい案件は spsheet-read project init で作成します．"),

@@ -116,7 +116,9 @@ def render_sheet(sheet: dict, page: dict | None = None, searched: bool = False) 
     formulas = [item for item in sheet.get("formulas", []) if isinstance(item, dict)]
     if formulas:
         group_count = page["total"] if page else len(formulas)
-        cell_count = page["formula_cells"] if page else sum(item.get('count', 0) for item in formulas if isinstance(item.get('count', 0), int))
+        cell_count = page["formula_cells"] if page else sum(
+            item.get('count', 0) for item in formulas
+            if isinstance(item.get('count', 0), int) and not isinstance(item.get('count', 0), bool))
         title = f"## 数式（{group_count} 種類，{cell_count} セル）"
         if page:
             first = page["offset"] + 1 if page["shown"] else 0
@@ -148,7 +150,7 @@ def render_sheet(sheet: dict, page: dict | None = None, searched: bool = False) 
         lines += ["", "## 入力規則"]
         lines += [f"{_ranges(item.get('ranges'))}  " + _rule(item) for item in sheet["data_validations"] if isinstance(item, dict)]
     if sheet.get("cell_formats"):
-        lines.append("## 直接書式")
+        lines += ["", "## 直接書式"]
         lines += [f"{_ranges(item.get('ranges'))}  " + compact.flat(item.get("format"))
                   for item in sheet["cell_formats"] if isinstance(item, dict)]
     if sheet.get("conditional_formats"):

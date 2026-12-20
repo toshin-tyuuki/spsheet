@@ -387,12 +387,19 @@ dependencies = [
     { name = "spsheet-write" },
 ]
 
+[package.optional-dependencies]
+inventory = [
+    { name = "google-auth-oauthlib" },
+]
+
 [package.metadata]
 requires-dist = [
+    { name = "google-auth-oauthlib", marker = "extra == 'inventory'", specifier = ">=1.6.0" },
     { name = "spsheet-auto", editable = "packages/spsheet-auto" },
     { name = "spsheet-read", editable = "packages/spsheet-read" },
     { name = "spsheet-write", editable = "packages/spsheet-write" },
 ]
+provides-extras = ["inventory"]
 
 [[package]]
 name = "spsheet-auto"
@@ -417,7 +424,6 @@ version = "0.7.0"
 source = { editable = "packages/spsheet-core" }
 dependencies = [
     { name = "google-auth" },
-    { name = "google-auth-oauthlib" },
     { name = "gspread" },
     { name = "tree-sitter" },
     { name = "tree-sitter-bash" },
@@ -426,7 +432,6 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "google-auth", specifier = ">=2.63.7" },
-    { name = "google-auth-oauthlib", specifier = ">=1.6.0" },
     { name = "gspread", specifier = ">=6.2.1" },
     { name = "tree-sitter", specifier = ">=0.27.0" },
     { name = "tree-sitter-bash", specifier = ">=0.25.1" },

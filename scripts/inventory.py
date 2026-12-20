@@ -13,7 +13,7 @@ import os
 import secrets
 import time
 
-from spsheet_core import projects
+from spsheet_core import access, projects
 
 DRIVE_BASE = "https://www.googleapis.com/drive/v3"
 SCRIPT_BASE = "https://script.googleapis.com/v1"
@@ -47,7 +47,7 @@ class InventoryError(RuntimeError):
 
 
 def default_inventory_dir():
-    return Path.home() / ".spsheet-auto" / "inventory"
+    return access.home() / "inventory"
 
 
 def _check_private(path):
@@ -388,12 +388,10 @@ def _ensure_private_dir(path):
 
 
 def _private_new_path(path):
-    path = Path(path)
-    if path.is_symlink() or path.is_junction():
-        raise ValueError("保存先を確認できません．")
-    if path.exists() and path.stat().st_nlink != 1:
-        raise ValueError("保存先を確認できません．")
-    return path
+    try:
+        return access._private_file(path)
+    except ValueError:
+        raise ValueError("保存先を確認できません．") from None
 
 
 def _open_private_new(path):
@@ -475,7 +473,12 @@ def load_user_credentials(credentials_path, token_path, *, scopes=SCOPES):
                 raise InventoryError(
                     "OAuthクライアントのJSONがありません．人のGoogleアカウントで用意した"
                     "JSONを，非公開フォルダの credentials.json として配置してください．")
-            from google_auth_oauthlib.flow import InstalledAppFlow
+            try:
+                from google_auth_oauthlib.flow import InstalledAppFlow
+            except ImportError:
+                raise InventoryError(
+                    "棚卸し用のOAuth依存がありません．リポジトリで "
+                    "uv sync --locked --extra inventory を実行してください．") from None
             flow = InstalledAppFlow.from_client_secrets_file(
                 str(credentials_path), list(required))
             credentials = flow.run_local_server(port=0)
@@ -510,6 +513,24 @@ def _fresh_default_output_path(now=None):
         counter += 1
         path = path.with_name(f"{stem}-{counter}{suffix}")
     return path
+
+
+def _preflight_output(output_path, *, explicit):
+    """Check the destination before any API enumeration."""
+
+    output_path = Path(output_path)
+    _check_private(output_path)
+    _private_new_path(output_path)
+    if output_path.is_dir() or (explicit and os.path.lexists(output_path)):
+        raise ValueError("保存先を確認できません．")
+    parent = output_path.parent
+    while not os.path.lexists(parent) and parent != parent.parent:
+        parent = parent.parent
+    if os.path.lexists(parent):
+        projects.direct(parent)
+        if not parent.is_dir():
+            raise ValueError("保存先を確認できません．")
+    return output_path
 
 
 def write_inventory(inventory, output_path):
@@ -552,6 +573,14 @@ def main(argv=None, *, credentials_loader=None, transport_factory=None, now=None
     except (OSError, UnicodeDecodeError, ValueError):
         print("scriptIdの一覧を確認できません．", file=sys.stderr)
         return 1
+    explicit_output = args.output is not None
+    try:
+        output_path = _preflight_output(
+            Path(args.output) if explicit_output else _fresh_default_output_path(now),
+            explicit=explicit_output)
+    except (OSError, ValueError):
+        print("棚卸しの結果を保存できませんでした．", file=sys.stderr)
+        return 1
     try:
         credentials = (credentials_loader or load_user_credentials)(
             args.credentials, args.token,
@@ -573,8 +602,6 @@ def main(argv=None, *, credentials_loader=None, transport_factory=None, now=None
         close = getattr(transport, "close", None)
         if close is not None:
             close()
-    explicit_output = args.output is not None
-    output_path = Path(args.output) if explicit_output else _fresh_default_output_path(now)
     for _ in range(100):
         try:
             write_inventory(inventory, output_path)

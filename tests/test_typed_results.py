@@ -261,6 +261,18 @@ else:
             enabled.assert_not_called()
             run.assert_not_called()
 
+    def test_structure_format_range_hint_is_not_header_or_cells_hint(self):
+        for extra in (["--format-range", "Tab!A1:B2:C3"],
+                      ["--no-formats", "--format-range", "Tab!A1"]):
+            with self.subTest(extra=extra):
+                self.assertEqual(cli.main(
+                    ["request", "structure", SID, "--project", "demo", *extra,
+                     "--result-format=json"]), 2)
+                data = self.result("invalid")
+                self.assertEqual(data["safe_next"], "correct_arguments")
+                self.assertIn("--format-range", data["hint"])
+                self.assertNotIn("--suggest", data["hint"])
+
     def test_suggestion_diagnostics_preserve_limits_and_field_names(self):
         for option, args, field in (
             ("--suggest", ["Tab!A1:A201"], "200"),

@@ -21,6 +21,26 @@ from test_changes import ADD, plan
 from test_write import SID
 
 
+class RangeValidationTest(unittest.TestCase):
+    def test_cell_positions_keep_first_proposal_and_separate_tabs(self):
+        from types import SimpleNamespace
+        from spsheet_core.receiver import _validate_cell_positions
+        proposals = (
+            SimpleNamespace(sheet="TabA", sheet_id=None, first_row=1, first_col=1, last_row=2, last_col=2),
+            SimpleNamespace(sheet="TabA", sheet_id=None, first_row=1, first_col=2, last_row=2, last_col=3),
+            SimpleNamespace(sheet="TabB", sheet_id=None, first_row=1, first_col=1, last_row=2, last_col=2),
+        )
+        _validate_cell_positions(proposals, [[1, "B1"], [2, "C2"], [3, "B1"]])
+        for invalid in ([[2, "B1"]], [[1, "C2"]], [[4, "A1"]], [[0, "A1"]], [[1, "private"]]):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                _validate_cell_positions(proposals, invalid)
+        by_id = (
+            SimpleNamespace(sheet="", sheet_id=7, first_row=1, first_col=1, last_row=1, last_col=1),
+            SimpleNamespace(sheet="7", sheet_id=None, first_row=1, first_col=1, last_row=1, last_col=1),
+        )
+        _validate_cell_positions(by_id, [[1, "A1"], [2, "A1"]])
+
+
 class ReceiverTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))

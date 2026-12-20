@@ -348,7 +348,7 @@ spsheet はローカルの uv ワークスペースで動く．ルートのプ�
 | 層 | 宣言された技術・条件 | 出所 |
 |---|---|---|
 | 実行 | Python 3.14以上，SQLite，画面にはTkとデスクトップ |〔コード: pyproject.toml，core/access.py，auto/diagnostics.py〕|
-| 接続 | google-auth 2.63.7以上，google-auth-oauthlib 1.6.0以上（棚卸しスクリプトのOAuthログイン），gspread 6.2.1以上 |〔コード: packages/spsheet-core/pyproject.toml〕|
+| 接続 | google-auth 2.63.7以上，gspread 6.2.1以上，google-auth-oauthlib 1.6.0以上（ルートの任意依存 `inventory`．棚卸しスクリプトのOAuthログイン） |〔コード: packages/spsheet-core/pyproject.toml，pyproject.toml〕|
 | 解析・実行前判定 | Lark 1.3.1以上，tree-sitter 0.27.0以上，tree-sitter-javascript 0.25.0以上，tree-sitter-bash 0.25.1以上 |〔コード: packages/spsheet-core/pyproject.toml，packages/spsheet-read/pyproject.toml〕|
 | 表示 | Pygments 2.19以上（GAS共有プレビューの構文色分け） |〔コード: packages/spsheet-read/pyproject.toml，read/gas.py〕|
 

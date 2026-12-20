@@ -38,7 +38,13 @@
 
 ## 実行する
 
-リポジトリのフォルダで，自分で次のコマンドを実行します．
+棚卸し専用のOAuth依存は通常の同期には含まれません．最初に一度，リポジトリのフォルダで棚卸し用の依存を同期します．
+
+```text
+uv sync --locked --extra inventory
+```
+
+続いて，自分で次のコマンドを実行します．
 
 ```text
 uv run --locked --no-sync python scripts/inventory.py --script-id <scriptId>

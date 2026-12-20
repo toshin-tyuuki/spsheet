@@ -3,11 +3,12 @@ import hmac
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import socket
 import sys
 
-from . import outcome, projects, protection
+from . import column_number, outcome, projects, protection
 
 HOST = "127.0.0.1"
 FOLDER = Path(".spsheet-receiver")
@@ -98,6 +99,29 @@ def _probe(port, key, request):
         return _exchange(sock, stream, key, nonce, encode(request), 5)
 
 
+def _validate_cell_positions(proposals, positions):
+    """Accept only cells attributed to the first proposal containing them on that sheet."""
+    proposals = tuple(proposals)
+    for pair in positions:
+        index, address = pair
+        match = re.fullmatch(r"([A-Z]{1,3})([1-9][0-9]{0,9})", address) if isinstance(address, str) else None
+        if type(index) is not int or match is None or not 1 <= index <= len(proposals):
+            raise ValueError
+        row, col = int(match.group(2)), column_number(match.group(1))
+        area = proposals[index - 1]
+
+        def contains(item):
+            return (item.first_row <= row <= item.last_row
+                    and item.first_col <= col <= item.last_col)
+
+        if not contains(area):
+            raise ValueError
+        target = area.sheet or area.sheet_id
+        if any((item.sheet or item.sheet_id) == target and contains(item)
+               for item in proposals[:index - 1]):
+            raise ValueError
+
+
 def submit(request, *, proposals=()):
     ref = outcome.request_ref.get()
 
@@ -153,16 +177,10 @@ def submit(request, *, proposals=()):
                                                    for item in value.feedback))):
                     raise ValueError
                 if value.denied_cells or value.skipped_cells:
-                    from . import cell
                     if request.get("read") not in ("cells", "header"):
                         raise ValueError
-                    allowed = {}
-                    for index, area in enumerate(proposals, 1):
-                        for row in range(area.first_row, area.last_row + 1):
-                            for col in range(area.first_col, area.last_col + 1):
-                                allowed.setdefault((area.sheet or area.sheet_id, cell(row, col)), index)
-                    if not set(map(tuple, (value.denied_cells or []) + (value.skipped_cells or []))) <= {(i, a) for (_, a), i in allowed.items()}:
-                        raise ValueError
+                    _validate_cell_positions(
+                        proposals, (value.denied_cells or []) + (value.skipped_cells or []))
                 if value.code != code or value.project("read" if "read" in request else "write", ref) != result:
                     raise ValueError
                 return outcome.finish(value)

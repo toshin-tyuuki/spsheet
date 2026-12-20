@@ -465,6 +465,42 @@ class AuthorizedTransportTest(unittest.TestCase):
             self.assertIn("保存できませんでした", stderr.getvalue())
             self.assertFalse(outside.exists())
 
+    def test_main_rejects_existing_explicit_output_before_login_and_api(self):
+        with tempfile.TemporaryDirectory() as folder, private_dir(folder):
+            output = Path(folder) / "result.json"
+            output.write_text("old-result", encoding="utf-8")
+
+            def no_login(*_args, **_kwargs):
+                raise AssertionError("must check output before login")
+
+            def no_transport(_credentials):
+                raise AssertionError("must check output before API enumeration")
+
+            stdout, stderr = StringIO(), StringIO()
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                code = inventory.main(
+                    ["--output", str(output)],
+                    credentials_loader=no_login,
+                    transport_factory=no_transport,
+                    now=NOW)
+            self.assertEqual(code, 1)
+            self.assertIn("保存できませんでした", stderr.getvalue())
+            self.assertEqual(output.read_text(encoding="utf-8"), "old-result")
+
+    def test_main_rejects_invalid_output_before_login_and_api(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            outside = folder / "result.json"
+            with private_dir(folder / "inventory"):
+                with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+                    code = inventory.main(
+                        ["--output", str(outside)],
+                        credentials_loader=lambda *_args, **_kwargs: self.fail("must not log in"),
+                        transport_factory=lambda _credentials: self.fail("must not enumerate"),
+                        now=NOW)
+            self.assertEqual(code, 1)
+            self.assertFalse(outside.exists())
+
     def test_main_default_output_collision_same_instant(self):
         with tempfile.TemporaryDirectory() as folder, private_dir(folder):
             stem = inventory.default_output_path(NOW).stem
