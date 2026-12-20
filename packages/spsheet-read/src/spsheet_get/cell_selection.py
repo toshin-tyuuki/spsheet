@@ -81,6 +81,15 @@ def proposal_keys(areas: tuple[CellRange, ...]) -> set[tuple[str, int, int]]:
             for col in range(area.first_col, area.last_col + 1)}
 
 
+def proposal_group_targets(groups) -> dict[tuple[str, int, int], str]:
+    """Explicit AI mask-group coordinates, independent of loaded values and value types."""
+    targets = {}
+    for area, name in groups:
+        for key in proposal_keys((area,)):
+            targets[key] = name
+    return targets
+
+
 @dataclass(frozen=True)
 class Candidate:
     sheet: str
@@ -729,9 +738,6 @@ class SelectionStore:
 
     def selected_originals(self) -> list[Candidate]:
         return [self._selected[key] for key in self._ordered(self._selected)]
-
-    def search_selected(self, query, mode, *, sheet=None, areas=None):
-        return list(self.search_matches(query, mode, sheet=sheet, areas=areas))
 
     def search_snapshot(self, *, sheet=None, areas=None) -> tuple[Candidate, ...]:
         """Copy eligible candidates in review order for matching away from live store edits."""

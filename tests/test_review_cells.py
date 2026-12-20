@@ -315,14 +315,14 @@ class SelectionStoreTest(unittest.TestCase):
         store.update(CellRange("S", 1, 1, 5, 1), [string("S", f"A{i}", v) for i, v in enumerate(values, 1)])
         store.update(CellRange("T", 1, 1, 1, 1), [string("T", "A1", "N0765432")])
         store.set_selected([("S", i, 1) for i in range(1, 5)] + [("T", 1, 1)], True)
-        hits = store.search_selected("^N[0-9]{7}$", "正規表現")
-        self.assertEqual(hits, [("S", 2, 1), ("S", 4, 1), ("T", 1, 1)])
-        self.assertEqual(store.search_selected("N9999999", "完全一致", areas=[CellRange("S", 1, 1, 5, 1)]),
+        found = list(store.search_matches("^N[0-9]{7}$", "正規表現"))
+        self.assertEqual(found, [("S", 2, 1), ("S", 4, 1), ("T", 1, 1)])
+        self.assertEqual(list(store.search_matches("N9999999", "完全一致", areas=[CellRange("S", 1, 1, 5, 1)])),
                          [("S", 5, 1)])
-        store.apply_groups(dict.fromkeys(hits, "ID"))
-        self.assertEqual(store.search_selected("N0123456", "完全一致"), hits[:2])
-        self.assertEqual(store.search_selected("N", "部分一致", sheet="T"), hits[-1:])
-        self.assertEqual(store.search_selected("N", "部分一致", areas=[CellRange("S", 3, 1, 3, 1)]),
+        store.apply_groups(dict.fromkeys(found, "ID"))
+        self.assertEqual(list(store.search_matches("N0123456", "完全一致")), found[:2])
+        self.assertEqual(list(store.search_matches("N", "部分一致", sheet="T")), found[-1:])
+        self.assertEqual(list(store.search_matches("N", "部分一致", areas=[CellRange("S", 3, 1, 3, 1)])),
                          [("S", 3, 1)])
         shared = [c.value for c in store.selected_candidates()]
         self.assertEqual(shared, ["team123456", "〈仮名1〉", "担当：N0123456", "〈仮名1〉", "〈仮名2〉"])

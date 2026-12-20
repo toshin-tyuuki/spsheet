@@ -371,7 +371,7 @@ def render(report: Report, limit: int = 40, show_all: bool = False, source: str 
         if entries:
             lines.append(f"  {label}: {len(entries)} 種類（延べ {sum(e.count for e in entries.values())} 回）")
     if report.reviewed:
-        masked = sum(1 for item in report.reviewed if str(item.get("value", "")).startswith("〈仮名"))
+        masked = sum(1 for item in report.reviewed if item.get("masked") is True)
         lines.append(f"  承認済みセル値: {len(report.reviewed)} 件" + (f"（うち仮名 {masked} 件）" if masked else ""))
     if len(lines) == lines.index("--- 区分ごとの件数 ---") + 1:
         lines.append("  （シート由来の文字列は見つからなかった）")

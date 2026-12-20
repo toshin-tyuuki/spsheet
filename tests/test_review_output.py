@@ -121,7 +121,8 @@ class CollectTest(unittest.TestCase):
         document["spreadsheets"][0]["sheets"][0]["formulas"].append(
             {"formula": '=IF(A1,"途中の山田', "normalized": "UNPARSED", "count": 1, "ranges": ["Z9"]})
         document["reviewed_cells"] = [
-            {"sheet": "名簿", "cell": "A2", "source": "input", "value_type": "string", "value": "〈仮名1〉", "display_value": "〈仮名1〉"},
+            {"sheet": "名簿", "cell": "A2", "source": "input", "value_type": "string", "value": "b3xq7k2m", "display_value": "b3xq7k2m",
+             "masked": True, "mask_group": "氏名", "original_value_type": "string"},
             {"sheet": "名簿", "cell": "B2", "source": "input", "value_type": "number", "value": 85, "display_value": "85"},
         ]
         report = ro.collect(document)
@@ -131,6 +132,20 @@ class CollectTest(unittest.TestCase):
         text = ro.render(report)
         self.assertIn("うち仮名 1 件", text)
         self.assertIn("名簿!B2  数値  85", text)
+
+    def test_reviewed_mask_count_uses_the_saved_masked_flag_not_the_label_prefix(self):
+        document = real_structure_output()
+        document["reviewed_cells"] = [
+            {"sheet": "名簿", "cell": "A2", "source": "input", "value_type": "string", "value": "〈仮名1〉", "display_value": "〈仮名1〉"},
+            {"sheet": "名簿", "cell": "A3", "source": "input", "value_type": "string", "value": "〈仮名2〉", "display_value": "〈仮名2〉",
+             "masked": False},
+            {"sheet": "名簿", "cell": "A4", "source": "input", "value_type": "string", "value": "k7m2p9q4", "display_value": "k7m2p9q4",
+             "masked": True, "mask_group": "氏名", "original_value_type": "string"},
+            {"sheet": "名簿", "cell": "A5", "source": "input", "value_type": "string", "value": "k7m2p9q4", "display_value": "k7m2p9q4",
+             "masked": True, "mask_group": "部署", "original_value_type": "string"},
+        ]
+        text = ro.render(ro.collect(document))
+        self.assertIn("承認済みセル値: 4 件（うち仮名 2 件）", text)
 
     def test_a_reviewed_value_is_flagged_even_when_only_the_saved_value_looks_personal(self):
         document = real_structure_output()

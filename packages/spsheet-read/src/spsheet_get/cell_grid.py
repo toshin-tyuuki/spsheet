@@ -311,22 +311,30 @@ class GridView(ttk.Frame):
             self._outline(area, SUGGESTED, 1, 2 if area == self.highlight else 1)
         for area in self.targets:
             self._outline(area, TARGET, 3, 2)
-        for pos, color, gap in ((self.hover_pos, HOVER, 2), (self.focus_pos, FOCUS, 1)):
-            if pos is not None:
-                self._outline(CellRange(title, *pos, *pos), color, gap, 1)
+        self._draw_hover()
+        if self.focus_pos is not None:
+            self._outline(CellRange(title, *self.focus_pos, *self.focus_pos), FOCUS, 1, 1)
         self._draw_headers(first_row, last_row, first_col, last_col)
         view_key = (title, first_row, first_col, last_row, last_col)
         if self.on_view is not None and view_key != self._last_view:
             self._last_view = view_key
             self.on_view(CellRange(*view_key))
 
-    def _outline(self, area: CellRange, color: str, gap: int, width: int) -> None:
+    def _draw_hover(self) -> None:
+        """Update only the hover outline; cells and headers stay untouched."""
+        self.body.delete("hover")
+        if self.sheet is None or self.hover_pos is None:
+            return
+        row, col = self.hover_pos
+        self._outline(CellRange(self.sheet.title, row, col, row, col), HOVER, 2, 1, tags="hover")
+
+    def _outline(self, area: CellRange, color: str, gap: int, width: int, *, tags="cell") -> None:
         if area.sheet != self.sheet.title or area.first_col > self.n_cols or area.first_row > self.n_rows:
             return
         self.body.create_rectangle(
             self._edges[area.first_col - 1] + gap, (area.first_row - 1) * self.cell_h + gap,
             self._edges[min(area.last_col, self.n_cols)] - gap, min(area.last_row, self.n_rows) * self.cell_h - gap,
-            outline=color, width=width, tags="cell",
+            outline=color, width=width, tags=tags,
         )
 
     def _draw_headers(self, first_row: int, last_row: int, first_col: int, last_col: int) -> None:
@@ -519,12 +527,12 @@ class GridView(ttk.Frame):
             pos = self._pos(event)
             if pos != self.hover_pos:
                 self.hover_pos = pos
-                self.refresh()
+                self._draw_hover()
 
     def _leave(self, _event=None) -> None:
         if self.hover_pos is not None:
             self.hover_pos = None
-            self.refresh()
+            self._draw_hover()
 
     def _wheel(self, event, horizontal: bool) -> str:
         step = ui.wheel_step(event)
