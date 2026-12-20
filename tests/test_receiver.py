@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -171,7 +172,78 @@ class ReceiverTest(unittest.TestCase):
             with self.assertRaises(access.Busy), server.listen():
                 self.fail()
             self.assertTrue(receiver.SESSION.exists())
+            if os.name != "nt":
+                self.assertEqual(stat.S_IMODE(receiver.SESSION.stat().st_mode), 0o600)
         self.assertFalse(receiver.SESSION.exists())
+
+    def test_session_failure_cleans_up_the_temporary_file(self):
+        for failure in ("write", "replace"):
+            with self.subTest(failure=failure):
+                if failure == "write":
+                    context = patch.object(server.receiver, "encode", side_effect=OSError("synthetic"))
+                else:
+                    context = patch.object(Path, "replace", side_effect=OSError("synthetic"))
+                with context, self.assertRaises(OSError):
+                    with server.listen():
+                        self.fail("a failed session must not be published")
+                self.assertFalse(receiver.SESSION.exists())
+                leftovers = [path.name for path in receiver.FOLDER.iterdir()
+                             if path.name != "execution.lock"]
+                self.assertEqual(leftovers, [])
+
+    def test_dispatch_keeps_confirmed_result_after_post_finish_failure(self):
+        ref = "R-" + "a" * 32
+        payload = {"write": asdict(plan(ADD)), "review": True, "project": "demo"}
+
+        for failure in (RuntimeError("private-canary"), SystemExit(2), KeyboardInterrupt()):
+            with self.subTest(failure=type(failure).__name__):
+                def finish_then_raise(*_args, failure=failure, **_kwargs):
+                    outcome.finish(outcome.Outcome("applied", "合成"))
+                    raise failure
+
+                with patch.object(server.cli, "execute_local", side_effect=finish_then_raise) as execute, \
+                        patch.object(access, "record_error") as error:
+                    code, wire = server.dispatch({"schema": outcome.SCHEMA, "request_ref": ref, "payload": payload})
+                execute.assert_called_once()
+                data = json.loads(wire)
+                self.assertEqual((code, data["status"], data["effect"], data["safe_next"]),
+                                 (0, "applied", "applied", "none"))
+                if isinstance(failure, SystemExit):
+                    error.assert_not_called()
+                else:
+                    error.assert_called_once()
+                    self.assertEqual(error.call_args.args[0].__class__, type(failure))
+                    self.assertEqual(error.call_args.kwargs.get("stage"), "execute")
+                self.assertNotIn("private-canary", wire)
+
+    def test_dispatch_propagates_stop_before_confirmed_result(self):
+        ref = "R-" + "c" * 32
+        payload = {"write": asdict(plan(ADD)), "review": True, "project": "demo"}
+        for failure in (SystemExit(2), KeyboardInterrupt()):
+            with self.subTest(failure=type(failure).__name__), \
+                    patch.object(server.cli, "execute_local", side_effect=failure), \
+                    patch.object(access, "record_error") as error:
+                with self.assertRaises(type(failure)):
+                    server.dispatch({"schema": outcome.SCHEMA, "request_ref": ref, "payload": payload})
+                error.assert_not_called()
+
+    def test_dispatch_ignores_and_records_malformed_feedback_without_losing_result(self):
+        ref = "R-" + "b" * 32
+        payload = {"write": asdict(plan(ADD)), "review": True, "project": "demo"}
+
+        def return_with_bad_feedback(*_args, **_kwargs):
+            from spsheet_core import feedback
+            feedback.messages.set([{"target": True, "text": "合成"}])
+            return outcome.finish(outcome.Outcome("applied", "合成"))
+
+        with patch.object(server.cli, "execute_local", side_effect=return_with_bad_feedback), \
+                patch.object(access, "record_error") as error:
+            code, wire = server.dispatch({"schema": outcome.SCHEMA, "request_ref": ref, "payload": payload})
+        data = json.loads(wire)
+        self.assertEqual((code, data["status"], data["effect"]), (0, "applied", "applied"))
+        self.assertNotIn("feedback", data)
+        error.assert_called_once()
+        self.assertEqual(error.call_args.kwargs.get("stage"), "execute")
 
     def test_separate_process(self):
         # Start a real receiver without any sender environment or Google access.

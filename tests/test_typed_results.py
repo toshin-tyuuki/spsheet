@@ -397,13 +397,92 @@ else:
 
         for override in ({}, {"applied_ops": [True]}, {"applied_ops": [0]},
                          {"proposed_count": 3, "unselected_count": 2}, {"applied_ops": None},
-                         {"denied_ops": [2]}, {"feedback": [{"target": 3, "text": "対象外"}]}):
+                         {"denied_ops": [2]}):
             with self.subTest(override=override), self.loopback(peer=answer):
                 outcome.run_json("write", lambda: writer.send(proposal))
                 if override:
                     self.assertEqual(self.result("unknown")["safe_next"], "ask_human_reconcile")
                 else:
                     self.assertEqual(self.result("applied_subset")["applied_ops"], [2])
+
+    def test_invalid_supplementary_feedback_keeps_receiver_result(self):
+        from test_changes import op
+        proposal = plan(ADD, op("write", range="A1", values=[[1]]))
+        reply = outcome.Outcome("applied_subset", proposed_count=2, selected_count=1,
+                                unselected_count=1, applied_ops=[2])
+
+        def answer(request):
+            if "capabilities" in request:
+                return 0, outcome.SCHEMA
+            data = reply.project("write", request["request_ref"])
+            data["feedback"] = override
+            return 0, json.dumps(data)
+
+        for override in ([{"target": 3, "text": "対象外"}],
+                         [{"target": True, "text": "合成"}],
+                         [{"target": 0, "text": "x" * 501}],
+                         None):
+            with self.subTest(feedback=override), patch.object(access, "record_error") as error, \
+                    self.loopback(peer=answer):
+                outcome.run_json("write", lambda: writer.send(proposal))
+                data = self.result("applied_subset")
+            self.assertEqual(data["applied_ops"], [2])
+            self.assertNotIn("feedback", data)
+            error.assert_called_once()
+            self.assertEqual(error.call_args.kwargs.get("stage"), "reconcile")
+
+    def test_local_typed_result_survives_post_finish_exception(self):
+        for failure in (RuntimeError("private-canary"), SystemExit(2)):
+            with self.subTest(failure=type(failure).__name__):
+                def invoke(failure=failure):
+                    outcome.finish(outcome.Outcome("applied"))
+                    raise failure
+
+                with patch.object(access, "record_error") as error:
+                    code = outcome.run_json("write", invoke)
+                self.assertEqual(code, 0)
+                data = self.result("applied")
+                self.assertEqual((data["status"], data["effect"], data["safe_next"]),
+                                 ("applied", "applied", "none"))
+                if isinstance(failure, Exception):
+                    error.assert_called_once()
+                    self.assertEqual(error.call_args.kwargs.get("stage"), "execute")
+                else:
+                    error.assert_not_called()
+
+    def test_local_typed_result_survives_invalid_supplementary_feedback(self):
+        def invoke():
+            from spsheet_core import feedback
+            feedback.messages.set([{"target": True, "text": "合成"}])
+            return outcome.finish(outcome.Outcome("applied"))
+
+        with patch.object(access, "record_error") as error:
+            code = outcome.run_json("write", invoke)
+        self.assertEqual(code, 0)
+        data = self.result("applied")
+        self.assertEqual(data["status"], "applied")
+        self.assertNotIn("feedback", data)
+        error.assert_called_once()
+        self.assertEqual(error.call_args.kwargs.get("stage"), "execute")
+
+    def test_invalid_result_is_projected_once_for_hint_and_output(self):
+        calls = []
+        original = outcome.Outcome.project
+
+        def counting(result, command, ref):
+            calls.append((command, ref))
+            return original(result, command, ref)
+
+        def invoke():
+            return outcome.finish(outcome.Outcome(
+                "invalid", reason="read_arguments_invalid", stage="prepare", hint="固定ヒント"))
+
+        with patch.object(outcome.Outcome, "project", counting):
+            code = outcome.run_json("read", invoke)
+        self.assertEqual(code, 2)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("固定ヒント", self.err.getvalue())
+        self.assertEqual(self.result("invalid")["hint"], "固定ヒント")
 
     def test_other_version_receives_no_business_payload(self):
         for answer in ((1, "old"), (0, "spsheet.result/3")):

@@ -2,7 +2,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from spsheet_core import access, permissions, review_style
 from tk_support import tk_root
@@ -27,6 +27,50 @@ class PolicyEditorTest(unittest.TestCase):
         editor.pack(fill="both", expand=True)
         root.update()
         return editor, root
+
+    def test_storeless_baseline_treats_expired_grant_as_shown_confirmation(self):
+        now = int(time.time())
+        self.assertEqual(permissions._shown_mode("structure", "許可", now - 1, now=now), "確認")
+        self.assertEqual(permissions._shown_mode("structure", "許可", now + 60, now=now), "許可")
+        self.assertEqual(permissions._shown_mode("edit", "許可", 0, now=now), "確認")
+        editor = object.__new__(permissions.PermissionEditor)
+        editor.policy_snapshot = None
+        editor.rules = {"structure": ("許可", now - 1), "edit": ("禁止", 0)}
+        editor.rule_touched = set()
+        controls = {action: Mock() for action in editor.rules}
+        controls["structure"].get.return_value = "確認"
+        controls["edit"].get.return_value = "禁止"
+        editor.controls = controls
+        with patch("spsheet_core.permissions.time.time", return_value=now):
+            self.assertFalse(editor._edited("structure", controls["structure"]))
+            self.assertFalse(editor.is_dirty())
+
+    def test_storeless_baseline_stays_fixed_when_grant_expires_while_open(self):
+        now = int(time.time())
+        expires = now + 60
+        editor = object.__new__(permissions.PermissionEditor)
+        editor.policy_snapshot = None
+        editor.rules = {"structure": ("許可", expires), "edit": ("禁止", 0)}
+        editor.rule_touched = set()
+        controls = {"structure": Mock(), "edit": Mock()}
+        controls["structure"].get.return_value = "許可"
+        controls["edit"].get.return_value = "禁止"
+        editor.controls = controls
+        editor.store = None
+        editor.embedded = False
+        editor.confirm_before_save = False
+        editor.result = {}
+        saved = []
+        editor.on_saved = lambda payload: saved.append(payload) or True
+        with patch("spsheet_core.permissions.time.time", return_value=now):
+            self.assertFalse(editor.is_dirty())
+        with patch("spsheet_core.permissions.time.time", return_value=expires + 1):
+            self.assertFalse(editor._edited("structure", controls["structure"]))
+            self.assertFalse(editor.is_dirty())
+            editor.rule_touched.add("edit")
+            controls["edit"].get.return_value = "確認"
+            self.assertTrue(editor.save())
+        self.assertEqual(saved, [{"__changes__": {"edit": ("確認", 0)}}])
 
     def test_expiry_after_open_is_not_renewed_by_an_unrelated_save(self):
         now = int(time.time())

@@ -7,7 +7,7 @@ import sys
 import time
 import webbrowser
 
-from spsheet_core import access, extract_id, outcome
+from spsheet_core import access, extract_id, management_reads, outcome
 
 
 RECOVERY = {
@@ -79,9 +79,15 @@ def attempt_counts(selected, unselected, *, detail=False):
     return text + ("\n" if detail else "")
 
 
-def history_labels(store, row):
+def history_labels(store, row, *, vetoed=None):
     attempt_id, _, _, _, _, action, state, selected, unselected, effect, _ = row
-    reason = store.attempt_reason(attempt_id) if state == "DECLINED" else None
+    if state == "DECLINED":
+        if vetoed is None:
+            reason = store.attempt_reason(attempt_id)
+        else:
+            reason = "vetoed" if attempt_id in vetoed else None
+    else:
+        reason = None
     count = attempt_counts(selected, unselected)
     operation = ATTEMPT_ACTIONS.get(action, "操作")
     return attempt_state(state, effect, action, reason), f"{operation}（{count}）" if count else operation
@@ -97,10 +103,11 @@ def search_history(store, query, *, status_class=None, cursor=None, limit=100):
         return store.attempt_history_page(status_class=status_class, ref=ref, cursor=cursor, limit=limit)
 
     titles = store.book_titles()
+    vetoed = management_reads.vetoed_attempt_ids(store)
 
     def matches(row):
         attempt_id, request_ref, proposal, book, *_ = row
-        status, operation = history_labels(store, row)
+        status, operation = history_labels(store, row, vetoed=vetoed)
         text = f"{status} {operation} {titles.get(book, '')} {book} {attempt_id} {request_ref or ''} {proposal or ''}"
         return folded in text.casefold()
 
@@ -189,6 +196,22 @@ def record_resolution(store, attempt_id, current, *, applied):
         return store.resolve_write(attempt_id, current, applied=applied)
 
 
+def save_project_pseudonyms(project_name, path):
+    """Generate the bundle before publishing it as a new private file."""
+    from spsheet_core import projects
+    from spsheet_get import cell_exports
+
+    data = cell_exports.export_project_pseudonyms(projects.project(project_name))
+    projects.write_new(Path(path), data, mode=0o600)
+
+
+def history_title_updates(history_rows, row_actions, titles):
+    """Only the displayed book-name column changes when metadata refreshes."""
+    books = {row[0]: row[3] for row in history_rows}
+    return [(iid, titles.get(books[attempt_id], "") or "—")
+            for iid, (attempt_id, _refs) in row_actions.items() if attempt_id in books]
+
+
 def diagnostic_text(attempt, *, version, platform_name, stage=None, reason=None):
     """Return a deliberately small diagnostic without workbook or user data."""
     if not attempt:
@@ -254,15 +277,10 @@ def environment_check_summary(rows):
     return badge, "\n".join(lines), all_ok
 
 
-def compare_unresolved_write(store, attempt_id, plan, http):
-    """Compare selected set-value cells with a fetched userEnteredValue grid; never infer success."""
-    import re
-
-    from spsheet_core import column_number
-    from spsheet_get.grid_read import GridReadSpec, validate_grid_response
+def prepare_unresolved_write(store, attempt_id, plan):
+    """Verify the attempt, proposal and selected operations before any network read."""
     from spsheet_write import engine
-    from spsheet_write.changes import ChangePlan, entered, observe
-    from spsheet_write.plan import ReviewError
+    from spsheet_write.changes import ChangePlan
 
     attempt = store.attempt(attempt_id)
     if (not attempt or attempt[5] != "sheets_write" or attempt[6] not in ("UNKNOWN", "DISPATCHING")
@@ -287,6 +305,18 @@ def compare_unresolved_write(store, attempt_id, plan, http):
     if len(selections) != 1:
         raise ValueError("送信対象を特定できないため，比較しません．")
     selected, = selections
+    return selected
+
+
+def compare_prepared_write(plan, selected, http):
+    """Compare verified selected operations with a fetched userEnteredValue grid; never infer success."""
+    import re
+
+    from spsheet_core import column_number
+    from spsheet_get.grid_read import GridReadSpec, validate_grid_response
+    from spsheet_write.changes import entered, observe
+    from spsheet_write.plan import ReviewError
+
     if callable(http):
         http = http()
 
@@ -391,6 +421,12 @@ def compare_unresolved_write(store, attempt_id, plan, http):
     return results
 
 
+def compare_unresolved_write(store, attempt_id, plan, http):
+    """Compare selected set-value cells with a fetched userEnteredValue grid; never infer success."""
+    selected = prepare_unresolved_write(store, attempt_id, plan)
+    return compare_prepared_write(plan, selected, http)
+
+
 def managed_books(store):
     return sorted({row[0] for row in store.db.execute(
         "SELECT book FROM books UNION SELECT book FROM jobs UNION SELECT book FROM rules "
@@ -404,16 +440,18 @@ def _short_id(book):
     return book if len(book) <= 14 else f"{book[:6]}…{book[-4:]}"
 
 
-def _book_summary(store, book, titles):
-    policy = store.snapshot_policy(book)
+def _summary_from_snapshot(book, title, policy):
     allowed = sum(policy.mode(action) == "許可" for action, _, _ in policy.rules)
     denied = sum(1 for _action, mode, _until in policy.rules if mode == "禁止")
     limit = "詳細" if policy.ceiling == "full" else "限定"
     auto = "詳細" if policy.auto == "full" else "限定"
-    title = titles.get(book, "")
     display = f"{title}（{_short_id(book)}）" if title else book
     return {"book": book, "title": title, "display": display, "limit": limit,
             "auto": auto, "grants": f"{allowed} / {denied}"}
+
+
+def _book_summary(store, book, titles):
+    return _summary_from_snapshot(book, titles.get(book, ""), store.snapshot_policy(book))
 
 
 def dashboard(store, *, auto_fetch=True):
@@ -484,8 +522,7 @@ def dashboard(store, *, auto_fetch=True):
                                             defaultextension=".json", filetypes=[("JSON", "*.json")])
         if path:
             try:
-                with open(path, "xb") as output:
-                    output.write(cell_exports.export_project_pseudonyms(projects.project(project_name.get())))
+                save_project_pseudonyms(project_name.get(), path)
             except FileExistsError:
                 messagebox.showerror("保存できません", "同名のファイルがあります．別の名前を指定してください．", parent=root)
             except (OSError, ValueError) as exc:
@@ -663,10 +700,12 @@ def dashboard(store, *, auto_fetch=True):
     hist_table.configure(displaycolumns=("date", "status", "ops", "name"))
     hist_table.tag_configure("attention", foreground=ui.DANGER_FG, background=ui.DANGER_BG)
 
-    state = {"selected_book": None, "switching_book": False, "editor": None, "summaries": []}
+    state = {"selected_book": None, "switching_book": False, "editor": None, "summaries": [],
+             "comparing": False}
     history_rows, row_actions = [], {}
     tabs_cache, fetching, failed = {}, set(), set()
     meta_worker = ThreadWorker(root, interval_ms=80, serialize=False)
+    compare_worker = ThreadWorker(root, interval_ms=80, serialize=False)
 
     def fetch_metadata(book, *, force=False):
         if not book or book in fetching:
@@ -848,11 +887,12 @@ def dashboard(store, *, auto_fetch=True):
 
     def render_history():
         titles = store.book_titles()
+        vetoed = management_reads.vetoed_attempt_ids(store)
         hist_table.delete(*hist_table.get_children())
         row_actions.clear()
         for row in history_rows:
             attempt_id, request_ref, proposal, book, created, _, raw_state, *_ = row
-            status_text, ops = history_labels(store, row)
+            status_text, ops = history_labels(store, row, vetoed=vetoed)
             reference = _short_id(attempt_id) + (f"　{_short_id(request_ref)}" if request_ref else "")
             copy_refs = tuple(ref for ref in (request_ref, attempt_id, proposal) if ref)
             title = titles.get(book, "")
@@ -863,15 +903,22 @@ def dashboard(store, *, auto_fetch=True):
             row_actions[iid] = (attempt_id, copy_refs)
         on_hist_select()
 
+    def update_history_titles(titles):
+        for iid, title in history_title_updates(history_rows, row_actions, titles):
+            if hist_table.exists(iid):
+                hist_table.set(iid, "name", title)
+
     def refresh_lists_only():
         try:
-            ids = managed_books(store)
-            titles = store.book_titles()
-            state["summaries"] = [_book_summary(store, b, titles) for b in ids]
+            snapshot = management_reads.overview(store)
+            state["summaries"] = [
+                _summary_from_snapshot(book, snapshot.titles.get(book, ""), snapshot.policies[book])
+                for book in snapshot.books
+            ]
         except sqlite3.Error:
             return
         render_book_list()
-        load_history_page(reset=True)
+        update_history_titles(snapshot.titles)
 
     def load_history_page(*, reset=False):
         if reset:
@@ -889,13 +936,15 @@ def dashboard(store, *, auto_fetch=True):
         if not resolve_editor_draft("最新の状態への更新"):
             return
         try:
-            ids = managed_books(store)
-            titles = store.book_titles()
-            is_paused = store.paused()
+            snapshot = management_reads.overview(store)
         except sqlite3.Error:
             messagebox.showerror("読み込めません", "履歴と許可の保存先を確認してください．", parent=root)
             return
-        state["summaries"] = [_book_summary(store, b, titles) for b in ids]
+        ids, titles, is_paused = snapshot.books, snapshot.titles, snapshot.paused
+        state["summaries"] = [
+            _summary_from_snapshot(book, titles.get(book, ""), snapshot.policies[book])
+            for book in ids
+        ]
         if is_paused:
             banner.configure(style="Warn.TFrame")
             pause_label.configure(style="WarnStrong.TLabel")
@@ -964,10 +1013,10 @@ def dashboard(store, *, auto_fetch=True):
         open_sheet.configure(state="normal" if sheet else "disabled")
         review_again.configure(state="normal" if attempt_id and selected_row
                                 and retry_offered(selected_row[5], selected_row[6]) else "disabled")
-        compare_result.configure(state="normal" if attempt_id and selected_row
+        compare_result.configure(state="normal" if not state["comparing"] and attempt_id and selected_row
                                  and selected_row[5] == "sheets_write"
                                  and selected_row[6] in ("UNKNOWN", "DISPATCHING") else "disabled")
-        restore_veto.configure(state="normal" if book and hasattr(store, "list_vetoes") else "disabled")
+        restore_veto.configure(state="normal" if book else "disabled")
 
     def copy_selected_book_id():
         attempt_id, _ = selected_history()
@@ -1029,6 +1078,8 @@ def dashboard(store, *, auto_fetch=True):
         load_history_page(reset=True)
 
     def compare_selected_proposal():
+        if state["comparing"]:
+            return
         attempt_id, _ = selected_history()
         if not attempt_id:
             return
@@ -1039,39 +1090,58 @@ def dashboard(store, *, auto_fetch=True):
         if not path:
             return
         try:
-            from spsheet_core import google
             from spsheet_write.changes import load_plan
             plan = load_plan(Path(path))
-            result = compare_unresolved_write(store, attempt_id, plan,
-                                               lambda: google.reader().http_client)
+            selected = prepare_unresolved_write(store, attempt_id, plan)
         except Exception as exc:
             messagebox.showerror("照合できません", f"変更案を照合できませんでした（{type(exc).__name__}）．", parent=root)
             return
-        lines = [f"操作 {number}　{label}　{status}" for number, label, status in result]
-        lines.extend(("", "現在値と提案値の比較です．元の値を保存していないため，"
-                      "変更が適用されたかは判定できません．自動で再送しません．"))
-        messagebox.showinfo("現在値と提案値の照合", "\n".join(lines), parent=root)
-        row = store.attempt(attempt_id)
-        if not row or row[6] not in ("UNKNOWN", "DISPATCHING"):
-            return
-        answer = messagebox.askyesnocancel(
-            "照合結果を記録",
-            "スプレッドシートの変更履歴で確かめた結果を記録します．送信や再送はしません．\n\n"
-            "はい　　　：適用されていた\nいいえ　　：適用されていなかった（人が再確認できるようになります）\n"
-            "キャンセル：記録しない", parent=root, default="cancel")
-        if answer is None:
-            return
-        try:
-            recorded = record_resolution(store, attempt_id, row[6], applied=answer)
-        except access.Busy:
-            messagebox.showerror("記録できません", "別の依頼を処理中です．終了後に再度照合してください．", parent=root)
-            return
-        except (OSError, ValueError, sqlite3.Error):
-            messagebox.showerror("記録できません", "実行ロックと履歴の保存先を確認してください．", parent=root)
-            return
-        if not recorded:
-            messagebox.showerror("記録できません", "状態が変わりました．履歴を読み込み直してください．", parent=root)
-        load_history_page(reset=True)
+        state["comparing"] = True
+        compare_result.configure(state="disabled")
+        footer_status.set("現在値と提案を照合しています…")
+
+        def finish_comparison(result, error):
+            state["comparing"] = False
+            try:
+                if error is not None:
+                    footer_status.set("変更案を照合できませんでした．")
+                    messagebox.showerror("照合できません",
+                                         f"変更案を照合できませんでした（{type(error).__name__}）．", parent=root)
+                    return
+                lines = [f"操作 {number}　{label}　{status}" for number, label, status in result]
+                lines.extend(("", "現在値と提案値の比較です．元の値を保存していないため，"
+                              "変更が適用されたかは判定できません．自動で再送しません．"))
+                messagebox.showinfo("現在値と提案値の照合", "\n".join(lines), parent=root)
+                footer_status.set("現在値と提案の照合が終わりました．")
+                row = store.attempt(attempt_id)
+                if not row or row[6] not in ("UNKNOWN", "DISPATCHING"):
+                    return
+                answer = messagebox.askyesnocancel(
+                    "照合結果を記録",
+                    "スプレッドシートの変更履歴で確かめた結果を記録します．送信や再送はしません．\n\n"
+                    "はい　　　：適用されていた\nいいえ　　：適用されていなかった（人が再確認できるようになります）\n"
+                    "キャンセル：記録しない", parent=root, default="cancel")
+                if answer is None:
+                    return
+                try:
+                    recorded = record_resolution(store, attempt_id, row[6], applied=answer)
+                except access.Busy:
+                    messagebox.showerror("記録できません", "別の依頼を処理中です．終了後に再度照合してください．", parent=root)
+                    return
+                except (OSError, ValueError, sqlite3.Error):
+                    messagebox.showerror("記録できません", "実行ロックと履歴の保存先を確認してください．", parent=root)
+                    return
+                if not recorded:
+                    messagebox.showerror("記録できません", "状態が変わりました．履歴を読み込み直してください．", parent=root)
+                load_history_page(reset=True)
+            finally:
+                on_hist_select()
+
+        def work():
+            from spsheet_core import google
+            return compare_prepared_write(plan, selected, lambda: google.reader().http_client)
+
+        compare_worker.submit(work, finish_comparison)
 
     def manage_vetoes():
         attempt_id, _ = selected_history()
@@ -1081,18 +1151,18 @@ def dashboard(store, *, auto_fetch=True):
             book = row[3] if row else None
         else:
             book = state["selected_book"]
-        if not book or not hasattr(store, "list_vetoes"):
+        if not book:
             return
         try:
             vetoes = store.list_vetoes(book)
-            labels = store.veto_labels(book) if hasattr(store, "veto_labels") else {}
+            labels = store.veto_labels(book)
         except (sqlite3.Error, ValueError):
             messagebox.showerror("却下の記録を読み込めません", "履歴DBを確認してください．", parent=root)
             return
         if not vetoes:
             messagebox.showinfo("却下の解除", "このファイルに解除できる却下はありません．", parent=root)
             return
-        title = store.book_title(book) if hasattr(store, "book_title") else ""
+        title = store.book_title(book)
         book_label = f"{title}（{book}）" if title else book
         dialog = tk.Toplevel(root, name="veto_dialog")
         dialog.title("却下の解除")

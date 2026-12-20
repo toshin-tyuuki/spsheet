@@ -18,6 +18,12 @@ RETRIES = 5
 MAX_WAIT = 64
 # 503, 504 and timeouts are left to the caller: a range too large to finish is split instead.
 TRANSIENT = {429, 500, 502}
+NO_RESPONSE = frozenset({
+    "updateBorders", "deleteSheet", "updateSheetProperties", "appendDimension", "insertDimension",
+    "deleteDimension", "moveDimension", "sortRange", "appendCells", "updateCells",
+    "repeatCell", "addConditionalFormatRule", "setDataValidation", "updateNamedRange",
+    "deleteNamedRange",
+})
 
 
 def sheet_id(props):
@@ -180,11 +186,7 @@ def _matches_batch_reply(request, reply):
         expected = body.get("index")
         return (type(index) is int and type(expected) is int and index == expected and "oldIndex" not in result
                 and all(isinstance(result.get(k), dict) and result[k] for k in ("newRule", "oldRule")))
-    no_response = {"updateBorders", "deleteSheet", "updateSheetProperties", "appendDimension", "insertDimension",
-                   "deleteDimension", "moveDimension", "sortRange", "appendCells", "updateCells",
-                   "repeatCell", "addConditionalFormatRule", "setDataValidation", "updateNamedRange",
-                   "deleteNamedRange"}
-    return request_type in no_response and not reply
+    return request_type in NO_RESPONSE and not reply
 
 
 def prepare_write(http, spreadsheet_id):

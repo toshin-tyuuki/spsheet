@@ -8,7 +8,7 @@ import secrets
 import socket
 import sys
 
-from . import column_number, outcome, projects, protection
+from . import column_number, feedback, outcome, projects, protection
 
 HOST = "127.0.0.1"
 FOLDER = Path(".spsheet-receiver")
@@ -159,6 +159,20 @@ def submit(request, *, proposals=()):
                 if (not isinstance(result, dict) or result.get("status") not in outcome.RESULTS
                         or result.get("schema") != outcome.SCHEMA):
                     raise ValueError
+                write = request.get("write", {})
+                operation_count = len(write.get("changes", write.get("edits", [])))
+                message_targets = operation_count if "write" in request else len(proposals)
+                feedback_items = result.get("feedback")
+                if "feedback" in result:
+                    try:
+                        feedback.validate(feedback_items)
+                        if any(item["target"] > message_targets for item in feedback_items):
+                            raise ValueError
+                    except (ValueError, TypeError) as exc:
+                        from . import access
+                        access.record_error(exc, stage="reconcile")
+                        result = {key: value for key, value in result.items() if key != "feedback"}
+                        feedback_items = None
                 value = outcome.Outcome(result["status"], selected_count=result.get("selected_count"),
                                         unselected_count=result.get("unselected_count"),
                                         grant_result=result.get("grant_result"), release_handle=result.get("release_handle"),
@@ -166,15 +180,10 @@ def submit(request, *, proposals=()):
                                         reason=result.get("reason"), stage=result.get("stage"),
                                         proposed_count=result.get("proposed_count"),
                                         denied_cells=result.get("denied_cells"),
-                                        feedback=result.get("feedback"), denied_ops=result.get("denied_ops"),
+                                        feedback=feedback_items, denied_ops=result.get("denied_ops"),
                                         skipped_cells=result.get("skipped_cells"), applied_ops=result.get("applied_ops"))
-                write = request.get("write", {})
-                operation_count = len(write.get("changes", write.get("edits", [])))
                 if (result.get("safe_next") == "correct_arguments"
-                        or ((value.applied_ops or value.denied_ops) and value.proposed_count != operation_count)
-                        or (value.feedback and any(item["target"] > (operation_count if "write" in request
-                                                                     else len(proposals))
-                                                   for item in value.feedback))):
+                        or ((value.applied_ops or value.denied_ops) and value.proposed_count != operation_count)):
                     raise ValueError
                 if value.denied_cells or value.skipped_cells:
                     if request.get("read") not in ("cells", "header"):

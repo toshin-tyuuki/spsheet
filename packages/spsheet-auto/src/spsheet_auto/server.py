@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import hmac
 import json
+import os
 import secrets
 import socket
 import sqlite3
@@ -45,17 +46,36 @@ def dispatch(request):
         try:
             result = outcome.resolved(_execute(payload, messages.append))
         except _InvalidRequest:
-            result = outcome.Outcome("invalid")
-            messages[:] = ["依頼の形式，案件名，保存先を確認してください．"]
+            known = outcome.current.get()
+            if known is not None:
+                result = known
+            else:
+                result = outcome.Outcome("invalid")
+                messages[:] = ["依頼の形式，案件名，保存先を確認してください．"]
+        except SystemExit:
+            result = outcome.current.get()
+            if result is None:
+                raise
+        except KeyboardInterrupt as exc:
+            result = outcome.current.get()
+            if result is None:
+                raise
+            access.record_error(exc, stage="execute")
         except Exception as exc:
             # After validation an unexpected failure cannot prove no side effect.
             access.record_error(exc, stage="execute")
-            result = outcome.Outcome("unknown", reason=outcome.reason_for(exc), stage="execute")
-            messages[:] = [TEXT_UNKNOWN]
-        items = feedback.messages.get()
-        if items:
-            feedback.validate(items)
-            result.feedback = items
+            result = outcome.current.get()
+            if result is None:
+                result = outcome.Outcome("unknown", reason=outcome.reason_for(exc), stage="execute")
+                messages[:] = [TEXT_UNKNOWN]
+        try:
+            items = feedback.messages.get()
+            if items:
+                feedback.validate(items)
+                result.feedback = items
+        except Exception as exc:
+            # Supplementary messages cannot change an operation result that is already known.
+            access.record_error(exc, stage="execute")
     # Display text goes to a person's terminal only when asked; the AI's channel gets the projection.
     return result.code, "\n".join(messages) if text else receiver.encode(result.project(command, ref)).decode()
 
@@ -123,7 +143,7 @@ def listen():
         # Replace stale sessions after a crash. The lock prevents two publishers.
         temp = directory / secrets.token_hex(16)
         try:
-            with temp.open("xb") as f:
+            with open(temp, "xb", opener=lambda name, flags: os.open(name, flags, 0o600)) as f:
                 f.write(receiver.encode([listener.getsockname()[1], key.hex()]))
             temp.replace(session)
             yield listener, key

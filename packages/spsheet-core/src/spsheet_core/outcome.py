@@ -291,22 +291,30 @@ def run_json(command, invoke):
             try:
                 result = resolved(invoke())
             except SystemExit as exc:
-                result = resolved(exc.code)
+                result = current.get()
+                if result is None:
+                    result = resolved(exc.code)
             except (Exception, KeyboardInterrupt) as exc:
                 from . import access
-                access.record_error(exc)
+                access.record_error(exc, stage="execute")
                 # A reporting failure after finish() cannot undo an observed effect.
                 result = current.get()
                 if result is None:
                     result = Outcome("unknown", reason=reason_for(exc), stage="execute")
-        items = notes.messages.get()
-        if items:
-            notes.validate(items)
-            result.feedback = items
+        try:
+            items = notes.messages.get()
+            if items:
+                notes.validate(items)
+                result.feedback = items
+        except Exception as exc:
+            # The operation already finished; malformed supplementary notes must not undo it.
+            from . import access
+            access.record_error(exc, stage="execute")
+        projected = result.project(command, ref)
         if result.status == "invalid":
             # Never echo argparse stderr: it may include paths, proposal text or values.
-            hint = result.project(command, ref).get("hint")
+            hint = projected.get("hint")
             print(hint or REASONS.get(result.reason, "引数と提案形式を確認してください．"),
                   file=sys.stderr, flush=True)
-        print(json.dumps(result.project(command, ref), separators=(",", ":")))
+        print(json.dumps(projected, separators=(",", ":")))
         return result.code

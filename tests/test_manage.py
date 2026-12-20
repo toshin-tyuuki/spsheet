@@ -1,5 +1,8 @@
 import json
+import os
+import stat
 import tempfile
+import time
 import tkinter as tk
 import unittest
 from contextlib import chdir
@@ -8,7 +11,7 @@ from tkinter import ttk
 from unittest.mock import Mock, patch
 
 from spsheet_auto import cli, diagnostics
-from spsheet_core import access, access_scopes, outcome, permissions, review_style
+from spsheet_core import access, access_scopes, management_reads, outcome, permissions, review_style
 from spsheet_write.engine import Store as WriteStore
 from spsheet_write import engine
 from spsheet_write.engine import fingerprint
@@ -211,6 +214,21 @@ class ManageTest(unittest.TestCase):
             cli.compare_unresolved_write(self.store, attempt_id, bad, reader)
         reader.assert_not_called()
 
+    def test_compare_preparation_does_not_open_a_google_client(self):
+        plan = ChangePlan(SID, "合成比較", {"sheet_id:4": 4}, [
+            {"op": "write", "sheet": "sheet_id:4", "range": "B2", "values": [["合成"]]}])
+        ref = fingerprint(plan)
+        attempt_id = self.store.create_attempt(SID, "sheets_write", proposal_ref=ref, state="UNKNOWN",
+                                               selected_count=1)
+        self.store.db.execute("INSERT INTO reservation_owners VALUES(?,?,?,?)",
+                              ("reservation-digest", attempt_id, ref, json.dumps(engine.selected_op_ids(plan))))
+        with patch("spsheet_core.google.reader", side_effect=AssertionError("network must stay in the worker")):
+            selected = cli.prepare_unresolved_write(self.store, attempt_id, plan)
+        self.assertEqual(selected, (0,))
+        factory = Mock()
+        self.assertEqual(cli.compare_prepared_write(plan, (), factory), [])
+        factory.assert_called_once_with()
+
     def test_read_only_comparison_accepts_original_reservation_and_exact_subset(self):
         plan = ChangePlan(SID, "合成比較", {"sheet_id:4": 4}, [
             {"op": "format", "sheet": "sheet_id:4", "range": "B2", "style": {"bold": True}},
@@ -240,6 +258,96 @@ class ManageTest(unittest.TestCase):
             ["book-from-history", "book-from-rules", "book-registered"],
         )
         self.assertEqual(self.store.book_title("book-registered"), "合成台帳")
+
+    def test_management_overview_batches_policy_queries_and_matches_snapshots(self):
+        now = int(time.time())
+        self.store.update("book-a", {"structure": ("許可", now + 3600), "delete": ("禁止", 0)},
+                          disclosure="full", auto_disclosure="full", title="合成表A")
+        self.store.update("book-b", {"structure": ("許可", now - 1)}, disclosure="limited")
+        self.store.set_paused(True)
+        self.store.log("book-c", "取得", "構造")
+        statements = []
+        self.store.db.set_trace_callback(statements.append)
+        try:
+            snapshot = management_reads.overview(self.store)
+        finally:
+            self.store.db.set_trace_callback(None)
+        self.assertEqual(len(statements), 4)
+        self.assertEqual(snapshot.books, tuple(cli.managed_books(self.store)))
+        self.assertEqual(snapshot.titles, {"book-a": "合成表A"})
+        self.assertTrue(snapshot.paused)
+        for book in snapshot.books:
+            expected = self.store.snapshot_policy(book)
+            got = snapshot.policies[book]
+            self.assertEqual((got.ceiling, got.auto, got.rule_map()),
+                             (expected.ceiling, expected.auto, expected.rule_map()))
+            self.assertEqual(cli._summary_from_snapshot(book, snapshot.titles.get(book, ""), got),
+                             cli._book_summary(self.store, book, snapshot.titles))
+
+    def test_history_search_preloads_vetoed_reasons_without_per_row_queries(self):
+        attempts = [self.store.create_attempt("book", "sheets_write", state="DECLINED")
+                    for _ in range(20)]
+        for attempt in attempts[::2]:
+            self.store.set_attempt_reason(attempt, "vetoed", "review")
+        statements = []
+        self.store.db.set_trace_callback(statements.append)
+        try:
+            rows = cli.search_history(self.store, "却下")
+        finally:
+            self.store.db.set_trace_callback(None)
+        self.assertEqual(len(rows), 10)
+        self.assertEqual(len(statements), 3)
+
+    def test_history_title_updates_keep_existing_rows_and_selection_mapping(self):
+        rows = [("att-a", None, None, "book-a"), ("att-b", None, None, "book-b")]
+        actions = {"i1": ("att-a", ("att-a",)), "i2": ("att-b", ("att-b",))}
+        self.assertEqual(cli.history_title_updates(rows, actions, {"book-b": "合成表B"}),
+                         [("i1", "—"), ("i2", "合成表B")])
+        self.assertEqual(cli.history_title_updates(rows, actions, {}),
+                         [("i1", "—"), ("i2", "—")])
+
+    def test_export_pseudonyms_generates_before_atomic_private_creation(self):
+        from spsheet_core import projects
+        from spsheet_get import cell_exports
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            workspace = root / "workspace"
+            workspace.mkdir()
+            home = root / "home"
+            with patch.object(access, "home", return_value=home), chdir(workspace):
+                project = projects.project("demo", create=True)
+                cell_exports.project_pseudonyms(project)
+                target = root / "names.json"
+                cli.save_project_pseudonyms("demo", target)
+                payload = json.loads(target.read_text(encoding="utf-8"))
+                self.assertEqual(payload["format_version"], 1)
+                if os.name != "nt":
+                    self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+
+                missing = root / "missing.json"
+                with self.assertRaises(ValueError):
+                    cli.save_project_pseudonyms("../bad", missing)
+                self.assertFalse(missing.exists())
+
+                projects.project("plain", create=True)
+                failed = root / "failed.json"
+                with self.assertRaises(ValueError):
+                    cli.save_project_pseudonyms("plain", failed)
+                self.assertFalse(failed.exists())
+
+                failed_stage = root / "stage-fail.json"
+                with patch.object(projects.os, "fsync", side_effect=OSError("synthetic")):
+                    with self.assertRaises(OSError):
+                        cli.save_project_pseudonyms("demo", failed_stage)
+                self.assertFalse(failed_stage.exists())
+                self.assertEqual([p.name for p in root.iterdir() if p.name.startswith(".spsheet-save-")], [])
+
+                existing = root / "existing.json"
+                existing.write_bytes(b"keep")
+                with self.assertRaises(FileExistsError):
+                    cli.save_project_pseudonyms("demo", existing)
+                self.assertEqual(existing.read_bytes(), b"keep")
 
     def test_manage_uses_the_shared_store_without_starting_a_receiver(self):
         with patch.object(access, "run", return_value=0) as run, \

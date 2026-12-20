@@ -32,6 +32,24 @@ def _disclosure_code(label):
     return "full" if label == "詳細" else "limited"
 
 
+def _shown_mode(action, mode, until, *, now=None):
+    """The mode a rule row actually displays, including expiry and always-reviewed actions."""
+    current = time.time() if now is None else now
+    if until and until <= current:
+        return "確認"
+    if action in ALWAYS_REVIEWED and mode == "許可":
+        return "確認"
+    return mode
+
+
+def _loaded_modes(rules, *, now=None):
+    current = time.time() if now is None else now
+    return {
+        action: _shown_mode(action, *rules.get(action, ("確認", 0)), now=current)
+        for action in LABELS
+    }
+
+
 def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tabs=None,
                        auto_load=True, on_tabs_loaded=None):
     """Modal dialog to edit auto-allowed header ranges and append tabs.
@@ -254,6 +272,7 @@ class PermissionEditor(ttk.Frame):
         self.policy_snapshot = None
         if store is None:
             self.rules = dict(rules)
+            self._rule_modes = _loaded_modes(self.rules)
         else:
             self._load_policy()
 
@@ -272,6 +291,14 @@ class PermissionEditor(ttk.Frame):
         self.rules = base.rule_map()
         self.header_values = set(base.header_ranges)
         self.append_values = set(base.append_tabs)
+
+    def _baseline_mode(self, action):
+        if self.policy_snapshot is not None:
+            return self.policy_snapshot.mode(action)
+        modes = getattr(self, "_rule_modes", None)
+        if modes is None:
+            modes = self._rule_modes = _loaded_modes(self.rules)
+        return modes.get(action, "確認")
 
     def _build(self):
         # Footer packed first so action buttons are always visible regardless of window height.
@@ -370,11 +397,7 @@ class PermissionEditor(ttk.Frame):
 
         for action, label in LABELS.items():
             parent_box = read_box if action in READS else write_box
-            mode, until = self.rules.get(action, ("確認", 0))
-            mode = self.policy_snapshot.mode(action) if self.policy_snapshot else (
-                "確認" if (until and until <= time.time()) or (action in ALWAYS_REVIEWED and mode == "許可")
-                else mode
-            )
+            mode = self._baseline_mode(action)
             choices = states(action)
             locked = self.store is None and action in {"header", "append"}
             if locked and mode != "許可":
@@ -523,8 +546,7 @@ class PermissionEditor(ttk.Frame):
                 self._sync_disclosure_ui()
             self._refresh_scope_summary()
         for action, control in self.controls.items():
-            mode = self.policy_snapshot.mode(action) if self.policy_snapshot else self.rules.get(action, ("確認", 0))[0]
-            control.set(mode)
+            control.set(self._baseline_mode(action))
         self.duration.set("既存の期限を維持" if self.rules else "30日")
         self.status_var.set("変更を元に戻しました．")
 
@@ -547,8 +569,7 @@ class PermissionEditor(ttk.Frame):
         return changed
 
     def _edited(self, action, control):
-        shown = self.policy_snapshot.mode(action) if self.policy_snapshot else self.rules.get(action, ("確認", 0))[0]
-        return action in self.rule_touched or control.get() != shown
+        return action in self.rule_touched or control.get() != self._baseline_mode(action)
 
     def is_dirty(self):
         return any(self._edited(*item) for item in self.controls.items()) or bool(self._changed_settings())

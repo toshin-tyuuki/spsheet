@@ -251,6 +251,16 @@ class SheetsContract(unittest.TestCase):
                     http.session.send.assert_called_once()
                     http.auth.refresh.assert_not_called()
 
+    def test_no_response_batch_reply_names_share_one_constant(self):
+        self.assertIsInstance(google.NO_RESPONSE, frozenset)
+        for request_type in ("updateBorders", "deleteSheet", "updateSheetProperties", "appendDimension",
+                             "insertDimension", "deleteDimension", "moveDimension", "sortRange",
+                             "appendCells", "updateCells", "repeatCell", "addConditionalFormatRule",
+                             "setDataValidation", "updateNamedRange", "deleteNamedRange"):
+            self.assertIn(request_type, google.NO_RESPONSE)
+            self.assertTrue(google._matches_batch_reply({request_type: {}}, {}))
+        self.assertFalse(google._matches_batch_reply({"unknown": {}}, {}))
+
     def test_duplicate_sheet_ack_must_match_requested_identity(self):
         request = {"duplicateSheet": {"sourceSheetId": 4, "newSheetId": 98,
                                       "newSheetName": "_BACKUP_売上"}}
