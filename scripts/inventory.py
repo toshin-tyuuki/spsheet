@@ -387,19 +387,22 @@ def _ensure_private_dir(path):
     return projects.direct(folder)
 
 
-def _open_private_new(path):
-    """リンク先を追わず，0600で新しいファイルだけを作る（既存の非公開保存と同じ）．"""
+def _private_new_path(path):
     path = Path(path)
     if path.is_symlink() or path.is_junction():
         raise ValueError("保存先を確認できません．")
-    path = projects.direct(path)
     if path.exists() and path.stat().st_nlink != 1:
         raise ValueError("保存先を確認できません．")
+    return path
+
+
+def _open_private_new(path):
+    """リンク先を追わず，0600で新しいファイルだけを作る．"""
 
     def opener(name, flags):
         return os.open(name, flags | getattr(os, "O_NOFOLLOW", 0), 0o600)
 
-    return open(path, "xb", opener=opener)
+    return open(_private_new_path(path), "xb", opener=opener)
 
 
 def save_private_text(path, text):
@@ -514,11 +517,8 @@ def write_inventory(inventory, output_path):
     output_path = Path(output_path)
     _check_private(output_path)
     _ensure_private_dir(output_path.parent)
-    with _open_private_new(output_path) as stream:
-        stream.write(
-            (json.dumps(inventory, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
-        stream.flush()
-        os.fsync(stream.fileno())
+    data = (json.dumps(inventory, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    projects.write_new(_private_new_path(output_path), data, mode=0o600)
     return output_path
 
 

@@ -33,6 +33,25 @@ class ProjectTest(unittest.TestCase):
         self.assertEqual(len(list((self.root / "notes").glob("*.md"))), 2)
         self.assertEqual(index.read_text(), "keep")
 
+    def test_new_file_is_published_only_after_staging_and_never_replaced(self):
+        folder = self.root / "data"
+        target = folder / "result.json"
+        data = b'{"ok":true}'
+        with patch.object(projects.os, "fsync", side_effect=OSError("synthetic write failure")):
+            with self.assertRaises(OSError):
+                projects.write_new(target, data)
+        self.assertEqual(list(folder.iterdir()), [])
+
+        def concurrent_writer(_fd):
+            self.assertFalse(target.exists())
+            target.write_bytes(b"other writer")
+
+        with patch.object(projects.os, "fsync", side_effect=concurrent_writer):
+            with self.assertRaises(FileExistsError):
+                projects.write_new(target, data)
+        self.assertEqual(target.read_bytes(), b"other writer")
+        self.assertEqual(list(folder.iterdir()), [target])
+
     def test_names_and_missing_projects(self):
         for name in ["../outside", ".", "NUL", "a:b", "x/y", r"x\y", "a.", ""]:
             with self.subTest(name=name):

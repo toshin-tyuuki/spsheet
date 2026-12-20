@@ -1,6 +1,7 @@
 """Shared on-demand execution, permission storage and history. No Google calls here."""
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -558,10 +559,10 @@ class Store:
     def unresolved_attempts(self, *, book=None, ref=None, limit=50, before=None):
         return self._history_page("unresolved", book, ref, None, limit, before=before, proposal=False)
 
-    def attempt_history_page(self, *, status_class=None, book=None, ref=None, cursor=None, limit=100):
-        return self._history_page(status_class, book, ref, cursor, limit)
+    def attempt_history_page(self, *, status_class=None, book=None, ref=None, cursor=None, limit=100, matches=None):
+        return self._history_page(status_class, book, ref, cursor, limit, matches=matches)
 
-    def _history_page(self, status_class, book, ref, cursor, limit, *, before=None, proposal=True):
+    def _history_page(self, status_class, book, ref, cursor, limit, *, before=None, proposal=True, matches=None):
         clauses, params = [], []
         sql = ATTEMPTS
         references = ("attempt_id", "request_ref", "proposal_ref") if proposal else ("attempt_id", "request_ref")
@@ -586,8 +587,12 @@ class Store:
             params.extend(cursor)
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
-        params.append(min(max(int(limit), 1), 200))
-        return self.db.execute(sql + " ORDER BY created DESC,attempt_id DESC LIMIT ?", params).fetchall()
+        sql += " ORDER BY created DESC,attempt_id DESC"
+        limit = min(max(int(limit), 1), 200)
+        if matches is not None:
+            with closing(self.db.execute(sql, params)) as rows:
+                return list(islice(filter(matches, rows), limit))
+        return self.db.execute(sql + " LIMIT ?", [*params, limit]).fetchall()
 
     def find_attempt(self, reference):
         return self.db.execute(

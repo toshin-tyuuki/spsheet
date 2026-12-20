@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 from spsheet_get import compact, show
 from test_review_output import raw_structure_output, real_structure_output
@@ -140,6 +141,18 @@ class ShowCommandTest(unittest.TestCase):
         code, out, err = run_show(changed, "--sheet", "名簿", "--cursor", cursor, "--json")
         self.assertEqual((code, out), (2, ""))
         self.assertIn("文書・シート・検索条件が変わった", err)
+
+    def test_middle_page_hashes_document_once_for_cursor_validation_and_next_cursor(self):
+        document = copy.deepcopy(self.document)
+        sheet = document["spreadsheets"][0]["sheets"][0]
+        sheet["formulas"] = [{"formula": f"=A{row}", "count": 1} for row in range(1, 5)]
+        _, first = show._page_sheet(document, sheet, "名簿", 0, 1, None, None)
+        with patch.object(show, "_document_digest", wraps=show._document_digest) as digest:
+            _, middle = show._page_sheet(document, sheet, "名簿", 0, 1, None,
+                                         first["next_cursor"])
+        self.assertEqual(digest.call_count, 1)
+        self.assertEqual(middle["offset"], 1)
+        self.assertTrue(middle["next_cursor"])
 
     def test_section_page_is_bounded_and_cursor_cannot_switch_sections(self):
         sheet = self.document["spreadsheets"][0]["sheets"][0]

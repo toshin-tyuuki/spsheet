@@ -8,7 +8,7 @@ import secrets
 from typing import Any, NamedTuple
 from urllib.parse import quote_plus
 
-from spsheet_core import ID, cell, column_number
+from spsheet_core import ID, cell, column_number, projects
 from spsheet_core.google import is_splittable_grid_error, metadata_sheets
 from . import formatting
 from .plan import LOCAL_TAB_CELLS, Pivot, ReviewError, check, integer, label
@@ -528,8 +528,7 @@ class ChangePlan:
         data = show(asdict(self)).encode("utf-8")
         check(len(data) <= LIMIT, "変更案が大きすぎます．")
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("xb") as f:
-            f.write(data)
+        projects.write_new(path, data)
 
     def summary(self):
         return describe(self, compile_changes(self))

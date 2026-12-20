@@ -241,9 +241,11 @@ def _page_sheet(document: dict, sheet: dict, sheet_name: str, offset: int,
                 limit: int, search: str | None, cursor: str | None,
                 section: str = "formulas") -> tuple[dict, dict]:
     scope = json.dumps([sheet_name, section], ensure_ascii=False)
+    document_hash = None
     if cursor:
         token = _decode_cursor(cursor)
-        if (token["document"] != _document_digest(document) or
+        document_hash = _document_digest(document)
+        if (token["document"] != document_hash or
                 token["sheet"] != _option_digest(scope) or token["search"] != _option_digest(search)):
             raise ValueError("カーソル対象の文書・シート・検索条件が変わったか，表示する節が異なります")
         offset, limit = token["offset"], token["limit"]
@@ -280,8 +282,11 @@ def _page_sheet(document: dict, sheet: dict, sheet_name: str, offset: int,
                             if isinstance(item, dict) and isinstance(item.get("count", 0), int)
                             and not isinstance(item.get("count", 0), bool))
     next_offset = offset + len(items)
-    next_cursor = (_encode_cursor(_document_digest(document), scope, search, next_offset, limit)
-                   if next_offset < total else None)
+    if next_offset < total:
+        document_hash = document_hash or _document_digest(document)
+        next_cursor = _encode_cursor(document_hash, scope, search, next_offset, limit)
+    else:
+        next_cursor = None
     selected = {key: sheet[key] for key in ("name", "sheet_id", "rows", "cols", "type", "hidden", "grid_extraction", "format_ranges")
                 if key in sheet}
     selected[section] = items

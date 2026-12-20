@@ -1,9 +1,12 @@
 """Local analysis projects. The caller selects a project for each invocation."""
 import argparse
+from contextlib import suppress
 from datetime import date, datetime
 import ntpath
+import os
 from pathlib import Path
 import re
+import secrets
 
 FOLDERS = ("notes", "data", "reviewed", "changes")
 
@@ -89,6 +92,28 @@ def json_path(root, folder, name):
     if not name.endswith(".json"):
         raise ValueError("拡張子が .json のファイル名を指定してください．")
     return direct(root / folder / component(name))
+
+
+def write_new(path, data, *, mode=0o666):
+    """Publish a complete file in the same directory without replacing an existing name."""
+    staged = path.parent / f".spsheet-save-{secrets.token_hex(16)}.tmp"
+    stream = open(staged, "xb", opener=lambda name, flags: os.open(name, flags, mode))
+    try:
+        with stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        # On Windows rename already refuses to overwrite the target.
+        if os.name == "nt":
+            staged.rename(path)
+            staged = None
+        else:
+            os.link(staged, path)
+    finally:
+        if staged is not None:
+            # A cleanup error cannot undo publication or explain a failed write.
+            with suppress(OSError):
+                staged.unlink(missing_ok=True)
 
 
 def last_investigation(index):

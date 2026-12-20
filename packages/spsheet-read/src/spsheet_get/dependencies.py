@@ -1319,8 +1319,7 @@ def main(argv=None, prog=None) -> int:
         text = json.dumps(ledger, ensure_ascii=False, indent=2) + "\n"
         if args.output:
             try:
-                with Path(args.output).open("xb") as out:
-                    out.write(text.encode("utf-8"))
+                projects.write_new(Path(args.output), text.encode("utf-8"))
             except FileExistsError:
                 print("台帳を作成できません: 保存先は既存のファイルです．新しい名前を指定してください．",
                       file=sys.stderr)

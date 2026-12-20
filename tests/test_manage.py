@@ -23,6 +23,22 @@ class ManageTest(unittest.TestCase):
         self.store = WriteStore(":memory:")
         self.addCleanup(self.store.db.close)
 
+    def test_history_search_filters_all_fields_before_pagination(self):
+        self.store.register_book("older-book", "Straße 適用済み")
+        with self.store.db:
+            for _ in range(101):
+                self.store.create_attempt("recent-book", "read", in_transaction=True)
+            recent = self.store.create_attempt("recent-book", "sheets_write", state="APPLIED", in_transaction=True)
+            old = self.store.create_attempt("older-book", "read", state="PUBLISHED", in_transaction=True)
+            self.store.db.execute("UPDATE attempts SET created=0 WHERE attempt_id=?", (old,))
+        for query in ("STRASSE", "OLDER-BOOK", old):
+            self.assertEqual([row[0] for row in cli.search_history(self.store, query)], [old])
+        page = cli.search_history(self.store, "適用済み", status_class="applied", limit=1)
+        self.assertEqual([row[0] for row in page], [recent])
+        page = cli.search_history(self.store, "適用済み", status_class="applied",
+                                  cursor=(page[0][4], page[0][0]), limit=1)
+        self.assertEqual([row[0] for row in page], [old])
+
     def test_pending_evidence_is_for_reconciliation_only(self):
         attempt = self.store.create_attempt("book", "gas", state="DISPATCHING")
         self.store.db.execute("INSERT INTO gas_candidate_intents VALUES(?,?,?,?,?,?)",
@@ -143,7 +159,7 @@ class ManageTest(unittest.TestCase):
     def test_read_only_comparison_checks_identity_and_selected_operations(self):
         plan = ChangePlan(SID, "合成比較", {"sheet_id:4": 4}, [
             {"op": "write", "sheet": "sheet_id:4", "range": "B2:C2", "values": [["合成", {"formula": "=1+1"}]]},
-            {"op": "format", "sheet": "sheet_id:4", "range": "B2:C2", "style": {"bold": True}},
+            {"op": "write", "sheet": "sheet_id:4", "range": "D2", "values": [["別"]]},
         ])
         ref = fingerprint(plan)
         attempt_id = self.store.create_attempt(SID, "sheets_write", proposal_ref=ref, state="UNKNOWN",
@@ -159,12 +175,19 @@ class ManageTest(unittest.TestCase):
             }]}]}
         metadata = {"spreadsheetId": SID, "sheets": [{"properties": {
             "sheetId": 4, "title": "明細", "sheetType": "GRID"}}]}
-        with patch("spsheet_write.changes.observe", side_effect=[metadata, response, metadata, response]) as observe:
+        second_response = {"spreadsheetId": SID, "sheets": [{"properties": {
+            "sheetId": 4, "title": "明細", "sheetType": "GRID"}, "data": [{
+                "startRow": 1, "startColumn": 3, "rowData": [{"values": [
+                    {"userEnteredValue": {"stringValue": "別"}},
+                ]}],
+            }]}]}
+        with patch("spsheet_write.changes.observe", side_effect=[metadata, response, second_response]) as observe:
             result = cli.compare_unresolved_write(self.store, attempt_id, plan, object())
-        self.assertEqual(result, [(1, "B2:C2", "現在値と提案値が一致"), (2, "対象外の操作", "判定不能")])
-        self.assertEqual(observe.call_count, 2)
-        self.assertEqual(observe.call_args.kwargs["ranges"], ["'明細'!B2:C2"])
-        self.assertEqual(observe.call_args.kwargs["cell_fields"], "userEnteredValue")
+        self.assertEqual(result, [(1, "B2:C2", "現在値と提案値が一致"), (2, "D2", "現在値と提案値が一致")])
+        self.assertEqual(observe.call_count, 3)
+        self.assertEqual(observe.call_args_list[1].kwargs["ranges"], ["'明細'!B2:C2"])
+        self.assertEqual(observe.call_args_list[1].kwargs["cell_fields"], "userEnteredValue")
+        self.assertEqual(observe.call_args_list[2].kwargs["ranges"], ["'明細'!D2"])
         different = {"spreadsheetId": SID, "sheets": [{"properties": {
             "sheetId": 4, "title": "明細", "sheetType": "GRID"}, "data": [{
                 "startRow": 1, "startColumn": 1, "rowData": [{"values": [
@@ -172,12 +195,16 @@ class ManageTest(unittest.TestCase):
                     {"userEnteredValue": {"formulaValue": "=1+1"}},
                 ]}],
             }]}]}
-        with patch("spsheet_write.changes.observe", side_effect=[metadata, different]):
+        with patch("spsheet_write.changes.observe", side_effect=[metadata, different, second_response]):
             self.assertEqual(cli.compare_unresolved_write(self.store, attempt_id, plan, object())[0][2],
                              "現在値と提案値が異なる")
-        with patch("spsheet_write.changes.observe", side_effect=[metadata, OSError]):
-            self.assertEqual(cli.compare_unresolved_write(self.store, attempt_id, plan, object())[0][2],
-                             "判定不能（取得失敗）")
+        with patch("spsheet_write.changes.observe", side_effect=[metadata, OSError, second_response]):
+            result = cli.compare_unresolved_write(self.store, attempt_id, plan, object())
+            self.assertEqual([row[2] for row in result], ["判定不能（取得失敗）", "現在値と提案値が一致"])
+        with patch("spsheet_write.changes.observe", side_effect=OSError) as observe:
+            result = cli.compare_unresolved_write(self.store, attempt_id, plan, object())
+            self.assertEqual([row[2] for row in result], ["判定不能（取得失敗）"] * 2)
+            observe.assert_called_once()
         bad = ChangePlan(SID, "変更済み", plan.tabs, [plan.changes[0] | {"values": [["別", {"formula": "=1+1"}]]}, plan.changes[1]])
         reader = Mock()
         with self.assertRaises(ValueError):

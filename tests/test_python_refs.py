@@ -119,6 +119,35 @@ gc.open_by_key("synthetic-%s" % "book")
             opened = by_method(refs, "open_by_key")
             self.assertEqual([ref["book"] for ref in opened], [None])
 
+    def test_augmented_assignment_never_reuses_a_later_value_for_earlier_calls(self):
+        source = (
+            "BOOK = 'syntheticbook1234567890'\n"
+            "gc.open_by_key(BOOK)\n"
+            "BOOK += '-later'\n"
+            "gc.open_by_key(BOOK)\n"
+        )
+        opened = by_method(analyze(source), "open_by_key")
+        self.assertEqual([ref["book"] for ref in opened], [None, None])
+
+    def test_mutated_dicts_do_not_resolve_old_book_values(self):
+        mutations = (
+            "CONFIG.clear()",
+            "CONFIG.pop('book')",
+            "CONFIG.popitem()",
+            "CONFIG.setdefault('book', 'syntheticbook1234567891')",
+            "CONFIG['book'] += '-later'",
+            "del CONFIG['book']",
+        )
+        for mutation in mutations:
+            with self.subTest(mutation=mutation):
+                source = (
+                    "CONFIG = {'book': 'syntheticbook1234567890'}\n"
+                    f"{mutation}\n"
+                    "gc.open_by_key(CONFIG.get('book', 'syntheticbook1234567891'))\n"
+                )
+                opened = by_method(analyze(source), "open_by_key")
+                self.assertEqual([ref["book"] for ref in opened], [None])
+
     def test_credential_named_values_are_never_resolved(self):
         refs = analyze('TOKEN = "synthetic-secret-value"\ngc.open_by_key(TOKEN)')
         opened = by_method(refs, "open_by_key")

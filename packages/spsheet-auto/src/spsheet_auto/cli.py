@@ -79,6 +79,34 @@ def attempt_counts(selected, unselected, *, detail=False):
     return text + ("\n" if detail else "")
 
 
+def history_labels(store, row):
+    attempt_id, _, _, _, _, action, state, selected, unselected, effect, _ = row
+    reason = store.attempt_reason(attempt_id) if state == "DECLINED" else None
+    count = attempt_counts(selected, unselected)
+    operation = ATTEMPT_ACTIONS.get(action, "操作")
+    return attempt_state(state, effect, action, reason), f"{operation}（{count}）" if count else operation
+
+
+def search_history(store, query, *, status_class=None, cursor=None, limit=100):
+    query = query.strip()
+    folded = query.casefold()
+    ref = query if query.startswith(("R-", "att-")) else (
+        folded if len(folded) == 64 and all(char in "0123456789abcdef" for char in folded) else None
+    )
+    if ref is not None or not query:
+        return store.attempt_history_page(status_class=status_class, ref=ref, cursor=cursor, limit=limit)
+
+    titles = store.book_titles()
+
+    def matches(row):
+        attempt_id, request_ref, proposal, book, *_ = row
+        status, operation = history_labels(store, row)
+        text = f"{status} {operation} {titles.get(book, '')} {book} {attempt_id} {request_ref or ''} {proposal or ''}"
+        return folded in text.casefold()
+
+    return store.attempt_history_page(status_class=status_class, cursor=cursor, limit=limit, matches=matches)
+
+
 def attempt_notes(store, attempt_id):
     """What a read attempt fetched and why an attempt stopped, as detail lines."""
     lines = ""
@@ -262,6 +290,8 @@ def compare_unresolved_write(store, attempt_id, plan, http):
     if callable(http):
         http = http()
 
+    sheets_by_id = None
+    catalog_failed = False
     results = []
     for index in selected:
         item = plan.changes[index]
@@ -288,15 +318,23 @@ def compare_unresolved_write(store, attempt_id, plan, http):
             results.append((number, item["range"], "判定不能（値または範囲が比較対象外）"))
             continue
         tab = item["sheet"]
+        if sheets_by_id is None:
+            try:
+                catalog = observe(http, plan.spreadsheet_id)
+                sheets_by_id = {sheet["properties"]["sheetId"]: sheet["properties"]
+                                for sheet in catalog["sheets"]}
+            except Exception:
+                sheets_by_id = {}
+                catalog_failed = True
+        if catalog_failed:
+            results.append((number, item["range"], "判定不能（取得失敗）"))
+            continue
+        props = sheets_by_id.get(plan.tabs[tab], {})
+        if props.get("sheetType") != "GRID":
+            results.append((number, item["range"], "判定不能（タブを確認できない）"))
+            continue
+        title = props["title"]
         try:
-            catalog = observe(http, plan.spreadsheet_id)
-            catalog_sheets = catalog.get("sheets", [])
-            catalog_sheet = next((sheet for sheet in catalog_sheets
-                                  if sheet.get("properties", {}).get("sheetId") == plan.tabs[tab]), None)
-            if catalog_sheet is None or catalog_sheet.get("properties", {}).get("sheetType") != "GRID":
-                results.append((number, item["range"], "判定不能（タブを確認できない）"))
-                continue
-            title = catalog_sheet["properties"].get("title")
             escaped_tab = title.replace("'", "''")
             observed = observe(http, plan.spreadsheet_id,
                                ranges=[f"'{escaped_tab}'!{item['range']}"],
@@ -809,25 +847,15 @@ def dashboard(store, *, auto_fetch=True):
             ).pack(anchor="nw", pady=16)
 
     def render_history():
-        query = hist_filter.get().strip().casefold()
         titles = store.book_titles()
         hist_table.delete(*hist_table.get_children())
         row_actions.clear()
         for row in history_rows:
-            attempt_id, request_ref, proposal, book, created, action, raw_state, selected, unselected, effect, _ = row
-            reason = store.attempt_reason(attempt_id) if raw_state == "DECLINED" else None
-            status_text = attempt_state(raw_state, effect, action, reason)
-            count = attempt_counts(selected, unselected)
-            ops = ATTEMPT_ACTIONS.get(action, "操作")
-            if count:
-                ops += f"（{count}）"
+            attempt_id, request_ref, proposal, book, created, _, raw_state, *_ = row
+            status_text, ops = history_labels(store, row)
             reference = _short_id(attempt_id) + (f"　{_short_id(request_ref)}" if request_ref else "")
-            ref_text = f"{attempt_id} {request_ref or ''} {proposal or ''}"
             copy_refs = tuple(ref for ref in (request_ref, attempt_id, proposal) if ref)
             title = titles.get(book, "")
-            haystack = f"{status_text} {ops} {title} {book} {ref_text}".casefold()
-            if query and query not in haystack:
-                continue
             stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(created))
             attention = raw_state in access.ATTEMPT_HISTORY["unresolved"]
             iid = hist_table.insert("", "end", values=(stamp, status_text, ops, reference, title or "—", book),
@@ -850,14 +878,8 @@ def dashboard(store, *, auto_fetch=True):
             history_rows.clear()
         category = {"取得・適用": "applied", "見送り・禁止・停止": "failure",
                     "未確認・失敗": "unresolved_or_failure"}.get(hist_status_filter.get())
-        query = hist_filter.get().strip()
-        normalized_ref = query.casefold()
-        ref = query if query.startswith(("R-", "att-")) else (
-            normalized_ref if len(normalized_ref) == 64 and all(ch in "0123456789abcdef" for ch in normalized_ref)
-            else None
-        )
         cursor = (history_rows[-1][4], history_rows[-1][0]) if history_rows else None
-        rows = store.attempt_history_page(status_class=category, ref=ref, cursor=cursor, limit=100)
+        rows = search_history(store, hist_filter.get(), status_class=category, cursor=cursor)
         history_rows.extend(rows)
         more = len(rows) == 100
         history_more.configure(state="normal" if more else "disabled")

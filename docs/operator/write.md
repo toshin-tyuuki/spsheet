@@ -59,7 +59,7 @@ GASを変更する場合は，別の手順で[GASの変更案を作る](gas.md#g
 uv run --locked --no-sync spsheet-write plan --project 受付管理 --changes draft.json -o reception.plan.json --result-format=json
 ```
 
-`plan` はオフラインで形式を検査し，既存ファイルを上書きせずに提案を保存する．表示される件数は操作数で，セル数ではない．適用時に人に渡すのは `projects/受付管理/changes/reception.plan.json` だけで，下書きや共有セルのファイルは渡さない．
+`plan` はオフラインで形式を検査する．提案を書き終えてから指定名で保存を確定し，既存ファイルは上書きしない．表示される件数は操作数で，セル数ではない．適用時に人に渡すのは `projects/受付管理/changes/reception.plan.json` だけで，下書きや共有セルのファイルは渡さない．
 
 ## 照合専用範囲
 

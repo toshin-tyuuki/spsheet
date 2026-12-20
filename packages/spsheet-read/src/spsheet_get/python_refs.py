@@ -199,7 +199,7 @@ class _Analyzer:
         self.dicts.pop(name, None)
 
     def _dict_poison_names(self):
-        """Dict names mutated anywhere (subscript assignment or ``update``).
+        """Dict names mutated anywhere in the file.
 
         Such a dict may hold a different value at a use site than at its
         literal assignment, so it never resolves, wherever the mutation
@@ -207,17 +207,20 @@ class _Analyzer:
         """
         names = set()
         for node in _inorder(self.tree):
-            if isinstance(node, ast.Assign):
+            if isinstance(node, (ast.Assign, ast.Delete)):
                 targets = node.targets
-            elif isinstance(node, ast.AnnAssign):
+            elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
                 targets = [node.target]
             else:
                 targets = []
             for target in targets:
                 if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name):
                     names.add(target.value.id)
+            if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
+                names.add(node.target.id)
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
-                    and node.func.attr == "update" and isinstance(node.func.value, ast.Name):
+                    and node.func.attr in {"clear", "pop", "popitem", "setdefault", "update"} \
+                    and isinstance(node.func.value, ast.Name):
                 names.add(node.func.value.id)
         return names
 
@@ -272,7 +275,7 @@ class _Analyzer:
         return set()
 
     def _shadowed_names(self):
-        """Names bound as parameters or loop/with targets anywhere in the file.
+        """Names with scope-dependent bindings or augmented assignments.
 
         Such a binding shadows an outer constant of the same name inside that
         scope; resolving it to the outer literal would be wrong, so these
@@ -304,17 +307,9 @@ class _Analyzer:
                 for item in node.items:
                     if item.optional_vars is not None:
                         names.update(self._target_names(item.optional_vars))
-        # ``x += ...`` inside a loop runs zero or many times, so any earlier
-        # literal or chain binding for x is stale at an unknown use site.
-        stack = [(self.tree, False)]
-        while stack:
-            current, in_loop = stack.pop()
-            if isinstance(current, (ast.For, ast.AsyncFor, ast.While)):
-                in_loop = True
-            if in_loop and isinstance(current, ast.AugAssign) \
-                    and isinstance(current.target, ast.Name):
-                names.add(current.target.id)
-            stack.extend((child, in_loop) for child in ast.iter_child_nodes(current))
+            elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
+                # A later assignment must not change earlier call-site values.
+                names.add(node.target.id)
         return names
 
     def _collect_constants(self):
@@ -327,14 +322,6 @@ class _Analyzer:
                     self._assign_constant(target, node.value)
             elif isinstance(node, ast.AnnAssign) and node.value is not None:
                 self._assign_constant(node.target, node.value)
-            elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
-                current = self.literal(node.target)
-                added = self.literal(node.value)
-                if current is not None and added is not None and isinstance(node.op, ast.Add) \
-                        and len(current) + len(added) <= _MAX_LITERAL:
-                    self.values[node.target.id] = {current + added}
-                else:
-                    self._poison(node.target.id)
             elif isinstance(node, ast.Delete):
                 for target in node.targets:
                     if isinstance(target, ast.Name):

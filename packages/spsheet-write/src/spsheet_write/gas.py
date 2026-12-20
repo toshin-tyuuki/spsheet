@@ -118,8 +118,7 @@ class GasPlan:
         data = show(vars(self)).encode("utf-8")
         check(len(data) <= LIMIT, "変更案が大きすぎます．")
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("xb") as f:
-            f.write(data)
+        projects.write_new(path, data)
 
     def summary(self):
         lines = [f"目的　{self.purpose}", f"共有元　sources/{self.gas}/releases/（照合済み世代）"]
