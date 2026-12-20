@@ -19,8 +19,8 @@ FILES = (
 ROOT = Path(__file__).resolve().parents[4]
 # Only a human sets this, in the terminal that starts a development session.
 GUARD_VARIABLE = "spsheet_guard_dev"
-# Only a human sets these: where requests go and which key writes.
-KEY_VARIABLES = ("spsheet_receiver", "spsheet_write_key")
+# Only a human sets these: where requests go, which key writes, and who may read shared GAS.
+KEY_VARIABLES = ("spsheet_receiver", "spsheet_write_key", "spsheet_gas_reader")
 
 _EDGE = r"(?<![\w.-])"
 _END = r"(?![\w.-])"

@@ -376,6 +376,22 @@ class GasChangeTest(OfflineProject):
         self.assertIn("非公開候補のアクセス制限を確認できません", self.out.getvalue())
         self.assertEqual(self.candidates(), [candidate])
 
+    def test_candidate_gets_no_gas_reader_exception(self):
+        self.assertEqual(self.apply(self.util_plan())[0], 0, self.out.getvalue() + self.err.getvalue())
+        candidate, = self.candidates()
+        sample = candidate / "lib" / "Util.gs"
+        if os.name == "nt":
+            reader_name = "*S-1-5-11"
+        else:
+            import grp
+
+            reader_name = grp.getgrgid(os.getegid()).gr_name
+        with patch.dict(os.environ, {"SPSHEET_GAS_READER": reader_name}):
+            self.assertTrue(share.verify_release_acl((candidate, sample)))
+            share._grant_gas_reader((candidate, sample), share._gas_reader())
+            # The reader exception applies to shared releases only, never to candidates.
+            self.assertFalse(share.verify_release_acl((candidate, sample)))
+
     def test_candidate_preserves_line_endings_and_byte_order_mark(self):
         self.place({"lib/Util.gs": b"\xef\xbb\xbf" + UTIL.replace("\n", "\r\n").encode()})
         self.share()

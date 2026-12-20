@@ -37,7 +37,7 @@
 | `reviewed/`・旧 `output/reviewed-cells*.json` | 拒否 | 拒否 |
 | 棚卸しの結果（生成形の `inventory-<日時>.json` と連番付きの形（累積連番を含む），`inventory.json` と既定保存先の `~/.spsheet-auto/inventory/` 配下。日付だけの名前と `inventory-data.json` 等の別名は名前だけでは拒否しないが，非公開保存先にあるファイルは名前によらず拒否する） | 拒否 | 拒否 |
 | `shared/`・`sources/` への書き込み（読み取りは許可） | 拒否 | 拒否 |
-| シェルでの `SPSHEET_RECEIVER`・`SPSHEET_WRITE_KEY` の変数参照・設定（`env:` ドライブ，`env`・`printenv` を含む．`ENV_PATH_COMMANDS` ではいずれかの引数に `env:` を含む場合に全展開引数を検査） | 拒否 | 拒否 |
+| シェルでの `SPSHEET_RECEIVER`・`SPSHEET_WRITE_KEY`・`SPSHEET_GAS_READER` の変数参照・設定（`env:` ドライブ，`env`・`printenv` を含む．`ENV_PATH_COMMANDS` ではいずれかの引数に `env:` を含む場合に全展開引数を検査） | 拒否 | 拒否 |
 | `SPSHEET_GUARD_DEV` の設定（`$env:SPSHEET_GUARD_DEV` などの参照は許可） | 拒否 | 拒否 |
 | エージェント設定（リポジトリのフック設定以外の `.claude/settings*.json`，`.codex/config.toml` など）の変更．フック設定への `disableAllHooks` と開発用の変数の書き込み | 拒否 | 拒否 |
 | ホームフォルダとその上位，`AppData`，`.config` を範囲にした検索（組込み検索ツールとシェル経由の検索・一覧コマンド） | 拒否 | 拒否 |

@@ -1,5 +1,6 @@
 """Apps Script sources with synthetic code, keys and spreadsheets only."""
 from contextlib import redirect_stderr, redirect_stdout
+import getpass
 import io
 import json
 import os
@@ -76,6 +77,15 @@ def processed(disclosure, key=b"k" * 32, files=None):
     return {r.name: r for r in results}
 
 
+def gas_reader_name():
+    """A reader that exists on this machine: the current account (Windows) or primary group (POSIX)."""
+    if os.name == "nt":
+        return getpass.getuser()
+    import grp
+
+    return grp.getgrgid(os.getegid()).gr_name
+
+
 class RedactionTest(unittest.TestCase):
     def test_release_acl_accepts_private_owner_fixture(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -106,6 +116,102 @@ class RedactionTest(unittest.TestCase):
             else:
                 root.chmod(0o755)
             self.assertFalse(gas.verify_release_acl((root, root / "fixture", nested, sample)))
+
+    def test_release_acl_reader_allows_only_the_shared_tree(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "projects" / "demo"
+            base, parent = root / "sources", root / "sources" / "label"
+            releases, release = parent / "releases", parent / "releases" / "rel-x"
+            sample = release / "lib" / "Code.gs"
+            sample.parent.mkdir(parents=True)
+            sample.write_text("synthetic", encoding="utf-8")
+            candidate = Path(temporary) / "private" / "sources" / "pid" / "candidates" / "c1"
+            candidate_sample = candidate / "Code.gs"
+            candidate.mkdir(parents=True)
+            candidate_sample.write_text("synthetic", encoding="utf-8")
+            shared = (base, parent, releases, release, release / "lib", sample)
+            reader_name = "*S-1-5-11" if os.name == "nt" else gas_reader_name()
+            with patch.dict(os.environ, {"SPSHEET_GAS_READER": reader_name}):
+                gas._grant_gas_reader(shared, gas._gas_reader())
+                self.assertTrue(gas.verify_release_acl(shared))
+                if os.name != "nt":
+                    import grp
+
+                    gid = grp.getgrgid(os.getegid()).gr_gid
+                    self.assertEqual(release.stat().st_gid, gid)
+                    self.assertEqual(release.stat().st_mode & 0o777, 0o750)
+                    self.assertEqual(sample.stat().st_gid, gid)
+                    self.assertEqual(sample.stat().st_mode & 0o777, 0o640)
+                    root.chmod(0o755)
+                else:
+                    result = subprocess.run(
+                        ["icacls.exe", str(root), "/grant", "*S-1-1-0:(OI)(CI)(RX)"],
+                        capture_output=True, text=True, timeout=10)
+                    self.assertEqual(result.returncode, 0)
+                # The project folder's other-principal check is skipped; owner/link checks remain.
+                self.assertTrue(gas.verify_release_acl((root,)))
+                # Private candidate areas get no exception even if the reader is granted there.
+                gas._grant_gas_reader((candidate, candidate_sample), gas._gas_reader())
+                self.assertFalse(gas.verify_release_acl((candidate, candidate_sample)))
+            # Unset again, the shared tree's reader access no longer passes.
+            self.assertFalse(gas.verify_release_acl(shared))
+
+    def test_release_acl_reader_write_permission_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "projects" / "demo"
+            release = root / "sources" / "label" / "releases" / "rel-x"
+            sample = release / "Code.gs"
+            release.mkdir(parents=True)
+            sample.write_text("synthetic", encoding="utf-8")
+            reader_name = "*S-1-5-11" if os.name == "nt" else gas_reader_name()
+            with patch.dict(os.environ, {"SPSHEET_GAS_READER": reader_name}):
+                gas._grant_gas_reader((release, sample), gas._gas_reader())
+                self.assertTrue(gas.verify_release_acl((release, sample)))
+                if os.name == "nt":
+                    result = subprocess.run(
+                        ["icacls.exe", str(sample), "/grant:r", "*S-1-5-11:(M)"],
+                        capture_output=True, text=True, timeout=10)
+                    self.assertEqual(result.returncode, 0)
+                else:
+                    sample.chmod(0o660)
+                self.assertFalse(gas.verify_release_acl((release, sample)))
+
+    def test_release_acl_reader_config_errors_are_rejected(self):
+        unknown = "no-such-account-spsheet-xyz" if os.name == "nt" else "no-such-group-spsheet-xyz"
+        for value in ("", "   ", unknown):
+            with self.subTest(value=value), patch.dict(os.environ, {"SPSHEET_GAS_READER": value}), \
+                    tempfile.TemporaryDirectory() as temporary:
+                with self.assertRaises(ValueError):
+                    gas._gas_reader()
+                self.assertFalse(gas.verify_release_acl((Path(temporary),)))
+        if os.name == "nt":
+            with patch.dict(os.environ, {"SPSHEET_GAS_READER": "*S-1-5-11"}):
+                self.assertEqual(gas._gas_reader().sid, "S-1-5-11")
+
+    @unittest.skipUnless(os.name == "nt", "Windows icacls test")
+    def test_gas_reader_grant_uses_icacls_argument_list(self):
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            calls.append((argv, kwargs))
+            return SimpleNamespace(returncode=0, stderr="")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            sample = Path(temporary) / "Code.gs"
+            sample.write_text("synthetic", encoding="utf-8")
+            with patch.dict(os.environ, {"SPSHEET_GAS_READER": "*S-1-5-11"}), \
+                    patch.object(gas.subprocess, "run", fake_run):
+                gas._grant_gas_reader((sample,), gas._gas_reader())
+            argv, kwargs = calls[0]
+            self.assertTrue(argv[0].endswith("icacls.exe"))
+            self.assertEqual(argv[1], str(sample))
+            self.assertIn("/grant:r", argv)
+            self.assertIn("*S-1-5-11:(RX)", argv)
+            self.assertFalse(kwargs.get("shell"))
+            with patch.dict(os.environ, {"SPSHEET_GAS_READER": "*S-1-5-11"}), \
+                    patch.object(gas.subprocess, "run", lambda argv, **kw: SimpleNamespace(returncode=1, stderr="denied")):
+                with self.assertRaises(OSError):
+                    gas._grant_gas_reader((sample,), gas._gas_reader())
 
     def test_release_relative_names_reject_portability_and_prefix_collisions(self):
         for names in (("Code.gs", "code.GS"), ("é.gs", "e\u0301.gs"),
@@ -471,6 +577,48 @@ class FolderTest(OfflineProject):
         self.assertEqual(receipt[-1], "CONFIRMED")
         self.assertEqual(receipt[3], cell_exports.gas_receipt(active))
         self.assertEqual((self.project / receipt[2]).resolve(), active.resolve())
+
+    def test_gas_reader_publish_shares_release_but_not_private_copies(self):
+        folder = gas.ensure_folder(self.project, BOUND, "合成")
+        self.place(folder, {"Code.gs": CODE, "lib/sub/Util.gs": "function util() {}"})
+        reader_name = "*S-1-5-11" if os.name == "nt" else gas_reader_name()
+        with patch.dict(os.environ, {"SPSHEET_GAS_READER": reader_name}):
+            code, _store = self.request("--id", BOUND, review=self.confirm())
+            self.assertEqual(code, 0, self.err.getvalue())
+            active = gas.verify(self.project, BOUND, cell_exports.project_pseudonyms(self.project))
+            base = self.project.absolute() / "sources"
+            parent = base / active.parent.parent.name
+            shared = (base, parent, parent / "releases", active, *active.rglob("*"))
+            self.assertTrue(gas.verify_release_acl(shared))
+            if os.name != "nt":
+                self.assertEqual(active.stat().st_mode & 0o777, 0o750)
+                self.assertEqual((active / "Code.gs").stat().st_mode & 0o777, 0o640)
+            retained = gas.private_root(self.project) / "archive" / active.name
+            # The private archive copy keeps the strict owner-only check even with the reader set.
+            self.assertTrue(gas.verify_release_acl((retained, *retained.rglob("*"))))
+            if os.name != "nt":
+                self.assertEqual(retained.stat().st_mode & 0o777, 0o700)
+                self.assertEqual((retained / "Code.gs").stat().st_mode & 0o777, 0o600)
+        # Without the setting, the same shared tree no longer passes the strict check.
+        self.assertFalse(gas.verify_release_acl(shared))
+
+    def test_gas_reader_empty_or_unknown_stops_publish_before_sharing(self):
+        bundle, pseudonyms = self._publish_bundle()
+        unknown = "no-such-account-spsheet-xyz" if os.name == "nt" else "no-such-group-spsheet-xyz"
+        exposed = []
+
+        def publisher(_final, _digest, expose):
+            exposed.append(True)
+            expose()
+
+        for value in ("", unknown):
+            with self.subTest(value=value), patch.dict(os.environ, {"SPSHEET_GAS_READER": value}):
+                with self.assertRaises(gas.PublicationRejected) as caught:
+                    gas.publish(self.project, bundle, pseudonyms, publisher=publisher)
+                self.assertEqual(caught.exception.reason, "gas_release_acl")
+                self.assertIn("SPSHEET_GAS_READER", str(caught.exception))
+        self.assertFalse(exposed)
+        self.assertFalse((self.project.absolute() / "sources").exists())
 
     def _publish_bundle(self):
         folder = gas.ensure_folder(self.project, BOUND, "合成")

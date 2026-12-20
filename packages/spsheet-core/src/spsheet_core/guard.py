@@ -40,7 +40,7 @@ REASONS = {
     "encoded": "内容を確認できない形式（エンコードされたコマンド）は実行できません．",
     "credentials": "認証情報（サービスアカウントの鍵とその保存場所）には，AIからアクセスできません．",
     "app_state": "許可・承認・履歴・個人保存のデータと受信プロセスの通信設定には，AIからアクセスできません．",
-    "key_variables": "受信プロセスの設定と書き込み鍵の環境変数（SPSHEET_RECEIVER，SPSHEET_WRITE_KEY）は人だけが設定します．AIは参照・変更できません．",
+    "key_variables": "受信プロセスの設定，書き込み鍵，共有したGASの読み取りアカウントの環境変数（SPSHEET_RECEIVER，SPSHEET_WRITE_KEY，SPSHEET_GAS_READER）は人だけが設定します．AIは参照・変更できません．",
     "dev_switch": "開発用の環境への切替（SPSHEET_GUARD_DEV の設定）はAIが行えません．",
     "reviewed": "reviewed/ と旧 reviewed-cells のセル値は，AIへの共有が確定したものか判別できないため，人だけが扱えます．",
     "inventory": "棚卸しの結果にはファイル一覧がまとまっています．非公開の保存先で人が確認し，AIへ一括で渡さないでください．",
