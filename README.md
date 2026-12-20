@@ -8,7 +8,7 @@ Google スプレッドシートをAIに調べてもらうとき，具体的な�
 - 数式，参照範囲，入力規則などを調べる．セルの値は別途選択して共有する．
 - 共有するセルを確認し，必要なら仮名に置き換える．
 - 変更案を確認し，スプレッドシートへ適用する内容やGASの修正候補を選ぶ．
-- Pythonや構造，GASに散らばった参照を依存関係の台帳にまとめ，次に調べる範囲を選べる．
+- Pythonや構造，GASに散らばった参照を依存関係の一覧にまとめ，次に調べる範囲を選べる．
 
 ## 導入
 
@@ -58,4 +58,4 @@ spsheetのフォルダをAIエージェントで開き，普段の言葉で頼�
 
 ## 資料
 
-[文書一覧](docs/README.md) · [利用者向け資料](docs/user/) · [開発者向け資料](docs/developer/README.md) · [変更履歴](CHANGELOG.md)
+[文書一覧](docs/README.md) · [利用者向け資料](docs/user/) · [用語集](docs/user/glossary.md) · [開発者向け資料](docs/developer/README.md) · [変更履歴](CHANGELOG.md)

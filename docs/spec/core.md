@@ -35,10 +35,10 @@ unit: core
 
 | 要素 | 入力から出力への変換 | 変更時に維持する点 |
 |---|---|---|
-| `snapshot_policy` | ブック → `PolicySnapshot`．版，時刻，開示上限，自動開示，停止，規則，見出し範囲，追記先 | 別時点の規則と版を組み合わせない |
+| `snapshot_policy` | ブック → `PolicySnapshot`．版，時刻，渡せる範囲の上限，自動開示，停止，規則，見出し範囲，追記先 | 別時点の規則と版を組み合わせない |
 | `compare_update` | 表示時のスナップショット，編集した項目，編集内容 → `PolicyUpdated`，`PolicyConflict`，`PolicyExpired` | 未編集項目を除外し，競合・期限切れ時は現状を返す |
 | `access_scopes` | ブック情報・タブ情報と範囲指定 → ID，行，列境界 | 表示名と保存されたIDの対応を確認する |
-| `projects` | 案件名・パスの各要素・提案ファイルのパス → 検査済みのパス | 案件・公開先のリンクを拒否し，公開時に同じディレクトリを指すか再確認する |
+| `projects` | 案件名・パスの各要素・提案ファイルのパス → 検査済みのパス | 案件・配置先のリンクを拒否し，配置時に同じディレクトリを指すか再確認する |
 
 〔コード: core/access.py:364–419，core/access_scopes.py，core/projects.py，read/publication.py〕
 
@@ -55,15 +55,15 @@ unit: core
 |---|---|---|
 | `jobs`，`attempts` | 受付済みの変更と個々の試行．依頼，変更案，試行の識別子 | 再確認のたびに新しい試行を作る |
 | `reservation_owners`，`append_reservations` | 選択した操作や追記内容を，予約した試行に紐づける | 一部だけ適用した場合は元の変更案と選択した操作の両方を確認する |
-| `write_vetoes`，`write_veto_members`，`write_veto_labels` | 却下したSheetsの変更の組と各組に含まれる操作，GASの編集，読み取り却下（`read:structure`，`read:gas`），管理画面に出す却下内容の要約（補助表のDDLは版付きスキーマに含まれ，`access.Store._ensure_auxiliary_tables()` が接続時に欠落分を作成） | 管理画面から解除するまで再依頼を止める．要約は人の画面だけに表示．v6→v7移行でも保持 |
+| `write_vetoes`，`write_veto_members`，`write_veto_labels` | 却下したSheetsの変更と各変更に含まれる操作，GASの編集，読み取り却下（`read:structure`，`read:gas`），管理画面に出す却下内容の要約（補助表のDDLは版付きスキーマに含まれ，`access.Store._ensure_auxiliary_tables()` が接続時に欠落分を作成） | 管理画面から解除するまで再依頼を止める．要約は人の画面だけに表示．v6→v7移行でも保持 |
 | `retry_attempts` | 再試行の試行と元の提案指紋の対応 | v6→v7移行スクリプトでは作らず，次に `Store` で開いたときに欠落分として追加する |
-| `publication_intents` | 案件識別子，種別，相対位置，ダイジェスト，判断根拠と状態 | 公開予定の記録と公開完了の記録を区別する |
-| `gas_candidate_intents` | 試行，候補識別子，候補ダイジェスト，元世代 | 配置処理が中断した場合の照合材料 |
+| `publication_intents` | 案件識別子，種別，相対位置，ダイジェスト，判断根拠と状態 | 配置予定の記録と配置完了の記録を区別する |
+| `gas_candidate_intents` | 試行，候補識別子，候補ダイジェスト，元にした共有した版 | 配置処理が中断した場合の照合材料 |
 | `attempt_reasons`，`attempt_stages` | 試行と理由・処理段階 | 画面の説明と機械可読形式の結果を結ぶ |
 
 〔コード: core/access.py:181,210,420,459,549，write/engine.py:76–91，read/publication.py〕
 
-管理画面の一覧表示は `management_reads` の読取モデルで一括取得する．`overview` はブック一覧（`books`・`jobs`・`rules`・`headers`・`appends`・`disclosures`・`managed`・`attempts` の和集合とタイトル），全規則，開示設定，一時停止の4クエリでブックごとの表示用要約（`PolicySnapshot`）を作る．この要約は表示専用で版は0であり，`compare_update` の期待版として使わない．`vetoed_attempt_ids` は理由が `vetoed` の試行IDを1クエリで集め，履歴の表示と検索で行ごとに引かない．〔コード: core/management_reads.py，auto/cli.py の search_history・refresh_lists_only・refresh〕
+管理画面の一覧表示は `management_reads` の読取モデルで一括取得する．`overview` はブック一覧（`books`・`jobs`・`rules`・`headers`・`appends`・`disclosures`・`managed`・`attempts` の和集合とタイトル），全規則，AIに渡す範囲，一時停止の4クエリでブックごとの表示用要約（`PolicySnapshot`）を作る．この要約は表示専用で版は0であり，`compare_update` の期待版として使わない．`vetoed_attempt_ids` は理由が `vetoed` の試行IDを1クエリで集め，履歴の表示と検索で行ごとに引かない．〔コード: core/management_reads.py，auto/cli.py の search_history・refresh_lists_only・refresh〕
 
 ### 3.1 依頼者に返す情報
 
@@ -72,7 +72,7 @@ unit: core
 | 状況 | 応答の例 | 解釈 |
 |---|---|---|
 | 適用後の記録失敗 | `applied_unrecorded`，`applied`，`unverified` | 更新済み．履歴の照合が残る |
-| 公開状態不明 | `publication_unknown`，`possibly_visible`，`unverified` | 公開済みの可能性を考慮する |
+| 配置の結果不明 | `publication_unknown`，`possibly_visible`，`unverified` | 配置済みの可能性を考慮する |
 | 選択前に終了した変更提案 | `selected_count=0`，`unselected_count=0` | 全操作を人が除外したという意味にはならない |
 
 〔コード: core/outcome.py の RESULTS，Outcome.project〕
