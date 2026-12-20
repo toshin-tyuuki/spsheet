@@ -186,7 +186,7 @@ macOS・Linux
 export SPSHEET_WRITE_KEY="$HOME/.config/gspread/spsheet-writer.json"
 ```
 
-未設定時は書き込みにも既定の鍵を使う．同じOSユーザーで動くプログラムから鍵を隔離したい場合は，[分離モード（別のOSユーザーで動かす）](auto.md#separation-mode)．
+未設定時は書き込みにも既定の鍵を使う．同じOSユーザーで動くプログラムから鍵を隔離したい場合は，[分離モード（別のOSユーザーで動かす）](auto.md#separation-mode)を使う．
 
 <a id="check"></a>
 ### 接続を確かめる
