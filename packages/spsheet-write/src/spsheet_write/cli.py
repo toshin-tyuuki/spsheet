@@ -45,6 +45,51 @@ def review_page(lines, query="", page=0):
     return matches[start:start + 100], start, len(matches), pages, page
 
 
+def group_caption(plan, current, group, index, danger, rejected_groups):
+    """One picker row: original operation IDs, explicit labels and live tab titles."""
+    names = list(dict.fromkeys(current.tab_title(plan.changes[i]["sheet"]) for i in group))
+    labels = list(dict.fromkeys(plan.changes[i]["group"] for i in group if "group" in plan.changes[i]))
+    caption = "・".join(labels + names)
+    caption = (caption[:31] + "…" if len(caption) > 32 else caption) + f"（{len(group)}）"
+    prefix = "【却下済み】" if index in rejected_groups else "【削除・消去】" if danger else ""
+    numbers = [str(current.op_ids[i] + 1) for i in group]
+    ids = "・".join(numbers[:3]) + ("…" if len(numbers) > 3 else "")
+    return f"{prefix}{ids}. {caption}"
+
+
+def warning_banner(ticket, batch):
+    risks = {
+        "deletion_or_clear": f"削除・消去 {len(batch.deletions)} 件",
+        "existing_value_overwrite": f"既存値の上書き {batch.overwrites} セル",
+        "formula": "数式の入力あり",
+        "rich_text_loss": f"部分書式喪失の可能性 {len(batch.rich)} セル",
+    }
+    danger = "deletion_or_clear" in ticket.warnings
+    return danger, "確認が必要な内容　" + "　／　".join(risks[k] for k in ticket.warnings)
+
+
+def review_notice(current, http, batch, ticket):
+    if current.problem:
+        return "選択した変更を確認できません　" + current.problem + "　選択を見直してください．"
+    if current.waiting():
+        return "選択に合わせて現在の値を取得しています…"
+    if http is None:
+        return "提案のみを表示しています．変更前のセルは適用画面で確認できます．"
+    if ticket is None:
+        return "適用する変更を選んでください．削除・消去は必要な場合だけ選びます．"
+    if not batch.requests:
+        return "入力内容が現在の値と同じです．変更はありません．"
+    return "選択した変更をまとめて適用します．適用した内容は，このスプレッドシートを共有しているほかの人にも表示されます．"
+
+
+def backup_available(current, backup_banned):
+    return not backup_banned and bool(current.chosen) and bool(backup_sources(current.chosen))
+
+
+def execute_button_text(ticket):
+    return f"バックアップ {len(ticket.backups)} 枚を追加して適用" if ticket and ticket.backups else "適用する"
+
+
 def review(plan, http=None, *, session=None, project=None):
     shell = _new_task_review_shell()
     if session is not None:
@@ -247,14 +292,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
     def captions():
         """Group names with live tab titles, refreshed once any read has seen them."""
         for index, (box, group, danger) in enumerate(boxes):
-            names = list(dict.fromkeys(current.tab_title(plan.changes[i]["sheet"]) for i in group))
-            labels = list(dict.fromkeys(plan.changes[i]["group"] for i in group if "group" in plan.changes[i]))
-            caption = "・".join(labels + names)
-            caption = (caption[:31] + "…" if len(caption) > 32 else caption) + f"（{len(group)}）"
-            prefix = "【却下済み】" if index in rejected_groups else "【削除・消去】" if danger else ""
-            numbers = [str(current.op_ids[i] + 1) for i in group]
-            ids = "・".join(numbers[:3]) + ("…" if len(numbers) > 3 else "")
-            box.configure(text=f"{prefix}{ids}. {caption}")
+            box.configure(text=group_caption(plan, current, group, index, danger, rejected_groups))
 
     captions()
     from spsheet_core.feedback import Feedback
@@ -307,41 +345,20 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
             summary.configure(text=f"選択 {count} / {len(plan.changes)} 操作")
         warn_banner.pack_forget()
         if shown and ticket and ticket.warnings:
-            risks = {
-                "deletion_or_clear": f"削除・消去 {len(batch.deletions)} 件",
-                "existing_value_overwrite": f"既存値の上書き {batch.overwrites} セル",
-                "formula": "数式の入力あり",
-                "rich_text_loss": f"部分書式喪失の可能性 {len(batch.rich)} セル",
-            }
-            danger = "deletion_or_clear" in ticket.warnings
+            danger, text = warning_banner(ticket, batch)
             warn_banner.configure(style="Danger.TFrame" if danger else "Warn.TFrame")
-            warning_label.configure(text="確認が必要な内容　" + "　／　".join(risks[k] for k in ticket.warnings),
-                                    style="DangerStrong.TLabel" if danger else "WarnStrong.TLabel")
+            warning_label.configure(text=text, style="DangerStrong.TLabel" if danger else "WarnStrong.TLabel")
             warn_banner.pack(fill="x", pady=(8, 0), after=warn_anchor)
         if pending is not None:
             return
         if backup_box is not None:
-            eligible = not backup_banned and current.chosen and backup_sources(current.chosen)
-            backup_box.configure(state="normal" if eligible else "disabled")
-        if current.problem:
-            notice = "選択した変更を確認できません　" + current.problem + "　選択を見直してください．"
-        elif current.waiting():
-            notice = "選択に合わせて現在の値を取得しています…"
-        elif http is None:
-            notice = "提案のみを表示しています．変更前のセルは適用画面で確認できます．"
-        elif ticket is None:
-            notice = "適用する変更を選んでください．削除・消去は必要な場合だけ選びます．"
-        elif not batch.requests:
-            notice = "入力内容が現在の値と同じです．変更はありません．"
-        else:
-            notice = "選択した変更をまとめて適用します．適用した内容は，このスプレッドシートを共有しているほかの人にも表示されます．"
-        status.configure(text=notice)
+            backup_box.configure(state="normal" if backup_available(current, backup_banned) else "disabled")
+        status.configure(text=review_notice(current, http, batch, ticket))
         no_change = batch is not None and not batch.requests
         close.configure(text="今回は見送る" if session and not no_change else "閉じる")
         if create is not None:
             removal = batch is not None and bool(batch.deletions)
-            create.configure(text=f"バックアップ {len(ticket.backups)} 枚を追加して適用"
-                             if ticket and ticket.backups else "適用する")
+            create.configure(text=execute_button_text(ticket))
             create.configure(style="Danger.TButton" if removal else "Primary.TButton",
                              state="normal" if shown and (batch is None or batch.requests) else "disabled")
 

@@ -5,6 +5,7 @@ import json
 import math
 import re
 import secrets
+import weakref
 from typing import Any, NamedTuple
 from urllib.parse import quote_plus
 
@@ -105,6 +106,7 @@ class Batch:
     formulas: bool = False
     gid: int | None = None
     payload: bytes | None = None
+    compiled: dict = field(default_factory=dict)  # change index -> compiled API request for display reuse
 
 
 ID_OPERATIONS = {"write", "format", "validation", "conditional", "sort", "visibility", "tabColor"}
@@ -169,56 +171,341 @@ def insertion_position(position, order, tabs, names):
     return order.index(anchor) + int(side == "after"), f"{show(names.get(anchor, f'sheet_id:{anchor}'))} の{label}"
 
 
-def compile_changes(plan, meta=None, *, allocations=None, titles=None):
-    allocations = allocations or {}
-    tabs, changes = plan.tabs, plan.changes
-    check(isinstance(tabs, dict) and isinstance(changes, list) and 1 <= len(changes) <= 500)
-    sizes, ids = {}, dict(tabs)
-    live = {s["properties"]["title"]: s["properties"] for s in meta["sheets"]} if meta else {}
-    names = {k.casefold() for k in live} | {k.casefold() for k in tabs}
-    for name, gid in tabs.items():
-        if name != f"sheet_id:{gid}":
-            title(name)
-        check(integer(gid, 0, 2**31-1))
-        sizes[name] = (LOCAL_TAB_CELLS, 18278)
+def _book_cell_total(live):
+    total = 0
+    for props in live.values():
+        if props.get("sheetType", "GRID") != "GRID":
+            continue
+        grid = props.get("gridProperties")
+        if not isinstance(grid, dict):
+            continue
+        rows, cols = grid.get("rowCount", 0), grid.get("columnCount", 0)
+        if type(rows) is int and type(cols) is int and rows > 0 and cols > 0:
+            total += rows * cols
+    return total
+
+
+def formula_expressions(item):
+    """Every expression an operation can submit, in one place for grouping and conflict checks."""
+    expressions = [item["formula"]] if "formula" in item else []
+    if item.get("type") == "ONE_OF_RANGE":
+        expressions.append(item["source"])
+    expressions.extend(value["formula"] for row in item.get("values", [])
+                       for value in row if isinstance(value, dict))
+    return expressions
+
+
+def analyzed_expressions(item, cache):
+    from spsheet_get.formula import analyze
+
+    for expression in formula_expressions(item):
+        analysis = cache.get(expression)
+        if analysis is None:
+            analysis = analyze(expression, decimal_comma=None)
+            cache[expression] = analysis
+        yield expression, analysis
+
+
+class _CompileState:
+    """Ordered book state for one compile: tabs, sizes, allocations and visibility."""
+
+    def __init__(self, plan, meta, allocations=None, titles=None):
+        allocations = allocations or {}
+        tabs, changes = plan.tabs, plan.changes
+        check(isinstance(tabs, dict) and isinstance(changes, list) and 1 <= len(changes) <= 500)
+        self.plan, self.meta = plan, meta
+        self.tabs, self.changes, self.allocations = tabs, changes, allocations
+        live = {s["properties"]["title"]: s["properties"] for s in meta["sheets"]} if meta else {}
+        self.live = live
+        names = {k.casefold() for k in live} | {k.casefold() for k in tabs}
+        self.names = names
+        sizes, ids = {}, dict(tabs)
+        self.sizes, self.ids = sizes, ids
+        for name, gid in tabs.items():
+            if name != f"sheet_id:{gid}":
+                title(name)
+            check(integer(gid, 0, 2**31-1))
+            sizes[name] = (LOCAL_TAB_CELLS, 18278)
+            if meta:
+                tab = (next((p for p in live.values() if p.get("sheetId", 0) == gid), None)
+                       if name == f"sheet_id:{gid}" else live.get(name))
+                check(tab and tab.get("sheetId", 0) == gid and tab.get("sheetType") == "GRID",
+                      "対象タブの名前・ID・種類が一致しません．", "target_changed")
+                grid = tab["gridProperties"]
+                sizes[name] = grid["rowCount"], grid["columnCount"]
+        check(len(set(ids.values())) == len(ids))
+        batch = Batch()
+        self.batch = batch
         if meta:
-            tab = (next((p for p in live.values() if p.get("sheetId", 0) == gid), None)
-                   if name == f"sheet_id:{gid}" else live.get(name))
-            check(tab and tab.get("sheetId", 0) == gid and tab.get("sheetType") == "GRID",
-                  "対象タブの名前・ID・種類が一致しません．", "target_changed")
-            grid = tab["gridProperties"]
-            sizes[name] = grid["rowCount"], grid["columnCount"]
-    check(len(set(ids.values())) == len(ids))
-    batch = Batch()
-    if meta:
-        batch.names = {p.get("sheetId", 0): p["title"] for p in live.values()}
-    elif titles:
-        batch.names = dict(titles)  # display only: titles seen by an earlier read
-    check(isinstance(plan.checks, list) and len(plan.checks) <= 200)
-    for guard in plan.checks:
-        check(isinstance(guard, dict) and set(guard) in ({"sheet", "range"}, {"sheet", "range", "artifact"})
-              and isinstance(guard["sheet"], str) and guard["sheet"] in tabs and isinstance(guard["range"], str),
-              "checks には既存タブと照合範囲を指定してください．")
-        name = guard["sheet"]
-        grid = area(ids[name], guard["range"], sizes[name])
-        if "artifact" in guard:
-            from spsheet_core.outcome import validate_public_artifact_ref
-            ref = guard["artifact"]
-            validate_public_artifact_ref(ref)
-            check(ref["scope"] in ("cells", "header"), "照合にはセル共有の公開参照を指定してください．")
-        batch.observations.append((0, name, grid, guard))
-    touched, structural, written = set(), set(), set()
-    append_only = {}
-    cond_state = {}
-    allocated = {s.get("sheetId", 0) for s in live.values()} | set(ids.values())
-    visible = {s.get("sheetId", 0) for s in live.values() if not s.get("hidden", False)}
-    tab_order = list(batch.names) if meta else list(ids.values())
-    if meta and any(isinstance(i, dict) and isinstance(i.get("position"), dict) for i in changes):
-        indices = [p.get("index", 0) for p in live.values()]
-        check(all(type(i) is int for i in indices) and sorted(indices) == list(range(len(tab_order))),
-              "タブの並び順を確認できません．", "target_changed")
-        tab_order = [gid for _, gid in sorted(zip(indices, tab_order))]
-    copies = set()
+            batch.names = {p.get("sheetId", 0): p["title"] for p in live.values()}
+        elif titles:
+            batch.names = dict(titles)  # display only: titles seen by an earlier read
+        check(isinstance(plan.checks, list) and len(plan.checks) <= 200)
+        for guard in plan.checks:
+            check(isinstance(guard, dict) and set(guard) in ({"sheet", "range"}, {"sheet", "range", "artifact"})
+                  and isinstance(guard["sheet"], str) and guard["sheet"] in tabs and isinstance(guard["range"], str),
+                  "checks には既存タブと照合範囲を指定してください．")
+            name = guard["sheet"]
+            grid = area(ids[name], guard["range"], sizes[name])
+            if "artifact" in guard:
+                from spsheet_core.outcome import validate_public_artifact_ref
+                ref = guard["artifact"]
+                validate_public_artifact_ref(ref)
+                check(ref["scope"] in ("cells", "header"), "照合にはセル共有の公開参照を指定してください．")
+            batch.observations.append((0, name, grid, guard))
+        self.touched, self.structural, self.written = set(), set(), set()
+        self.append_only, self.cond_state = {}, {}
+        self.allocated = {s.get("sheetId", 0) for s in live.values()} | set(ids.values())
+        self.visible = {s.get("sheetId", 0) for s in live.values() if not s.get("hidden", False)}
+        tab_order = list(batch.names) if meta else list(ids.values())
+        if meta and any(isinstance(i, dict) and isinstance(i.get("position"), dict) for i in changes):
+            indices = [p.get("index", 0) for p in live.values()]
+            check(all(type(i) is int for i in indices) and sorted(indices) == list(range(len(tab_order))),
+                  "タブの並び順を確認できません．", "target_changed")
+            tab_order = [gid for _, gid in sorted(zip(indices, tab_order))]
+        self.tab_order = tab_order
+        self.copies = set()
+        self.book_cells = _book_cell_total(live) if meta else None
+
+    def track_cells(self, delta):
+        if self.book_cells is None:
+            return
+        self.book_cells += delta
+        check(self.book_cells <= LOCAL_TAB_CELLS,
+              "ブック全体のセル数が上限（1,000万セル）を超えます．")
+
+    def add_new_tab(self, name, item):
+        check(name.casefold() not in self.names, "同名のタブがあります．")
+        self.names.add(name.casefold())
+        gid = self.allocations[name] if name in self.allocations else secrets.randbelow(2**31 - 1) + 1
+        check(gid not in self.allocated, "新規タブのIDが重複しました．")
+        self.allocated.add(gid)
+        self.ids[name] = gid
+        at, placement = insertion_position(item.get("position", "last"), self.tab_order, self.tabs, self.batch.names)
+        self.tab_order.insert(at, gid)
+        return gid, at, placement
+
+    def set_new_size(self, name, size):
+        self.sizes[name] = size
+        self.track_cells(size[0] * size[1])
+
+    def resize(self, name, axis, new_size):
+        height, width = self.sizes[name]
+        old_cells = height * width
+        if axis == "ROWS":
+            height = new_size
+        else:
+            width = new_size
+        new_cells = height * width
+        if self.meta is not None:
+            check(new_cells <= LOCAL_TAB_CELLS, "シートのセル数が上限（1,000万セル）を超えます．")
+            self.track_cells(new_cells - old_cells)
+        self.sizes[name] = (height, width)
+
+    def check_dimension(self, name, axis, start, count, op):
+        check(axis in ("ROWS", "COLUMNS") and integer(start) and integer(count))
+        size = self.sizes[name][axis == "COLUMNS"]
+        end = start + count - 1
+        check(start <= size + 1 if op == "insert" else end <= size)
+        return size, end
+
+    def insert_dimension(self, name, axis, size, count):
+        new_size = size + count
+        if self.meta is not None and axis == "COLUMNS":
+            check(new_size <= 18278, "列数がGoogle Sheetsの上限（18,278列）を超えます．")
+        self.resize(name, axis, new_size)
+        return new_size
+
+    def delete_tab(self, name, gid):
+        self.tab_order.remove(gid)
+        self.visible.discard(gid)
+        if self.meta is not None:
+            height, width = self.sizes[name]
+            self.track_cells(-height * width)
+
+    def set_hidden(self, gid, hidden):
+        if hidden:
+            self.visible.discard(gid)
+        else:
+            self.visible.add(gid)
+
+    def rename_tab(self, new_title):
+        title(new_title)
+        check(new_title.casefold() not in self.names)
+        self.names.add(new_title.casefold())
+
+
+def check_ordered_cell_budget(plan, meta, changes, *, allocations=None):
+    """Replay only cell-affecting operations in send order against one book state."""
+    state = _CompileState(plan, meta, allocations)
+    for item in changes:
+        op, name = item["op"], item["sheet"]
+        if op in ("add", "duplicate"):
+            state.add_new_tab(name, item)
+            size = state.sizes[item["source"]] if op == "duplicate" else (item["rows"], item["cols"])
+            state.set_new_size(name, size)
+        elif op in ("insert", "remove"):
+            axis, start, count = item["axis"], item["start"], item["count"]
+            size, _ = state.check_dimension(name, axis, start, count, op)
+            if op == "insert":
+                state.insert_dimension(name, axis, size, count)
+            else:
+                check(count < size)
+                state.resize(name, axis, size - count)
+        elif op == "delete":
+            state.delete_tab(name, state.ids[name])
+
+
+def _compile_request(state, index, op, name, item, gid, grid, ctx):
+    """Generate one API request and apply its state changes in proposal order."""
+    batch = state.batch
+    tabs, meta, sizes, ids = state.tabs, state.meta, state.sizes, state.ids
+    if op == "add":
+        rows, cols = item["rows"], item["cols"]
+        state.visible.add(gid)
+        request = {"addSheet": {"properties": dict(sheetId=gid, title=name,
+                   gridProperties=dict(rowCount=rows, columnCount=cols))}}
+        if item.get("position", "last") != "last":
+            request["addSheet"]["properties"]["index"] = ctx["at"]
+        return request
+    if op == "duplicate":
+        if not item.get("hidden"):
+            state.visible.add(gid)
+        return {"duplicateSheet": dict(sourceSheetId=ctx["source_id"], newSheetId=gid,
+                                       newSheetName=name, insertSheetIndex=ctx["at"])}
+    if op in ("visibility", "tabColor"):
+        props = {"sheetId": gid}
+        if op == "visibility":
+            hidden = ctx["hidden"]
+            props["hidden"] = hidden
+            state.set_hidden(gid, hidden)
+            field = "hidden"
+        else:
+            style = ctx["style"]
+            field = "tabColorStyle"
+            if style is not None:
+                props[field] = style
+        return {"updateSheetProperties": {"properties": props, "fields": field}}
+    if op == "rename":
+        state.rename_tab(item["title"])
+        return {"updateSheetProperties": {"properties": dict(sheetId=gid, title=item["title"]), "fields": "title"}}
+    if op == "delete":
+        state.delete_tab(name, gid)
+        return {"deleteSheet": {"sheetId": gid}}
+    if op in ("insert", "remove", "move"):
+        axis, start, count = item["axis"], item["start"], item["count"]
+        size, end = state.check_dimension(name, axis, start, count, op)
+        dim = dict(sheetId=gid, dimension=axis, startIndex=start-1, endIndex=end)
+        unit = "行" if axis == "ROWS" else "列"
+        span = f"{start}～{end} {unit}目（{count} {unit}分）"
+        batch.lines[-1] += span
+        if op == "remove":
+            batch.deletions[-1] += span
+        if op == "insert":
+            state.insert_dimension(name, axis, size, count)
+            if start == size + 1:
+                return {"appendDimension": dict(sheetId=gid, dimension=axis, length=count)}
+            return {"insertDimension": {"range": dim, "inheritFromBefore": False}}
+        if op == "remove":
+            check(count < size)
+            state.resize(name, axis, size - count)
+            return {"deleteDimension": {"range": dim}}
+        before = item["before"]
+        check(integer(before, 1, size+1) and not start <= before <= end + 1)
+        return {"moveDimension": dict(source=dim, destinationIndex=before-1)}
+    if op == "append":
+        values = item["values"]
+        check(isinstance(values, list) and values and isinstance(values[0], list) and values[0])
+        check(len(values[0]) <= sizes[name][1], "追記する列数がタブの幅を超えています．")
+        rows = []
+        for row in values:
+            check(isinstance(row, list) and len(row) == len(values[0]))
+            check(all(v is not None and not isinstance(v, dict) for v in row),
+                  "追記には文字列・数値・真偽値だけを指定してください．")
+            rows.append({"values": [{"userEnteredValue": entered(v)} for v in row]})
+        batch.lines[-1] += f"　A列から {len(rows)} 行（行位置は適用時に決定）\n" + "\n".join("    " + show(row) for row in values)
+        return {"appendCells": {"sheetId": gid, "rows": rows, "fields": "userEnteredValue"}}
+    if op == "write":
+        values = item["values"]
+        y, x = grid["startRowIndex"], grid["startColumnIndex"]
+        check(isinstance(values, list) and len(values) == grid["endRowIndex"] - y)
+        data = []
+        for r, row in enumerate(values, y):
+            check(isinstance(row, list) and len(row) == grid["endColumnIndex"] - x)
+            cells = []
+            for c, value in enumerate(row, x):
+                check((gid, r, c) not in state.written, "同じセルへの入力が重複しています．")
+                state.written.add((gid, r, c))
+                v = entered(value)
+                batch.formulas |= "formulaValue" in v
+                cells.append({"userEnteredValue": v} if v else {})
+                if value is None and meta is None and name in tabs:
+                    batch.deletions.append(f"{show(name)} {cell(r+1,c+1)} の値を消去")
+            data.append({"values": cells})
+        batch.writes.append((index, name, grid, data, item["range"]))
+        return {"updateCells": {"range": grid, "rows": data, "fields": "userEnteredValue"}}
+    if op == "sort":
+        order = item["order"]
+        check(order in ("ASCENDING", "DESCENDING") and re.fullmatch("[A-Z]{1,3}", item["column"]))
+        col = column_number(item["column"]) - 1
+        check(grid["startColumnIndex"] <= col < grid["endColumnIndex"])
+        return {"sortRange": {"range": grid, "sortSpecs": [dict(dimensionIndex=col, sortOrder=order)]}}
+    if op == "format":
+        return formatting.compile_format(grid, item["style"])
+    if op == "conditional":
+        request, has_formula = formatting.compile_conditional(gid, grid, item, state.cond_state)
+        batch.formulas |= has_formula
+        return request
+    if op == "validation":
+        request, has_formula = formatting.compile_validation(grid, item)
+        batch.formulas |= has_formula
+        return request
+    if op == "pivot":
+        source = item["source"]
+        check(name not in tabs and source in tabs and source not in state.structural,
+              "ピボットの出力先には新規タブ，元データには既存のタブを指定してください．")
+        state.touched.add(source)
+        check(not state.append_only.setdefault(source, False), "追記は同じタブを参照する操作と分けてください．")
+        check(isinstance(item["groups"], list) and isinstance(item["metrics"], list)
+              and all(isinstance(m, list) for m in item["metrics"]))
+        pivot = Pivot(ids[source], item["area"], item["groups"], item["metrics"])
+        _, top, right, bottom = pivot.bounds
+        check((bottom or top + 1) <= sizes[source][0] and right <= sizes[source][1])
+        check((gid, 0, 0) not in state.written)
+        state.written.add((gid, 0, 0))
+        return pivot.request(gid)
+    if op == "chart":
+        check(":" not in item["anchor"])
+        anchor = area(gid, item["anchor"], sizes[name])
+        return {"addChart": chart(grid, item["kind"], item["title"], anchor)}
+    check(label(item["name"], 250))
+    if op == "name":
+        check(valid_range_name(item["name"]), "名前付き範囲の名前を確認してください．")
+    if op != "name":
+        check(label(item["id"], 256))
+        if meta:
+            old = next((n for n in meta.get("namedRanges", []) if n["namedRangeId"] == item["id"]), None)
+            check(old and old["name"] == item["name"] and old["range"].get("sheetId", 0) == gid,
+                  "名前付き範囲のID・名前・タブが一致しません．", "target_changed")
+            batch.lines[-1] += "\n    変更前　" + show(old["range"])
+    if op == "unname":
+        return {"deleteNamedRange": {"namedRangeId": item["id"]}}
+    if op == "name":
+        return {"addNamedRange": {"namedRange": dict(name=item["name"], range=grid)}}
+    return {"updateNamedRange": {"namedRange": dict(namedRangeId=item["id"], range=grid), "fields": "range"}}
+
+
+def compile_changes(plan, meta=None, *, allocations=None, titles=None):
+    state = _CompileState(plan, meta, allocations, titles)
+    meta = state.meta
+    tabs, changes = state.tabs, state.changes
+    batch = state.batch
+    sizes, ids = state.sizes, state.ids
+    names = state.names
+    touched, structural = state.touched, state.structural
+    append_only = state.append_only
+    visible = state.visible
+    copies = state.copies
     op_ids = getattr(plan, "_op_ids", None)
     for index, item in enumerate(changes, 1):
         number = op_ids[index - 1] + 1 if op_ids else index
@@ -235,25 +522,19 @@ def compile_changes(plan, meta=None, *, allocations=None, titles=None):
             else:
                 title(name)
             if op in ("add", "duplicate"):
-                check(name.casefold() not in names, "同名のタブがあります．")
-                names.add(name.casefold())
-                gid = allocations[name] if name in allocations else secrets.randbelow(2**31 - 1) + 1
-                check(gid not in allocated, "新規タブのIDが重複しました．")
-                allocated.add(gid)
-                ids[name] = gid
-                at, placement = insertion_position(item.get("position", "last"), tab_order, tabs, batch.names)
-                tab_order.insert(at, gid)
+                gid, at, placement = state.add_new_tab(name, item)
+            ctx = {"at": at} if op in ("add", "duplicate") else {}
             if op == "duplicate":
                 source = item["source"]
                 check(source in tabs and source not in touched, "複製は既存タブの変更前に指定してください．")
                 check(type(item.get("hidden", False)) is bool, "hidden は true または false で指定してください．")
                 copies.add(name)
-                sizes[name] = sizes[source]
+                state.set_new_size(name, sizes[source])
             elif op == "add":
                 rows, cols = item["rows"], item["cols"]
                 check(type(rows) is int and rows > 0 and integer(cols, 1, 18278))
                 check(rows * cols <= LOCAL_TAB_CELLS, "新規タブがローカルの安全上限（1,000万セル）を超えます．")
-                sizes[name] = rows, cols
+                state.set_new_size(name, (rows, cols))
             check(name in ids, "既存タブのID指定または新規タブの追加が必要です．")
             check(name not in copies or op in ("duplicate", "visibility", "tabColor"),
                   "複製先の内容は複製後に確認し，別の変更案で編集してください．")
@@ -279,10 +560,12 @@ def compile_changes(plan, meta=None, *, allocations=None, titles=None):
                 line += f"　配置：{placement}"
             if op == "duplicate":
                 source_id = tabs[options.pop("source")]
+                ctx["source_id"] = source_id
                 line += f"　複製元：{show(batch.names.get(source_id, source))}（ID {source_id}）"
                 line += "　非表示" if item.get("hidden") else "　表示"
             if name.startswith("sheet_id:") and gid in batch.names:
                 line += "　" + show(batch.names[gid])
+            grid = None
             if "range" in item:
                 grid = area(gid, item["range"], sizes[name])
                 line += "  " + options.pop("range")
@@ -308,10 +591,12 @@ def compile_changes(plan, meta=None, *, allocations=None, titles=None):
             if op == "visibility":
                 hidden = options.pop("hidden")
                 check(type(hidden) is bool, "hidden は true または false で指定してください．")
+                ctx["hidden"] = hidden
                 line += "　非表示にする" if hidden else "　再表示する"
             if op == "tabColor":
                 color = options.pop("color")
                 style = formatting.color_style(color) if color is not None else None
+                ctx["style"] = style
                 line += "　色を解除" if style is None else f"　{color}"
             if options:
                 line += "　" + describe_options(options)
@@ -323,146 +608,11 @@ def compile_changes(plan, meta=None, *, allocations=None, titles=None):
                 batch.deletions.append(line)
             if op in ("delete", "remove") and meta:
                 batch.removals.append((index, name, sizes[name], item))
-            if op == "add":
-                visible.add(gid)
-                request = {"addSheet": {"properties": dict(sheetId=gid, title=name,
-                           gridProperties=dict(rowCount=rows, columnCount=cols))}}
-                if item.get("position", "last") != "last":
-                    request["addSheet"]["properties"]["index"] = at
-            elif op == "duplicate":
-                if not item.get("hidden"):
-                    visible.add(gid)
-                request = {"duplicateSheet": dict(sourceSheetId=source_id, newSheetId=gid,
-                                                   newSheetName=name, insertSheetIndex=at)}
-            elif op in ("visibility", "tabColor"):
-                props = {"sheetId": gid}
-                if op == "visibility":
-                    field = "hidden"
-                    props[field] = hidden
-                    if hidden:
-                        visible.discard(gid)
-                    else:
-                        visible.add(gid)
-                else:
-                    field = "tabColorStyle"
-                    if style is not None:
-                        props[field] = style
-                request = {"updateSheetProperties": {"properties": props, "fields": field}}
-            elif op == "rename":
-                title(item["title"])
-                check(item["title"].casefold() not in names)
-                names.add(item["title"].casefold())
-                request = {"updateSheetProperties": {"properties": dict(sheetId=gid, title=item["title"]), "fields": "title"}}
-            elif op == "delete":
-                tab_order.remove(gid)
-                visible.discard(gid)
-                request = {"deleteSheet": {"sheetId": gid}}
-            elif op in ("insert", "remove", "move"):
-                axis, start, count = item["axis"], item["start"], item["count"]
-                check(axis in ("ROWS", "COLUMNS") and integer(start) and integer(count))
-                size = sizes[name][axis == "COLUMNS"]
-                end = start + count - 1
-                check(start <= size + 1 if op == "insert" else end <= size)
-                dim = dict(sheetId=gid, dimension=axis, startIndex=start-1, endIndex=end)
-                unit = "行" if axis == "ROWS" else "列"
-                span = f"{start}～{end} {unit}目（{count} {unit}分）"
-                batch.lines[-1] += span
-                if op == "remove":
-                    batch.deletions[-1] += span
-                if op == "insert" and start == size + 1:
-                    request = {"appendDimension": dict(sheetId=gid, dimension=axis, length=count)}
-                elif op == "insert":
-                    request = {"insertDimension": {"range": dim, "inheritFromBefore": False}}
-                elif op == "remove":
-                    check(count < size)
-                    request = {"deleteDimension": {"range": dim}}
-                else:
-                    before = item["before"]
-                    check(integer(before, 1, size+1) and not start <= before <= end + 1)
-                    request = {"moveDimension": dict(source=dim, destinationIndex=before-1)}
-            elif op == "append":
-                values = item["values"]
-                check(isinstance(values, list) and values and isinstance(values[0], list) and values[0])
-                check(len(values[0]) <= sizes[name][1], "追記する列数がタブの幅を超えています．")
-                rows = []
-                for row in values:
-                    check(isinstance(row, list) and len(row) == len(values[0]))
-                    check(all(v is not None and not isinstance(v, dict) for v in row),
-                          "追記には文字列・数値・真偽値だけを指定してください．")
-                    rows.append({"values": [{"userEnteredValue": entered(v)} for v in row]})
-                batch.lines[-1] += f"　A列から {len(rows)} 行（行位置は適用時に決定）\n" + "\n".join("    " + show(row) for row in values)
-                request = {"appendCells": {"sheetId": gid, "rows": rows, "fields": "userEnteredValue"}}
-            elif op == "write":
-                values = item["values"]
-                y, x = grid["startRowIndex"], grid["startColumnIndex"]
-                check(isinstance(values, list) and len(values) == grid["endRowIndex"] - y)
-                data = []
-                for r, row in enumerate(values, y):
-                    check(isinstance(row, list) and len(row) == grid["endColumnIndex"] - x)
-                    cells = []
-                    for c, value in enumerate(row, x):
-                        check((gid, r, c) not in written, "同じセルへの入力が重複しています．")
-                        written.add((gid, r, c))
-                        v = entered(value)
-                        batch.formulas |= "formulaValue" in v
-                        cells.append({"userEnteredValue": v} if v else {})
-                        if value is None and meta is None and name in tabs:
-                            batch.deletions.append(f"{show(name)} {cell(r+1,c+1)} の値を消去")
-                    data.append({"values": cells})
-                request = {"updateCells": {"range": grid, "rows": data, "fields": "userEnteredValue"}}
-                batch.writes.append((index, name, grid, data, item["range"]))
-            elif op == "sort":
-                order = item["order"]
-                check(order in ("ASCENDING", "DESCENDING") and re.fullmatch("[A-Z]{1,3}", item["column"]))
-                col = column_number(item["column"]) - 1
-                check(grid["startColumnIndex"] <= col < grid["endColumnIndex"])
-                request = {"sortRange": {"range": grid, "sortSpecs": [dict(dimensionIndex=col, sortOrder=order)]}}
-            elif op == "format":
-                request = formatting.compile_format(grid, item["style"])
-            elif op == "conditional":
-                request, has_formula = formatting.compile_conditional(gid, grid, item, cond_state)
-                batch.formulas |= has_formula
-            elif op == "validation":
-                request, has_formula = formatting.compile_validation(grid, item)
-                batch.formulas |= has_formula
-            elif op == "pivot":
-                source = item["source"]
-                check(name not in tabs and source in tabs and source not in structural,
-                      "ピボットの出力先には新規タブ，元データには既存のタブを指定してください．")
-                touched.add(source)
-                check(not append_only.setdefault(source, False), "追記は同じタブを参照する操作と分けてください．")
-                check(isinstance(item["groups"], list) and isinstance(item["metrics"], list)
-                      and all(isinstance(m, list) for m in item["metrics"]))
-                pivot = Pivot(ids[source], item["area"], item["groups"], item["metrics"])
-                _, top, right, bottom = pivot.bounds
-                check((bottom or top + 1) <= sizes[source][0] and right <= sizes[source][1])
-                check((gid, 0, 0) not in written)
-                written.add((gid, 0, 0))
-                request = pivot.request(gid)
-            elif op == "chart":
-                check(":" not in item["anchor"])
-                anchor = area(gid, item["anchor"], sizes[name])
-                request = {"addChart": chart(grid, item["kind"], item["title"], anchor)}
-            else:
-                check(label(item["name"], 250))
-                if op == "name":
-                    check(valid_range_name(item["name"]), "名前付き範囲の名前を確認してください．")
-                if op != "name":
-                    check(label(item["id"], 256))
-                    if meta:
-                        old = next((n for n in meta.get("namedRanges", []) if n["namedRangeId"] == item["id"]), None)
-                        check(old and old["name"] == item["name"] and old["range"].get("sheetId", 0) == gid,
-                              "名前付き範囲のID・名前・タブが一致しません．", "target_changed")
-                        batch.lines[-1] += "\n    変更前　" + show(old["range"])
-                if op == "unname":
-                    request = {"deleteNamedRange": {"namedRangeId": item["id"]}}
-                elif op == "name":
-                    request = {"addNamedRange": {"namedRange": dict(name=item["name"], range=grid)}}
-                else:
-                    request = {"updateNamedRange": {"namedRange": dict(namedRangeId=item["id"], range=grid), "fields": "range"}}
+            request = _compile_request(state, index, op, name, item, gid, grid, ctx)
             if meta and op in ("visibility", "delete"):
                 check(visible, "表示中のタブを1枚以上残してください．先に別のタブを表示できます．")
             batch.requests.append(request)
+            batch.compiled[index] = request
         except (ValueError, TypeError, KeyError, OverflowError) as exc:
             text = str(exc) if isinstance(exc, ReviewError) else "変更の種類と指定値を確認してください．"
             raise ReviewError(f"{number} 件目：{text}", reason=getattr(exc, "reason", "request_invalid")) from None
@@ -479,19 +629,14 @@ def compile_changes(plan, meta=None, *, allocations=None, titles=None):
               "同じ名前付き範囲を複数回変更する案は分けてください．")
         named_changes = [item for item in named_changes if item["op"] != "name"]
     if named_changes and batch.formulas:
-        from spsheet_get.formula import analyze, bind, roles
+        from spsheet_get.formula import bind, roles
 
         changed_names = {normalized_name(item["name"]) for item in named_changes}
         referenced_names = set()
         uncertain = False
+        analyses = {}
         for item in changes:
-            expressions = ([item["formula"]] if "formula" in item else
-                           [value["formula"] for row in item.get("values", [])
-                            for value in row if isinstance(value, dict)])
-            if item.get("type") == "ONE_OF_RANGE":
-                expressions.append(item["source"])
-            for expression in expressions:
-                analysis = analyze(expression, decimal_comma=None)
+            for expression, analysis in analyzed_expressions(item, analyses):
                 uncertain |= bool(analysis.warnings)
                 if any(token.upper() == "INDIRECT" for token, _ in analysis.calls):
                     uncertain |= "INDIRECT" in bind(expression, _analysis=analysis).dynamic_references
@@ -522,7 +667,9 @@ class ChangePlan:
     def __post_init__(self):
         check(isinstance(self.spreadsheet_id, str) and ID.fullmatch(self.spreadsheet_id)
               and len(self.spreadsheet_id) <= 200 and label(self.purpose, 300))
-        compile_changes(self)
+        batch = compile_changes(self)
+        _COMPILED_BATCHES[id(self)] = batch
+        weakref.finalize(self, _COMPILED_BATCHES.pop, id(self), None)
 
     def save(self, path):
         data = show(asdict(self)).encode("utf-8")
@@ -531,11 +678,13 @@ class ChangePlan:
         projects.write_new(path, data)
 
     def summary(self):
-        return describe(self, compile_changes(self))
+        batch = _COMPILED_BATCHES.get(id(self))
+        return describe(self, batch if batch is not None else compile_changes(self))
 
 
 LIMIT = 2_000_000
 MAX_REQUESTS = 2_000
+_COMPILED_BATCHES = {}
 
 
 def check_batch_budget(batch):
@@ -757,14 +906,14 @@ def observed_rows(plan, batch, previous):
         top, left = grid["startRowIndex"], grid["startColumnIndex"]
         after = repeat = borders = rule = None
         if op == "format":
-            request = formatting.compile_format(grid, item["style"])
+            request = batch.compiled.get(number) or formatting.compile_format(grid, item["style"])
             repeat, borders = request.get("repeatCell"), request.get("updateBorders")
             after = ("指定の項目を反映 " + show(repeat["cell"]["userEnteredFormat"]) if repeat
                      else "範囲の罫線を設定 " + show({k: v for k, v in borders.items() if k != "range"}))
             caption = caption.replace("変更前の直接書式", "直接書式の変更（変更前 → 変更後）" if repeat else
                                       "罫線の変更（変更前 → 変更後．範囲外の隣接セルは取得していません）")
         elif op == "validation":
-            request, _ = formatting.compile_validation(grid, item)
+            request = batch.compiled.get(number) or formatting.compile_validation(grid, item)[0]
             rule = request["setDataValidation"].get("rule")
             after = show(rule) if rule else "設定なし"
         yield number, f"{caption}　{show(batch.names[gid])} (ID {gid}) {item['range']}"
@@ -802,9 +951,11 @@ def observed_rows(plan, batch, previous):
         if action == "delete":
             yield number, f"削除するルール　[{item['index']}] {_rule_text(rules[item['index']], batch.names)}"
         else:
-            # Tab size was checked when compiling; only the rule body is rebuilt here.
-            grid = area(gid, item["range"], (LOCAL_TAB_CELLS, 18278))
-            request, _ = formatting.compile_conditional(gid, grid, item, {})
+            request = batch.compiled.get(number)
+            if request is None:
+                # Tab size was checked when compiling; only the rule body is rebuilt here.
+                grid = area(gid, item["range"], (LOCAL_TAB_CELLS, 18278))
+                request, _ = formatting.compile_conditional(gid, grid, item, {})
             new = _rule_text(next(iter(request.values()))["rule"], batch.names)
             if action == "update":
                 yield number, f"更新するルール　[{item['index']}]　変更前 {_rule_text(rules[item['index']], batch.names)}"
@@ -879,14 +1030,14 @@ def review_rows(plan, batch, previous=None, removed=()):
     for number, name, size, item in batch.removals:
         gid = plan.tabs[name]
         top, left, bottom, right = removal_bounds(size, item)
+        cells = [(y, x, data) for (sheet_id, y, x), data in previous.items()
+                 if sheet_id == gid and top <= y+1 <= bottom and left <= x+1 <= right]
+        cells.sort(key=lambda entry: (entry[0], entry[1]))
         notes = []
-        for (sheet_id, y, x), data in sorted(previous.items()):
-            if sheet_id == gid and top <= y+1 <= bottom and left <= x+1 <= right:
-                value = display_observation(data)
-                note = "　メモ " + show(data["note"]) if "note" in data else ""
-                notes.append(f"    {cell(y+1, x+1)}　{value}{note}")
-                if len(notes) == SHOWN_REMOVED:
-                    break
+        for y, x, data in cells[:SHOWN_REMOVED]:
+            value = display_observation(data)
+            note = "　メモ " + show(data["note"]) if "note" in data else ""
+            notes.append(f"    {cell(y+1, x+1)}　{value}{note}")
         omitted = counts.get(number, len(notes)) - len(notes)
         if omitted:
             notes.append(f"    ほか {omitted} セル")
@@ -1403,7 +1554,7 @@ def approval_groups(plan, *, _analysis_cache=None):
     definitions = [(i, item) for i, item in enumerate(changes)
                    if item["op"] in ("add", "duplicate", "rename", "name", "redefine")]
     if definitions:
-        from spsheet_get.formula import analyze, normalized_name, roles
+        from spsheet_get.formula import normalized_name, roles
 
         refs = {}
         analyses = {} if _analysis_cache is None else _analysis_cache
@@ -1412,14 +1563,7 @@ def approval_groups(plan, *, _analysis_cache=None):
             name = item.get("title", item["sheet"]) if kind == "sheet" else item["name"]
             refs.setdefault((kind, normalized_name(name)), []).append(index)
         for i, item in enumerate(changes):
-            expressions = [item["formula"]] if "formula" in item else []
-            if item.get("type") == "ONE_OF_RANGE":
-                expressions.append(item["source"])
-            expressions.extend(v["formula"] for row in item.get("values", []) for v in row if isinstance(v, dict))
-            for expression in expressions:
-                if expression not in analyses:
-                    analyses[expression] = analyze(expression, decimal_comma=None)
-                analysis = analyses[expression]
+            for expression, analysis in analyzed_expressions(item, analyses):
                 uncertain = bool(analysis.warnings)
                 for token, role, key in roles(analysis):
                     if role in ("function", "unknown") or token.upper() in ("INDIRECT", "OFFSET"):

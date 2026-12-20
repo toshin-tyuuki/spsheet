@@ -6,7 +6,7 @@ import hashlib
 from spsheet_core.outcome import REASONS
 from .plan import proposal_fields
 from .changes import (ReviewError, ReviewRow, canonical, review_rows, compile_changes,
-                      omit_unchanged, check_batch_budget)
+                      check_ordered_cell_budget, omit_unchanged, check_batch_budget)
 
 
 def observation(reviewed):
@@ -53,17 +53,27 @@ def backup_sources(plan, unchanged=()):
                               and index not in unchanged))
 
 
-def issue(plan, reviewed, *, backup=False, previous_ticket=None):
-    observed = observation(reviewed)
-    source = getattr(plan, "_source_proposal", plan)
-    requests = reviewed.batch.requests
+def _unique_backup_name(prefix, title, used):
+    base = (prefix + title)[:100].rstrip()
+    name, suffix = base, 1
+    while name.casefold() in used:
+        suffix += 1
+        tail = f"_{suffix}"
+        name = base[:100 - len(tail)].rstrip() + tail
+    used.add(name.casefold())
+    return name
+
+
+def _request_allocations(requests):
     allocations = tuple((r["addSheet"]["properties"]["title"],
                          r["addSheet"]["properties"]["sheetId"])
                         for r in requests if "addSheet" in r)
     allocations += tuple((r["duplicateSheet"]["newSheetName"], r["duplicateSheet"]["newSheetId"])
                          for r in requests if "duplicateSheet" in r)
-    selected = getattr(plan, "_op_ids", tuple(range(len(plan.changes))))
-    proposed_count = len(source.changes)
+    return allocations
+
+
+def _check_selection(source, plan, selected, proposed_count):
     if source is not plan and (
             any(type(i) is not int or not 0 <= i < proposed_count for i in selected)
             or tuple(sorted(set(selected))) != selected
@@ -72,14 +82,60 @@ def issue(plan, reviewed, *, backup=False, previous_ticket=None):
             or canonical(source.tabs) != canonical(plan.tabs)
             or canonical([source.changes[i] for i in selected]) != canonical(plan.changes)):
         raise ReviewError(REASONS["selection_changed"], reason="selection_changed")
+
+
+def _prepare_backup(plan, source, reviewed, ticket_allocations, previous_ticket):
+    """Compile the backup copies with names that do not collide with any visible or proposed tab."""
+    sources = backup_sources(plan, reviewed.batch.unchanged)
+    if not sources:
+        return "", (), None, ()
+    stamp = previous_ticket.backup_stamp if previous_ticket else datetime.now().strftime("%Y%m%d_%H%M%S")
+    prefix = f"_BACKUP_{stamp}_"
+    used = {title.casefold() for title in reviewed.batch.names.values()}
+    used.update(name.casefold() for name in plan.tabs)
+    used.update(name.casefold() for name in source.tabs)
+    used.update(name.casefold() for name, _ in ticket_allocations)
+    for item in source.changes:
+        if isinstance(item.get("sheet"), str):
+            used.add(item["sheet"].casefold())
+        if isinstance(item.get("title"), str):
+            used.add(item["title"].casefold())
+    copies = [dict(op="duplicate", source=key, hidden=True,
+                   sheet=_unique_backup_name(prefix, reviewed.batch.names[plan.tabs[key]], used))
+              for key in sources]
+    backup_plan = replace(plan, changes=copies, checks=[])
+    batch = compile_changes(backup_plan, reviewed.meta,
+                            allocations=dict(previous_ticket.backups) if previous_ticket else None)
+    backups = tuple((r["duplicateSheet"]["newSheetName"], r["duplicateSheet"]["newSheetId"])
+                    for r in batch.requests)
+    if ({gid for _, gid in backups} & {gid for _, gid in ticket_allocations}
+            or {n.casefold() for n, _ in backups} & {n.casefold() for n, _ in ticket_allocations}):
+        raise ReviewError("バックアップと新規タブが重複します．", reason="request_invalid")
+    combined_allocations = dict(ticket_allocations)
+    combined_allocations.update(backups)
+    check_ordered_cell_budget(plan, reviewed.meta, copies + plan.changes,
+                              allocations=combined_allocations)
+    omit_unchanged(backup_plan, batch, {})
+    payload = check_batch_budget(replace(batch, requests=batch.requests + reviewed.batch.requests))
+    return stamp, backups, payload, tuple(batch.lines)
+
+
+def issue(plan, reviewed, *, backup=False, previous_ticket=None):
+    observed = observation(reviewed)
+    source = getattr(plan, "_source_proposal", plan)
+    requests = reviewed.batch.requests
+    allocations = _request_allocations(requests)
+    selected = getattr(plan, "_op_ids", tuple(range(len(plan.changes))))
+    proposed_count = len(source.changes)
+    _check_selection(source, plan, selected, proposed_count)
     ids = {**plan.tabs, **dict(allocations)}
     targets = [{"sheet": item["sheet"], "id": ids[item["sheet"]],
                 "op": item["op"], "range": item.get("range")}
                for item in plan.changes]
     prerequisites = [plan.tabs, plan.checks]
-    render = tuple(review_rows(plan, reviewed.batch, reviewed.previous, reviewed.removed))
+    render = list(review_rows(plan, reviewed.batch, reviewed.previous, reviewed.removed))
     impacts = tuple(f"{reviewed.batch.lines[number-1]}　→　{detail}" for number, detail in reviewed.impacts)
-    render += tuple(ReviewRow("削除の影響　" + text, "danger") for text in impacts)
+    render.extend(ReviewRow("削除の影響　" + text, "danger") for text in impacts)
     warnings = tuple(name for name, active in (
         ("deletion_or_clear", bool(reviewed.batch.deletions)),
         ("existing_value_overwrite", bool(reviewed.batch.overwrites)),
@@ -87,28 +143,18 @@ def issue(plan, reviewed, *, backup=False, previous_ticket=None):
         ("rich_text_loss", bool(reviewed.batch.rich)),
     ) if active)
     payload = reviewed.batch.payload
-    stamp, backups = "", ()
-    if backup and requests and (sources := backup_sources(plan, reviewed.batch.unchanged)):
-        stamp = previous_ticket.backup_stamp if previous_ticket else datetime.now().strftime("%Y%m%d_%H%M%S")
-        prefix = f"_BACKUP_{stamp}_"
-        copies = [dict(op="duplicate", source=key, hidden=True,
-                       sheet=(prefix + reviewed.batch.names[plan.tabs[key]])[:100].rstrip())
-                  for key in sources]
-        backup_plan = replace(plan, changes=copies, checks=[])
-        batch = compile_changes(backup_plan, reviewed.meta,
-                                allocations=dict(previous_ticket.backups) if previous_ticket else None)
-        backups = tuple((r["duplicateSheet"]["newSheetName"], r["duplicateSheet"]["newSheetId"])
-                        for r in batch.requests)
-        if ({gid for _, gid in backups} & {gid for _, gid in allocations}
-                or {n.casefold() for n, _ in backups} & {n.casefold() for n, _ in allocations}):
-            raise ReviewError("バックアップと新規タブが重複します．", reason="request_invalid")
-        omit_unchanged(backup_plan, batch, {})
-        payload = check_batch_budget(replace(batch, requests=batch.requests + requests))
-        notes = tuple(ReviewRow("変更前にバックアップ　" + line, "warn") for line in batch.lines)
-        render = render[:2] + notes + render[2:]
+    stamp, backups, notes = "", (), ()
+    if backup and requests:
+        stamp, backups, backup_payload, lines = _prepare_backup(
+            plan, source, reviewed, allocations, previous_ticket)
+        if backup_payload is not None:
+            payload = backup_payload
+            notes = tuple(ReviewRow("変更前にバックアップ　" + line, "warn") for line in lines)
+    if notes:
+        render[2:2] = notes
     ref = hashlib.sha256(canonical(proposal_fields(source))).hexdigest()
     return ReviewTicket(ref, proposed_count, selected, canonical(targets), canonical(prerequisites),
-                        observed, render, warnings, payload, allocations, impacts, stamp, backups)
+                        observed, tuple(render), warnings, payload, allocations, impacts, stamp, backups)
 
 
 def approve(ticket, origin="human", *, impact_ticket=None):
@@ -119,24 +165,32 @@ def approve(ticket, origin="human", *, impact_ticket=None):
     return Approved(ticket, origin, impact_ticket)
 
 
-def validate(approved, plan, reviewed):
-    ticket = approved.ticket
+def _reviewed_for_validation(plan, reviewed, ticket):
     # A caller reusing the preview may have edited its mutable display rows.
     if reviewed.ticket is ticket and reviewed.batch is not None:
         batch = compile_changes(plan, reviewed.meta, allocations=dict(ticket.allocations))
         omit_unchanged(plan, batch, reviewed.previous or {})
-        reviewed = reviewed._replace(batch=batch)
-    fresh = issue(plan, reviewed, backup=bool(ticket.backups), previous_ticket=ticket)
+        return reviewed._replace(batch=batch)
+    return reviewed
+
+
+def _mismatch_reason(fresh, ticket):
+    if fresh.proposal_ref != ticket.proposal_ref or fresh.ordered_op_ids != ticket.ordered_op_ids:
+        return "selection_changed"
+    if fresh.observed != ticket.observed:
+        return "observation_changed"
+    if fresh.payload != ticket.payload:
+        return "payload_mismatch"
+    return "approval_mismatch"
+
+
+def validate(approved, plan, reviewed):
+    ticket = approved.ticket
+    fresh = issue(plan, _reviewed_for_validation(plan, reviewed, ticket),
+                  backup=bool(ticket.backups), previous_ticket=ticket)
     if fresh != ticket:
         # Diagnose only after the full immutable-ticket comparison failed. Never
         # return differing values, sheet names, labels or raw payload bytes.
-        if fresh.proposal_ref != ticket.proposal_ref or fresh.ordered_op_ids != ticket.ordered_op_ids:
-            reason = "selection_changed"
-        elif fresh.observed != ticket.observed:
-            reason = "observation_changed"
-        elif fresh.payload != ticket.payload:
-            reason = "payload_mismatch"
-        else:
-            reason = "approval_mismatch"
+        reason = _mismatch_reason(fresh, ticket)
         raise ReviewError(REASONS[reason], reason=reason)
     return ticket.payload
