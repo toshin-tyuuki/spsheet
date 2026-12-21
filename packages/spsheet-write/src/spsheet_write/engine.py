@@ -242,6 +242,9 @@ def classify(plan, managed):
 # dispatched, unknown, applied — keeps the earlier reservation shut.
 _PRE_SEND_SAFE = frozenset({"PREPARED", "REVIEW", "READY", "REJECTED_NOT_APPLIED",
                             "ABORTED_PRE_SEND", "DECLINED", "NOOP"})
+# Terminal unsent outcomes: closed with effect "none" and unable to send
+# again. PREPARED/REVIEW/READY stay out: a live owner may still dispatch.
+_TERMINAL_UNSENT = frozenset({"ABORTED_PRE_SEND", "DECLINED", "NOOP", "REJECTED_NOT_APPLIED"})
 
 
 class Store(access.Store):
@@ -547,9 +550,15 @@ class Store(access.Store):
         attempt_id = self._reserve_job(plan, book, attempt, digest, "再確認中")
         if not attempt_id:
             return None
+        # The attempt row keeps ``digest`` (the subset actually tried); the
+        # reservation keeps the original proposal fingerprint that
+        # identifies the file, as the first claim recorded and as
+        # _reserve_job recorded for the new recovery reservation above.
+        original = getattr(plan, "_source_proposal", plan)
+        owner_ref = digest if original is plan else fingerprint(original)
         self.db.execute(
             "UPDATE reservation_owners SET owner_attempt=?,proposal_ref=?,selected_op_ids=? WHERE digest=?",
-            (attempt_id, digest, json.dumps(selected_op_ids(plan), separators=(",", ":")), digest),
+            (attempt_id, owner_ref, json.dumps(selected_op_ids(plan), separators=(",", ":")), digest),
         )
         self.db.execute("INSERT INTO retry_attempts VALUES(?,?,?)",
                         (attempt, digest, int(time.time())))
@@ -704,6 +713,17 @@ class Store(access.Store):
             history, latest, _created = self.append_history_detail(book, *keys)
             if history != "applied" or latest != prior_attempt_id:
                 return None
+            # A grant whose consuming attempt closed before sending with
+            # effect "none" never reached Sheets, so it holds nothing:
+            # drop only those stale rows for this prior, in this
+            # transaction, before judging this grant. Live, dispatched,
+            # unknown, history-pending, applied and refused consumers
+            # keep their grant held, so one grant still allows one send.
+            self.db.execute(
+                "DELETE FROM new_append_authorizations WHERE prior_attempt_id=? "
+                "AND consumed_attempt_id IN (SELECT attempt_id FROM attempts "
+                "WHERE state IN ('ABORTED_PRE_SEND','DECLINED','NOOP') AND effect='none')",
+                (prior_attempt_id,))
             if self.db.execute(
                     "SELECT 1 FROM new_append_authorizations "
                     "WHERE prior_attempt_id=? OR consumed_attempt_id=?",
@@ -750,25 +770,46 @@ class Store(access.Store):
             return False
 
     def resolve_write(self, attempt_id, current, *, applied):
-        """Commit a human-verified Sheets result to history and its reservations."""
-        if type(applied) is not bool or current not in ("UNKNOWN", "DISPATCHING"):
+        """Commit a human-verified Sheets result to history and its reservations.
+
+        An UNKNOWN or DISPATCHING attempt settles in either direction. A
+        HISTORY_PENDING Sheets attempt already recorded a known ACK or
+        refusal (``mark_unrecorded``), so only the recorded direction may
+        settle it -- effect "applied" as applied, effect "none" as not
+        applied -- and only from the job status that recording wrote.
+        The reverse direction, a mismatched job status, and every other
+        action (GAS candidates, reads) change nothing.
+        """
+        if type(applied) is not bool or current not in ("UNKNOWN", "DISPATCHING", "HISTORY_PENDING"):
             return False
         state, effect = (("APPLIED", "applied") if applied
                          else ("REJECTED_NOT_APPLIED", "none"))
         status = "適用を確認" if applied else "未適用を確認"
+        if current == "HISTORY_PENDING":
+            recorded_effect = effect
+            expected_status = "適用済み・履歴未確定" if applied else "送信拒否・履歴未確定"
+        else:
+            recorded_effect = None
+            expected_status = "結果未確認" if current == "UNKNOWN" else "送信中・結果未確認"
         try:
             with self.db:
                 self.db.execute("BEGIN IMMEDIATE")
-                if not self.db.execute(
+                settling = (
+                    "UPDATE attempts SET state=?,effect=?,resolution=? "
+                    "WHERE attempt_id=? AND state=? AND action='sheets_write'",
+                    (state, effect, "verified_applied" if applied else "verified_not_applied",
+                     attempt_id, current))
+                if recorded_effect is not None:
+                    settling = (
                         "UPDATE attempts SET state=?,effect=?,resolution=? "
-                        "WHERE attempt_id=? AND state=? AND action='sheets_write'",
-                        (state, effect, "verified_applied" if applied else "verified_not_applied",
-                         attempt_id, current)).rowcount:
+                        "WHERE attempt_id=? AND state=? AND action='sheets_write' AND effect=?",
+                        (*settling[1], recorded_effect))
+                if not self.db.execute(*settling).rowcount:
                     return False
                 changed = self.db.execute(
                     "UPDATE jobs SET status=? WHERE status=? AND digest IN "
                     "(SELECT digest FROM reservation_owners WHERE owner_attempt=?)",
-                    (status, "結果未確認" if current == "UNKNOWN" else "送信中・結果未確認", attempt_id))
+                    (status, expected_status, attempt_id))
                 if changed.rowcount != 1:
                     raise sqlite3.DatabaseError("受付状態を確定できません．")
                 self.release_append_reservation(attempt_id)
@@ -912,6 +953,61 @@ class Store(access.Store):
                 return True
         return False
 
+    def _take_over_retry_reservation(self, plan, digest, selected, proposal_ref,
+                                     retry_of, attempt_id, authorized_prior, op_ids):
+        """Transfer the selected fingerprint's reservation to a verified retry.
+
+        The caller holds BEGIN IMMEDIATE and ``reserve_owned`` has just
+        refused the selected fingerprint. Transfer is allowed only when the
+        current attempt is a recorded recovery (``retry_attempts``) of this
+        same original proposal, the row being claimed is that proposal's
+        reservation for exactly the selected fingerprint, and its old owner
+        closed terminally without effect. Applied, unknown, dispatching,
+        history-pending, foreign-proposal and still-live owners keep the
+        reservation shut; the common duplicate prevention is unchanged.
+        """
+        if not retry_of or authorized_prior is not None \
+                or retry_of not in (proposal_ref, selected):
+            return False
+        if self._undo_link_prior(attempt_id) is not None:
+            return False
+        if not self.db.execute(
+                "SELECT 1 FROM retry_attempts WHERE digest=? "
+                "AND proposal_digest IN (?,?,?)",
+                (digest, retry_of, proposal_ref, selected)).fetchone():
+            return False
+        row = self.db.execute(
+            "SELECT owner_attempt,proposal_ref,selected_op_ids FROM reservation_owners "
+            "WHERE digest=?", (selected,)).fetchone()
+        if row is None or row[0] == attempt_id or row[1] != proposal_ref:
+            return False
+        old = self.db.execute(
+            "SELECT book,action,state,effect,proposal_ref FROM attempts WHERE attempt_id=?",
+            (row[0],)).fetchone()
+        if old is None:
+            return False
+        book, action, state, effect, old_ref = old
+        if book != plan.spreadsheet_id or action != attempt_action(plan) \
+                or old_ref not in (selected, proposal_ref):
+            return False
+        if state not in _TERMINAL_UNSENT or effect != "none":
+            return False
+        try:
+            old_ids = json.loads(row[2])
+        except (TypeError, ValueError):
+            return False
+        original_ids = set(selected_op_ids(getattr(plan, "_source_proposal", plan)))
+        if not isinstance(old_ids, list) or not old_ids \
+                or any(type(item) is not str or item not in original_ids for item in old_ids) \
+                or len(old_ids) != len(set(old_ids)):
+            return False
+        return bool(self.db.execute(
+            "UPDATE reservation_owners SET owner_attempt=?,proposal_ref=?,selected_op_ids=? "
+            "WHERE digest=? AND owner_attempt=? AND proposal_ref=?",
+            (attempt_id, proposal_ref,
+             json.dumps(op_ids, ensure_ascii=False, separators=(",", ":")),
+             selected, row[0], proposal_ref)).rowcount)
+
     def start_send(self, digest, plan, *, attempt_id, automatic=False, retry_of=None,
                    total_count=None, policy_snapshot=None, authorized_prior=None, backup=False,
                    pre_send_values=None, undo_snapshot=None, merge_loss=False):
@@ -974,7 +1070,15 @@ class Store(access.Store):
                                   or (retry_of and selected == retry_of) else selected)
             if not self.reserve_owned(reservation_digest, attempt_id, proposal_ref, op_ids,
                                       append_key=append_key, book=plan.spreadsheet_id):
-                raise ReviewError("選択した変更は受付済みです．履歴とシートを確認してください．", reason="already_submitted")
+                # A verified retry that re-selects the exact subset an
+                # earlier trial closed unsent may inherit that trial's
+                # reservation in this transaction; anything else stays shut.
+                if reservation_digest != selected or not self._take_over_retry_reservation(
+                        plan, digest, selected, proposal_ref, retry_of, attempt_id,
+                        authorized_prior, op_ids) or not self.reserve_owned(
+                        reservation_digest, attempt_id, proposal_ref, op_ids,
+                        append_key=append_key, book=plan.spreadsheet_id):
+                    raise ReviewError("選択した変更は受付済みです．履歴とシートを確認してください．", reason="already_submitted")
             if append_key is not None and not self.db.execute(
                     "INSERT INTO append_attempts VALUES(?,?,?,?)",
                     (attempt_id, plan.spreadsheet_id, append_key, int(time.time())),

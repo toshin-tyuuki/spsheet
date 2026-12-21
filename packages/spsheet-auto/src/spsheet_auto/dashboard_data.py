@@ -333,6 +333,43 @@ def record_resolution(store, attempt_id, current, *, applied):
         return store.resolve_write(attempt_id, current, applied=applied)
 
 
+def history_pending_result(store, attempt_id):
+    """The recorded effect of a Sheets HISTORY_PENDING attempt, or None.
+
+    ``mark_unrecorded`` already stored the known ACK or refusal effect
+    ("applied" / "none") when only the history write failed. Only a
+    ``sheets_write`` attempt in HISTORY_PENDING with one of those
+    recorded effects has a direction to settle; GAS candidates, reads
+    and every other state return None here and stay unsettled by this
+    path. Reading the recorded row never touches the sheet.
+    """
+    if not attempt_id:
+        return None
+    attempt = store.attempt(attempt_id)
+    if not attempt or attempt[5] != "sheets_write" or attempt[6] != "HISTORY_PENDING":
+        return None
+    if attempt[9] == "applied":
+        return True
+    if attempt[9] == "none":
+        return False
+    return None
+
+
+def history_pending_report(applied):
+    """Dialog text showing the already-recorded result of a HISTORY_PENDING attempt.
+
+    The pre-send values were dropped when the known effect was recorded,
+    so there is nothing to compare against the sheet. The person
+    confirms the recorded result through the existing manual dialog;
+    nothing is recorded automatically and nothing is resent.
+    """
+    if applied:
+        return ("この変更は，反映されたことを確認済みです．履歴だけが確定していません．\n"
+                "次の画面で「はい」を選ぶと確定します．")
+    return ("この変更は送信を拒否され，反映されていません．履歴だけが確定していません．\n"
+            "次の画面で「いいえ」を選ぶと確定します．")
+
+
 def _count_index_entries(index):
     """Return (slot_count, entry_count) for a pseudonym index mapping without touching keys."""
     if not isinstance(index, dict):
@@ -509,6 +546,55 @@ def prepare_unresolved_write(store, attempt_id, plan):
         raise ValueError("送信対象を特定できないため，比較しません．")
     selected, = selections
     return selected
+
+
+def prepare_unresolved_undo(store, attempt_id):
+    """``(plan, selected)`` for an unknown undo attempt, rebuilt in memory.
+
+    An undo proposal exists only in memory, never as a file, so an unknown
+    undo attempt cannot be compared through a proposal file. The prior
+    trial is identified by the undo link and the proposal is rebuilt from
+    the prior trial's saved undo record; the ordinary fingerprint, book
+    and selection checks in ``prepare_unresolved_write`` still decide
+    whether it may be compared. Every failure raises ``ValueError`` with a
+    fixed message carrying no recorded values, and nothing is recorded.
+    """
+    from spsheet_write.undo import build_undo_plan
+
+    try:
+        prior_id = store.undo_prior_for(attempt_id)
+        attempt = store.attempt(attempt_id) if attempt_id else None
+        prior = store.attempt(prior_id) if prior_id else None
+    except sqlite3.Error:
+        raise ValueError("取り消しの記録を確認できないため，比較しません．") from None
+    if (not prior_id or not attempt or not prior
+            or attempt[5] != "sheets_write" or attempt[6] not in ("UNKNOWN", "DISPATCHING")
+            or prior[3] != attempt[3]):
+        raise ValueError("依頼と変更案が一致しないため，比較しません．")
+    try:
+        payload = store.undo_snapshot(prior_id)
+    except sqlite3.Error:
+        raise ValueError("取り消しの記録を確認できないため，比較しません．") from None
+    if not isinstance(payload, dict) or payload.get("v") != 1:
+        raise ValueError("取り消しに使う記録が見つからないか，期限が切れたため，比較しません．")
+    cells = payload.get("cells")
+    gids = set()
+    if not isinstance(cells, list) or not cells:
+        raise ValueError("取り消しの記録から変更案を作成できないため，比較しません．")
+    for cell in cells:
+        if not isinstance(cell, list) or not cell or type(cell[0]) is not int or cell[0] < 0:
+            raise ValueError("取り消しの記録から変更案を作成できないため，比較しません．")
+        gids.add(cell[0])
+    # Tab names do not enter the fingerprint (only gids do), and the live
+    # title is read back during comparison, so gid-only placeholder names
+    # identify the same proposal without another metadata read here.
+    tabs = {f"sheet_id:{gid}": gid for gid in sorted(gids)}
+    try:
+        plan = build_undo_plan(payload, spreadsheet_id=attempt[3], tabs=tabs)
+    except Exception:
+        raise ValueError("取り消しの記録から変更案を作成できないため，比較しません．") from None
+    selected = prepare_unresolved_write(store, attempt_id, plan)
+    return plan, selected
 
 
 # Strong read-back evidence against the pre-send values recorded at dispatch:
@@ -782,7 +868,9 @@ def history_action_states(attempt_id, row, *, has_refs, comparing, undo=False):
         "review_again": bool(attempt_id and row and retry_offered(row[5], row[6], undo=undo)),
         "compare_result": bool(not comparing and attempt_id and row
                                and row[5] == "sheets_write"
-                               and row[6] in ("UNKNOWN", "DISPATCHING")),
+                               and (row[6] in ("UNKNOWN", "DISPATCHING")
+                                    or (row[6] == "HISTORY_PENDING"
+                                        and len(row) > 9 and row[9] in ("applied", "none")))),
         "restore_veto": bool(book),
     }
 

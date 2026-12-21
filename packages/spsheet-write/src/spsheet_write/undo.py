@@ -82,11 +82,13 @@ def _value_ok(value):
 
 
 def _normalized(value):
-    """Copy with integral floats as ints, so 2 and 2.0 digest alike."""
+    """Copy with integral floats as ints and empty strings as blank, so equal states digest alike."""
     result = dict(value)
     number = result.get("numberValue")
     if type(number) is float and number.is_integer() and abs(number) <= 2**53 - 1:
         result["numberValue"] = int(number)
+    if result.get("stringValue") == "":
+        del result["stringValue"]
     return result
 
 

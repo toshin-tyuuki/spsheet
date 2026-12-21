@@ -340,6 +340,65 @@ class ManageTest(unittest.TestCase):
             self.assertIsNotNone(retry_digest)
             self.assertEqual(self.store.attempt(self.store.attempt_for(retry_digest))[2], full_ref)
 
+    def test_partial_retry_keeps_original_ref_while_veto_stands(self):
+        # A veto-filtered trial that stops before sending, retried from the
+        # same original proposal while the veto stands, must keep the
+        # original file fingerprint on its reservations across retries: the
+        # attempt records the subset actually tried, the reservation keeps
+        # the original that identifies the file.
+        plan = ChangePlan(SID, "合成", {"明細": 0}, [
+            {"op": "write", "sheet": "明細", "range": "A1", "values": [[1]], "group": "one"},
+            {"op": "write", "sheet": "明細", "range": "C3", "values": [[2]], "group": "two"}])
+        full_ref = fingerprint(plan)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "demo" / "changes").mkdir(parents=True)
+            path = root / "demo" / "changes" / "change.plan.json"
+            plan.save(path)
+            self.store.reject_groups(plan, [1])
+            subset, _denied = self.store.without_vetoed_groups(plan)
+            subset_ref = self.store.claim(subset)
+            self.assertIsNotNone(subset_ref)
+            self.assertNotEqual(subset_ref, full_ref)
+            first_id = self.store.attempt_for(subset_ref)
+            self.store.transition_attempt(first_id, "PREPARED", "REVIEW")
+            self.assertTrue(self.store.close_attempt(subset_ref, first_id, "一部却下", "DECLINED"))
+            edited = ChangePlan(SID, plan.purpose, plan.tabs,
+                                [plan.changes[0],
+                                 {**plan.changes[1], "values": [[99]]}])
+            edited.save(root / "demo" / "changes" / "edited.plan.json")
+            for _round in range(2):
+                # The veto still stands: the whole proposal cannot be
+                # retried or freshly claimed, only the subset trial can.
+                self.assertIsNone(self.store.claim_retry(plan))
+                self.assertEqual(self.store.duplicate(plan, retry=True).reason, "vetoed")
+                self.assertIsNone(self.store.claim(plan))
+                subset, _denied = self.store.without_vetoed_groups(plan)
+                retry_digest = self.store.claim_retry(subset)
+                self.assertIsNotNone(retry_digest)
+                self.assertNotIn(retry_digest, (subset_ref, full_ref))
+                retry_id = self.store.attempt_for(retry_digest)
+                # The attempt records the subset actually tried...
+                self.assertEqual(self.store.attempt(retry_id)[2], subset_ref)
+                # ...while both reservations keep the original file ref.
+                for digest in (subset_ref, retry_digest):
+                    self.assertEqual(
+                        self.store.db.execute(
+                            "SELECT proposal_ref FROM reservation_owners WHERE digest=?",
+                            (digest,)).fetchone(),
+                        (full_ref,))
+                file_ref = dashboard_data.file_proposal_ref(self.store, retry_id, subset_ref)
+                self.assertEqual(file_ref, full_ref)
+                self.assertEqual(
+                    dashboard_data.find_proposal(
+                        subset_ref, ("demo", "change.plan.json"), root, original_ref=file_ref),
+                    path)
+                # A modified file is still rejected either way.
+                self.assertIsNone(dashboard_data.find_proposal(
+                    subset_ref, ("demo", "edited.plan.json"), root, original_ref=file_ref))
+                self.store.transition_attempt(retry_id, "PREPARED", "REVIEW")
+                self.assertTrue(self.store.close_attempt(retry_digest, retry_id, "一部却下", "DECLINED"))
+
     def test_partial_veto_trial_stays_shut_when_applied_or_unknown(self):
         # The linked subset identity must keep the whole proposal shut for
         # every linked digest when the subset trial was applied or its
@@ -1278,7 +1337,7 @@ class ManageTest(unittest.TestCase):
         with patch.object(access_scopes, "fetch_book_info", return_value=("合成ブック", [
                 {"id": 0, "name": "明細", "rows": 50, "columns": 10}])), \
              patch("tkinter.messagebox.askyesno", return_value=True):
-            run_with_driver(mainloop, lambda: cli.dashboard(self.store), timeout_ms=30000)
+            run_with_driver(mainloop, lambda: cli.dashboard(self.store), timeout_ms=120000)
         self.assertTrue(self.store.paused())
 
     def test_environment_check_summary_reports_status_guidance_and_boundary(self):

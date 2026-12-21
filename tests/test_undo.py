@@ -76,6 +76,14 @@ class BuildUndoPayloadTest(unittest.TestCase):
         restored = undo.build_undo_plan(result.payload, spreadsheet_id=SID, tabs=TABS)
         self.assertEqual(restored.changes[0]["values"], [["old"]])
 
+    def test_empty_string_write_matches_a_blank_cell(self):
+        plan = make_plan([write("明細", "A1", [[""]])])
+        result = undo.build_undo_payload(plan, reviewed({(0, 0, 0): entered_cell({"stringValue": "old"})}))
+        for current in ({}, {(0, 0, 0): entered_cell({"stringValue": ""})}):
+            self.assertTrue(undo.matches_applied_state(result.payload, reviewed(current)))
+        self.assertFalse(undo.matches_applied_state(
+            result.payload, reviewed({(0, 0, 0): entered_cell({"stringValue": "later"})})))
+
     def test_write_on_blank_records_empty_object(self):
         plan = make_plan([write("明細", "A1", [["new"]])])
         result = undo.build_undo_payload(plan, reviewed({}))

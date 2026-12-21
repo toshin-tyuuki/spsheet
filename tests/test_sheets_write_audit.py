@@ -1228,6 +1228,11 @@ class SheetsReviewGuiTest(unittest.TestCase):
                 root.getvar(str(backup.cget("variable"))))))
             pump(root, 3)
             # Rejecting non-last groups records without a discard ask.
+            # Rejection, selection and button state all change synchronously
+            # inside invoke(), so do not pump between rejects: pumping here
+            # drives the pending read's poll callback (and its show()) nested
+            # inside update(), whose layout churn the same update() must then
+            # drain before it can return.
             for _ in range(5):
                 with patch("tkinter.messagebox.askyesno", return_value=True) as yes, \
                         patch("tkinter.messagebox.askokcancel",
@@ -1235,7 +1240,6 @@ class SheetsReviewGuiTest(unittest.TestCase):
                     deny_buttons(root)[0].invoke()
                     yes.assert_called_once()
                     cancel.assert_not_called()
-                pump(root, 3)
             self.assertEqual(session.store.reject_groups.call_count, 5)
             # Rejecting the last group would close the screen and lose the
             # backup choice: cancelling that ask records no further veto.
@@ -1247,6 +1251,8 @@ class SheetsReviewGuiTest(unittest.TestCase):
                 self.assertIn("バックアップの選択", cancel.call_args.args[1])
                 self.assertIn("却下は記録されません", cancel.call_args.args[1])
             self.assertEqual(session.store.reject_groups.call_count, 5)
+            self.assertTrue(bool(root.tk.getboolean(
+                root.getvar(str(backup.cget("variable"))))))
             self.assertTrue(root.winfo_exists())
             self.assertEqual(len(deny_buttons(root)), 1)
             with patch("tkinter.messagebox.askokcancel", return_value=True):

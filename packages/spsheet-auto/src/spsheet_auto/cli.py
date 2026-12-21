@@ -370,7 +370,7 @@ def dashboard(store, *, auto_fetch=True):
     ui.tooltip(
         copy_diagnostic,
         "spsheetの版，OS，結論，開発者向けの記録コードをコピーします．"
-        "シートID・依頼番号・本文・ローカルパスは含めません．",
+        "履歴と照合するための番号を含みます．シートID・本文・ローカルパスは含めません．",
     )
     attempt_details = ttk.Button(hist_refs, text="依頼の詳細", state="disabled")
     attempt_details.pack(side="left")
@@ -970,20 +970,32 @@ def dashboard(store, *, auto_fetch=True):
             return
         attempt = store.attempt(attempt_id)
 
-        def located(path, error):
-            state["finding_proposal"] = False
-            if error is not None:
-                path = None
-            path = path or filedialog.askopenfilename(
-                parent=root, title="照合する元の変更案を選択",
-                filetypes=[("JSON", "*.json"), ("すべてのファイル", "*.*")])
-            if not path:
-                on_hist_select()
-                return
+        def manual_record(current, prompt, *, expected=None):
+            """The existing manual settlement dialog: ask, then record once."""
+            answer = messagebox.askyesnocancel(
+                "照合結果を記録", prompt, parent=root, default="cancel")
+            if answer is None:
+                return False
+            if expected is not None and answer != expected:
+                messagebox.showerror(
+                    "記録できません", "記録済みの結果と一致しないため，記録しません．", parent=root)
+                return False
             try:
-                from spsheet_write.changes import load_plan
-                plan = load_plan(Path(path))
-                selected = dashboard_data.prepare_unresolved_write(store, attempt_id, plan)
+                recorded = dashboard_data.record_resolution(
+                    store, attempt_id, current, applied=answer)
+            except access.Busy:
+                messagebox.showerror("記録できません", "別の依頼を処理中です．終了後に再度照合してください．", parent=root)
+                return False
+            except (OSError, ValueError, sqlite3.Error):
+                messagebox.showerror("記録できません", "実行ロックと履歴の保存先を確認してください．", parent=root)
+                return False
+            if not recorded:
+                messagebox.showerror("記録できません", "状態が変わりました．履歴を読み込み直してください．", parent=root)
+            load_history_page(reset=True)
+            return recorded
+
+        def begin_compare(plan, selected):
+            try:
                 pre_values = store.pre_send_values(attempt_id)
             except Exception as exc:
                 on_hist_select()
@@ -1026,25 +1038,12 @@ def dashboard(store, *, auto_fetch=True):
                             footer_status.set("照合結果を記録しました．反映されていたことを確認しました．")
                         load_history_page(reset=True)
                         return
-                    answer = messagebox.askyesnocancel(
-                        "照合結果を記録",
+                    manual_record(
+                        row[6],
                         "スプレッドシートの変更履歴で確かめた結果を記録します．送信や再送はしません．\n"
                         "「いいえ」の前に，送信から十分な時間がたっているか確認してください．\n\n"
                         "はい　　　：適用されていた\nいいえ　　：適用されていなかった（人が再確認できるようになります）\n"
-                        "キャンセル：記録しない", parent=root, default="cancel")
-                    if answer is None:
-                        return
-                    try:
-                        recorded = dashboard_data.record_resolution(store, attempt_id, row[6], applied=answer)
-                    except access.Busy:
-                        messagebox.showerror("記録できません", "別の依頼を処理中です．終了後に再度照合してください．", parent=root)
-                        return
-                    except (OSError, ValueError, sqlite3.Error):
-                        messagebox.showerror("記録できません", "実行ロックと履歴の保存先を確認してください．", parent=root)
-                        return
-                    if not recorded:
-                        messagebox.showerror("記録できません", "状態が変わりました．履歴を読み込み直してください．", parent=root)
-                    load_history_page(reset=True)
+                        "キャンセル：記録しない")
                 finally:
                     on_hist_select()
 
@@ -1054,6 +1053,66 @@ def dashboard(store, *, auto_fetch=True):
                                                              pre_values=pre_values)
 
             compare_worker.submit(work, finish_comparison)
+
+        def located(path, error):
+            state["finding_proposal"] = False
+            if error is not None:
+                path = None
+            path = path or filedialog.askopenfilename(
+                parent=root, title="照合する元の変更案を選択",
+                filetypes=[("JSON", "*.json"), ("すべてのファイル", "*.*")])
+            if not path:
+                on_hist_select()
+                return
+            try:
+                from spsheet_write.changes import load_plan
+                plan = load_plan(Path(path))
+                selected = dashboard_data.prepare_unresolved_write(store, attempt_id, plan)
+            except Exception as exc:
+                on_hist_select()
+                messagebox.showerror("照合できません", f"変更案を照合できませんでした（{type(exc).__name__}）．", parent=root)
+                return
+            begin_compare(plan, selected)
+
+        def located_undo(prepared, error):
+            state["finding_proposal"] = False
+            if error is not None:
+                on_hist_select()
+                # prepare_unresolved_undo raises only fixed, value-free reasons.
+                reason = str(error) if isinstance(error, ValueError) else (
+                    f"変更案を照合できませんでした（{type(error).__name__}）．")
+                messagebox.showerror("照合できません", reason, parent=root)
+                return
+            plan, selected = prepared
+            begin_compare(plan, selected)
+
+        pending_result = dashboard_data.history_pending_result(store, attempt_id)
+        if pending_result is not None:
+            # The known effect is already recorded and the pre-send values
+            # are gone, so there is no sheet comparison to run. Show the
+            # recorded result and settle it only through the same manual
+            # dialog as an unknown result; never record automatically.
+            messagebox.showinfo(
+                "履歴未確定の記録", dashboard_data.history_pending_report(pending_result),
+                parent=root)
+            manual_record(
+                "HISTORY_PENDING",
+                "記録済みの結果を履歴に確定します．送信や再送はしません．\n\n"
+                "はい　　　：適用されていた\nいいえ　　：適用されていなかった（人が再確認できるようになります）\n"
+                "キャンセル：記録しない", expected=pending_result)
+            on_hist_select()
+            return
+
+        if is_undo_attempt(attempt_id):
+            # An undo proposal was never a file: rebuild it from the prior
+            # trial's saved record instead of asking for a proposal file.
+            # Rebuilding and verifying stay off the UI thread.
+            state["finding_proposal"] = True
+            compare_result.configure(state="disabled")
+            footer_status.set("取り消しの記録から変更案を作成しています…")
+            proposal_worker.submit(
+                lambda: dashboard_data.prepare_unresolved_undo(store, attempt_id), located_undo)
+            return
 
         # Reading and fingerprinting a large proposal stays off the UI thread.
         location = store.attempt_proposal(attempt_id)
