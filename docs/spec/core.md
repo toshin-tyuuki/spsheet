@@ -67,7 +67,7 @@ unit: core
 
 〔コード: core/access.py，write/engine.py，read/publication.py〕
 
-管理画面の一覧表示は `management_reads` の読取モデルで一括取得する．`overview` はブック一覧（`books`・`jobs`・`rules`・`headers`・`appends`・`managed`・`attempts` の和集合とタイトル），全規則，自動選好，一時停止の4クエリでブックごとの表示用要約（`PolicySnapshot`）を作る．要約の実効自動値は選好そのものである．この要約は表示専用で版は0であり，`compare_update` の期待版として使わない．編集画面の基準は要約ではなく `snapshot_policy` の実スナップショットを使う．`vetoed_attempt_ids` は理由が `vetoed` の試行IDを1クエリで集め，履歴の表示と検索で行ごとに引かない．〔コード: core/management_reads.py，auto/dashboard_data.py の search_history，auto/cli.py の refresh_lists_only・refresh〕
+管理画面の一覧表示は `management_reads` の読取モデルで一括取得する．`overview` はブック一覧（`books`・`jobs`・`rules`・`headers`・`appends`・`managed`・`attempts` の和集合とタイトル），全規則，自動選好，一時停止の4クエリでブックごとの表示用要約（`PolicySnapshot`）を作る．要約の実効自動値は選好そのものである．この要約は表示専用で版は0であり，`compare_update` の期待版として使わない．編集画面の基準は要約ではなく `snapshot_policy` の実スナップショットを使う．`vetoed_attempt_ids` は理由が `vetoed` の試行IDを1クエリで集め，履歴の表示で行ごとに引かない．履歴の部分一致検索は，却下を `attempt_reasons` への `EXISTS` で判定し，タイトルは `books` との結合でSQL側で絞り込む．〔コード: core/management_reads.py，auto/dashboard_data.py の search_history，auto/cli.py の refresh_lists_only・refresh〕
 
 ### 3.1 依頼者に返す情報
 

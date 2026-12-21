@@ -326,6 +326,8 @@ stateDiagram-v2
     PREPARED --> VISIBLE_UNCONFIRMED : 公開予定を記録
     VISIBLE_UNCONFIRMED --> PUBLISHED : 記録完了
     VISIBLE_UNCONFIRMED --> HISTORY_PENDING : 部分成功
+    VISIBLE_UNCONFIRMED --> PUBLISHED : 次回共有時の照合（ファイルあり・一致）
+    VISIBLE_UNCONFIRMED --> ABORTED_PRE_SEND : 次回共有時の照合（ファイルなし）
     PREPARED --> NOOP : 共有照合
     PREPARED --> REVIEW : 変更の確認開始
     REVIEW --> READY : GAS候補の選択
@@ -341,6 +343,7 @@ stateDiagram-v2
 ```
 
 - `PREPARED`，`REVIEW`，`READY` は処理途中．`NOOP`，`DECLINED`，`ABORTED_PRE_SEND` はその試行での処理終了を表す．〔コード: core/access.py，write/engine.py〕
+- `VISIBLE_UNCONFIRMED` は，同じ案件で次に共有を始めるときに，共有先のファイルの有無と内容から自動で確定する（判断できなければ残す）．〔コード: read/publication.py の reconcile_pending，read/gas.py の _reconcile_unresolved_generations〕
 - `DISPATCHING`，`VISIBLE_UNCONFIRMED`，`UNKNOWN`，`HISTORY_PENDING` が残れば，試行IDで依頼を特定し，配置の記録やシートの現状と照合する．`HISTORY_PENDING` の場合は `effect` も確認する．〔コード: core/access.py の ATTEMPT_HISTORY，write/engine.py〕〔ヒアリング〕
 - `APPLIED`，`EXPORTED`，`PUBLISHED` は，それぞれシートへの適用，候補の出力，ファイルの配置が完了したことを表す．`REJECTED_NOT_APPLIED` の再確認は BR-017，BR-018 に従う．〔コード: core/access.py，write/engine.py〕
 
