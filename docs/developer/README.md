@@ -34,9 +34,10 @@ Windowsで合成画面を撮影する場合は，`SPSHEET_CAPTURE_TK=1` を設�
 | `structure-review.png` | `-p test_on_demand.py -k test_structure_dialog_separates_this_read_and_future_grant` |
 | `write-review.png` | `-p test_auto.py -k test_review_window_outcomes_match_screen_result_and_history` |
 | `gas-share-review.png` | `-p test_gas.py -k test_window_shares_only_after_confirmation` |
+| `gas-review.png` | `-p test_gas_change.py -k test_gas_change_review_discard_and_post_export` |
 | `manage-review.png` と `synthetic-permissions-*.png` | `uv run --locked --no-sync python tests/_manage_ui_probe.py` |
 
-`-p` で始まる行は `uv run --locked --no-sync python -m unittest discover -s tests` に続けて指定する．GAS候補の確認画面（`gas-review.png`）を撮る試験はない．
+`-p` で始まる行は `uv run --locked --no-sync python -m unittest discover -s tests` に続けて指定する．
 
 利用者向けの画面画像（`docs/user/images/`）は，画面を変えたときに作り直す．上の撮影結果を確認してから同名で置き換えるか，`scripts/sample_ui.py <画面名>` で合成データの画面を開いて撮影する．画面名は `cells`，`structure`，`gas`，`write`，`manage` である．タイトルの「【サンプル】」は撮影前に確認し，実データが写っていないことを確かめる．
 
