@@ -1,7 +1,6 @@
 """Shared on-demand execution, permission storage and history. No Google calls here."""
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass
-from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -229,6 +228,12 @@ class Store:
                     # schema. Only missing tables are created; rows stay intact.
                     # (Fresh files got them from _create_schema already.)
                     self._ensure_auxiliary_tables()
+                    # Ordering index for history keyset paging. It is a derived
+                    # structure created only when missing, so the DB version
+                    # stays unchanged and older code can still open the file.
+                    self.db.execute(
+                        "CREATE INDEX IF NOT EXISTS attempts_created_attempt "
+                        "ON attempts(created DESC,attempt_id DESC)")
                     # Opening the DB is the natural cleanup point for expired
                     # or settled pre-send values, which would otherwise sit
                     # in the file until the next recorded send.
@@ -408,6 +413,7 @@ class Store:
                 selected_count INTEGER NOT NULL DEFAULT 0, unselected_count INTEGER NOT NULL DEFAULT 0,
                 effect TEXT NOT NULL DEFAULT '', resolution TEXT NOT NULL DEFAULT '')""",
             "CREATE INDEX attempts_book_created ON attempts(book,created DESC)",
+            "CREATE INDEX attempts_created_attempt ON attempts(created DESC,attempt_id DESC)",
             """CREATE TABLE reservation_owners (
                 digest TEXT PRIMARY KEY, owner_attempt TEXT NOT NULL, proposal_ref TEXT NOT NULL,
                 selected_op_ids TEXT NOT NULL)""",
@@ -722,15 +728,22 @@ class Store:
             "SELECT candidate_id,candidate_digest,base_release_id,state "
             "FROM gas_candidate_intents WHERE attempt_id=?", (attempt_id,)).fetchone()
 
-    def attempt_history_page(self, *, status_class=None, book=None, ref=None, cursor=None, limit=100, matches=None):
-        return self._history_page(status_class, book, ref, cursor, limit, matches=matches)
+    def attempt_history_page(self, *, status_class=None, book=None, ref=None, cursor=None, limit=100,
+                             search_clause=None):
+        return self._history_page(status_class, book, ref, cursor, limit, search_clause=search_clause)
 
-    def _history_page(self, status_class, book, ref, cursor, limit, *, matches=None):
+    def _history_page(self, status_class, book, ref, cursor, limit, *, search_clause=None):
         clauses, params = [], []
-        sql = ATTEMPTS
-        references = ("attempt_id", "request_ref", "proposal_ref")
+        sql = ("SELECT attempts.attempt_id,attempts.request_ref,attempts.proposal_ref,attempts.book,"
+               "attempts.created,attempts.action,attempts.state,attempts.selected_count,"
+               "attempts.unselected_count,attempts.effect,attempts.resolution FROM attempts")
+        if search_clause is not None:
+            # The clause may refer to the registered book title; books.book is
+            # the primary key, so this join keeps at most one row per attempt.
+            sql += " LEFT JOIN books ON books.book=attempts.book"
+        references = ("attempts.attempt_id", "attempts.request_ref", "attempts.proposal_ref")
         if book is not None:
-            clauses.append("book=?")
+            clauses.append("attempts.book=?")
             params.append(book)
         if ref is not None:
             clauses.append("(" + " OR ".join(name + "=?" for name in references) + ")")
@@ -740,18 +753,19 @@ class Store:
         else:
             states = ATTEMPT_HISTORY.get(status_class)
         if states:
-            clauses.append("state IN (" + ",".join("?" for _ in states) + ")")
+            clauses.append("attempts.state IN (" + ",".join("?" for _ in states) + ")")
             params.extend(states)
+        if search_clause is not None:
+            clause, clause_params = search_clause
+            clauses.append(f"({clause})")
+            params.extend(clause_params)
         if cursor is not None:
-            clauses.append("(created,attempt_id) < (?,?)")
+            clauses.append("(attempts.created,attempts.attempt_id) < (?,?)")
             params.extend(cursor)
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
-        sql += " ORDER BY created DESC,attempt_id DESC"
+        sql += " ORDER BY attempts.created DESC,attempts.attempt_id DESC"
         limit = min(max(int(limit), 1), 200)
-        if matches is not None:
-            with closing(self.db.execute(sql, params)) as rows:
-                return list(islice(filter(matches, rows), limit))
         return self.db.execute(sql + " LIMIT ?", [*params, limit]).fetchall()
 
     def find_attempt(self, reference):

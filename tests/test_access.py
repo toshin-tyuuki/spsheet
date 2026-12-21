@@ -449,6 +449,19 @@ with exclusive(Path(sys.argv[1])):
         self.assertCountEqual((row[2] for row in rows), refs)
         self.assertEqual(store.attempt_history_page(ref=refs[137], limit=1)[0][2], refs[137])
 
+    def test_existing_history_gains_the_paging_index_on_open(self):
+        store = self.store()
+        with store.db:
+            store.db.execute("DROP INDEX attempts_created_attempt")
+        store.db.close()
+        reopened = self.store()
+        self.assertEqual(
+            reopened.db.execute(
+                "SELECT name FROM sqlite_schema WHERE type='index' AND name='attempts_created_attempt'"
+            ).fetchone(), ("attempts_created_attempt",))
+        self.assertEqual(
+            reopened.db.execute("PRAGMA user_version").fetchone()[0], access.HISTORY_VERSION)
+
     def test_history_page_uses_typed_attempt_history(self):
         store = self.store()
         for state in ("APPLIED", "REJECTED_NOT_APPLIED", "UNKNOWN"):

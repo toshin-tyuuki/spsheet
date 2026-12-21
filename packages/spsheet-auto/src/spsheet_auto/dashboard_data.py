@@ -120,34 +120,99 @@ def load_history_context(store, *, titles=None):
 
 
 def partial_history_search(query):
-    """True when a search must scan rows in Python instead of the SQL exact/empty path."""
+    """True when a search uses the partial SQL path instead of the exact/empty one."""
     stripped = query.strip()
     return bool(stripped) and history_exact_ref(stripped) is None
 
 
-def search_history(store, query, *, status_class=None, cursor=None, limit=100, context=None):
+# SQLite LIKE folds only ASCII letters, so display-label matching below folds
+# only A-Z as well. Full Unicode casefold expansions (for example ß -> ss)
+# intentionally do not match.
+_ASCII_FOLD = str.maketrans({chr(c): chr(c + 32) for c in range(ord("A"), ord("Z") + 1)})
+
+
+def _history_search_clause(query):
+    """Build the parameterized SQL OR group for a partial history search.
+
+    Covers the identifier/book/title columns with LIKE, and the displayed
+    status/action names by reversing each display label to the state/action
+    codes that produce it (including the vetoed, history-pending, GAS and
+    read overrides in ``attempt_state``). The caller owns the display names,
+    so the labels are taken from ``attempt_state``/the name tables here and
+    only the codes and pattern reach SQL as parameters.
+    """
+    folded = query.translate(_ASCII_FOLD)
+    escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    pattern = f"%{escaped}%"
+    text_columns = ("attempts.attempt_id", "attempts.request_ref", "attempts.proposal_ref",
+                    "attempts.book", "books.title")
+    clauses = ["(" + " OR ".join(f"{column} LIKE ? ESCAPE '\\'" for column in text_columns) + ")"]
+    params = [pattern] * len(text_columns)
+
+    def add_status(label, clause, clause_params=()):
+        if folded in label.translate(_ASCII_FOLD):
+            clauses.append(clause)
+            params.extend(clause_params)
+
+    vetoed = ("EXISTS (SELECT 1 FROM attempt_reasons r "
+              "WHERE r.attempt_id=attempts.attempt_id AND r.reason='vetoed')")
+    add_status(attempt_state("DECLINED", "", None, "vetoed"),
+               f"attempts.state='DECLINED' AND {vetoed}")
+    add_status(attempt_state("DECLINED", "", None),
+               f"attempts.state='DECLINED' AND NOT {vetoed}")
+    add_status(attempt_state("HISTORY_PENDING", "exported", None),
+               "attempts.state='HISTORY_PENDING' AND attempts.effect='exported'")
+    add_status(attempt_state("HISTORY_PENDING", "none", None),
+               "attempts.state='HISTORY_PENDING' AND attempts.effect='none'")
+    add_status(attempt_state("HISTORY_PENDING", "", None),
+               "attempts.state='HISTORY_PENDING' AND attempts.effect NOT IN ('exported','none')")
+    add_status(attempt_state("ABORTED_PRE_SEND", "", "gas"),
+               "attempts.action='gas' AND attempts.state IN ('ABORTED_PRE_SEND','REJECTED_NOT_APPLIED')")
+    add_status(attempt_state("READY", "", "gas"),
+               "attempts.action='gas' AND attempts.state='READY'")
+    add_status(attempt_state("DISPATCHING", "", "gas"),
+               "attempts.action='gas' AND attempts.state='DISPATCHING'")
+    add_status(attempt_state("NOOP", "", "read"),
+               "attempts.action='read' AND attempts.state='NOOP'")
+    gas_overridden = {"ABORTED_PRE_SEND", "REJECTED_NOT_APPLIED", "READY", "DISPATCHING"}
+    for code, label in ATTEMPT_STATES.items():
+        if code == "DECLINED" or folded not in label.translate(_ASCII_FOLD):
+            continue  # DECLINED is split by the vetoed reason above.
+        if code in gas_overridden:
+            add_status(label, "attempts.state=? AND attempts.action<>'gas'", (code,))
+        elif code == "NOOP":
+            add_status(label, "attempts.state=? AND attempts.action<>'read'", (code,))
+        else:
+            add_status(label, "attempts.state=?", (code,))
+    known_states = tuple(sorted(access.ATTEMPT_STATES))
+    add_status(attempt_state("\x00unknown", "", None),
+               "attempts.state NOT IN (" + ",".join("?" for _ in known_states) + ")",
+               known_states)
+    for code, label in ATTEMPT_ACTIONS.items():
+        if folded in label.translate(_ASCII_FOLD):
+            clauses.append("attempts.action=?")
+            params.append(code)
+    if folded in ATTEMPT_ACTIONS.get("\x00unknown", "内容").translate(_ASCII_FOLD):
+        clauses.append("attempts.action NOT IN (" + ",".join("?" for _ in ATTEMPT_ACTIONS) + ")")
+        params.extend(ATTEMPT_ACTIONS)
+    return " OR ".join(clauses), tuple(params)
+
+
+def search_history(store, query, *, status_class=None, cursor=None, limit=100):
     query = query.strip()
-    folded = query.casefold()
     ref = history_exact_ref(query)
     if ref is not None or not query:
         return store.attempt_history_page(status_class=status_class, ref=ref, cursor=cursor, limit=limit)
 
-    titles, vetoed = context if context is not None else load_history_context(store)
-
-    def matches(row):
-        attempt_id, request_ref, proposal, book, *_ = row
-        status, operation = history_labels(store, row, vetoed=vetoed)
-        text = f"{status} {operation} {titles.get(book, '')} {book} {attempt_id} {request_ref or ''} {proposal or ''}"
-        return folded in text.casefold()
-
-    return store.attempt_history_page(status_class=status_class, cursor=cursor, limit=limit, matches=matches)
+    # Partial matching runs in SQL (title JOIN, label reverse lookup, LIMIT),
+    # so only the requested page is read.
+    return store.attempt_history_page(status_class=status_class, cursor=cursor, limit=limit,
+                                      search_clause=_history_search_clause(query))
 
 
-def history_page(store, query, *, status_class=None, cursor=None, context=None):
-    fetched = search_history(
-        store, query, status_class=status_class, cursor=cursor,
-        limit=HISTORY_PAGE_SIZE + 1, context=context,
-    )
+def history_page(store, query, *, status_class=None, cursor=None):
+    fetched = search_history(store, query, status_class=status_class, cursor=cursor,
+                             limit=HISTORY_PAGE_SIZE + 1)
     return fetched[:HISTORY_PAGE_SIZE], len(fetched) > HISTORY_PAGE_SIZE
 
 
@@ -794,6 +859,14 @@ def _summary_counts(action, selected, unselected):
     if not selected:
         return f"件数{unit}　提案 {unselected}件・承認記録なし"
     return f"件数{unit}　提案 {selected + unselected}件（選択 {selected}件・未選択 {unselected}件）"
+
+
+def short_request_ref(request_ref):
+    """Short display form of a request reference ('R-' plus first 8 hex digits)."""
+    if not request_ref:
+        return ""
+    prefix = 10 if request_ref.startswith("R-") else 8
+    return f"{request_ref[:prefix]}…" if len(request_ref) > prefix else request_ref
 
 
 def attempt_detail_sections(store, row):

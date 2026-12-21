@@ -34,7 +34,7 @@ class ManageTest(unittest.TestCase):
             recent = self.store.create_attempt("recent-book", "sheets_write", state="APPLIED", in_transaction=True)
             old = self.store.create_attempt("older-book", "read", state="PUBLISHED", in_transaction=True)
             self.store.db.execute("UPDATE attempts SET created=0 WHERE attempt_id=?", (old,))
-        for query in ("STRASSE", "OLDER-BOOK", old):
+        for query in ("straße", "OLDER-BOOK", old):
             self.assertEqual([row[0] for row in dashboard_data.search_history(self.store, query)], [old])
         page = dashboard_data.search_history(self.store, "適用済み", status_class="applied", limit=1)
         self.assertEqual([row[0] for row in page], [recent])
@@ -42,9 +42,9 @@ class ManageTest(unittest.TestCase):
                                   cursor=(page[0][4], page[0][0]), limit=1)
         self.assertEqual([row[0] for row in page], [old])
 
-    def test_partial_history_search_marks_only_the_python_scan_queries(self):
-        # Only these take the background scan path in the dashboard; empty and
-        # complete-reference queries stay on the indexed SQL path.
+    def test_partial_history_search_marks_only_the_background_queries(self):
+        # Only these take the background path in the dashboard; empty and
+        # complete-reference queries stay on the synchronous exact SQL path.
         self.assertTrue(dashboard_data.partial_history_search("zzz"))
         self.assertTrue(dashboard_data.partial_history_search("ファイル名の一部"))
         self.assertTrue(dashboard_data.partial_history_search("att-" + "a" * 8))
@@ -53,6 +53,114 @@ class ManageTest(unittest.TestCase):
         self.assertFalse(dashboard_data.partial_history_search("att-" + "a" * 32))
         self.assertFalse(dashboard_data.partial_history_search("R-" + "a" * 32))
         self.assertFalse(dashboard_data.partial_history_search("a" * 64))
+
+    def test_partial_history_search_matches_legacy_judgement_on_synthetic_history(self):
+        # A few thousand synthetic attempts covering every state/action/effect
+        # combination the search can display. Expected results come from the
+        # former Python predicate, restricted to ASCII-compatible queries
+        # (where SQL LIKE's ASCII folding and casefold agree). Queries are
+        # substrings of a single field, as the SQL search matches per field.
+        books = [
+            ("alpha-book", "Alpha 適用済み 一覧"),
+            ("book%_\\back", r"達成率100%_完了\メモ"),
+            ("book-100plain", "達成率100完了"),
+            ("beta-book", "Beta 台帳"),
+            ("under_score-book", "under_score 表"),
+        ]
+        for book, title in books:
+            self.store.register_book(book, title)
+        states = ("PREPARED", "REVIEW", "READY", "DISPATCHING", "APPLIED",
+                  "REJECTED_NOT_APPLIED", "UNKNOWN", "HISTORY_PENDING",
+                  "ABORTED_PRE_SEND", "NOOP", "DECLINED", "EXPORTED",
+                  "PRIVATE_STAGE", "VISIBLE_UNCONFIRMED", "PUBLISHED")
+        actions = ("sheets_write", "pivot_create", "read", "gas", "release", "write")
+        effects = ("", "none", "applied", "unknown", "exported", "published", "possibly_visible")
+        attempt_ids, vetoed_ids = [], []
+        index = 0
+        with self.store.db:
+            for cycle in range(30):
+                for state in states:
+                    for action in actions:
+                        attempt_id = self.store.create_attempt(
+                            books[index % len(books)][0], action, state=state, in_transaction=True,
+                            request_ref=None if index % 5 == 0 else f"R-{index:032x}",
+                            proposal_ref=None if index % 7 == 0 else f"{index:064x}")
+                        self.store.db.execute(
+                            "UPDATE attempts SET created=?,effect=? WHERE attempt_id=?",
+                            (1_700_000_000 + index // 3, effects[index % len(effects)], attempt_id))
+                        attempt_ids.append(attempt_id)
+                        if state == "DECLINED" and cycle % 2 == 0:
+                            vetoed_ids.append(attempt_id)
+                        index += 1
+        for attempt_id in vetoed_ids:
+            self.store.set_attempt_reason(attempt_id, "vetoed", "review")
+        # Directly inserted unknown codes exercise the fallback display names.
+        with self.store.db:
+            for attempt_id, state in (("att-unknown-state", "MYSTERY"), ("att-unknown-action", "APPLIED")):
+                self.store.db.execute(
+                    "INSERT INTO attempts VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    (attempt_id, None, None, "alpha-book", 1_700_009_999, "mystery", state, 0, 0, "", ""))
+                attempt_ids.append(attempt_id)
+        self.assertGreaterEqual(len(attempt_ids), 2000)
+        rows = [self.store.attempt(attempt_id) for attempt_id in attempt_ids]
+        titles = self.store.book_titles()
+        vetoed = management_reads.vetoed_attempt_ids(self.store)
+
+        def expected(query, status_class=None):
+            allowed = access.ATTEMPT_HISTORY.get(status_class) if status_class else None
+            folded = query.strip().casefold()
+            matched = []
+            for row in rows:
+                if allowed and row[6] not in allowed:
+                    continue
+                status, operation = dashboard_data.history_labels(self.store, row, vetoed=vetoed)
+                text = (f"{status} {operation} {titles.get(row[3], '')} {row[3]} "
+                        f"{row[0]} {row[1] or ''} {row[2] or ''}")
+                if folded in text.casefold():
+                    matched.append(row)
+            matched.sort(key=lambda r: (r[4], r[0]), reverse=True)
+            return [row[0] for row in matched]
+
+        def collected(query, status_class=None, limit=63):
+            found, cursor = [], None
+            for _ in range(1000):
+                page = dashboard_data.search_history(
+                    self.store, query, status_class=status_class, cursor=cursor, limit=limit)
+                found.extend(row[0] for row in page)
+                if len(page) < limit:
+                    return found
+                cursor = (page[-1][4], page[-1][0])
+            self.fail("paging did not terminate")
+
+        sample = next(row for row in rows if row[1] and row[2])
+        queries = [
+            ("適用済み", None), ("適用済み", "applied"),
+            ("共有済み", None),
+            ("結果不明", None), ("結果不明", "unresolved"),
+            ("却下", None), ("却下", "failure"),
+            ("見送り", None),
+            ("候補出力", None),
+            ("候補出力中・要照合", None), ("送信中・要照合", None),
+            ("照合済み", None), ("変更なし", None),
+            ("候補出力済み・履歴未確定", None),
+            ("未適用・履歴未確定", None), ("処理済み・履歴未確定", None),
+            ("履歴未確定", "unresolved"),
+            ("Sheets変更", None), ("sheets変更", None),
+            ("gas候補", None), ("GAS候補", None),
+            ("データ取得", None), ("ピボット作成", None), ("共有", None),
+            ("内容", None), ("状態確認が必要", None),
+            ("ALPHA", None), ("alpha-book", None),
+            ("100%", None), ("%", None), ("_", None), ("\\", None), ("%_\\", None),
+            ("r-" + "0" * 4, None),
+            (sample[1].lower()[:10], None), (sample[2][:12], None), (sample[0][:12], None),
+            ("zzz存在しない", None),
+        ]
+        for query, status_class in queries:
+            with self.subTest(query=query, status_class=status_class):
+                self.assertEqual(collected(query, status_class), expected(query, status_class))
+        # Small pages must neither duplicate nor drop rows.
+        self.assertEqual(collected("結果不明", limit=7), expected("結果不明"))
+        self.assertEqual(collected("%", limit=7), expected("%"))
 
     def test_pending_evidence_is_for_reconciliation_only(self):
         attempt = self.store.create_attempt("book", "gas", state="DISPATCHING")
@@ -438,7 +546,7 @@ class ManageTest(unittest.TestCase):
         summary = dashboard_data._summary_from_snapshot("book-full", "", self.store.snapshot_policy("book-full"))
         self.assertEqual(summary["structure"], "確認")
 
-    def test_history_search_preloads_vetoed_reasons_without_per_row_queries(self):
+    def test_history_search_matches_vetoed_label_with_one_sql_query(self):
         attempts = [self.store.create_attempt("book", "sheets_write", state="DECLINED")
                     for _ in range(20)]
         for attempt in attempts[::2]:
@@ -450,7 +558,7 @@ class ManageTest(unittest.TestCase):
         finally:
             self.store.db.set_trace_callback(None)
         self.assertEqual(len(rows), 10)
-        self.assertEqual(len(statements), 3)
+        self.assertEqual(len(statements), 1)
 
     def test_history_search_treats_only_complete_generated_ids_as_exact(self):
         request = "R-" + "a" * 32
@@ -521,15 +629,14 @@ class ManageTest(unittest.TestCase):
                 self.assertEqual(len(displayed), len({row[0] for row in displayed}))
                 self.assertEqual({row[0] for row in displayed}, set(attempt_ids))
 
-    def test_history_page_reuses_preloaded_context_without_repeated_lookups(self):
+    def test_history_page_search_is_one_query_without_row_lookups(self):
         self.store.register_book("book", "合成台帳")
         self.store.create_attempt("book", "sheets_write", state="DECLINED")
         self.store.create_attempt("book", "sheets_write", state="UNKNOWN")
-        context = dashboard_data.load_history_context(self.store)
         statements = []
         self.store.db.set_trace_callback(statements.append)
         try:
-            rows, more = dashboard_data.history_page(self.store, "合成", context=context)
+            rows, more = dashboard_data.history_page(self.store, "合成")
         finally:
             self.store.db.set_trace_callback(None)
         self.assertEqual({row[6] for row in rows}, {"DECLINED", "UNKNOWN"})
@@ -934,11 +1041,21 @@ class ManageTest(unittest.TestCase):
                     dialog = find_named(root, "attempt_detail_dialog")
                     dialog.update()
                     initial_height = dialog.winfo_height()
-                    summary_text = find_named(dialog, "detail_summary_text").cget("text")
+                    conclusion_text = find_named(dialog, "detail_conclusion_text").cget("text")
+                    summary_text = conclusion_text + "\n\n" + find_named(dialog, "detail_summary_text").cget("text")
                     for text in _summary:
                         self.assertIn(text, summary_text)
                     self.assertNotIn("UNKNOWN", summary_text)
                     self.assertNotIn("CONFIRMED", summary_text)
+                    if _label == "結果不明":
+                        req_row = find_named(dialog, "detail_request_row")
+                        copy_req = find_named(req_row, "detail_copy_request")
+                        self.assertEqual(ui.control_clip_issues(dialog, copy_req), ())
+                        req_labels = [w.cget("text") for w in widgets(req_row) if isinstance(w, ttk.Label)]
+                        self.assertTrue(any(dashboard_data.short_request_ref(request_ref) in t for t in req_labels))
+                        self.assertFalse(any(request_ref in t for t in req_labels))
+                        copy_req.invoke()
+                        copied.assert_called_with(request_ref)
                     find_named(dialog, "detail_toggle").invoke()
                     root.update()
                     dev_box = find_named(dialog, "detail_developer_text")
@@ -1078,6 +1195,10 @@ class ManageTest(unittest.TestCase):
         att = "att-" + "b" * 32
         prop = "c" * 64
         self.assertEqual(dashboard_data.reference_kind(req), "依頼番号")
+        self.assertEqual(dashboard_data.short_request_ref(req), "R-" + "a" * 8 + "…")
+        self.assertEqual(dashboard_data.short_request_ref("R-1234"), "R-1234")
+        self.assertEqual(dashboard_data.short_request_ref(""), "")
+        self.assertEqual(dashboard_data.reference_kind(att), "履歴ID")
         self.assertEqual(dashboard_data.reference_kind(att), "履歴ID")
         self.assertEqual(dashboard_data.reference_kind(prop), "提案参照")
         self.assertIsNone(dashboard_data.reference_kind(""))
@@ -1306,6 +1427,47 @@ class ManageTest(unittest.TestCase):
                 rows[row["reference"]] = row["status"]
             self.assertEqual(rows[dashboard_data._short_id(vetoed_id)], "却下")
             self.assertEqual(rows[dashboard_data._short_id(plain_id)], "見送り")
+            window.destroy()
+
+        run_with_driver(mainloop, lambda: cli.dashboard(self.store, auto_fetch=False))
+
+    def test_dashboard_stacked_900x560_keeps_both_panes_usable(self):
+        from spsheet_core import review_style as ui
+
+        tk_root().destroy()
+        first = "synthetic-ledger-0123456789"
+        second = "synthetic-ledger-9876543210"
+        self.store.register_book(first, "合成 経理台帳")
+        self.store.register_book(second, "合成 入金台帳")
+
+        def mainloop(window):
+            window.geometry("900x560")
+            window.update_idletasks()
+            window.update()
+            book_table = find_named(window, "book_table")
+            book_filter = find_named(window, "book_filter")
+            editor = next(w for w in widgets(window) if isinstance(w, permissions.PermissionEditor))
+            self.assertEqual(ui.control_clip_issues(window, book_filter), ())
+            row_bbox = book_table.bbox(first)
+            self.assertTrue(row_bbox)
+            self.assertGreaterEqual(row_bbox[1] + row_bbox[3], 50)
+            self.assertLessEqual(row_bbox[1] + row_bbox[3], book_table.winfo_height())
+            for label in ("名前・タブを再取得", "このファイルの却下", "ブラウザで開く", "IDをコピー",
+                          "変更を戻す", "許可をすべて取り消す", "変更を保存"):
+                btn = find_button(window, label)
+                self.assertEqual(ui.control_clip_issues(window, btn), (), label)
+            header_card = editor.scroller.inner.winfo_children()[0]
+            self.assertFalse(editor.status_box.winfo_ismapped())
+            self.assertGreaterEqual(editor.scroller.canvas.winfo_height(), header_card.winfo_reqheight())
+            editor.status_var.set("確認用の通知です．")
+            window.update_idletasks()
+            window.update()
+            self.assertTrue(editor.status_box.winfo_ismapped())
+            self.assertEqual(ui.control_clip_issues(window, find_button(window, "変更を保存")), ())
+            editor.status_var.set("")
+            window.update_idletasks()
+            window.update()
+            self.assertFalse(editor.status_box.winfo_ismapped())
             window.destroy()
 
         run_with_driver(mainloop, lambda: cli.dashboard(self.store, auto_fetch=False))

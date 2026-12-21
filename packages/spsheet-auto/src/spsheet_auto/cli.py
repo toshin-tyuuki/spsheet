@@ -58,13 +58,13 @@ def dashboard(store, *, auto_fetch=True):
     # fit_window caps both sizes to the screen, so a small or scaled display still fits.
     ui.fit_window(root, 1120, 720, min_width=900, min_height=560)
 
-    outer = ttk.Frame(root, padding=(16, 12))
+    outer = ttk.Frame(root, padding=(16, 8))
     outer.pack(fill="both", expand=True)
 
     # Bottom bar packed first so buttons remain visible at minimum window size.
     footer = ttk.Frame(outer)
-    footer.pack(side="bottom", fill="x", pady=(8, 0))
-    ui.divider(outer, side="bottom", pady=(6, 0))
+    footer.pack(side="bottom", fill="x", pady=(6, 0))
+    ui.divider(outer, side="bottom", pady=(4, 0))
 
     pause_button = ttk.Button(footer, text="自動実行を一時停止")
     pause_button.pack(side="left")
@@ -79,7 +79,7 @@ def dashboard(store, *, auto_fetch=True):
     from . import diagnostics
 
     top = ttk.Frame(outer)
-    top.pack(fill="x", pady=(0, 8))
+    top.pack(fill="x", pady=(0, 6))
     ttk.Label(top, text="許可の管理", style="Title.TLabel").pack(side="left")
     env_check_button = ttk.Button(top, text="動作環境を確認")
     env_check_button.pack(side="right")
@@ -102,8 +102,8 @@ def dashboard(store, *, auto_fetch=True):
     mode_label.pack(side="right", padx=(0, 8))
     ui.tooltip(mode_label, lambda: mode_state["tip"])
 
-    banner = ttk.Frame(outer, style="Card.TFrame", padding=(10, 6))
-    banner.pack(fill="x", pady=(0, 10))
+    banner = ttk.Frame(outer, style="Card.TFrame", padding=(10, 4))
+    banner.pack(fill="x", pady=(0, 6))
     pause_var = tk.StringVar(root)
     pause_label = ttk.Label(banner, textvariable=pause_var, style="Card.TLabel")
     pause_label.pack(side="left", fill="x", expand=True)
@@ -114,11 +114,14 @@ def dashboard(store, *, auto_fetch=True):
     from tkinter import filedialog
 
     names_tab = ttk.Frame(notebook, name="tab_names", padding=16)
-    ttk.Label(
+    names_notice = ttk.Label(
         names_tab,
-        text="このファイルを渡した相手は，元の値から仮名を照合できる可能性があります．信頼できる相手とだけ共有してください．",
-        wraplength=800, style="Hint.TLabel",
-    ).pack(anchor="w", pady=(0, 10))
+        text="書き出した仮名生成ファイル（JSON）を渡した相手は，同じ仮名を作れます．"
+             "元の値から仮名を照合できるため，信頼できる相手とだけ共有してください．",
+        wraplength=800, style="Hint.TLabel", justify="left",
+    )
+    names_notice.pack(anchor="w", pady=(0, 10))
+    ui.wrap_to(names_notice, names_tab, 32)
     project_name = tk.StringVar(root)
     project_row = ttk.Frame(names_tab)
     project_row.pack(fill="x")
@@ -227,7 +230,7 @@ def dashboard(store, *, auto_fetch=True):
 
     # Add / register bar
     add_bar = ttk.Frame(perm_tab)
-    add_bar.pack(fill="x", pady=(0, 8))
+    add_bar.pack(fill="x", pady=(0, 6))
     ttk.Label(add_bar, text="対象ファイルを追加", style="Strong.TLabel").pack(side="left")
     add_var = tk.StringVar(root)
     add_entry = ttk.Entry(add_bar, name="add_entry", textvariable=add_var)
@@ -244,7 +247,7 @@ def dashboard(store, *, auto_fetch=True):
     # Left pane: registered spreadsheets list
     left = ttk.Frame(paned, padding=(0, 0, 12, 0))
     filter_row = ttk.Frame(left)
-    filter_row.pack(fill="x", pady=(0, 6))
+    filter_row.pack(fill="x", pady=(0, 4))
     ttk.Label(filter_row, text="絞り込み", style="Hint.TLabel").pack(side="left")
     book_filter = tk.StringVar(root)
     ttk.Entry(filter_row, name="book_filter", textvariable=book_filter).pack(side="left", fill="x", expand=True, padx=(6, 0))
@@ -253,12 +256,12 @@ def dashboard(store, *, auto_fetch=True):
         ("target", "ファイル名 / ID", 150, True),
         ("structure", "構造の取得", 118, False),
         ("grants", "許可・禁止の数", 120, False),
-    ), minwidth=44, name="book_table", wrap=True)
+    ), height=2, minwidth=44, name="book_table", wrap=True)
 
     # Right pane: inline permission editor for the selected spreadsheet
     right = ttk.Frame(paned, padding=(12, 0, 0, 0))
     meta_bar = ttk.Frame(right)
-    meta_bar.pack(fill="x", pady=(0, 6))
+    meta_bar.pack(fill="x", pady=(0, 4))
     meta_status = tk.StringVar(root, value="左の一覧から対象ファイルを選ぶか，上でURL・IDを追加してください．")
     meta_label = ttk.Label(meta_bar, textvariable=meta_status, style="Hint.TLabel", wraplength=520)
     meta_label.pack(fill="x")
@@ -288,18 +291,40 @@ def dashboard(store, *, auto_fetch=True):
     # Tk's ttk.PanedWindow orientation is immutable. Keep both drafts alive on resize.
     compact_panes = None
 
+    def sync_meta_wrap(_event=None):
+        avail = meta_bar.winfo_width()
+        if avail <= 1:
+            return
+        if compact_panes:
+            avail -= meta_actions.winfo_reqwidth() + 12
+        meta_label.configure(wraplength=max(160, avail - 4))
+
+    meta_bar.bind("<Configure>", sync_meta_wrap, add="+")
+
     def fit_management_panes(event):
         nonlocal compact_panes
         compact = event.width < 960
         if compact == compact_panes:
             return
         compact_panes = compact
+        left.configure(padding=(0, 0, 0, 4) if compact else (0, 0, 12, 0))
+        right.configure(padding=(0, 4, 0, 0) if compact else (12, 0, 0, 0))
+        meta_label.pack_forget()
+        meta_actions.pack_forget()
+        if compact:
+            # Put status and file actions on one row so the editor pane stays tall enough at 900x560.
+            meta_actions.pack(side="right")
+            meta_label.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        else:
+            meta_label.pack(fill="x")
+            meta_actions.pack(fill="x", pady=(4, 0))
         paned.columnconfigure(0, weight=1 if compact else 2, uniform="" if compact else "cols")
         paned.columnconfigure(1, weight=0 if compact else 3, uniform="" if compact else "cols")
-        paned.rowconfigure(0, weight=1, uniform="rows" if compact else "")
-        paned.rowconfigure(1, weight=2 if compact else 0, uniform="rows" if compact else "")
+        paned.rowconfigure(0, weight=1, minsize=124 if compact else 0, uniform="")
+        paned.rowconfigure(1, weight=2 if compact else 0, minsize=200 if compact else 0, uniform="")
         left.grid(row=0, column=0, sticky="nsew")
         right.grid(row=int(compact), column=int(not compact), sticky="nsew")
+        sync_meta_wrap()
 
     paned.bind("<Configure>", fit_management_panes, add="+")
 
@@ -644,14 +669,12 @@ def dashboard(store, *, auto_fetch=True):
         query = hist_filter.get()
         cursor = None if reset or not history_rows else (history_rows[-1][4], history_rows[-1][0])
         if dashboard_data.partial_history_search(query):
-            # The Python scan over all attempts would freeze the UI thread on
-            # a large history, so it runs in the worker; the SQL exact/empty
-            # paths stay synchronous.
+            # A LIKE over every attempt cannot use an index, so it runs in the
+            # worker; the indexed exact/empty paths stay synchronous.
             history_more.configure(state="disabled")
 
             def work():
-                return dashboard_data.history_page(store, query, status_class=category, cursor=cursor,
-                                                   context=context)
+                return dashboard_data.history_page(store, query, status_class=category, cursor=cursor)
 
             def done(result, error):
                 if generation != state["history_generation"]:
@@ -673,8 +696,7 @@ def dashboard(store, *, auto_fetch=True):
         if reset:
             history_rows.clear()
             state["history_context"] = context
-        rows, more = dashboard_data.history_page(store, query, status_class=category, cursor=cursor,
-                                  context=context)
+        rows, more = dashboard_data.history_page(store, query, status_class=category, cursor=cursor)
         history_rows.extend(rows)
         history_more.configure(state="normal" if more else "disabled")
         render_history(rows, reset=reset, context=context)
@@ -1028,6 +1050,8 @@ def dashboard(store, *, auto_fetch=True):
         if not row:
             return
         summary_text, developer_text = dashboard_data.attempt_detail_sections(store, row)
+        conclusion_text, _, rest_summary = summary_text.partition("\n\n")
+        request_ref = row[1] or ""
         dialog = ui.modal_dialog(root, name="attempt_detail_dialog", title="依頼の詳細")
         ui.fit_window(dialog, 580, 360, min_width=460, min_height=260)
         body = ttk.Frame(dialog, padding=16)
@@ -1035,11 +1059,39 @@ def dashboard(store, *, auto_fetch=True):
         footer_bar = ttk.Frame(body)
         footer_bar.pack(side="bottom", fill="x", pady=(10, 0))
         ui.divider(body, side="bottom", pady=(10, 0))
-        summary_label = ttk.Label(
-            body, name="detail_summary_text", text=summary_text, justify="left", wraplength=540,
+        conclusion_label = ttk.Label(
+            body, name="detail_conclusion_text", text=conclusion_text, justify="left", wraplength=540,
         )
-        summary_label.pack(anchor="w", fill="x")
-        ui.wrap_to(summary_label, body, 36)
+        conclusion_label.pack(anchor="w", fill="x")
+        ui.wrap_to(conclusion_label, body, 36)
+        if request_ref:
+            req_row = ttk.Frame(body, name="detail_request_row")
+            req_row.pack(fill="x", pady=(6, 0))
+            ttk.Label(
+                req_row,
+                text=f"依頼番号　{dashboard_data.short_request_ref(request_ref)}",
+                style="Hint.TLabel",
+            ).pack(side="left")
+            req_copied = tk.StringVar(dialog, value="")
+
+            def copy_request_ref():
+                if ui.copy_text(root, request_ref):
+                    req_copied.set("コピーしました．")
+                    footer_status.set("依頼番号をコピーしました．")
+
+            copy_req_btn = ttk.Button(
+                req_row, name="detail_copy_request", text="依頼番号をコピー",
+                style="Compact.TButton", command=copy_request_ref,
+            )
+            copy_req_btn.pack(side="left", padx=(8, 0))
+            ui.tooltip(copy_req_btn, f"完全な依頼番号（{request_ref}）をコピーします．")
+            ttk.Label(req_row, textvariable=req_copied, style="Hint.TLabel").pack(side="left", padx=(8, 0))
+        summary_label = ttk.Label(
+            body, name="detail_summary_text", text=rest_summary, justify="left", wraplength=540,
+        )
+        if rest_summary:
+            summary_label.pack(anchor="w", fill="x", pady=(8, 0))
+            ui.wrap_to(summary_label, body, 36)
 
         toggle_row = ttk.Frame(body)
         toggle_row.pack(fill="x", pady=(12, 4))

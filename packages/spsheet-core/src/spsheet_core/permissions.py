@@ -632,7 +632,6 @@ class PermissionEditor(ttk.Frame):
         ui.divider(self, side="bottom", pady=(8, 0))
 
         self.status_box = ttk.Frame(self, padding=(0, 0))
-        self.status_box.pack(side="bottom", fill="x", pady=(6, 0))
         self.status_label = ttk.Label(self.status_box, textvariable=self.status_var, style="Hint.TLabel", wraplength=540)
         self.status_label.pack(anchor="w")
         ui.wrap_to(self.status_label, self.status_box, 24)
@@ -653,6 +652,7 @@ class PermissionEditor(ttk.Frame):
 
         scroller = ui.ScrollableFrame(self)
         scroller.pack(side="top", fill="both", expand=True)
+        self.scroller = scroller
         box = scroller.inner
 
         # Header card
@@ -921,12 +921,17 @@ class PermissionEditor(ttk.Frame):
         if not text:
             self.status_box.configure(style="TFrame", padding=(0, 0))
             self.status_label.configure(style="Hint.TLabel")
-        elif self.conflict_snapshot is not None:
+            if self.status_box.winfo_manager():
+                self.status_box.pack_forget()
+            return
+        if self.conflict_snapshot is not None:
             self.status_box.configure(style="Warn.TFrame", padding=(10, 6))
             self.status_label.configure(style="WarnStrong.TLabel")
         else:
             self.status_box.configure(style="TFrame", padding=(0, 0))
             self.status_label.configure(style="Hint.TLabel")
+        if not self.status_box.winfo_manager():
+            self.status_box.pack(before=self.scroller, side="bottom", fill="x", pady=(6, 0))
 
     def _show_expiries(self):
         now = self.policy_snapshot.checked_at if self.policy_snapshot else time.time()
