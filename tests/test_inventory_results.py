@@ -237,17 +237,20 @@ class InventoryResultsTest(unittest.TestCase):
     def test_trace_walks_multiple_hops_and_stops_at_cycle(self):
         result = inventory_results.trace_result(linked_data(), "sheet-a")
         self.assertTrue(result["found"])
-        upstream = [(hop["node"][1], hop["depth"], hop["repeated"])
+        upstream = [(hop["node"][1], hop["depth"], hop["repeated"], hop["cycle"])
                     for hop in result["hops"] if hop["direction"] == "upstream"]
-        self.assertIn(("script-bound", 1, False), upstream)
-        self.assertIn(("sheet-b", 2, False), upstream)
-        self.assertIn(("form-responses", 3, False), upstream)
-        # sheet-a→sheet-c と sheet-c→sheet-a は別々の関係であり，
-        # 後者は到達済みノードへ向かう未記録辺として1回だけ現れる．
-        self.assertIn(("sheet-c", 1, True), upstream)
-        downstream = [(hop["node"][1], hop["depth"], hop["repeated"])
+        self.assertIn(("script-bound", 1, False, False), upstream)
+        self.assertIn(("sheet-b", 2, False, False), upstream)
+        self.assertIn(("form-responses", 3, False, False), upstream)
+        # sheet-a→sheet-c と sheet-c→sheet-a は向きが戻る別々の関係であり，
+        # 後者だけが真の循環として1回だけ現れる．
+        self.assertIn(("sheet-c", 1, True, True), upstream)
+        downstream = [(hop["node"][1], hop["depth"], hop["repeated"], hop["cycle"])
                       for hop in result["hops"] if hop["direction"] == "downstream"]
-        self.assertEqual(downstream, [("sheet-c", 1, False)])
+        self.assertEqual(downstream, [("sheet-c", 1, False, False)])
+        self.assertEqual(
+            [(hop["direction"], hop["node"][1]) for hop in result["hops"] if hop["cycle"]],
+            [("upstream", "sheet-c")])
         # 同じ関係を下流と上流で二重に数えない．木の逆辺も循環扱いしない．
         self.assertEqual(len(result["hops"]), 5)
         self.assertEqual(len({id(hop["edge"]) for hop in result["hops"]}),
@@ -258,7 +261,10 @@ class InventoryResultsTest(unittest.TestCase):
         shown = inventory_results.format_trace(linked_data(), "sheet-a")
         self.assertIn("上流（このIDを指す辺の元）:", shown)
         self.assertIn("下流（このIDが指す辺の先）:", shown)
-        self.assertIn("循環のため展開しません", shown)
+        self.assertEqual(shown.count("循環のため展開しません"), 1)
+        self.assertNotIn("到達済みのため展開しません", shown)
+        self.assertIn("起点の確認:", shown)
+        self.assertIn("sheet-a（ok）", shown)
         self.assertIn("未確定の関係（辿れません）:", shown)
 
     def test_trace_depth_limits_and_unknown_id(self):
@@ -332,6 +338,241 @@ class InventoryResultsTest(unittest.TestCase):
         self.assertEqual(brief["counts"]["edges"], 3)
         self.assertEqual(brief["counts"]["unresolvedEdges"], 0)
         self.assertNotIn("unresolved-edges-present", brief["notes"])
+
+    def test_trace_preserves_unresolved_only_root(self):
+        relation = {"fromKind": "spreadsheet", "fromId": "sheet-unresolved",
+                    "relation": "IMPORTRANGE", "toKind": "spreadsheet",
+                    "toId": None, "resolved": False}
+        data = result_data(
+            spreadsheets=[{"id": "sheet-unresolved", "name": "Unresolved sheet",
+                           "driveId": "drive-1", "modifiedTime": "2026-01-01T00:00:00Z"}],
+            relations=[relation],
+            relationChecks=[{"kind": "spreadsheet", "id": "sheet-unresolved", "status": "ok"}])
+        root = ("spreadsheet", "sheet-unresolved")
+        result = inventory_results.trace_result(data, "sheet-unresolved")
+        self.assertTrue(result["found"])
+        self.assertEqual(result["roots"], [root])
+        self.assertEqual(result["visited"], {root})
+        self.assertEqual(result["depth_of"], {root: 0})
+        self.assertEqual(result["hops"], [])
+        self.assertEqual(result["unresolved"], [relation])
+        self.assertFalse(result["truncated"])
+
+        shown = inventory_results.format_trace(data, "sheet-unresolved")
+        self.assertIn("sheet-unresolved", shown)
+        self.assertIn("sheet-unresolved（ok）", shown)
+        self.assertIn("未確定の関係（辿れません）:", shown)
+        self.assertIn("（未解決）", shown)
+
+        brief = inventory_results.build_ai_brief(data, "sheet-unresolved")
+        self.assertTrue(brief["found"])
+        self.assertEqual(brief["nodes"], [{"ref": "n1", "kind": "spreadsheet"}])
+        self.assertEqual(len(brief["edges"]), 1)
+        self.assertIsNone(brief["edges"][0]["to"])
+        self.assertEqual(brief["edges"][0]["traversal"], "unresolved")
+        self.assertEqual(brief["edges"][0]["depth"], 1)
+        self.assertEqual(brief["counts"]["checks"], 1)
+        self.assertEqual(brief["counts"]["checksOk"], 1)
+        self.assertEqual(brief["counts"]["checksNotOk"], 0)
+        self.assertEqual(brief["counts"]["checksMissingNodes"], 0)
+        self.assertEqual(brief["counts"]["unresolvedEdges"], 1)
+        self.assertNotIn("sheet-unresolved",
+                         inventory_results.format_ai_brief(data, "sheet-unresolved"))
+
+        limited = inventory_results.trace_result(
+            data, "sheet-unresolved", max_depth=0)
+        self.assertEqual(limited["roots"], [root])
+        self.assertEqual(limited["visited"], {root})
+        self.assertEqual(limited["unresolved"], [])
+        self.assertTrue(limited["truncated"])
+        limited_brief = inventory_results.build_ai_brief(
+            data, "sheet-unresolved", max_depth=0)
+        self.assertEqual(len(limited_brief["nodes"]), 1)
+        self.assertEqual(limited_brief["edges"], [])
+        self.assertTrue(limited_brief["truncated"])
+        self.assertEqual(limited_brief["counts"]["checksOk"], 1)
+
+    def test_trace_preserves_isolated_root_check_status(self):
+        for status, ok in (("failed", 0), ("not_processed", 0), ("ok", 1)):
+            with self.subTest(status=status):
+                data = result_data(
+                    spreadsheets=[{"id": "sheet-iso", "name": "Isolated sheet",
+                                   "driveId": "drive-1",
+                                   "modifiedTime": "2026-01-01T00:00:00Z"}],
+                    relations=[],
+                    relationChecks=[{"kind": "spreadsheet", "id": "sheet-iso",
+                                     "status": status}])
+                root = ("spreadsheet", "sheet-iso")
+                result = inventory_results.trace_result(data, "sheet-iso")
+                self.assertTrue(result["found"])
+                self.assertEqual(result["roots"], [root])
+                self.assertEqual(result["visited"], {root})
+                self.assertEqual(result["hops"], [])
+                self.assertEqual(result["unresolved"], [])
+                self.assertFalse(result["truncated"])
+
+                shown = inventory_results.format_trace(data, "sheet-iso")
+                self.assertIn(f"sheet-iso（{status}）", shown)
+                self.assertIn("- なし", shown)
+
+                brief = inventory_results.build_ai_brief(data, "sheet-iso")
+                self.assertEqual(brief["nodes"], [{"ref": "n1", "kind": "spreadsheet"}])
+                self.assertEqual(brief["edges"], [])
+                self.assertEqual(brief["counts"]["checks"], 1)
+                self.assertEqual(brief["counts"]["checksOk"], ok)
+                self.assertEqual(brief["counts"]["checksNotOk"], 1 - ok)
+                self.assertEqual(brief["counts"]["checksMissingNodes"], 0)
+
+                zero = inventory_results.trace_result(data, "sheet-iso", max_depth=0)
+                self.assertEqual(zero["roots"], [root])
+                self.assertEqual(zero["visited"], {root})
+                self.assertFalse(zero["truncated"])
+                self.assertEqual(len(inventory_results.build_ai_brief(
+                    data, "sheet-iso", max_depth=0)["nodes"]), 1)
+
+    def test_trace_preserves_relation_check_only_root(self):
+        data = result_data(
+            relations=[],
+            relationChecks=[{"kind": "script", "id": "script-check-only",
+                             "status": "failed"}])
+        root = ("script", "script-check-only")
+        result = inventory_results.trace_result(data, "script-check-only")
+        self.assertTrue(result["found"])
+        self.assertEqual(result["roots"], [root])
+        self.assertEqual(result["visited"], {root})
+        self.assertEqual(result["hops"], [])
+        self.assertFalse(result["truncated"])
+
+        shown = inventory_results.format_trace(data, "script-check-only")
+        self.assertIn("script-check-only（failed）", shown)
+
+        brief = inventory_results.build_ai_brief(data, "script-check-only")
+        self.assertEqual(brief["nodes"], [{"ref": "n1", "kind": "script"}])
+        self.assertEqual(brief["edges"], [])
+        self.assertEqual(brief["counts"]["checks"], 1)
+        self.assertEqual(brief["counts"]["checksOk"], 0)
+        self.assertEqual(brief["counts"]["checksNotOk"], 1)
+        self.assertEqual(brief["counts"]["checksMissingNodes"], 0)
+        self.assertNotIn("script-check-only", json.dumps(brief))
+
+    def test_trace_parallel_same_direction_edges_are_not_cycle(self):
+        data = result_data(relations=[
+            {"fromKind": "script", "fromId": "script-gas", "relation": "openById",
+             "toKind": "spreadsheet", "toId": "sheet-target", "resolved": True},
+            {"fromKind": "script", "fromId": "script-gas", "relation": "readCandidate",
+             "toKind": "spreadsheet", "toId": "sheet-target", "resolved": True},
+        ])
+        result = inventory_results.trace_result(data, "script-gas")
+        self.assertEqual(
+            [(hop["edge"]["relation"], hop["node"][1], hop["depth"],
+              hop["repeated"], hop["cycle"]) for hop in result["hops"]],
+            [("openById", "sheet-target", 1, False, False),
+             ("readCandidate", "sheet-target", 1, True, False)])
+
+        shown = inventory_results.format_trace(data, "script-gas")
+        self.assertIn("--読み込み候補(readCandidate)-->", shown)
+        self.assertIn("到達済みのため展開しません", shown)
+        self.assertNotIn("循環のため展開しません", shown)
+
+        brief = inventory_results.build_ai_brief(data, "script-gas")
+        self.assertEqual(brief["counts"]["nodes"], 2)
+        self.assertEqual(brief["counts"]["edges"], 2)
+        self.assertEqual({edge["relation"] for edge in brief["edges"]},
+                         {"openById", "readCandidate"})
+        self.assertEqual(len({edge["to"] for edge in brief["edges"]}), 1)
+        self.assertNotIn("script-gas", inventory_results.format_ai_brief(
+            data, "script-gas"))
+        self.assertNotIn("sheet-target", inventory_results.format_ai_brief(
+            data, "script-gas"))
+
+        from_sheet = inventory_results.trace_result(data, "sheet-target")
+        self.assertEqual(
+            [(hop["direction"], hop["edge"]["relation"], hop["node"][1],
+              hop["repeated"], hop["cycle"]) for hop in from_sheet["hops"]],
+            [("upstream", "openById", "script-gas", False, False),
+             ("upstream", "readCandidate", "script-gas", True, False)])
+        sheet_shown = inventory_results.format_trace(data, "sheet-target")
+        self.assertIn("到達済みのため展開しません", sheet_shown)
+        self.assertNotIn("循環のため展開しません", sheet_shown)
+
+    def test_trace_merge_edges_are_not_cycle(self):
+        data = result_data(relations=[
+            {"fromKind": "spreadsheet", "fromId": "sheet-root", "relation": "IMPORTRANGE",
+             "toKind": "spreadsheet", "toId": "sheet-left", "resolved": True},
+            {"fromKind": "spreadsheet", "fromId": "sheet-root", "relation": "IMPORTRANGE",
+             "toKind": "spreadsheet", "toId": "sheet-right", "resolved": True},
+            {"fromKind": "spreadsheet", "fromId": "sheet-left", "relation": "IMPORTRANGE",
+             "toKind": "spreadsheet", "toId": "sheet-merged", "resolved": True},
+            {"fromKind": "spreadsheet", "fromId": "sheet-right", "relation": "IMPORTRANGE",
+             "toKind": "spreadsheet", "toId": "sheet-merged", "resolved": True},
+        ])
+        result = inventory_results.trace_result(data, "sheet-root")
+        self.assertEqual(
+            [(hop["fromNode"][1], hop["node"][1], hop["depth"],
+              hop["repeated"], hop["cycle"]) for hop in result["hops"]],
+            [("sheet-root", "sheet-left", 1, False, False),
+             ("sheet-root", "sheet-right", 1, False, False),
+             ("sheet-left", "sheet-merged", 2, False, False),
+             ("sheet-right", "sheet-merged", 2, True, False)])
+
+        shown = inventory_results.format_trace(data, "sheet-root")
+        self.assertIn("到達済みのため展開しません", shown)
+        self.assertNotIn("循環のため展開しません", shown)
+
+        brief = inventory_results.build_ai_brief(data, "sheet-root")
+        self.assertEqual(brief["counts"]["nodes"], 4)
+        self.assertEqual(brief["counts"]["edges"], 4)
+
+    def test_trace_directed_ring_is_cycle(self):
+        data = result_data(relations=[
+            {"fromKind": "spreadsheet", "fromId": "sheet-a", "relation": "IMPORTRANGE",
+             "toKind": "spreadsheet", "toId": "sheet-b", "resolved": True},
+            {"fromKind": "spreadsheet", "fromId": "sheet-b", "relation": "IMPORTRANGE",
+             "toKind": "spreadsheet", "toId": "sheet-c", "resolved": True},
+            {"fromKind": "spreadsheet", "fromId": "sheet-c", "relation": "IMPORTRANGE",
+             "toKind": "spreadsheet", "toId": "sheet-a", "resolved": True},
+        ])
+        result = inventory_results.trace_result(data, "sheet-a")
+        self.assertEqual(
+            [(hop["fromNode"][1], hop["toNode"][1], hop["node"][1],
+              hop["repeated"], hop["cycle"]) for hop in result["hops"]],
+            [("sheet-a", "sheet-b", "sheet-b", False, False),
+             ("sheet-c", "sheet-a", "sheet-c", False, False),
+             ("sheet-b", "sheet-c", "sheet-c", True, True)])
+
+        shown = inventory_results.format_trace(data, "sheet-a")
+        self.assertEqual(shown.count("循環のため展開しません"), 1)
+        self.assertNotIn("到達済みのため展開しません", shown)
+
+    def test_trace_same_book_tab_reference_is_not_cycle(self):
+        # 同一ブック内の別タブへの参照はブック単位では自己参照に見えるが，
+        # 別タブへの参照であり循環ではない．位置でタブが特定できない
+        # 構造JSON由来の参照も同じブック内の参照として扱う．
+        data = result_data(relations=[
+            {"fromKind": "spreadsheet", "fromId": "sheet-a", "relation": "reference",
+             "toKind": "spreadsheet", "toId": "sheet-a", "resolved": True,
+             "location": {"sheetId": 7, "cell": "A1", "targetSheetId": 9}},
+            {"fromKind": "spreadsheet", "fromId": "sheet-a", "relation": "reference",
+             "toKind": "spreadsheet", "toId": "sheet-a", "resolved": True},
+            {"fromKind": "spreadsheet", "fromId": "sheet-a", "relation": "IMPORTRANGE",
+             "toKind": "spreadsheet", "toId": "sheet-a", "resolved": True},
+        ])
+        result = inventory_results.trace_result(data, "sheet-a")
+        self.assertEqual(
+            [(hop["edge"]["relation"], hop["node"][1], hop["depth"],
+              hop["repeated"], hop["cycle"]) for hop in result["hops"]],
+            [("IMPORTRANGE", "sheet-a", 1, True, True),
+             ("reference", "sheet-a", 1, True, False),
+             ("reference", "sheet-a", 1, True, False)])
+
+        shown = inventory_results.format_trace(data, "sheet-a")
+        # 本当に自分を指すIMPORTRANGEだけが循環であり，別タブ参照は循環としない．
+        self.assertEqual(shown.count("循環のため展開しません"), 1)
+        self.assertEqual(shown.count("到達済みのため展開しません"), 2)
+
+        brief = inventory_results.build_ai_brief(data, "sheet-a")
+        self.assertEqual(brief["counts"]["nodes"], 1)
+        self.assertEqual(brief["counts"]["edges"], 2)
 
     def test_trace_truncated_only_when_unexplored_edge_remains(self):
         leaf = result_data(relations=[

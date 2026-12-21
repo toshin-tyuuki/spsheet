@@ -491,6 +491,44 @@ class RealGasLinksTest(unittest.TestCase):
         self.assertNotIn("SpreadsheetApp", json.dumps(rows))
 
 
+class ReceivedVsParseFailureTest(unittest.TestCase):
+    """詳細応答の受信と解析成功は別に記録する．本文・理由は例外にも残さない．"""
+
+    def test_parse_failure_after_receipt_is_marked_received(self):
+        transport = FakeTransport({"formId": "other", "linkedSheetId": SECRET})
+        with self.assertRaises(inventory.InventoryError) as caught:
+            inventory_fetch.fetch_links(transport, "form", "form-1")
+        self.assertTrue(getattr(caught.exception, "response_received", None))
+        self.assertNotIn(SECRET, str(caught.exception))
+
+    def test_transport_failure_is_marked_not_received(self):
+        transport = FakeTransport(error=RuntimeError(SECRET))
+        with self.assertRaises(inventory.InventoryError) as caught:
+            inventory_fetch.fetch_links(transport, "form", "form-1")
+        self.assertFalse(getattr(caught.exception, "response_received", None))
+        self.assertNotIn(SECRET, str(caught.exception))
+
+    def test_gas_parse_exception_after_receipt_is_marked_received(self):
+        module = types.ModuleType("spsheet_auto.inventory_links")
+
+        def boom(*_args, **_kwargs):
+            raise RuntimeError(SECRET)
+
+        module.gas_links = boom
+        response = {"scriptId": "script-1", "files": [{"source": SECRET}]}
+        with patch.dict(sys.modules, {"spsheet_auto.inventory_links": module}):
+            with self.assertRaises(inventory.InventoryError) as caught:
+                inventory_fetch.fetch_links(FakeTransport(response), "script", "script-1")
+        self.assertTrue(getattr(caught.exception, "response_received", None))
+        self.assertNotIn(SECRET, str(caught.exception))
+
+    def test_spreadsheet_bad_response_after_receipt_is_marked_received(self):
+        transport = FakeTransport({"spreadsheetId": "nope", "sheets": []})
+        with self.assertRaises(inventory.InventoryError) as caught:
+            inventory_fetch.fetch_links(transport, "spreadsheet", "sheet-self")
+        self.assertTrue(getattr(caught.exception, "response_received", None))
+
+
 class ValidationTest(unittest.TestCase):
     def test_bad_kind_and_id_raise_value_error_without_call(self):
         transport = FakeTransport({})

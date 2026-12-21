@@ -39,14 +39,20 @@ class _BadResponse(Exception):
     pass
 
 
-def _error(status=None):
+def _error(status=None, *, received=False):
     from .inventory import InventoryError
-    return InventoryError("Google APIへの接続に失敗しました．", status)
+    exc = InventoryError("Google APIへの接続に失敗しました．", status)
+    # 呼び出し側は，応答を受信した後の失敗と通信エラーを区別できる．
+    exc.response_received = bool(received)
+    return exc
 
 
 def _bad_response():
+    # 呼び出し側はすべて応答を受信した後の検証・解析で使う．
     from .inventory import InventoryError
-    return InventoryError("Google APIの応答を確認できません．")
+    exc = InventoryError("Google APIの応答を確認できません．")
+    exc.response_received = True
+    return exc
 
 
 def _validate_id(value):
@@ -389,7 +395,7 @@ def _script_links(transport, ident, parent_id, parent_kind):
             found = gas_links(ident, entry["source"], parent_id=parent_id, parent_kind=parent_kind)
         except Exception as exc:
             status = getattr(exc, "status", None)
-            raise _error(status if type(status) is int else None) from None
+            raise _error(status if type(status) is int else None, received=True) from None
         if not isinstance(found, list):
             raise _bad_response()
         for item in [*found, *_manifest_library_rows(entry["source"], ident)]:
@@ -414,8 +420,25 @@ def fetch_links(transport, kind, ident, *, parent_id=None, parent_kind=None):
     _validate_id(ident)
     _validate_parent(parent_id)
     _validate_parent(parent_kind)
-    if kind == "form":
-        return _form_links(transport, ident)
-    if kind == "spreadsheet":
-        return _spreadsheet_links(transport, ident)
-    return _script_links(transport, ident, parent_id, parent_kind)
+    if not callable(getattr(transport, "get_json", None)):
+        raise ValueError("接続の指定を確認できません．")
+    # 受信の記録は inventory 側の定義を共有し，受信後の失敗も区別できるよう残す．
+    from .inventory import _RecordingTransport
+    recording = _RecordingTransport(transport)
+    try:
+        if kind == "form":
+            return _form_links(recording, ident)
+        if kind == "spreadsheet":
+            return _spreadsheet_links(recording, ident)
+        return _script_links(recording, ident, parent_id, parent_kind)
+    except Exception as exc:
+        from .inventory import InventoryError
+        if isinstance(exc, InventoryError):
+            # 受信後の解析失敗と通信エラーを，本文を含めずに区別できるよう目印をそろえる．
+            exc.response_received = bool(
+                getattr(exc, "response_received", False) or recording.received)
+            raise
+        if recording.received:
+            # 受信後の解析例外は本文・理由を残さず応答確認の失敗として扱う．
+            raise _bad_response() from None
+        raise

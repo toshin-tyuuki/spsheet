@@ -500,7 +500,152 @@ class RelationsTest(unittest.TestCase):
         self.assertEqual(failed["script-standalone"]["error"], {"httpStatus": None})
         self.assertEqual(result["summary"]["relation_failed"], 2)
         self.assertEqual(result["summary"]["relation_fetched"], 1)
+        # モックがtransportを呼ばずに失敗した場合は未受信，成功した場合は受信・解析成功として区別する．
+        by_id = {c["id"]: c for c in result["relationChecks"] if c["kind"] == "script"}
+        self.assertEqual((by_id["script-bound"]["received"], by_id["script-bound"]["parsed"]),
+                         (False, False))
+        self.assertEqual(
+            (by_id["script-standalone"]["received"], by_id["script-standalone"]["parsed"]),
+            (False, False))
+        self.assertEqual(
+            (by_id["script-form-bound"]["received"], by_id["script-form-bound"]["parsed"]),
+            (True, True))
+        self.assertEqual(result["summary"]["relation_received"], 1)
+        self.assertEqual(result["summary"]["relation_parse_failed"], 0)
+        self.assertTrue(result["source"]["contentFetched"])
+        self.assertTrue(result["source"]["contentParsed"])
         self.assertNotIn("synthetic-secret", json.dumps(result, ensure_ascii=False))
+
+    def test_received_but_parse_failed_is_not_recorded_as_unfetched(self):
+        # GASの詳細応答を受信した後に本文の形が違う場合，取得済みだが解析失敗として残す．
+        class ParseFailTransport(FakeTransport):
+            def get_json(self, url, params):
+                if url.endswith("/projects/script-bound/content"):
+                    self.calls.append((url, dict(params)))
+                    return {"scriptId": "script-bound",
+                            "files": [{"source": "synthetic-secret-canary"}, {"name": "no-source"}]}
+                return super().get_json(url, params)
+
+        result = inventory.collect_inventory(
+            ParseFailTransport(), [], executions=False, now=NOW,
+            gas_ids=["script-bound"])
+        self.assertTrue(result["source"]["contentFetched"])
+        self.assertFalse(result["source"]["contentParsed"])
+        self.assertNotIn("セル値とソースは取得しません", result["source"]["note"])
+        self.assertIn("保存しません", result["source"]["note"])
+        checks = {c["id"]: c for c in result["relationChecks"] if c["kind"] == "script"}
+        self.assertEqual(checks["script-bound"]["status"], "failed")
+        self.assertEqual((checks["script-bound"]["received"],
+                          checks["script-bound"]["parsed"]), (True, False))
+        self.assertEqual(result["summary"]["relation_received"], 1)
+        self.assertEqual(result["summary"]["relation_parse_failed"], 1)
+        self.assertEqual(result["summary"]["relation_fetched"], 0)
+        self.assertEqual(result["summary"]["relation_failed"], 1)
+        self.assertNotIn("synthetic-secret-canary", json.dumps(result, ensure_ascii=False))
+
+    def test_communication_failure_is_not_recorded_as_received(self):
+        class CommFailTransport(FakeTransport):
+            def get_json(self, url, params):
+                if url.endswith("/projects/script-bound/content"):
+                    self.calls.append((url, dict(params)))
+                    raise inventory.InventoryError("synthetic-secret-comm", 503)
+                return super().get_json(url, params)
+
+        result = inventory.collect_inventory(
+            CommFailTransport(), [], executions=False, now=NOW,
+            gas_ids=["script-bound"])
+        self.assertFalse(result["source"]["contentFetched"])
+        self.assertFalse(result["source"]["contentParsed"])
+        self.assertIn("セル値とソースは取得しません", result["source"]["note"])
+        checks = {c["id"]: c for c in result["relationChecks"] if c["kind"] == "script"}
+        self.assertEqual(checks["script-bound"]["status"], "failed")
+        self.assertEqual(checks["script-bound"]["error"], {"httpStatus": 503})
+        self.assertEqual((checks["script-bound"]["received"],
+                          checks["script-bound"]["parsed"]), (False, False))
+        self.assertEqual(result["summary"]["relation_received"], 0)
+        self.assertEqual(result["summary"]["relation_parse_failed"], 0)
+        self.assertNotIn("synthetic-secret-comm", json.dumps(result, ensure_ascii=False))
+
+    def test_seam_failure_after_receipt_is_recorded_as_received(self):
+        # _fetch_links側の実装が受信後に例外を出したときも，受信済みとして残す．
+        def fake_fetch(transport, _kind, _ident, *, parent_id=None, parent_kind=None):
+            transport.get_json(
+                "https://script.googleapis.com/v1/projects/script-bound", {})
+            raise ValueError("synthetic-secret-after-receive")
+
+        with patch.object(inventory, "_fetch_links", fake_fetch):
+            result = inventory.collect_inventory(
+                FakeTransport(), [], executions=False, now=NOW,
+                gas_ids=["script-bound"])
+        self.assertTrue(result["source"]["contentFetched"])
+        self.assertFalse(result["source"]["contentParsed"])
+        checks = {c["id"]: c for c in result["relationChecks"] if c["kind"] == "script"}
+        self.assertEqual(checks["script-bound"]["status"], "failed")
+        self.assertEqual((checks["script-bound"]["received"],
+                          checks["script-bound"]["parsed"]), (True, False))
+        self.assertEqual(result["summary"]["relation_received"], 1)
+        self.assertEqual(result["summary"]["relation_parse_failed"], 1)
+        self.assertNotIn("synthetic-secret-after-receive",
+                         json.dumps(result, ensure_ascii=False))
+
+    def test_not_executed_target_is_not_recorded_as_received(self):
+        def no_fetch(*_a, **_k):
+            raise AssertionError("must not fetch with --max-targets 0")
+
+        with patch.object(inventory, "_fetch_links", no_fetch):
+            result = inventory.collect_inventory(
+                FakeTransport(), [], executions=False, now=NOW, max_targets=0,
+                gas_ids=["script-bound"])
+        self.assertFalse(result["source"]["contentFetched"])
+        self.assertFalse(result["source"]["contentParsed"])
+        self.assertIn("セル値とソースは取得しません", result["source"]["note"])
+        checks = {c["id"]: c for c in result["relationChecks"] if c["kind"] == "script"}
+        self.assertEqual(checks["script-bound"]["status"], "not_processed")
+        self.assertEqual((checks["script-bound"]["received"],
+                          checks["script-bound"]["parsed"]), (False, False))
+        self.assertEqual(result["summary"]["relation_received"], 0)
+        self.assertEqual(result["summary"]["relation_parse_failed"], 0)
+
+    def test_partial_success_separates_received_parsed_and_failed(self):
+        class MixedTransport(FakeTransport):
+            def get_json(self, url, params):
+                if url.endswith("/projects/script-bound/content"):
+                    self.calls.append((url, dict(params)))
+                    return {"scriptId": "script-bound", "files": [{"name": "no-source"}]}
+                if "/forms/form-b" in url:
+                    self.calls.append((url, dict(params)))
+                    return {"formId": "synthetic-secret-canary"}
+                if url.endswith("/spreadsheets/sheet-b"):
+                    self.calls.append((url, dict(params)))
+                    raise inventory.InventoryError("synthetic", 503)
+                if "/forms/form-a" in url:
+                    self.calls.append((url, dict(params)))
+                    return {"formId": "form-a", "linkedSheetId": "sheet-a"}
+                return super().get_json(url, params)
+
+        result = inventory.collect_inventory(
+            MixedTransport(), [], executions=False, now=NOW,
+            form_ids=["form-a", "form-b"], sheet_ids=["sheet-b"],
+            gas_ids=["script-bound"])
+        self.assertTrue(result["source"]["contentFetched"])
+        self.assertTrue(result["source"]["contentParsed"])
+        self.assertNotIn("セル値とソースは取得しません", result["source"]["note"])
+        self.assertIn("保存しません", result["source"]["note"])
+        by_key = {(c["kind"], c["id"]): c for c in result["relationChecks"]
+                  if c["kind"] in ("form", "spreadsheet", "script")}
+        self.assertEqual((by_key[("form", "form-a")]["received"],
+                          by_key[("form", "form-a")]["parsed"]), (True, True))
+        self.assertEqual((by_key[("form", "form-b")]["received"],
+                          by_key[("form", "form-b")]["parsed"]), (True, False))
+        self.assertEqual((by_key[("spreadsheet", "sheet-b")]["received"],
+                          by_key[("spreadsheet", "sheet-b")]["parsed"]), (False, False))
+        self.assertEqual((by_key[("script", "script-bound")]["received"],
+                          by_key[("script", "script-bound")]["parsed"]), (True, False))
+        self.assertEqual(result["summary"]["relation_received"], 3)
+        self.assertEqual(result["summary"]["relation_parse_failed"], 2)
+        self.assertEqual(result["summary"]["relation_fetched"], 1)
+        self.assertEqual(result["summary"]["relation_failed"], 3)
+        self.assertNotIn("synthetic-secret-canary", json.dumps(result, ensure_ascii=False))
 
     def test_structure_json_edges_and_failure(self):
         def fake_structure(path):
@@ -532,7 +677,11 @@ class RelationsTest(unittest.TestCase):
         self.assertEqual(checks[str(good)]["status"], "ok")
         self.assertEqual(checks[str(good)]["relationCount"], 2)
         self.assertEqual(result["summary"]["structure_failed"], 1)
+        # 構造JSONはオフライン解析なので，未受信だが解析成否は区別する．
+        self.assertEqual((checks[str(good)]["received"], checks[str(good)]["parsed"]),
+                         (False, True))
         self.assertFalse(result["source"]["contentFetched"])
+        self.assertFalse(result["source"]["contentParsed"])
         self.assertIn("構造JSONから参照を抽出しました", result["source"]["note"])
         self.assertIn("セル値とソースは取得しません", result["source"]["note"])
         self.assertNotIn("synthetic-secret-structure",

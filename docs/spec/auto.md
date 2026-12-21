@@ -31,7 +31,7 @@ spsheet の `spsheet-auto` は人が用途別に起動する．管理画面と�
 
 [棚卸し](../user/inventory.md)では，フォームの回答先（`forms.body.readonly`）とスプレッドシートの数式（`spreadsheets.readonly`）を対象指定時だけ読み取る．GASの親は `parentId` で照合する．実行履歴の候補名から親やIDを推定しない．`--script-id` だけではソースを取得しない．
 
-`relations` に参照元と参照先の種別・ID，関係の種類，解決状態を記録する．`relationChecks` は対象ごとの成否と未処理の理由を示す．`--trace` は両方向に関係をたどる．`--ai-brief` の出力ではIDをその出力内だけの連番に置き換え，名前，保存先，生の数式やソース，エラー詳細を含めない．人が確認した範囲だけを別途共有する．〔コード: auto/inventory.py，auto/inventory_fetch.py，auto/inventory_links.py，auto/inventory_candidates.py，auto/inventory_results.py〕
+`relations` に参照元と参照先の種別・ID，関係の種類，解決状態を記録する．`relationChecks` は対象ごとの受信（`received`），解析（`parsed`），未処理の理由を示す．`source.contentFetched` はGoogleから詳細応答を1件以上受信したこと，`source.contentParsed` はそのうち1件以上の解析に成功したことを示す．ローカルの構造JSONはこの集計に含めない．`--trace` は両方向に関係をたどる．確定した関係がない既知の起点も残し，同方向の複数の参照や経路の合流だけでは循環と判定しない．`--ai-brief` の出力ではIDをその出力内だけの連番に置き換え，名前，保存先，生の数式やソース，エラー詳細を含めない．人が確認した範囲だけを別途共有する．〔コード: auto/inventory.py，auto/inventory_fetch.py，auto/inventory_links.py，auto/inventory_candidates.py，auto/inventory_results.py〕
 
 管理画面の補助機能はいずれも自動送信や自動確定を行わない．〔コード: auto/cli.py の run_local_environment_checks・dashboard，auto/dashboard_data.py の diagnostic_text・compare_unresolved_write，auto/diagnostics.py，core/receiver.py，auto/server.py〕
 

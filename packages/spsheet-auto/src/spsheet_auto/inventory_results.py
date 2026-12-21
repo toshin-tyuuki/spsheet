@@ -131,6 +131,25 @@ def _is_resolved(entry):
     return entry.get("resolved") is True and bool(entry.get("toId"))
 
 
+def _is_same_book_tab_reference(entry):
+    """同一ブック内の別タブへの参照か．ブック単位では自己参照に見えるだけである．
+
+    位置でタブが特定できない参照は，生成側が同じブック内の参照として
+    出すものだけなので別タブ参照として扱う．両タブが同一と分かる場合だけ除く．
+    """
+    if entry.get("relation") != "reference":
+        return False
+    source, dest = _edge_nodes(entry)
+    if source != dest or source[0] != "spreadsheet" or not source[1]:
+        return False
+    location = entry.get("location") if isinstance(entry.get("location"), dict) else {}
+    sheet_id, target_sheet_id = location.get("sheetId"), location.get("targetSheetId")
+    if type(sheet_id) is int and type(target_sheet_id) is int \
+            and sheet_id == target_sheet_id:
+        return False
+    return True
+
+
 def _relation_text(entry):
     source, target = _edge_nodes(entry)
     relation = entry.get("relation") if isinstance(entry.get("relation"), str) else ""
@@ -371,6 +390,9 @@ def _known_nodes(data):
         for node in _edge_nodes(entry):
             if node[1]:
                 known.setdefault(node[1], node)
+    for check in _relation_checks(data):
+        if check["id"]:
+            known.setdefault(check["id"], (check["kind"], check["id"]))
     return known
 
 
@@ -379,20 +401,26 @@ def trace_result(data, target_id, *, max_depth=None):
 
     下流だけ・上流だけを別に歩かず，1つの幅優先走査で両方向の隣接辺を
     辿るため，途中で向きが切り替わる経路も追える．表示用 hops と匿名
-    ブリーフは同じ走査結果を使う．各関係は1回だけ記録する．木を辿った
-    先から戻る逆辺は記録済みとして跳ばすため循環として扱わない．到達
-    済みノードへ向かう未記録の辺だけを ``repeated`` とする．辺は参照・
-    結び付きの方向であり，データ流とは限らない．max_depth は辺の段数
-    で，None は到達できる限り（循環で止まるまで）辿る．上限に達しても
-    実際に未探索の辺が無い限り truncated は False とし，上限の外に
-    ある未解決の関係は unresolved へ入れない．結果は
-    {found, roots, hops, unresolved, truncated, depth_of} を返す．
+    ブリーフは同じ走査結果を使う．各関係は1回だけ記録する．確定した
+    辺が無くても，未解決の関係の起点，一覧にだけある孤立ノード，関係の
+    確認記録にだけあるIDを roots と visited に残すため，段数0でも起点
+    は消えない．木を辿った先から戻る逆辺は記録済みとして跳ばす．到達
+    済みノードへ向かう未記録の辺を ``repeated`` とする．そのうち辺の
+    向きに沿って戻れる場合だけ ``cycle`` とし，同一方向の並行辺や合流，
+    同一ブック内の別タブへの参照は循環ではなく到達済みとして扱う．
+    辺は参照・結び付きの方向であり，
+    データ流とは限らない．max_depth は辺の段数で，None は到達できる
+    限り（循環で止まるまで）辿る．上限に達しても実際に未探索の辺が
+    無い限り truncated は False とし，上限の外にある未解決の関係は
+    unresolved へ入れない．結果は {found, roots, hops, unresolved,
+    truncated, depth_of} を返す．
     """
     if max_depth is not None and max_depth < 0:
         raise ValueError("段数は0以上で指定してください．")
     target = str(target_id)
     relations = _relations(data)
     adjacency = {}
+    directed = {}
     unresolved_sources = set()
     for index, entry in enumerate(relations):
         source, dest = _edge_nodes(entry)
@@ -403,6 +431,8 @@ def trace_result(data, target_id, *, max_depth=None):
             continue
         adjacency.setdefault(source, []).append((index, entry, dest, "downstream"))
         adjacency.setdefault(dest, []).append((index, entry, source, "upstream"))
+        if _is_resolved(entry):
+            directed.setdefault(source, []).append((index, dest))
 
     def edge_key(item):
         index, entry, other, direction = item
@@ -411,9 +441,33 @@ def trace_result(data, target_id, *, max_depth=None):
 
     for edges in adjacency.values():
         edges.sort(key=edge_key)
-    roots = sorted([node for node in adjacency if node[1] == target],
-                   key=lambda node: (node[0] or "", node[1]))
     known = _known_nodes(data)
+    root_nodes = {node for node in adjacency if node[1] == target}
+    root_nodes.update(node for node in unresolved_sources if node[1] == target)
+    if not root_nodes and target in known:
+        root_nodes.add(known[target])
+    roots = sorted(root_nodes, key=lambda node: (node[0] or "", node[1]))
+
+    def has_directed_return(entry, index):
+        """辺の向きに沿って先から元へ戻れる場合だけ，真の循環とする．"""
+        if not _is_resolved(entry):
+            return False
+        source, dest = _edge_nodes(entry)
+        if source == dest:
+            # 同一ブック内の別タブへの参照は，ブック単位の循環ではない．
+            return not _is_same_book_tab_reference(entry)
+        pending, seen = [dest], {dest}
+        while pending:
+            current = pending.pop()
+            for edge_index, nxt in directed.get(current, []):
+                if edge_index == index:
+                    continue
+                if nxt == source:
+                    return True
+                if nxt not in seen:
+                    seen.add(nxt)
+                    pending.append(nxt)
+        return False
 
     hops = []
     visited = set(roots)
@@ -437,10 +491,12 @@ def trace_result(data, target_id, *, max_depth=None):
                 if index in recorded:
                     continue
                 recorded.add(index)
+                repeated = other in visited
                 hops.append({"direction": direction, "depth": depth, "edge": entry,
                              "fromNode": _edge_nodes(entry)[0],
                              "toNode": _edge_nodes(entry)[1],
-                             "node": other, "repeated": other in visited})
+                             "node": other, "repeated": repeated,
+                             "cycle": repeated and has_directed_return(entry, index)})
                 if other not in visited:
                     visited.add(other)
                     depth_of[other] = depth
@@ -473,6 +529,17 @@ def format_trace(data, target_id, *, max_depth=None):
     lines = [f"追跡「{target_id}」: {head}",
              "注記　辺は参照・結び付きの方向です．IMPORTRANGEのデータは参照先から参照元へ流れ，"
              "boundToは入出力ではありません．"]
+    root_set = set(result["roots"])
+    root_checks, seen_checks = [], set()
+    for check in _relation_checks(data):
+        key = (check["kind"], check["id"], check["status"])
+        if (check["kind"], check["id"]) in root_set and key not in seen_checks:
+            seen_checks.add(key)
+            root_checks.append(check)
+    if root_checks:
+        lines.append("起点の確認:")
+        lines.extend(f"- {_node_text((check['kind'], check['id']))}"
+                     f"（{check['status'] or '状態不明'}）" for check in root_checks)
     if max_depth == 0:
         lines.append("段数0のため辿りませんでした．")
         return "\n".join(lines)
@@ -481,8 +548,11 @@ def format_trace(data, target_id, *, max_depth=None):
         entry, direction = hop["edge"], hop["direction"]
         relation = entry.get("relation") if isinstance(entry.get("relation"), str) else ""
         text = "  " * hop["depth"] + f"- {_relation_text(entry)}"
-        extras = [part for part in (_flow_note(relation, direction),
-                                    "循環のため展開しません" if hop["repeated"] else "") if part]
+        repeat_note = ""
+        if hop["repeated"]:
+            repeat_note = ("循環のため展開しません" if hop.get("cycle")
+                           else "到達済みのため展開しません")
+        extras = [part for part in (_flow_note(relation, direction), repeat_note) if part]
         return text + (f"（{'，'.join(extras)}）" if extras else "")
 
     for direction, title in (("upstream", "上流（このIDを指す辺の元）:"),

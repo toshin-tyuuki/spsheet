@@ -264,6 +264,19 @@ def fetch_script_project(transport, script_id, *, executions=True):
     return record
 
 
+class _RecordingTransport:
+    """詳細GETが値を返したことだけを覚える．本文は覚えない．"""
+
+    def __init__(self, transport):
+        self._transport = transport
+        self.received = False
+
+    def get_json(self, url, params):
+        result = self._transport.get_json(url, params)
+        self.received = True
+        return result
+
+
 def _fetch_links(transport, kind, ident, *, parent_id=None, parent_kind=None):
     """関連詳査を別担当の inventory_fetch へ委ねる（遅延importで循環を避ける）．"""
     import importlib
@@ -530,6 +543,7 @@ def collect_inventory(transport, script_ids, *, executions=True, now=None, progr
             "driveCorpora": "allDrives",
             "incompleteSearch": incomplete_search,
             "contentFetched": False,
+            "contentParsed": False,
             "note": "ID，名前，親，共有ドライブと更新時刻だけを記録します．セル値とソースは取得しません．",
         },
         "spreadsheets": spreadsheets,
@@ -610,6 +624,7 @@ def collect_inventory(transport, script_ids, *, executions=True, now=None, progr
     projects_by_id = {project["scriptId"]: project for project in projects}
     relation_checks = []
     relation_fetched = relation_failed = relation_not_processed = 0
+    relation_received = relation_parse_failed = 0
     source_allowed = bool(gas_ids or all_gas)
     to_fetch = targets if max_targets is None else targets[:max_targets]
     for index, target in enumerate(to_fetch, 1):
@@ -619,7 +634,7 @@ def collect_inventory(transport, script_ids, *, executions=True, now=None, progr
             relation_not_processed += 1
             relation_checks.append({
                 "kind": kind, "id": ident, "status": "not_processed",
-                "reason": "gas_not_specified"})
+                "reason": "gas_not_specified", "received": False, "parsed": False})
             if progress:
                 progress("relation", index, len(to_fetch))
             continue
@@ -632,35 +647,48 @@ def collect_inventory(transport, script_ids, *, executions=True, now=None, progr
                     parent_kind = "form"
                 elif parent_id in sheets_by_id:
                     parent_kind = "spreadsheet"
+        recording = _RecordingTransport(transport)
+        fetch_returned = False
         try:
-            raw_edges = _fetch_links(transport, kind, ident,
+            raw_edges = _fetch_links(recording, kind, ident,
                                      parent_id=parent_id, parent_kind=parent_kind)
+            fetch_returned = True
             if not isinstance(raw_edges, list):
                 raise ValueError("関連の応答を確認できません．")
         except (InventoryError, ValueError) as exc:
+            # 通信エラーと，受信後の解析失敗を区別する．例外の本文は記録しない．
+            received = bool(getattr(exc, "response_received", False)
+                            or recording.received or fetch_returned)
             relation_failed += 1
+            if received:
+                relation_received += 1
+                relation_parse_failed += 1
             relation_checks.append({
                 "kind": kind, "id": ident, "status": "failed",
-                "error": {"httpStatus": getattr(exc, "status", None)}})
+                "error": {"httpStatus": getattr(exc, "status", None)},
+                "received": received, "parsed": False})
         else:
             relation_fetched += 1
+            relation_received += 1
             added = sum(1 for raw in raw_edges if add_edge(raw))
             relation_checks.append({
-                "kind": kind, "id": ident, "status": "ok", "relationCount": added})
+                "kind": kind, "id": ident, "status": "ok", "relationCount": added,
+                "received": True, "parsed": True})
         if progress:
             progress("relation", index, len(to_fetch))
     for target in targets[len(to_fetch):]:
         relation_not_processed += 1
         relation_checks.append({
             "kind": target["kind"], "id": target["id"], "status": "not_processed",
-            "reason": "max_targets"})
+            "reason": "max_targets", "received": False, "parsed": False})
     # 単独GAS（Drive上のスクリプトファイルで未指定のもの）は候補として残す．
     relation_candidates = 0
     for entry in script_files:
         if entry["id"] in supplied or ("script", entry["id"]) in target_keys:
             continue
         relation_candidates += 1
-        relation_checks.append({"kind": "script", "id": entry["id"], "status": "candidate"})
+        relation_checks.append({"kind": "script", "id": entry["id"], "status": "candidate",
+                                "received": False, "parsed": False})
     structure_failed = structure_ok = 0
     for path in structure_jsons:
         try:
@@ -671,27 +699,37 @@ def collect_inventory(transport, script_ids, *, executions=True, now=None, progr
             structure_failed += 1
             relation_checks.append({
                 "kind": "structure", "id": str(path), "status": "failed",
-                "error": {"httpStatus": getattr(exc, "status", None)}})
+                "error": {"httpStatus": getattr(exc, "status", None)},
+                "received": False, "parsed": False})
         else:
             structure_ok += 1
             added = sum(1 for raw in raw_edges if add_edge(raw))
             relation_checks.append({
                 "kind": "structure", "id": str(path), "status": "ok",
-                "relationCount": added})
+                "relationCount": added, "received": False, "parsed": True})
     edges.sort(key=_edge_key)
     result["forms"] = forms
     result["relations"] = edges
     result["relationChecks"] = relation_checks
     result["source"]["relationsEnabled"] = True
-    # contentFetchedとnoteは，実際に詳査できた内容へ合わせる．
-    # 構造JSONだけの場合はオフラインで読んだだけなので，Google側の取得とは区別する．
-    detail_fetched = relation_fetched > 0
-    result["source"]["contentFetched"] = detail_fetched
-    if detail_fetched or structure_ok:
+    # 受信と解析成功を別々に記録する．contentFetchedは実際に詳細応答を受信したこと，
+    # contentParsedはそのうち少なくとも1対象の解析に成功したことを表す．
+    # 構造JSONだけの場合はオフラインで読んだだけなので，Google側の受信とは区別する．
+    detail_received = relation_received > 0
+    detail_parsed = relation_fetched > 0
+    result["source"]["contentFetched"] = detail_received
+    result["source"]["contentParsed"] = detail_parsed
+    if detail_received or structure_ok:
         sentences = ["ID，名前，親，共有ドライブと更新時刻を記録します．"]
-        if detail_fetched:
+        if detail_parsed:
             sentences.append(
                 "明示指定された対象の関連を解析するために内容を参照しましたが，"
+                "セル値・数式・ソース本文は保存しません．")
+            if relation_parse_failed:
+                sentences.append("受信後に解析できなかった対象があります．")
+        elif detail_received:
+            sentences.append(
+                "明示指定された対象の内容を受信しましたが，解析できなかったものがあります．"
                 "セル値・数式・ソース本文は保存しません．")
         else:
             sentences.append("セル値とソースは取得しません．")
@@ -707,6 +745,8 @@ def collect_inventory(transport, script_ids, *, executions=True, now=None, progr
             1 for edge in edges if edge["relation"] == "boundTo" and edge["resolved"]),
         "relation_targets": len(targets),
         "relation_fetched": relation_fetched,
+        "relation_received": relation_received,
+        "relation_parse_failed": relation_parse_failed,
         "relation_failed": relation_failed,
         "relation_not_processed": relation_not_processed,
         "relation_candidates": relation_candidates,
