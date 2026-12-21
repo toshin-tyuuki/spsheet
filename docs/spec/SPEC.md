@@ -7,7 +7,7 @@ profile: system
 mode: analysis
 status: draft
 created: 2026-12-17
-updated: 2026-12-21
+updated: 2026-12-22
 settings: ../../spec-settings.yaml
 requirements: []
 scope:
@@ -195,8 +195,8 @@ flowchart LR
 | 参照・Sheets | メタデータ・グリッドの取得，一括更新 |〔コード: core/google.py，read/structure.py，write/changes.py〕|
 | 参照・GAS | 共有と変更候補はファイル連携で行い，Apps Script APIでソースの取得・反映・実行はしない．棚卸しコマンドだけが，人のOAuthログインでプロジェクトのメタデータと実行記録を読み取る（`script.projects.readonly`，`script.metrics`，`script.processes`） |〔資料: [GAS設計](../developer/gas.md)，冒頭，2026-12-17〕〔コード: auto/inventory.py の SCOPES〕|
 | 参照・Google Drive | 棚卸しコマンドが，人のOAuthログインでファイルのメタデータだけを一覧にする（`drive.metadata.readonly`） |〔コード: auto/inventory.py の DRIVE_BASE・BASE_SCOPES〕|
-| 被参照・実行AI | 設定された実行前フックでの操作判定，取得依頼，変更案，機械向け結果 |〔コード: core/guard.py〕〔資料: [依頼結果](../operator/results.md)，AGENTS.md，2026-12-17〕|
-| 被参照・人 | 確認画面，管理，照合，再確認 |〔資料: [運用](../user/auto.md)，[変更](../user/write.md)，2026-12-17〕|
+| 被参照・実行AI | 設定された実行前フックでの操作判定，取得依頼，変更案，取り消しの確認依頼，機械向け結果 |〔コード: core/guard.py，write/cli.py〕〔資料: [依頼結果](../operator/results.md)，AGENTS.md，2026-12-17〕|
+| 被参照・人 | 確認画面，管理，照合，再確認，取り消しと記録の削除 |〔資料: [運用](../user/auto.md)，[変更](../user/write.md)，2026-12-22〕|
 | 被参照・保守スクリプト | 履歴DBの移行はDBの場所，排他制御，現行スキーマの雛形を利用する．画面見本の生成は各パッケージの画面や処理を直接呼び出す |〔コード: scripts/migrate_history.py，scripts/sample_ui.py〕|
 
 ## 8. ファイル相関表
@@ -213,6 +213,7 @@ spsheet の機能を変更するときは，次の経路に沿って呼び出し
 | 共有形式・仮名 |〔コード: read/redact.py → read/cell_selection.py → read/cell_exports.py → write/changes.py，auto/cli.py〕| 形式の版，決定的仮名と移出入（読み取り専用解決・非上書き），ブック，ハッシュ，照合用範囲 |
 | 案件・ローカル保存先 |〔コード: core/projects.py → core/access.py，read/publication.py，read/cell_exports.py，read/gas.py〕| 案件内のリンク拒否，履歴・ロック・ログのハードリンク拒否，配置先とGAS取込先のパス検査 |
 | AI操作の実行前判定 |〔コード: core/guard.py → core/guard_syntax.py，core/protection.py〕| イベント解釈，構文解析，保護パス・人専用操作の拒否，判定不能時の拒否，モード別の境界，棚卸しコマンドの実行と棚卸しモジュールのインライン実行（両モード），既定名の結果ファイル・認証情報の拒否（フック検査の範囲）．依頼引数（`--reason`，`--request-detail`）の表が実装と一致するか |
+| 適用後の取り消し |〔コード: core/access.py → write/undo.py → write/undo_flow.py → write/engine.py，auto/cli.py〕| BR-029．保存期限・容量，競合時の停止，AIに返す情報，元の記録を削除する時点 |
 | 変更案の操作・却下 |〔コード: write/changes.py → write/engine.py → write/sheet_review.py → write/approval.py → core/google.py，auto/cli.py〕| 権限分類，承認単位（グループと照合キーはロック外で準備し，送信直前はDBを再照合），却下記録，送信内容，応答検査．Sheetsの却下は，確認後に下部ボタンでは選択中の変更だけ・行ボタンではその変更だけを対象に記録し，確認をやめれば却下もAIへのメッセージも記録しないか．列18,278・ブック総セル1,000万をバックアップ複製込みの送信順に検査し，バックアップ名が既存タブ・提案の新規タブと衝突しないか，確認表示まで同じコンパイル結果を使うか．既存値は用途に必要な項目だけを保持し，送信直前の照合は生の取得値から作る固定長のダイジェストで行い，保持しない項目の変化も検出するか（`tests/test_sheets_write_audit.py`） |
 | GAS共有時のファイル形式 |〔コード: read/gas.py → read/gas_redact.py，read/gas_records.py → write/gas.py〕| 部分共有，共有した版と原本の対応，却下記録，候補の配置結果．変更案の受理時に共有元と仮名生成情報を読み取り専用で照合し，未共有なら登録を作らず拒否するか．共有時に詳細表示したブックの集合は実行側の非公開記録にだけ保存し，共有manifestには形式識別子だけを置くか．形式識別子と記録が一致しない場合や旧形式の共有は，開示範囲を推測せず止めて再共有を求めるか．確認開始から候補確定まで，詳細表示した参照先の設定版の変化で止まるか．候補の実体と記録用ハッシュを同じ生成結果から作り，配置の失敗・結果不明時は既存の配置と復旧用の複製を残すか．静的テンプレートも通常の文字列と同じ開示判定を使うか |
 | セル確認・構造開示 |〔コード: read/cell_fetch.py，read/cell_search.py，read/cell_search_panel.py，read/cell_selection.py，read/review_cells_logic.py → read/review_cells.py，read/execution.py，read/structure_disclosure.py〕| 可視範囲を覆うタイルを検索・先読みより先に読むか，検索提案は共有候補を変えず一致行の指定列だけを通常の選択経路で追加するか，一括追加中の値更新でも提案座標の仮名化を保つか，取得と開示画面がTk非依存でimportできるか（`tests/test_cell_review_headless.py`） |
@@ -289,6 +290,7 @@ spsheet が依頼を受け付けてから結果を返すまでの判定条件を
 | BR-021 | 受信結果の扱い | 依頼の送信開始後に切断した場合や応答の整合性を確認できない場合は結果不明として扱う | 結果不明を返し自動再送しない | 転送部・運用 |〔コード: core/receiver.py〕|
 | BR-022 | 却下と見送り再送 | 人が却下した操作・取得は解除されるまで再依頼・送信・出力させず，見送り済みの変更案は継続許可があっても再確認画面を開く（禁止・却下でも既存共有の照合は妨げず，新たな取得・共有だけを止める） | 全却下は停止，一部却下は残りを確認対象とする | 実行側・履歴DB |〔コード: core/access.py，read/execution.py，write/engine.py，write/gas.py〕|
 | BR-024 | AI操作の実行前保護 | 対応するツールイベントを保護方針に照らし，認証・許可・履歴・個人保存領域へのアクセス，API直接通信，人専用操作，保護対象書換えを拒否する（通常モードでは本体・フック変更も拒否） | 構文解析不能・未対応・解析異常時は拒否．サンドボックスではなく未到達操作は防がない | 実行前フック・運用モード |〔コード: core/guard.py，core/guard_syntax.py，core/protection.py〕|
+| BR-029 | 適用済みの変更の取り消し | 既存タブの値・数式・メモだけを変更し，全対象を復元できる場合に限り，人が一括で承認する．AIは元の依頼番号で確認を依頼できるが，元の値や差分は受け取れない | 記録がない場合，期限切れ，承認後の記録の変更，復元対象の競合があれば全件を停止する | 実行側・確認画面・送信直前 |〔ヒアリング〕〔コード: write/undo_flow.py，write/undo.py，write/engine.py，write/sheet_review.py〕|
 
 次の4件は不変条件ではなく実装・運用上の仕様へ分離した（旧番号は再利用しない）．
 
@@ -312,6 +314,8 @@ BR-022 のSheets却下は，確認画面で対象と解除方法を確認して�
 | 調査依頼・共有結果の利用 | 条件付き | ○ |〔資料: AGENTS.md，2026-12-17〕|
 | セルの開示決定・変更の手動承認 | × | ○ |〔資料: AGENTS.md，2026-12-17〕|
 | 変更案作成・送信指定 | 条件付き | 条件付き |〔資料: docs/operator/write.md，2026-12-17〕|
+| 取り消しの確認依頼 | 条件付き | ○ | BR-029〔コード: write/cli.py，auto/cli.py〕|
+| 取り消しの承認・取り消し記録の個別削除 | × | ○ | BR-029〔コード: write/engine.py，auto/cli.py〕|
 | 再確認・受信開始・許可管理 | × | ○ |〔資料: AGENTS.md，2026-12-17〕|
 | 棚卸しの実行・結果と認証情報の取扱い | × | ○ |〔資料: docs/user/inventory.md，docs/developer/hooks.md，2026-12-19〕|
 | 本ツールからGAS原本を直接更新 | × | × |〔資料: docs/developer/gas.md，2026-12-17〕|
@@ -432,3 +436,4 @@ spsheet 本体の変更履歴は [CHANGELOG](../../CHANGELOG.md) を参照する
 | 2026-12-21 | なし | GAS共有の権限移行手順，配置前後の検査と時間切れの扱いを反映し，Q-011〜Q-013を解決 | Codex |
 | 2026-12-21 | なし | 構造自動と登録行タブ名の独立化，手動セルとGASの詳細表示の今回限り，GASの非公開記録と旧形式の再現判定，Sheets却下の確認後の記録，履歴の件数と絞り込みの意味を本編と分冊へ反映 | Muse Ember |
 | 2026-12-21 | なし | 上限の廃止と登録範囲のタブ名の扱い，棚卸しコマンドとGoogle Drive・Apps Script APIの参照，確認画面の共通の終了操作と理由表示，追加モジュール（`task_shell`，`dashboard_data`，`gas_records`，`review_cells_logic`）を反映．変更されたファイルへの行番号参照を外し，用語を画面表示（「AIへのメッセージ」）にそろえた | Claude |
+| 2026-12-22 | なし | v1.0.0の取り消し（BR-029），変更案の追加操作，履歴と受信処理，Pythonの参照解析，合成試験の範囲を更新 | Codex |

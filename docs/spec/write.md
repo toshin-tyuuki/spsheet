@@ -6,7 +6,7 @@ profile: system
 mode: analysis
 status: draft
 created: 2026-12-17
-updated: 2026-12-21
+updated: 2026-12-22
 settings: ../../spec-settings.yaml
 unit: write
 ---
@@ -16,11 +16,11 @@ unit: write
 [本編](SPEC.md)の「モジュール詳細」の分冊．出所の短縮パスは「ファイル・コンポーネント一覧」，BR番号は「業務ルールと権限」を参照する．
 
 ## 1. 提案ファイルと実行経路
-
-`plan --request-undo` は適用済みの依頼番号を指定する[取り消し専用の経路](#適用した変更の取り消し)である．下書きや出力先を指定せず，通常の提案ファイルの作成・送信とは併用できない．
 <!-- section: write-input -->
 
-[cli.main](../../packages/spsheet-write/src/spsheet_write/cli.py) は `plan` で提案を検査して保存する．送信を指定した場合は続けて `send` を実行する．`--send-for-review` を指定すると，自動適用を許可した操作も人が確認する．`review` は提案をオフラインで表示し，`apply` は確認付きで実行する．`retry` は管理画面から `expected_ref` を伴って呼ばれ，`fingerprint` 一致を検査する．〔コード: write/cli.py〕
+spsheet の `plan --request-undo` は，適用済みの変更の依頼番号を指定する[取り消し専用の経路](#適用した変更の取り消し)である．下書きや出力先を指定せず，通常の提案ファイルの作成・送信とは併用できない．〔コード: write/cli.py の main・send_undo〕
+
+[cli.main](../../packages/spsheet-write/src/spsheet_write/cli.py) は，下書きを指定した `plan` で提案を検査して保存する．送信を指定した場合は続けて `send` を実行する．`--send-for-review` を指定すると，自動適用を許可した操作も人が確認する．`review` は提案をオフラインで表示し，`apply` は確認付きで実行する．`retry` は管理画面から `expected_ref` を伴って呼ばれ，`fingerprint` 一致を検査する．〔コード: write/cli.py〕
 
 | 型 | 構成 | 入力検査・保存 |
 |---|---|---|
@@ -81,6 +81,8 @@ spsheet は変更案全体，今回選択した操作，追記する行の内容
 
 ### 適用した変更の取り消し
 
+権限と承認の条件は[業務ルールと権限](SPEC.md#11-業務ルールと権限)のBR-029に従う．〔コード: write/engine.py の process〕
+
 既存タブの `write` と `note` だけを適用した試行を対象とする．部分書式やスマートチップなど，上書きで失う情報を元に戻せない場合は対象外とする．送信直前の観測から，変更する項目の元の内容，位置，適用後に期待する状態の照合用要約を[履歴DBの補助表](core.md)に保存する．結果不明の照合用の表とは保存期限も削除条件も異なる．
 
 取り消しには適用済みの試行だけを使う．期限切れデータの削除に失敗した場合は取得を中止する．復元案は実行側のメモリ内で作り，案件の提案ファイルに書き出さない．AIから確認を依頼した場合も人の確認を必須とし，変更前の値や差分はAIに返さない．現在の状態を適用後の要約と照合し，一部でも一致しなければ全体を止める．確認後も送信直前に再照合する．
@@ -108,6 +110,8 @@ spsheet は変更案全体，今回選択した操作，追記する行の内容
 | GAS | [test_gas_change.py](../../tests/test_gas_change.py) と [test_candidate_view.py](../../tests/test_candidate_view.py) で原本の変更，独立型の識別，編集却下，候補コピー，配置不明を確認し，未登録の共有元では登録を作らずに拒否することも確認する．読み取り専用参照そのものは [test_gas.py](../../tests/test_gas.py) で確認する．あわせて，共有時に記録した詳細表示集合で再現し現在の設定で範囲が変わらないこと，記録不一致・欠落・不正や旧形式の共有では開示範囲を推測せず止めて再共有を求めること，確認中の参照先設定の変化で候補を止め，選ばなかった参照先では止めないことを確認する |
 
 〔コード: tests/test_observation.py，tests/test_formatting_and_diagnostics.py，tests/test_changes.py，tests/test_on_demand.py，tests/test_write.py，tests/test_auto.py，tests/test_sheets_write_audit.py，tests/test_gas_change.py，tests/test_candidate_view.py，tests/test_gas.py〕
+
+[取り消しの試験](../../tests/test_undo_flow.py)では，合成したシートと一時DBで，書き込みから値・数式・メモ・空欄の復元までを確認する．部分承認，確認後の外部編集，結果不明のままの再依頼では送信しないこと，応答に変更前の内容や内部IDが含まれないことを検査する．〔コード: tests/test_undo_flow.py，tests/test_undo.py〕
 
 ## 5. 未対応の操作
 <!-- section: write-unsupported -->

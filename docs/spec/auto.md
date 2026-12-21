@@ -6,7 +6,7 @@ profile: system
 mode: analysis
 status: draft
 created: 2026-12-17
-updated: 2026-12-21
+updated: 2026-12-22
 settings: ../../spec-settings.yaml
 unit: auto
 ---
@@ -39,6 +39,8 @@ spsheet の `spsheet-auto` は人が用途別に起動する．管理画面と�
 - **履歴の件数・詳細・番号コピー・検索**: 一覧には件数を載せず，詳細ダイアログ（`attempt_detail_dialog`）は `attempt_detail_sections` を使って最初に結論と人向けの要約（内部コードなし）を示す．結論の直後に依頼番号の先頭（`short_request_ref`）と「依頼番号をコピー」を1行で置き，完全な依頼番号はコピーと開発者向けの詳細だけに出す．内部コード・履歴ID・提案参照・共有記録のハッシュは「開発者向けの詳細を表示」で折りたたんで出す．件数は種類ごとに示し（Sheets変更とピボット作成は確認画面と同じ変更番号の数，GAS候補はGASの変更数，選択件数を記録しない種類は件数を示さない），承認が記録される前の予約（選択0件・未選択N件）は「提案 N件・承認記録なし」と読む．コピーボタン（`copy_reference_button`）は `reference_kind`・`copy_reference_label`・`copy_reference_tooltip` で実際にコピーする番号の種類に合わせてボタン名とツールチップを切り替える．結果の絞り込み（すべて／取得・適用／見送り・禁止・停止／結果不明）は検索欄の下の段に常時表示のセグメント切替ボタン（`review_style.segmented_choice`）として配置する．絞り込みの「結果不明」は結果不明の状態だけを示し，見送り・禁止・停止（送信拒否・適用前の停止・見送り・却下）とは分ける．検索は，完全な生成ID（依頼番号 `R-`＋32桁，履歴ID `att-`＋32桁，64桁の提案参照）だけを最後まで入力したときに大文字・小文字を区別せず完全一致とし，途中の文字列は通常の部分一致検索にする（説明はツールチップに置く）．部分一致は依頼番号・履歴ID・提案参照・ブックID・タイトル・状態や種類の表示名のいずれか1項目に含まれる行を，SQLの `LIKE`（`\ % _` はエスケープ，大文字・小文字はASCIIの範囲だけ区別しない）と，表示名から状態・種類のコードへの逆引きで絞り込む．項目をまたぐ文字列は一致しない．一覧は101件取得し100件を表示し，101件目で続きの有無を決める（新しい順の索引 `attempts_created_attempt` を使い，開いたときに欠落していれば作る）．表示用のタイトルと却下理由の文脈はページの読み直しで使い回し，行ごとには引かない．
 - **説明文とツールチップ**: 常時表示は判断に必要な情報（一時停止・禁止・期限切れ・結果不明の再送禁止・継続開示の範囲・仮名情報の共有リスク・構成モード）に絞り，補助説明は共通の `review_style.tooltip` へ移す．不要な既定フッター文（「閉じても設定は維持されます」等）は置かない．
 
+「依頼の記録」で適用済みの行を選ぶと，取り消し用の記録がある場合に「変更を取り消す」と「取り消し記録を削除」を使える．前者は人の確認画面を開き，後者は確認後に復元用データだけを削除する．一覧の再取得に失敗した場合は，前回の内容を表示していることを画面下部に示す．〔コード: auto/cli.py の dashboard・refresh_lists_only〕
+
 ## 2. 転送プロトコル
 <!-- section: auto-wire -->
 
@@ -58,7 +60,7 @@ sequenceDiagram
         R-->>C: 乱数と認証コード
         C->>R: 認証コードと依頼JSON
         R->>R: 検証と引数の再解析
-        R->>E: 読み取りまたは変更
+        R->>E: 読み取り，変更案，または取り消しの確認依頼
         E-->>R: 処理結果
         R-->>C: 認証コードと応答
         C->>C: 結果形式と依頼参照を照合
@@ -69,7 +71,9 @@ sequenceDiagram
 
 - `listen` はループバックアドレスでOSが割り当てたポートを使う．受信プロセスの多重起動を防ぐロックを取得し，セッション情報をランダム名の一時ファイルへ `"xb"`（排他作成）で `0o600` を指定して書いてから `replace` でセッション名へ置き換えて公開する．待受けの開始に失敗した場合も含め，終了時には一時ファイルとセッション情報の削除を試みる．このロックは個々の依頼で使う実行ロックとは別である．〔コード: auto/server.py の listen，core/access.py〕
 - `encode` は無限大とNaNを拒否する．`receive` は改行を含めて4,000,000バイト以内の1行を読む．送信側も上限超過時は接続前に `not_sent`（終了コード1）で停止する．チャレンジと乱数は各32バイト．HMAC-SHA256の入力にはサーバー確認，依頼，結果を区別する接頭辞を使う．〔コード: core/receiver.py，auto/server.py〕
-- `dispatch` は疎通・版照会と業務依頼を分離し，`type(text) is not bool` と非空時の `feedback.validate` を検査する．読み取りは `execution.read_request`，書き込みは案件名・確認フラグの検査と `changes.plan_from_obj` を経由する．再確認と追記の再入力は転送経路に載せない．実行関数が結果を確定（`finish`）した後に例外・`SystemExit`・`KeyboardInterrupt` を出しても確定済みの結果を返し，例外と `KeyboardInterrupt` は `stage="execute"` で記録する（`SystemExit` は記録しない）．確定前に `SystemExit`・`KeyboardInterrupt` が出た場合はそのまま伝播させ，確定前の予期しない例外は `unknown` として返す．AIへのメッセージが不正でも結果は変えず，そのメッセージを除いて記録する．〔コード: auto/server.py の dispatch，write/cli.py〕
+- `dispatch` は疎通・版照会と業務依頼を分離し，`type(text) is not bool` と非空時の `feedback.validate` を検査する．読み取りは `execution.read_request`，通常の変更案は案件名・確認フラグの検査と `changes.plan_from_obj` を経由する．再確認と追記の再入力は転送経路に載せない．実行関数が結果を確定（`finish`）した後に例外・`SystemExit`・`KeyboardInterrupt` を出しても確定済みの結果を返し，例外と `KeyboardInterrupt` は `stage="execute"` で記録する（`SystemExit` は記録しない）．確定前に `SystemExit`・`KeyboardInterrupt` が出た場合はそのまま伝播させ，確定前の予期しない例外は `unknown` として返す．AIへのメッセージが不正でも結果は変えず，そのメッセージを除いて記録する．〔コード: auto/server.py の dispatch，write/cli.py〕
+
+BR-029の取り消し依頼では，受信側が `undo_ref`（`R-` と小文字の16進数字32桁），`review=true`，`project=null`，`file=null` を検査する．通常の変更案との混在は拒否する．受信側が依頼番号から元の試行を一意に特定し，復元案を作る．依頼側には処理結果だけを返す．〔コード: auto/server.py の dispatch，write/undo_flow.py，tests/test_undo_flow.py〕
 
 ## 3. 結果と障害の切り分け
 <!-- section: auto-result -->
