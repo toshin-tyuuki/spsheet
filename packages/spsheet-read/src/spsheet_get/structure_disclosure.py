@@ -70,16 +70,19 @@ def _choose_structure_disclosure(project, spreadsheet_id, *, auto_level=None, ti
     level_box = ttk.LabelFrame(frame, text="今回共有する内容", padding=(10, 6))
     level_box.pack(fill="x", pady=(0, 4))
     choice = tk.StringVar(root, value="limited")
-    for value, heading, example, pad in (
+    for value, heading, example, tip, pad in (
         ("limited", "シート名や文字を伏せる（今回のみ）",
-         "例：=IF(B2=\"•••\",0,C2)（タブ名は仮名・設定値は伏せる）", 0),
+         "例：=IF(B2=\"•••\",0,C2)",
+         "タブ名は仮名になり，文字列・設定値も伏せます．", 0),
         ("full", "シート名や文字も共有する（今回のみ）",
-         "例：=IF(B2=\"返品\",0,C2)（タブ名・文字列・設定値も共有）", 6),
+         "例：=IF(B2=\"返品\",0,C2)",
+         "タブ名・文字列・設定値もそのまま共有します．", 6),
     ):
         row = ttk.Frame(level_box)
         row.pack(fill="x", anchor="w", pady=(pad, 0))
         radio = ttk.Radiobutton(row, text=heading, variable=choice, value=value)
         radio.pack(side="left")
+        ui.tooltip(radio, tip)
         if value == preferred:
             badge_style = "WarnStrong.TLabel" if detail_requested else "Proposal.TLabel"
             ttk.Label(row, text="AIの希望", style=badge_style, padding=(6, 0)).pack(side="left", padx=(6, 0))
@@ -93,6 +96,13 @@ def _choose_structure_disclosure(project, spreadsheet_id, *, auto_level=None, ti
     banner_label = ttk.Label(banner, textvariable=banner_text, style="CardHint.TLabel", wraplength=520)
     banner_label.pack(anchor="w")
     ui.wrap_to(banner_label, banner, 24)
+    banner_tip = lambda: (
+        "入力規則のヘルプテキストは伏せます．"
+        if choice.get() == "full"
+        else "安全に解析できない数式は全文を伏せます．"
+    )
+    ui.tooltip(banner, banner_tip)
+    ui.tooltip(banner_label, banner_tip)
 
     # Separate management-level policy controls (optional, normal reads only)
     auto_grant_var = tk.StringVar(root, value="once")
@@ -116,6 +126,7 @@ def _choose_structure_disclosure(project, spreadsheet_id, *, auto_level=None, ti
 
         toggle = ttk.Button(toggle_row, command=toggle_policy)
         toggle.pack(side="left")
+        ui.tooltip(toggle, "通常依頼で毎回確認するか，期限付きで自動承認するかを設定します．")
         policy_box = ttk.LabelFrame(options, text="次回からの自動承認", padding=(12, 8))
 
         ttk.Radiobutton(
@@ -258,9 +269,10 @@ def _choose_structure_disclosure(project, spreadsheet_id, *, auto_level=None, ti
         shell.mark_committed()
         root.destroy()
 
-    review_frame.decisions(layout, on_decline=lambda: finish(False), on_reject=lambda: finish("reject"),
-                           on_execute=lambda: finish(True), execute_label="取得する",
-                           reject_effect="このファイルの数式・設定の取得を，管理画面で解除するまで止めます．")
+    buttons = review_frame.decisions(layout, on_decline=lambda: finish(False), on_reject=lambda: finish("reject"),
+                                     on_execute=lambda: finish(True), execute_label="取得する",
+                                     reject_effect="このファイルの数式・設定の取得を，管理画面で解除するまで止めます．")
+    ui.tooltip(buttons["execute"], "選んだ範囲で今回の数式・設定を取得します．")
     shell.bind_window(close_confirmed, before_cancel=lambda: confirm_close(feedback_sent=False))
     try:
         shell.wait()

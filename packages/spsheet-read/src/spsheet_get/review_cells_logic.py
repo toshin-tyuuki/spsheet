@@ -205,6 +205,88 @@ def resolve_suggestion(suggestion: Suggestion, sheets: list[SheetInfo]) -> Sugge
                    mask_rules=resolved_rules, search_suggestions=resolved_searches)
 
 
+@dataclass(frozen=True)
+class MaskScopeCounts:
+    """Counts visible without loading unread cells, for mask tooltips and checks."""
+
+    scope: str
+    added_total: int = 0
+    added_maskable: int = 0
+    added_masked: int = 0
+    known_maskable: int = 0
+    known_masked: int = 0
+    has_unread: bool | None = None
+
+
+def mask_scope_counts(store, areas, *, scope: str, sheet_bounds=None) -> MaskScopeCounts:
+    """Count current mask targets without touching or fetching unread cells."""
+    areas = tuple(areas or ())
+    effective = "added" if scope == "added" else "whole"
+    if not areas:
+        return MaskScopeCounts(effective)
+    if effective == "added":
+        selected = store.selected_keys_in_areas(areas)
+        maskable = 0
+        masked = 0
+        for key in selected:
+            candidate = store.get(*key)
+            if candidate is not None and candidate.value_type in ("string", "number"):
+                maskable += 1
+                if store.is_masked(key):
+                    masked += 1
+        return MaskScopeCounts(effective, added_total=len(selected),
+                               added_maskable=maskable, added_masked=masked)
+    known = store.known_keys_in_areas(areas)
+    known_maskable = 0
+    known_masked = 0
+    for key in known:
+        candidate = store.get(*key)
+        if candidate is not None and candidate.value_type in ("string", "number"):
+            known_maskable += 1
+            if store.is_masked(key):
+                known_masked += 1
+    has_unread: bool | None = None
+    if sheet_bounds:
+        has_unread = False
+        for area in areas:
+            bounds = sheet_bounds.get(area.sheet)
+            if bounds is None:
+                continue
+            rows, cols = bounds
+            if area.size > 100_000:
+                has_unread = None
+                break
+            if store.missing_tile_count(area, rows, cols) > 0:
+                has_unread = True
+                break
+    return MaskScopeCounts(effective, known_maskable=known_maskable,
+                           known_masked=known_masked, has_unread=has_unread)
+
+
+def mask_scope_tooltip(counts: MaskScopeCounts, *, has_areas: bool, clear: bool = False) -> str:
+    """Short tooltip describing what clicking 仮名化 / 仮名解除 will affect."""
+    if not has_areas:
+        if counts.scope == "added":
+            return "選択範囲を指定すると対象件数を表示します．追加済みだけが対象で，未追加・未読は変更しません．"
+        return "選択範囲を指定すると対象件数を表示します．未追加セルも含みます．"
+    if counts.scope == "added":
+        if not counts.added_total:
+            return "範囲内に追加済みのセルはありません（0 件）．全体には切り替えません．"
+        if clear:
+            return (f"解除対象：追加済みで仮名化中 {counts.added_masked} 件"
+                    f"（範囲内の追加済み {counts.added_total} 件）．未追加・未読は変更しません．")
+        return (f"対象：追加済みの文字列・数値 {counts.added_maskable} 件"
+                f"（範囲内の追加済み {counts.added_total} 件，うち仮名化中 {counts.added_masked} 件）．"
+                "未追加・未読は変更しません．")
+    if clear:
+        return f"解除対象：仮名化中 {counts.known_masked} 件（未追加含む）．未読範囲は読み込みません．"
+    if counts.has_unread is False:
+        return (f"対象：{counts.known_maskable} 件（未追加含む，うち仮名化中 {counts.known_masked} 件）．"
+                "後から追加するセルにも適用します．")
+    return (f"対象：読込済み {counts.known_maskable} 件（未追加含む，うち仮名化中 {counts.known_masked} 件）"
+            "と未読範囲．先に読み込み，後から追加するセルにも適用します．")
+
+
 def mask_result_text(report: MaskReport, clear: bool, scope: str) -> str:
     excluded = []
     if report.blank_excluded:
@@ -234,9 +316,9 @@ def mask_result_text(report: MaskReport, clear: bool, scope: str) -> str:
                 parts.append(f"仮名なし{report.unchanged}件")
             if excluded_text:
                 parts.append(f"対象外 {excluded_text}")
-            return "．".join(parts) + "（Ctrl+Z で元に戻せます）"
+            return "．".join(parts) + "（Ctrl+Z で戻せます）"
         return (f"追加済み{report.added_changed}件と未追加{report.unadded_changed}件の仮名化を解除しました"
-                "（Ctrl+Z で元に戻せます）")
+                "（Ctrl+Z で戻せます）")
     if scope == "added":
         parts = [f"追加済み{report.added_changed}件を仮名化"]
         if report.unadded_total:
@@ -283,15 +365,15 @@ def search_status_text(view, run) -> str:
     if view.error:
         return view.error
     if run is None:
-        return "未開始（対象と条件を確認して開始してください）"
+        return "未開始"
     done, total, found = run.progress
     if run.is_running:
-        return f"検索中… {done}/{total} バッチ，一致 {found} 件"
+        return f"検索中… {done}/{total}，一致 {found} 件"
     if run.is_complete:
-        return "完了しました．一致するセルはありません（全範囲を検索済み）" if not found else f"完了しました．一致 {found} 件"
+        return "完了（全範囲を検索済み）・一致 0 件" if not found else f"完了・一致 {found} 件"
     if run.error == "中止":
-        return f"中止しました（{done}/{total} バッチまで）。一致 {found} 件は暫定です"
-    return f"途中で失敗しました（{done}/{total} バッチ）。一致 {found} 件は暫定です"
+        return f"中止（{done}/{total} まで）・一致 {found} 件は暫定"
+    return f"途中で失敗（{done}/{total} まで）・一致 {found} 件は暫定"
 
 
 def edited_search_view(base, area_text, mode, query, columns_text, sheets):

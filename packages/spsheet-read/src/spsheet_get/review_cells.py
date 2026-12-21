@@ -30,7 +30,7 @@ from .cell_selection import (
     column_label, parse_user_ranges, proposal_group_targets, proposal_keys,
 )
 
-DETAIL_HINT = "橙枠は選択範囲です．✓は追加済み，〈〉は仮名化済みです．仮名化だけでは追加されません．"
+DETAIL_HINT = "橙枠＝選択範囲　✓＝追加済み　〈〉＝仮名化済み（未追加は共有されません）"
 
 LARGE_LOAD_CONFIRM = 12_000  # ask before fetching more than this many unread cells in one bulk action
 MAX_UNDO = 50
@@ -83,9 +83,13 @@ class ConfirmDialog(tk.Toplevel):
 
         ttk.Button(buttons, text="戻って選び直す", command=self._cancel).pack(side="left")
         if share:
-            ttk.Button(buttons, text="この内容をAIに共有", style="Primary.TButton",
-                       command=lambda: self._accept("share")).pack(side="right")
-            ttk.Button(buttons, text="保存のみ", command=lambda: self._accept("private")).pack(side="right", padx=8)
+            share_btn = ttk.Button(buttons, text="この内容をAIに共有", style="Primary.TButton",
+                                   command=lambda: self._accept("share"))
+            share_btn.pack(side="right")
+            ui.tooltip(share_btn, "絞り込みやページ切替に関わらず，全件をAIに共有します．")
+            private_btn = ttk.Button(buttons, text="保存のみ", command=lambda: self._accept("private"))
+            private_btn.pack(side="right", padx=8)
+            ui.tooltip(private_btn, "個人用フォルダに保存し，AIには共有しません．")
         else:
             ttk.Button(buttons, text="保存先を選ぶ…", style="Primary.TButton", command=self._accept).pack(side="right")
 
@@ -94,8 +98,13 @@ class ConfirmDialog(tk.Toplevel):
         details.pack(side="bottom", fill="x", pady=(8, 0))
         if self._sheet_name_choice:
             self.sheet_name_var = tk.BooleanVar(self, value=False)
-            ttk.Checkbutton(details, text="タブ名を今回だけ共有する（オフでは仮名とタブIDのみ．値の仮名化とは別）",
-                            variable=self.sheet_name_var, command=self._sheet_name_toggled).pack(anchor="w", pady=(0, 4))
+            sheet_name_check = ttk.Checkbutton(
+                details, text="タブ名を今回だけ共有する",
+                variable=self.sheet_name_var, command=self._sheet_name_toggled,
+            )
+            sheet_name_check.pack(anchor="w", pady=(0, 4))
+            ui.tooltip(sheet_name_check,
+                       "オフでは仮名とタブIDで渡します．値の仮名化とは別で，「保存のみ」には影響しません．")
         self.details = tk.Text(details, height=3, wrap="char", state="disabled", font="TkDefaultFont",
                                bg=ui.SUBTLE, fg=ui.INK, borderwidth=0, padx=10, pady=6)
         ui.scroll_when_needed(self.details)
@@ -103,7 +112,10 @@ class ConfirmDialog(tk.Toplevel):
 
         # Top header & summary
         heading = f"AIに共有するセル　{len(candidates)} 件" if share else f"保存するセル　{len(candidates)} 件"
-        ttk.Label(frame, text=heading + "（絞り込みとページ切替は表示だけを変えます）", style="Subtitle.TLabel").pack(anchor="w")
+        head_row = ttk.Frame(frame)
+        head_row.pack(fill="x")
+        ttk.Label(head_row, text=heading, style="Subtitle.TLabel").pack(side="left")
+        ttk.Label(head_row, text="絞り込みは表示のみ（確定は全件）", style="Hint.TLabel").pack(side="right")
 
         sheet_summary = self._sheet_summary()
 
@@ -125,16 +137,16 @@ class ConfirmDialog(tk.Toplevel):
                 target_parts.append(f"保存先 {destination_hint}")
             if target_parts:
                 info_lines.append("　｜　".join(target_parts))
-            info_lines.append("「保存のみ」は個人用フォルダに保存し，AIには共有しません．")
             if mask_sheet_names or self._sheet_name_choice:
                 if self._sheet_name_choice:
                     self._sheet_note_index = len(info_lines)
-                info_lines.append("シート名や文字を伏せるため，AIにはシートの仮名とタブID（sheet_id）で渡します．")
-        info_lines.append("シート名，タブID，位置，スプレッドシートID，観測期間，値の種類・由来・表示も保存します．")
+                info_lines.append("シートの仮名とタブIDで渡します．")
+        info_lines.append("タブID・位置・観測期間・値の種類・由来・表示も含みます．" if share
+                          else "タブID・位置・観測期間・値の種類・由来・表示も保存します．")
         self._info_lines = info_lines
         summary = ttk.Frame(frame)
         summary.pack(fill="x", pady=(2, 8))
-        info = self.info_text = tk.Text(summary, height=min(5, len(info_lines) + 1), wrap="char", font="TkDefaultFont",
+        info = self.info_text = tk.Text(summary, height=min(4, len(info_lines)), wrap="char", font="TkDefaultFont",
                                         borderwidth=0, bg=ui.PAPER, fg=ui.MUTED)
         ui.scroll_when_needed(info)
         info.insert("1.0", "\n".join(info_lines))
@@ -144,9 +156,13 @@ class ConfirmDialog(tk.Toplevel):
         # Search & filter bar
         filter_bar = ttk.Frame(frame)
         filter_bar.pack(fill="x", pady=(0, 4))
-        ttk.Label(filter_bar, text="絞り込み", style="Hint.TLabel").pack(side="left")
+        filter_label = ttk.Label(filter_bar, text="絞り込み", style="Hint.TLabel")
+        filter_label.pack(side="left")
         self.filter_text = tk.StringVar(self)
-        ttk.Entry(filter_bar, textvariable=self.filter_text, width=22).pack(side="left", padx=(6, 10))
+        filter_entry = ttk.Entry(filter_bar, textvariable=self.filter_text, width=22)
+        filter_entry.pack(side="left", padx=(6, 10))
+        for w in (filter_label, filter_entry):
+            ui.tooltip(w, "表示だけを切り替えます．共有・保存されるのは選択した全件です．")
         self.prev = ttk.Button(filter_bar, text="前", width=3, command=lambda: self._page(-1))
         self.next = ttk.Button(filter_bar, text="次", width=3, command=lambda: self._page(1))
         self.next.pack(side="right")
@@ -156,7 +172,8 @@ class ConfirmDialog(tk.Toplevel):
 
         mode_bar = ttk.Frame(frame)
         mode_bar.pack(fill="x", pady=(0, 6))
-        ttk.Label(mode_bar, text="表示", style="Hint.TLabel").pack(side="left", padx=(0, 6))
+        mode_label = ttk.Label(mode_bar, text="表示", style="Hint.TLabel")
+        mode_label.pack(side="left", padx=(0, 6))
         self.filter_mode = tk.StringVar(self, value="すべて")
         self.filter_mode_group, self.filter_mode_buttons = ui.segmented_choice(
             mode_bar, self.filter_mode,
@@ -164,6 +181,7 @@ class ConfirmDialog(tk.Toplevel):
             command=self._populate,
         )
         self.filter_mode_group.pack(side="left")
+        ui.tooltip(mode_label, "表示だけを切り替えます．共有・保存されるのは選択した全件です．")
 
         # Table
         table_frame = ttk.Frame(frame)
@@ -171,7 +189,7 @@ class ConfirmDialog(tk.Toplevel):
         columns = ("sheet", "cell", "value")
         self.table = ttk.Treeview(table_frame, columns=columns, show="headings", selectmode="browse")
         for key, label, width in (("sheet", "シート", 150), ("cell", "セル", 72),
-                                  ("value", self.value_label + "（実際に渡る内容）", 420)):
+                                  ("value", self.value_label, 420)):
             self.table.heading(key, text=label, anchor="w")
             self.table.column(key, width=width, minwidth=56, stretch=key == "value")
         ui.scroll_when_needed(self.table)
@@ -206,9 +224,9 @@ class ConfirmDialog(tk.Toplevel):
             + (f"　（{sheet_summary}）" if sheet_summary else ""))
         if self._sheet_note_index is not None:
             self._info_lines[self._sheet_note_index] = (
-                "タブ名を今回だけ含めるため，AIには実際のタブ名とタブID（sheet_id）で渡します．"
+                "実際のタブ名とタブIDで渡します．"
                 if self.include_sheet_names
-                else "シート名や文字を伏せるため，AIにはシートの仮名とタブID（sheet_id）で渡します．")
+                else "シートの仮名とタブIDで渡します．")
         if self.info_text is not None and self.info_text.winfo_exists():
             self.info_text.configure(state="normal")
             self.info_text.delete("1.0", "end")
@@ -277,7 +295,7 @@ class ConfirmDialog(tk.Toplevel):
             saved = self.candidates[index]
             label = self.sheet_labels.get(saved.sheet, saved.sheet)
             group = self.groups.get(SelectionStore.key(saved))
-            note = f"\nAIへの説明　{group}" if group else ""
+            note = f"\n仮名グループ　{group}" if group else ""
             self.details.insert("1.0", f"{label}!{saved.cell}\n"
                                 f"{self.value_label}　{review_cells_logic.stored_text(saved)}　表示　{json.dumps(saved.display_value, ensure_ascii=False)}{note}")
         self.details.configure(state="disabled")
@@ -308,7 +326,7 @@ class CommandDialog(tk.Toplevel):
         frame.pack(fill="both", expand=True)
         ui.steps(frame, 3)
         ttk.Label(frame, text=f"{count} 件のセルを保存しました", style="Title.TLabel").pack(anchor="w", pady=(12, 5))
-        message = "手動で保存しました．AIに共有する場合は，AIからの依頼画面で共有するセルを選んでください．"
+        message = "手動保存しました．AIへの共有は依頼画面から行います．"
         ttk.Label(frame, text=message, wraplength=490).pack(anchor="w")
         path = ttk.Entry(frame)
         path.insert(0, str(saved))
@@ -429,7 +447,7 @@ class CellReview:
 
         self.id_text = tk.StringVar(root)
         self.range_text = tk.StringVar(root)
-        self.mask_scope = tk.StringVar(root, value="whole")
+        self.mask_scope = tk.StringVar(root, value="added")
         self._compact = self._short = False
         self.description_box = None
         self.description_wrap = None
@@ -445,7 +463,11 @@ class CellReview:
         self.viewport_label = None
         self.detail_label = None
         self.viewport_text = tk.StringVar(root, value="表示範囲 —")
-        self.status = tk.StringVar(root, value="共有するセルは自分で選びます．確定するまでAIに共有されません．")
+        self.status = tk.StringVar(
+            root,
+            value=("選んだセルだけ共有します．確定するまでAIに渡りません．" if share
+                   else "選んだセルを保存します．確定するまで保存されません．"),
+        )
         self.count_text = tk.StringVar(root, value="共有対象 0 件" if share else "保存対象 0 件")
         self.detail_key = None
         self.failed_box = None
@@ -514,16 +536,25 @@ class CellReview:
                 on_execute=self.save, execute_label="共有する",
                 reject_effect="選んだ提案セルの位置を，AIが以後求め直さないよう記録します．")["execute"]
             self.save_button.configure(state="disabled")
+            ui.tooltip(self.save_button, "確認画面で実際に渡る値を点検してから共有します（Ctrl+Enter）．")
         else:
             footer = ttk.Frame(outer)
             footer.pack(side="bottom", fill="x", pady=(6, 0))
             ui.divider(outer, side="bottom", pady=(5, 0))
-            self.save_button = ttk.Button(footer, text="保存内容を確認 (Ctrl+Enter)", style="Primary.TButton",
+            self.save_button = ttk.Button(footer, text="保存内容を確認", style="Primary.TButton",
                                           command=self.save, state="disabled")
             self.save_button.pack(side="right")
-        ttk.Button(footer, text="全件除外", command=self.clear_all).pack(side="right", padx=(0, 6))
-        ttk.Button(footer, text="操作一覧 (F1)",
-                   command=self.show_shortcuts).pack(side="right", padx=(0, 6))
+            ui.tooltip(self.save_button, "確認画面へ進みます（Ctrl+Enter）．")
+        clear_all_btn = ttk.Button(footer, text="全件除外", command=self.clear_all)
+        clear_all_btn.pack(side="right", padx=(0, 6))
+        ui.tooltip(
+            clear_all_btn,
+            "共有対象をすべて外します．提案セルは「見送り」（今回だけ渡さない）としてAIに伝わります．以後も求めさせない場合は「却下」ボタンを使います．Ctrl+Z で戻せます．"
+            if self.share else "保存対象をすべて外します．Ctrl+Z で戻せます．",
+        )
+        shortcuts_btn = ttk.Button(footer, text="操作一覧", command=self.show_shortcuts)
+        shortcuts_btn.pack(side="right", padx=(0, 6))
+        ui.tooltip(shortcuts_btn, "キーボードとマウスの操作を表示します（F1）．")
         if layout:
             from spsheet_core.feedback import Feedback
             self.review_feedback = Feedback(layout.options,
@@ -549,66 +580,101 @@ class CellReview:
         # One A1 target for every operation. Navigation never commits a change.
         sel_bar = ttk.Frame(outer)
         sel_bar.pack(fill="x", pady=(0, 4))
-        ttk.Label(sel_bar, text="選択範囲 (A1)", style="Strong.TLabel").pack(side="left")
+        range_label = ttk.Label(sel_bar, text="選択範囲", style="Strong.TLabel")
+        range_label.pack(side="left")
         self.range_entry = ttk.Entry(sel_bar, textvariable=self.range_text, width=7)
         self.range_entry.pack(side="left", fill="x", expand=True, padx=(6, 4))
         self.range_entry.bind("<Return>", lambda _e: self.goto_range_input())
         self.range_entry.bind("<Shift-Return>", lambda _e: self.select_range_input())
         self.range_entry.bind("<FocusIn>", lambda _e: self.range_entry.selection_range(0, "end"))
-        ttk.Button(sel_bar, text="移動", width=5, command=self.goto_range_input).pack(side="left", padx=1)
-        self.add_button = ttk.Button(sel_bar, text=f"{self.target_label}に追加", style="Soft.TButton",
+        range_tip = "A1形式で指定できます（例：D25，B:D，1:5，A1:B5, D1:D5，'別シート'!A1:C10）．Enter で移動，Shift+Enter で追加．"
+        ui.tooltip(range_label, range_tip)
+        ui.tooltip(self.range_entry, range_tip)
+        goto_btn = ttk.Button(sel_bar, text="移動", width=5, command=self.goto_range_input)
+        goto_btn.pack(side="left", padx=1)
+        ui.tooltip(goto_btn, "選択範囲の先頭へ移動します（Enter）．対象は変わりません．")
+        self.add_button = ttk.Button(sel_bar, text="共有に追加" if self.share else "保存に追加", style="Soft.TButton",
                                      command=self.select_range_input)
         self.add_button.pack(side="left", padx=1)
+        ui.tooltip(self.add_button, f"選択範囲を{self.target_label}に追加します（Insert / Shift+Enter）．空欄も含まれます．")
         self.remove_button = ttk.Button(sel_bar, text="除外", width=5,
                                         command=lambda: self.select_range_input(select=False))
         self.remove_button.pack(side="left", padx=1)
-        ttk.Button(sel_bar, text="空欄を除外",
-                   command=lambda: self.select_range_input(select=False, blanks_only=True)).pack(side="left", padx=1)
-        ttk.Button(sel_bar, text="検索 (Ctrl+F)", command=self.search_cells).pack(side="left", padx=1)
+        ui.tooltip(
+            self.remove_button,
+            "選択範囲のセルを共有対象から外します（Delete）．提案セルは「見送り」（今回だけ渡さない）としてAIに伝わります．以後も求めさせない場合は「却下」ボタンを使います．"
+            if self.share else "選択範囲のセルを保存対象から外します（Delete）．Ctrl+Z で戻せます．",
+        )
+        remove_blanks_btn = ttk.Button(sel_bar, text="空欄を除外",
+                                       command=lambda: self.select_range_input(select=False, blanks_only=True))
+        remove_blanks_btn.pack(side="left", padx=1)
+        ui.tooltip(
+            remove_blanks_btn,
+            "選択範囲内の空欄だけを共有対象から外します．提案セルの空欄は「見送り」（今回だけ渡さない）としてAIに伝わります．数式の空文字列は残ります．"
+            if self.share else "選択範囲内の空欄だけを保存対象から外します．数式の空文字列は残ります．",
+        )
+        search_btn = ttk.Button(sel_bar, text="検索", command=self.search_cells)
+        search_btn.pack(side="left", padx=1)
+        ui.tooltip(search_btn, "追加済みのセルや選択範囲を元の値で検索します（Ctrl+F）．")
         # Compact windows hide the permanent cell-detail line; this button keeps
         # the focused cell's detail one click away without costing grid height.
         self.detail_button = ttk.Button(sel_bar, text="詳細", style="Compact.TButton",
                                         command=self._show_cell_detail)
+        ui.tooltip(self.detail_button, "選択中のセルの詳細と記号の意味を表示します．")
 
         # One row at every width: both mask-scope choices stay visible as a
         # segmented toggle bound directly to mask_scope.
         mode = self.mode = ttk.Frame(outer)
         mode.pack(fill="x", pady=(0, 5))
-        ttk.Label(mode, text="仮名", style="Strong.TLabel").pack(side="left")
+        group_label = ttk.Label(mode, text="仮名", style="Strong.TLabel")
+        group_label.pack(side="left")
         self.group = ttk.Combobox(mode, width=6, values=(DEFAULT_GROUP,))
         self.group.set(DEFAULT_GROUP)
         self.group.pack(side="left", padx=(4, 4))
+        group_tip = f"同じグループ・型・値のセルには，シートをまたいで同じ仮名を使います．既定は「{DEFAULT_GROUP}」です．"
+        ui.tooltip(group_label, group_tip)
+        ui.tooltip(self.group, group_tip)
         self.mask_scope_group, self.mask_scope_buttons = ui.segmented_choice(
             mode, self.mask_scope,
-            (("全体（未追加含む）", "whole"), ("追加済みだけ", "added")),
+            (("追加済みだけ", "added"), ("全体（未追加含む）", "whole")),
         )
         self.mask_scope_group.pack(side="left", padx=(0, 4))
+        ui.tooltip(self.mask_scope_buttons["added"], lambda: self._mask_tooltip(scope="added"))
+        ui.tooltip(self.mask_scope_buttons["whole"], lambda: self._mask_tooltip(scope="whole"))
         self.mask_button = ttk.Button(mode, text="仮名化", style="Compact.Soft.TButton", command=self.change_mask)
         self.mask_button.pack(side="left", padx=1)
+        ui.tooltip(self.mask_button, lambda: self._mask_tooltip())
         self.clear_mask_button = ttk.Button(mode, text="仮名解除", style="Compact.TButton",
                                             command=lambda: self.change_mask(clear=True))
         self.clear_mask_button.pack(side="left", padx=1)
+        ui.tooltip(self.clear_mask_button, lambda: self._mask_tooltip(clear=True))
         others = self.others_button = ttk.Menubutton(mode, text="その他", width=5)
         menu = tk.Menu(others, tearoff=False)
+        exclude_suffix = "（見送り）" if self.share else ""
         menu.add_command(label="このシート全体を選択範囲にする", command=lambda: self.grid._corner_click())
-        menu.add_command(label=f"このシートを{self.target_label}から除外", command=self.clear_current_sheet)
-        menu.add_command(label=f"選択範囲内の空欄を{self.target_label}から除外",
+        menu.add_command(label=f"このシートを{self.target_label}から除外{exclude_suffix}", command=self.clear_current_sheet)
+        menu.add_command(label=f"選択範囲内の空欄を除外{exclude_suffix}",
                          command=lambda: self.select_range_input(select=False, blanks_only=True))
         menu.add_command(label=f"全シートの{self.target_label}を仮名化…", command=lambda: self.change_mask(all_sheets=True))
         menu.add_command(label="全シートの仮名化を解除…", command=lambda: self.change_mask(all_sheets=True, clear=True))
         others.configure(menu=menu)
         others.pack(side="left", padx=1)
+        ui.tooltip(others, "シート全体の選択・除外や，全シートへの仮名化・解除を行います．")
         self.redo_button = ttk.Button(mode, text="やり直し", style="Compact.TButton", command=self.redo, state="disabled")
         self.redo_button.pack(side="right", padx=1)
+        ui.tooltip(self.redo_button, "取り消した操作をやり直します（Ctrl+Y）．")
         self.undo_button = ttk.Button(mode, text="戻す", style="Compact.TButton", command=self.undo, state="disabled")
         self.undo_button.pack(side="right", padx=1)
+        ui.tooltip(self.undo_button, "直前の追加・除外・仮名化を取り消します（Ctrl+Z）．")
 
         # Main body: sheet list (left) + grid (right)
         body = ttk.PanedWindow(outer, orient="horizontal")
         body.pack(side="top", fill="both", expand=True)
 
         left = ttk.Frame(body)
-        ttk.Label(left, text="シート（★=提案あり）", style="Strong.TLabel").pack(anchor="w", pady=(2, 6))
+        sheet_heading = ttk.Label(left, text="シート", style="Strong.TLabel")
+        sheet_heading.pack(anchor="w", pady=(2, 6))
+        ui.tooltip(sheet_heading, "★＝提案あり　✓＝追加済みのセル数")
         list_frame = ttk.Frame(left)
         list_frame.pack(fill="both", expand=True)
         self.sheet_list = tk.Listbox(list_frame, width=18, exportselection=False, activestyle="none",
@@ -677,6 +743,8 @@ class CellReview:
                 self.id_entry.configure(state="readonly")
                 self.source_label.configure(text="対象ID")
                 self.source_button.configure(text="対象固定", state="disabled")
+                ui.tooltip(self.source_button,
+                           "依頼画面では対象を変更できません．別のファイルにする場合は見送って依頼し直してください．")
                 self.status.set("シート情報を自動で読み込んでいます…")
             self.submit_timer = self.root.after_idle(self.on_id_submit)
         else:
@@ -793,10 +861,19 @@ class CellReview:
             button.pack_forget()
 
     def _current_mask_scope(self) -> str:
-        value = getattr(self, "mask_scope", "whole")
+        value = getattr(self, "mask_scope", "added")
         if hasattr(value, "get"):
             value = value.get()
-        return "added" if value == "added" else "whole"
+        return "whole" if value == "whole" else "added"
+
+    def _mask_tooltip(self, *, scope: str | None = None, clear: bool = False) -> str:
+        effective = scope if scope in ("added", "whole") else self._current_mask_scope()
+        areas = self._parse_range_entry(quiet=True) if getattr(self, "current", None) is not None else []
+        counts = review_cells_logic.mask_scope_counts(
+            self.store, areas, scope=effective,
+            sheet_bounds=self._sheet_bounds() if effective == "whole" else None,
+        )
+        return review_cells_logic.mask_scope_tooltip(counts, has_areas=bool(areas), clear=clear)
 
     def _show_cell_detail(self) -> None:
         text = ""
@@ -1011,7 +1088,7 @@ class CellReview:
             box.pack(fill="x")
         self._sync_reason_panel()
         if self.suggestion.spreadsheet_id not in (None, self.store.spreadsheet_id) and self.store.spreadsheet_id:
-            ttk.Label(self.proposal, text="スプレッドシートを切り替えたため，元のファイル用の提案範囲と保存名は使いません．",
+            ttk.Label(self.proposal, text="対象を切り替えたため，元の提案は使いません．",
                       style="Hint.TLabel").pack(anchor="w", pady=(0, 4))
         details = self._proposal_details(s) if panel is not None else s.description()
         if not s.ranges and not details and not s.reason:
@@ -1036,15 +1113,25 @@ class CellReview:
                     def go(_event=None):
                         self.show_suggested(s.ranges[0])
 
-                    ttk.Button(row, text="提案を追加", style="Primary.TButton",
-                               command=self.approve_suggestion).pack(side="right")
+                    add_prop_btn = ttk.Button(row, text="提案を追加", style="Primary.TButton",
+                                              command=self.approve_suggestion)
+                    add_prop_btn.pack(side="right")
+                    ui.tooltip(add_prop_btn, "提案範囲を追加します．AIの仮名化提案が有効なら同時に適用します．")
                     if s.groups or s.mask_rules:
                         label = "AIの仮名化を使う" if self.ignore_proposed_masks else "AIの仮名化を無視"
                         self.ignore_masks_button = ttk.Button(
                             row, text=label, style="Soft.TButton", command=self.toggle_ignore_proposed_masks,
                         )
                         self.ignore_masks_button.pack(side="right", padx=(0, 4))
-                    ttk.Button(row, text="移動", width=5, command=go).pack(side="right", padx=(0, 4))
+                        ui.tooltip(
+                            self.ignore_masks_button,
+                            lambda: ("次に提案を追加するときから，AIの仮名化提案を適用します．"
+                                     if self.ignore_proposed_masks
+                                     else "AI提案の仮名化だけを解除し，提案を追加しても仮名化しません．手動設定と選択は残ります．"),
+                        )
+                    go_btn = ttk.Button(row, text="移動", width=5, command=go)
+                    go_btn.pack(side="right", padx=(0, 4))
+                    ui.tooltip(go_btn, "提案範囲へ移動します．対象は変わりません．")
                     single_label.pack(side="left", fill="x", expand=True, padx=(0, 6))
                 else:
                     choices = ttk.Combobox(row, state="readonly", width=10)
@@ -1059,17 +1146,29 @@ class CellReview:
                         if choices.current() >= 0:
                             self.select_suggested_range(s.ranges[choices.current()])
 
-                    ttk.Button(row, text="全提案を追加", style="Primary.TButton",
-                               command=self.approve_suggestion).pack(side="right")
+                    add_all_btn = ttk.Button(row, text="全提案を追加", style="Primary.TButton",
+                                             command=self.approve_suggestion)
+                    add_all_btn.pack(side="right")
+                    ui.tooltip(add_all_btn, "すべての提案範囲を追加します（Ctrl+Shift+A / Alt+A）．有効なら仮名化提案も適用します．")
                     if s.groups or s.mask_rules:
                         label = "AIの仮名化を使う" if self.ignore_proposed_masks else "AIの仮名化を無視"
                         self.ignore_masks_button = ttk.Button(
                             row, text=label, style="Soft.TButton", command=self.toggle_ignore_proposed_masks,
                         )
                         self.ignore_masks_button.pack(side="right", padx=(0, 4))
-                    ttk.Button(row, text="この範囲を追加", style="Soft.TButton",
-                               command=select_one).pack(side="right", padx=(0, 4))
-                    ttk.Button(row, text="移動", width=5, command=go).pack(side="right", padx=(0, 4))
+                        ui.tooltip(
+                            self.ignore_masks_button,
+                            lambda: ("次に提案を追加するときから，AIの仮名化提案を適用します．"
+                                     if self.ignore_proposed_masks
+                                     else "AI提案の仮名化だけを解除し，提案を追加しても仮名化しません．手動設定と選択は残ります．"),
+                        )
+                    add_one_btn = ttk.Button(row, text="この範囲を追加", style="Soft.TButton",
+                                             command=select_one)
+                    add_one_btn.pack(side="right", padx=(0, 4))
+                    ui.tooltip(add_one_btn, "選んだ提案範囲を追加します．有効なら仮名化提案も適用します．")
+                    go_btn = ttk.Button(row, text="移動", width=5, command=go)
+                    go_btn.pack(side="right", padx=(0, 4))
+                    ui.tooltip(go_btn, "選んだ提案範囲へ移動します．対象は変わりません．")
                     choices.pack(side="left", fill="x", expand=True, padx=(0, 6))
                     choices.bind("<<ComboboxSelected>>", go)
             if s.reason:
@@ -1212,7 +1311,7 @@ class CellReview:
             child.destroy()
         if not getattr(self, "_search_views", None):
             if show_notice:
-                ttk.Label(host, text="スプレッドシートを切り替えたため，元のファイル用の検索提案は使いません．",
+                ttk.Label(host, text="対象を切り替えたため，元の検索提案は使いません．",
                           style="Hint.TLabel").pack(anchor="w")
             return
         ttk.Label(host, text=f"検索提案 {len(self._search_views)} 件", style="Hint.TLabel").pack(side="left")
@@ -1277,8 +1376,9 @@ class CellReview:
         header = ttk.Frame(card, style="CardRow.TFrame")
         header.pack(fill="x")
         ttk.Label(header, text="検索提案", style="Proposal.TLabel", background=ui.SUBTLE).pack(side="left", padx=(0, 8))
-        ttk.Label(header, text=f"{len(self._search_views)} 件（選んで対象と条件を確認・修正してから開始）",
-                  style="Hint.TLabel").pack(side="left")
+        count_hint = ttk.Label(header, text=f"{len(self._search_views)} 件", style="Hint.TLabel")
+        count_hint.pack(side="left")
+        ui.tooltip(count_hint, "対象と条件を確認・修正してから「検索を開始」を押します．一致表示だけでは選択されません．")
         ttk.Button(header, text="閉じる", command=self._close_search_window).pack(side="right")
         # One compact list plus one detail block: twelve proposals stay in this window.
         self._search_list = tk.Listbox(
@@ -1350,8 +1450,13 @@ class CellReview:
         ttk.Label(row2, text="種別", style="Hint.TLabel").pack(side="left", padx=(0, 4))
         mode_group, _mode_buttons = ui.segmented_choice(row2, editors["mode"], SEARCH_MODES)
         mode_group.pack(side="left")
-        ttk.Label(row2, text="追加列", style="Hint.TLabel").pack(side="left", padx=(8, 4))
-        ttk.Entry(row2, textvariable=editors["columns"], width=12).pack(side="left")
+        col_label = ttk.Label(row2, text="追加列", style="Hint.TLabel")
+        col_label.pack(side="left", padx=(8, 4))
+        col_entry = ttk.Entry(row2, textvariable=editors["columns"], width=12)
+        col_entry.pack(side="left")
+        col_tip = "一致行から追加する列を A,F のように指定します．空欄なら一致の表示だけです．"
+        ui.tooltip(col_label, col_tip)
+        ui.tooltip(col_entry, col_tip)
         # Status and actions get separate rows: sharing one row clipped 検索を開始 at narrow widths.
         self._search_status_var = tk.StringVar(self.root, value=self._search_status_text(index, view))
         status_label = ttk.Label(self._search_detail, textvariable=self._search_status_var, style="Hint.TLabel")
@@ -1372,9 +1477,13 @@ class CellReview:
         }
         for name in ("start", "cancel", "goto", "add_selected", "add_all"):
             buttons[name].pack(side="left", padx=(0, 4))
+        ui.tooltip(buttons["start"], "対象列を読み込んで照合します．一致の表示だけでは選択されません．")
+        ui.tooltip(buttons["add_selected"], "一覧で選んだ行の追加列だけを読み込んで選択します．")
+        ui.tooltip(buttons["add_all"], "一致した全行の追加列を読み込んで選択します．")
         self._search_buttons = buttons
-        ttk.Label(self._search_detail, text="一致した行（選ぶと移動します）", style="Hint.TLabel").pack(
-            anchor="w", pady=(4, 0))
+        results_label = ttk.Label(self._search_detail, text="一致した行", style="Hint.TLabel")
+        results_label.pack(anchor="w", pady=(4, 0))
+        ui.tooltip(results_label, "行を選ぶと表がそのセルへ移動します．複数選んで追加できます．")
         result_frame = ttk.Frame(self._search_detail, style="CardRow.TFrame")
         result_frame.pack(fill="both", expand=True)
         self._search_results = tk.Listbox(
@@ -2471,7 +2580,9 @@ class CellReview:
         col_name = column_label(col)
         menu = tk.Menu(self.root, tearoff=False)
         menu.add_command(label=f"{col_name}{row} を{self.target_label}に追加", command=self.select_range_input)
-        menu.add_command(label=f"{col_name}{row} を除外", command=lambda: self.select_range_input(select=False))
+        exclude_suffix = "（見送り）" if self.share else ""
+        menu.add_command(label=f"{col_name}{row} を除外{exclude_suffix}",
+                         command=lambda: self.select_range_input(select=False))
         menu.add_separator()
         menu.add_command(label=f"{col_name} 列を選択範囲にする", command=lambda: self.range_text.set(col_name))
         menu.add_command(label=f"{row} 行を選択範囲にする", command=lambda: self.range_text.set(str(row)))
@@ -2511,18 +2622,20 @@ class CellReview:
         box.pack(fill="both", expand=True)
         ttk.Label(box, text="キーボードとマウスの操作", style="Title.TLabel").pack(anchor="w", pady=(0, 10))
         items = (
+            ("表の記号", "橙枠＝選択範囲，✓＝追加済み，〈〉＝仮名化済み（未追加は共有されません）"),
             ("クリック / ドラッグ", "橙枠の選択範囲を変更（共有対象は変わりません）"),
             ("Shift + クリック / 矢印", "選択範囲の矩形を伸縮"),
             ("Ctrl + クリック", "セル，行，列を追加．橙枠内のセルは枠から外す"),
             ("Ctrl + ドラッグ", "離れた範囲を橙枠に追加"),
             ("Esc / Ctrl+F", "橙枠を解除 / 追加済みのセルを元の値で検索"),
-            ("検索提案", "内容を確認して開始．一致の表示だけでは選択されず，指定列を追加したときだけ読み込んで選択します"),
+            ("検索提案", "確認して開始．一致表示だけでは共有対象に入らず，追加時に読み込みます"),
             ("Space", "フォーカス中のセルを選択範囲にする"),
             ("列 / 行見出しクリック", "列・行を選択範囲にする（Shiftで複数）"),
             ("列見出し境界ドラッグ", "その列の幅だけを変更（ダブルクリックで戻す）"),
             ("左上「全範囲」／Ctrl+A", "現在のシート全体を選択範囲にする"),
-            ("Insert / Delete", "選択範囲を追加／除外（提案セルの見送り，表にフォーカス時）"),
-            ("Ctrl+Shift+A / Alt+A", "全提案を追加（AIの仮名化提案も適用）"),
+            ("Insert / Delete", "選択範囲を追加／除外（共有時は提案セルを見送り＝今回だけ渡さないとして通知）"),
+            ("仮名化", "既定は「追加済みだけ」．未追加も含める場合は切替ボタンで変更"),
+            ("Ctrl+Shift+A / Alt+A", "全提案を追加（有効なら仮名化提案も適用）"),
             ("範囲入力 + Enter", "先頭へ移動．Shift+Enter は追加"),
             ("Ctrl+Z / Ctrl+Y", "選択・仮名化操作を元に戻す／やり直す"),
             ("右クリック", "列・行・シート選択や仮名化のメニューを表示"),
@@ -2560,7 +2673,7 @@ class CellReview:
         dialog.transient(self.root)
         panel = ttk.Frame(dialog, padding=14)
         panel.pack(fill="both", expand=True)
-        ttk.Label(panel, text="「選択範囲（未追加含む）」は未追加のセルも検索します．操作は一致した全セルに適用されます．").pack(anchor="w")
+        ttk.Label(panel, text="一括操作は一致した全セルに適用されます．").pack(anchor="w")
         bar = ttk.Frame(panel)
         bar.pack(fill="x", pady=(8, 4))
         query = tk.StringVar(dialog)
@@ -2576,12 +2689,13 @@ class CellReview:
         scope_row = ttk.Frame(panel)
         scope_row.pack(fill="x", pady=(0, 6))
         ttk.Label(scope_row, text="対象", style="Hint.TLabel").pack(side="left", padx=(0, 6))
-        scope_group, _scope_buttons = ui.segmented_choice(
+        scope_group, scope_buttons = ui.segmented_choice(
             scope_row, scope,
             (self.target_label + "全体", "開始時のシート", ("選択範囲（未追加含む）", "選択範囲")),
         )
         scope_group.pack(side="left")
-        result = ttk.Label(panel, text="検索語を入力して Enter を押してください．", style="Strong.TLabel")
+        ui.tooltip(scope_buttons["選択範囲"], "橙枠内の未追加セルも読み込んで検索します．")
+        result = ttk.Label(panel, text="検索語を入力して Enter", style="Strong.TLabel")
         result.pack(anchor="w")
         original = tk.StringVar(dialog)
         ttk.Entry(panel, textvariable=original, state="readonly").pack(fill="x", pady=6)
@@ -2615,7 +2729,7 @@ class CellReview:
             self.grid.matches.difference_update(originals)
             originals.clear()
             self.grid._schedule()
-            result.configure(text="検索語を入力して Enter を押してください．")
+            result.configure(text="検索語を入力して Enter")
             original.set("")
             refresh_action_buttons()
 
@@ -2653,7 +2767,7 @@ class CellReview:
             search_query, search_mode, search_scope = query.get(), mode.get(), scope.get()
             search_areas = tuple(areas) if search_scope == "選択範囲" else None
             search_sheet = origin.title if search_scope == "開始時のシート" else None
-            result.configure(text="検索中… 閉じると検索結果は破棄されます．")
+            result.configure(text="検索中…")
 
             def searched(found, exc):
                 nonlocal index, results_generation
@@ -2743,6 +2857,13 @@ class CellReview:
             button = ttk.Button(actions, text="一致したセルを" + action, command=lambda a=action: apply(a))
             button.pack(side="left", padx=2)
             bulk_buttons[action] = button
+        if self.share:
+            ui.tooltip(bulk_buttons["除外"],
+                       "一致したセルを共有対象から外します．提案セルは「見送り」（今回だけ渡さない）としてAIに伝わります．以後も求めさせない場合は「却下」ボタンを使います．")
+        else:
+            ui.tooltip(bulk_buttons["除外"], "一致したセルを保存対象から外します．Ctrl+Z で戻せます．")
+        ui.tooltip(bulk_buttons["仮名化"], f"一致したセルを仮名化します．{self.target_label}は変わりません．")
+        ui.tooltip(bulk_buttons["元の値に戻す"], f"一致したセルの仮名化を解除します．{self.target_label}は変わりません．")
         footer = ttk.Frame(panel)
         footer.pack(fill="x", pady=(10, 0))
         ttk.Label(footer, text="仮名グループ").pack(side="left")
@@ -2969,7 +3090,7 @@ class CellReview:
         if issues and not messagebox.askokcancel("共有前の確認" if self.share else "保存前の確認", "\n".join(issues) + "\n確認画面に進みますか？", parent=self.root):
             return False
         suggested = self.suggestion.save_as
-        dest_hint = f"shared/{suggested.name}" if (self.share and suggested) else ("shared/自動採番" if self.share else "")
+        dest_hint = f"shared/{suggested.name}" if (self.share and suggested) else ""
         dialog = ConfirmDialog(
             self.root, candidates, sum(bool(g) for g in groups.values()),
             groups=groups, share=self.share,
@@ -3157,10 +3278,9 @@ class CellReview:
         dialog.title("却下する提案セル")
         dialog.transient(self.root)
         ttk.Label(dialog, wraplength=520, text=(
-            "選んだセルは「却下」として，値ではなく位置だけをAIに伝えます．"
-            "AIは同じ目的でこれらのセルを求め直しません．許可設定は変わりません．\n"
-            "見送ったセルは，AIには位置だけが伝わり，"
-            "必要なら改めて依頼されることがあります．")).pack(padx=12, pady=8)
+            "選んだセルの位置だけを「却下」としてAIに伝えます（値は伝えません）．\n"
+            "同じ目的では求め直されません．許可設定は変わりません．\n"
+            "選ばなかった未追加セルは「見送り」（今回だけ渡さない）になります．")).pack(padx=12, pady=8)
         box = tk.Listbox(dialog, selectmode="multiple", exportselection=False, height=14)
         ui.scroll_when_needed(box)
         box.pack(fill="both", expand=True, padx=12)

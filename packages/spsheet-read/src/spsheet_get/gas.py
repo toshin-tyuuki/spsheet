@@ -147,6 +147,8 @@ def write_private(root, relative_name, body):
 
 
 def private_root(project, *, create=True) -> Path:
+    if create:
+        gas_records._home()  # the registry used to create the home as a side effect
     home = projects.direct(access.home())
     return projects.direct(projects.direct(home / "sources") / gas_records.gas_project_id(project, create=create))
 
@@ -1119,7 +1121,7 @@ def preview_body(result, included):
     if result.text is None:
         return f"（共有しません）{result.reason}", False
     if result.name not in included:
-        return "（除外）このファイルは共有しません．本文は表示しません．「このファイルを共有する」で共有対象に戻せます．", False
+        return "（除外）共有しないため本文は表示しません．", False
     return result.text, True
 
 
@@ -1184,12 +1186,14 @@ class GasReview:
         self.summary = ttk.Label(frame, style="Hint.TLabel", wraplength=960)
         self.summary.pack(side="bottom", anchor="w", pady=(2, 0))
         ui.wrap_to(self.summary, frame, 24)
+        ui.tooltip(self.summary, "ファイル名・関数名・変数名・GASのAPI名・数値は伏せられず原本のまま残ります．")
 
         # A standalone script has no file to keep the rejection against.
         self.share_button = review_frame.decisions(
             layout, on_decline=self.cancel, on_reject=self.reject if spreadsheet_id else None,
             on_execute=self.share, execute_label="共有する",
             reject_effect="このファイルのGAS共有を，管理画面で解除するまで止めます．")["execute"]
+        ui.tooltip(self.share_button, "確認後に，選んだファイルで新しい版をAIに共有します．")
 
         # Collapsible auxiliary controls (folder path/import actions, legend, AI message)
         # live in the common capped strip so 760x500 keeps file list and code visible.
@@ -1199,16 +1203,24 @@ class GasReview:
         self.folder = ttk.Label(self._folder_panel, style="Hint.TLabel", wraplength=920)
         self.folder.pack(anchor="w", pady=(0, 4))
         ui.wrap_to(self.folder, self._folder_panel, 28)
+        ui.tooltip(self.folder, "ファイルを配置してこの画面に戻ると自動で再読み込みします（F5）．")
         folder_grid = ttk.Frame(self._folder_panel)
         folder_grid.pack(fill="x")
+        folder_tips = {
+            "ファイルを追加": "既存の同名ファイルは上書きしません．",
+            "フォルダを追加": "既存の同名ファイルは上書きしません．",
+            "再読み込み": "配置フォルダの変更を読み直します（F5）．",
+            "パスをコピー": "配置フォルダのフルパスをコピーします．",
+        }
         for idx, (text, command) in enumerate((
             ("コードを貼り付け", self.paste_source), ("ファイルを追加", self.add_files),
             ("フォルダを追加", self.add_folder), ("再読み込み", self.reload),
             ("フォルダを開く", self.open), ("パスをコピー", self.copy_folder_path),
         )):
-            ttk.Button(folder_grid, text=text, style="Compact.TButton", command=command).grid(
-                row=idx // 3, column=idx % 3, sticky="w", padx=(0, 6), pady=(0, 4 if idx < 3 else 0),
-            )
+            btn = ttk.Button(folder_grid, text=text, style="Compact.TButton", command=command)
+            btn.grid(row=idx // 3, column=idx % 3, sticky="w", padx=(0, 6), pady=(0, 4 if idx < 3 else 0))
+            if text in folder_tips:
+                ui.tooltip(btn, folder_tips[text])
         self._legend_panel = ttk.Frame(layout.options, padding=(4, 4))
         ttk.Label(self._legend_panel, text="凡例：", style="Hint.TLabel").pack(side="left")
         for text, bg, fg in (
@@ -1245,17 +1257,18 @@ class GasReview:
         levels = ttk.LabelFrame(frame, text="今回共有する内容（認証情報は常に伏せます）", padding=(8, 2))
         levels.pack(fill="x", pady=(0, 4))
         for value, heading, detail, pad in (
-            ("limited", "シート名や文字を伏せる（今回のみ）", "文字列・コメント・タブ名・参照先IDを伏せる", 0),
-            ("full", "シート名や文字も共有する（今回のみ）", "認証情報以外の文字列・コメント・対象ブック名を含める", 1),
+            ("limited", "シート名や文字を伏せる（今回のみ）",
+             "文字列・コメント・正規表現・HTML本文・タブ名・参照先IDを伏せます．URLはホスト名だけ残ります．", 0),
+            ("full", "シート名や文字も共有する（今回のみ）",
+             "認証情報以外の文字列・コメント・対象ブックのタブ名とIDを含めます．人名などが含まれることがあります．", 1),
         ):
             row = ttk.Frame(levels)
             row.pack(fill="x", pady=(pad, 0))
-            ttk.Radiobutton(
+            radio = ttk.Radiobutton(
                 row, text=heading, variable=self.choice, value=value, command=self._on_level_change,
-            ).pack(side="left")
-            hint = ttk.Label(row, text=detail, style="Hint.TLabel", wraplength=420)
-            hint.pack(side="left", padx=(8, 0))
-            ui.wrap_to(hint, row, 260)
+            )
+            radio.pack(side="left")
+            ui.tooltip(radio, detail)
         self.reference_box = ttk.Frame(levels)
         self.reference_vars = {}
 
@@ -1273,6 +1286,7 @@ class GasReview:
         # Packed before the list so it sits under the list, not in a column of its own beside it.
         self.toggle_file = ttk.Button(list_frame, text="このファイルを共有しない", command=self.toggle_included)
         self.toggle_file.pack(side="bottom", fill="x", pady=(4, 0))
+        ui.tooltip(self.toggle_file, "除外したファイルの名前と本文は共有されず，件数だけがAIに伝わります．")
         ui.scroll_when_needed(self.files)
         ui.scroll_when_needed(self.files, "x")
         self.files.pack(side="left", fill="both", expand=True)
@@ -1288,6 +1302,8 @@ class GasReview:
         self.find_text = tk.StringVar(root)
         self.find_entry = ttk.Entry(find_row, textvariable=self.find_text, width=18)
         self.find_entry.pack(side="left", padx=(4, 6))
+        ui.tooltip(self.find_entry,
+                   "大文字・小文字を区別せず文字列を検索します（Ctrl+F）．Enter で次へ進み，Esc で検索語を消します．強調は先頭1,000件までです．")
         self.find_entry.bind("<Return>", lambda _e: (self.find(advance=True), "break")[1])
         # Escape in the search field clears the filter only; it must not reach
         # the window-level Escape binding that closes the whole review.
@@ -1447,6 +1463,7 @@ class GasReview:
         """
         import tkinter as tk
         from tkinter import ttk
+        from spsheet_core import review_style as ui
         for child in self.reference_box.winfo_children():
             child.destroy()
         self.reference_vars = {}
@@ -1457,17 +1474,20 @@ class GasReview:
             return
         if not self.reference_box.winfo_manager():
             self.reference_box.pack(fill="x", pady=(2, 0))
-        ttk.Label(self.reference_box, style="Hint.TLabel",
-                  text="別ブック参照（今回だけ共有する場合のみ選択）：",
-                  ).pack(side="left", padx=(0, 6))
+        ref_label = ttk.Label(self.reference_box, style="Hint.TLabel", text="別ブック参照")
+        ref_label.pack(side="left", padx=(0, 6))
+        ref_tip = "チェックした参照先のタブ名・IDを今回だけ共有します（「シート名や文字も共有する」選択時のみ有効）．"
+        ui.tooltip(ref_label, ref_tip)
         for book in books:
             var = tk.BooleanVar(self.root, value=book in self.books.books)
             self.reference_vars[book] = var
-            ttk.Checkbutton(
+            check = ttk.Checkbutton(
                 self.reference_box, variable=var,
                 text=f"{self.pseudonyms.spreadsheet(book)}",
                 command=lambda book=book: self._toggle_reference(book),
-            ).pack(side="left", padx=(0, 8))
+            )
+            check.pack(side="left", padx=(0, 8))
+            ui.tooltip(check, ref_tip)
 
     def failed(self, _type, exc, _traceback):
         access.record_error(exc)
@@ -1494,7 +1514,7 @@ class GasReview:
             folder = Path("~") / folder.absolute().relative_to(Path.home())
         except ValueError:
             pass
-        self.folder.configure(text=f"配置フォルダ　{folder}（ファイルを配置して戻ると自動で再読み込みします）")
+        self.folder.configure(text=f"配置フォルダ　{folder}")
         self.files.delete(0, "end")
         self.entries = [*bundle.results, *(gas_redact.Result(name, None, reason) for name, reason in bundle.skipped)]
         current_names = {r.name for r in bundle.shared}
@@ -1513,8 +1533,8 @@ class GasReview:
         hidden, secrets_found = sum(counts.values()), counts["secret"]
         withheld = len(self.entries) - len(bundle.shared)
         self.summary.configure(text=(
-            f"共有 {len(self.included)} 件／非共有 {withheld + len(current_names - self.included)} 件・伏せ字 {hidden}（認証情報 {secrets_found}）．ファイル名・関数名・変数名は原本のまま残ります．"
-            if bundle.results or bundle.skipped else "配置フォルダにGASのファイルがありません．下の「配置先・取込操作」から追加してください．"))
+            f"共有 {len(self.included)} 件／非共有 {withheld + len(current_names - self.included)} 件・伏せ字 {hidden}（認証情報 {secrets_found}）・関数名等は原本のまま"
+            if bundle.results or bundle.skipped else "ファイルがありません．「配置先・取込操作」から追加してください．"))
         if not self._folder_user_toggled:
             self._set_folder_panel_visible(not (bundle.results or bundle.skipped))
         self.share_button.configure(state="normal" if self.included else "disabled")

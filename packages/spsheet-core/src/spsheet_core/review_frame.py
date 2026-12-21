@@ -216,14 +216,6 @@ def reason_block(parent, text, *, heading="AIからの依頼（理由）", badge
     return box, reason_text, toggle
 
 
-def decision_effects(reject_label=None, reject_effect=None):
-    """What the stop buttons do, so nobody has to predict how long or how far they apply."""
-    text = f"「{DECLINE}」は今回だけ止め，次に依頼されればまた確認します．"
-    if reject_label:
-        text += f"「{reject_label}」は{reject_effect or '管理画面で解除するまで止め続けます．'}"
-    return text
-
-
 def decisions(frame, *, on_decline, on_execute, execute_label, on_reject=None, reject_label=REJECT,
               reject_effect=None):
     """The same three decisions, in the same places, on every screen."""
@@ -235,33 +227,12 @@ def decisions(frame, *, on_decline, on_execute, execute_label, on_reject=None, r
     # never its (count- and backup-dependent) label text.
     buttons["decline"] = ttk.Button(frame.footer, name="decline", text=DECLINE, command=on_decline)
     buttons["decline"].pack(side="left")
+    ui.tooltip(buttons["decline"], "今回だけ止めます．次に依頼されればまた確認します．")
     if on_reject is not None:
         buttons["reject"] = ttk.Button(frame.footer, name="reject", text=reject_label, command=on_reject)
         buttons["reject"].pack(side="left", padx=(6, 0))
+        ui.tooltip(buttons["reject"], reject_effect or "管理画面で解除するまで止め続けます．")
     buttons["execute"] = ttk.Button(frame.footer, name="execute", text=execute_label,
                                    style="Primary.TButton", command=on_execute)
     buttons["execute"].pack(side="right")
-    effects = ttk.Label(frame.footer, name="decision_effects", style="Hint.TLabel", wraplength=640,
-                        text=decision_effects(reject_label if on_reject is not None else None, reject_effect))
-    ui.wrap_to(effects, frame.footer, 8)
-    top = frame.footer.winfo_toplevel()
-
-    def fit_effects(event=None):
-        # On very short windows the content and the buttons need every line.
-        if event is not None and event.widget is not top:
-            return
-        try:
-            short = 1 < top.winfo_height() < 560
-            shown = bool(effects.winfo_manager())
-        except Exception:
-            return
-        if short and shown:
-            effects.pack_forget()
-        elif not short and not shown:
-            # Packed before the buttons so it takes the full width under them.
-            effects.pack(side="bottom", fill="x", anchor="w", pady=(4, 0), before=buttons["decline"])
-
-    fit_effects()
-    fit_id = top.bind("<Configure>", fit_effects, add="+")
-    effects.bind("<Destroy>", lambda e: top.unbind("<Configure>", fit_id) if e.widget is effects and top.winfo_exists() else None)
     return buttons

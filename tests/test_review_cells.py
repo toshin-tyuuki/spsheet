@@ -722,7 +722,7 @@ def fake_client(sheets, log):
 class MaskScopeActionTest(unittest.TestCase):
     """Headless action contract for whole-range and added-only masking/unmasking."""
 
-    def make_app(self, scope="whole"):
+    def make_app(self, scope="added"):
         app = object.__new__(CellReview)
         tcl = tk.Tcl()
         app.root = mock.Mock()
@@ -813,8 +813,31 @@ class MaskScopeActionTest(unittest.TestCase):
         self.assertEqual((app.store.count, app.store.masked_count, app.store.selected_keys()), before)
         self.assertEqual((app._undo_stack, app._redo_stack), ([], []))
 
-    def test_whole_range_is_default_and_includes_unselected_with_one_undo_redo(self):
+    def test_added_only_is_default_and_never_switches_to_whole_or_loads(self):
         app = self.make_app(None)
+        self.load(app, [(2, 2, string("S", "B2", "b2")), (3, 2, string("S", "B3", "b3")),
+                        (4, 2, string("S", "B4", "b4")), (5, 2, string("S", "B5", "b5"))], loaded=False)
+        app.store.mark_loaded(CellRange("S", 2, 2, 2, 2))
+        app.store.mark_loaded(CellRange("S", 4, 2, 4, 2))
+        app.range_text.set("B2:B5")
+        self.assertEqual(app._current_mask_scope(), "added")
+        # With zero selected cells in range, the default must do nothing and never load or widen.
+        app.change_mask()
+        self.assertEqual(app._load_calls, [])
+        self.assertFalse(any(app.store.is_masked(("S", row, 2)) for row in range(2, 6)))
+        # With B2 and B4 added, only those two change; unadded B3 and unread B5 stay untouched.
+        app.store.set_selected([("S", 2, 2), ("S", 4, 2)], True)
+        app.change_mask()
+        self.assertEqual(app._load_calls, [])
+        self.assertTrue(app.store.is_masked(("S", 2, 2)))
+        self.assertTrue(app.store.is_masked(("S", 4, 2)))
+        self.assertFalse(app.store.is_masked(("S", 3, 2)))
+        self.assertFalse(app.store.is_masked(("S", 5, 2)))
+        app.undo()
+        self.assertFalse(any(app.store.is_masked(("S", row, 2)) for row in range(2, 6)))
+
+    def test_whole_range_includes_unselected_with_one_undo_redo(self):
+        app = self.make_app("whole")
         self.load(app, [(2, 2, string("S", "B2", "b2")), (3, 2, string("S", "B3", "b3")),
                         (4, 2, string("S", "B4", "b4")), (5, 2, string("S", "B5", "b5")),
                         (5, 1, string("S", "A5", "a5"))])
@@ -838,6 +861,32 @@ class MaskScopeActionTest(unittest.TestCase):
         self.assertTrue(all(app.store.is_masked(("S", row, 2)) for row in range(2, 6)))
         app.redo()
         self.assertFalse(any(app.store.is_masked(("S", row, 2)) for row in range(2, 6)))
+
+    def test_mask_scope_counts_report_targets_without_reading_unread(self):
+        store = SelectionStore()
+        store.reset(SID, ["S"], epoch="e1", sheet_ids={"S": 1})
+        loaded = CellRange("S", 2, 1, 3, 1)
+        store.update(loaded, [string("S", "A2", "a2"), Candidate("S", "A3", "input", "boolean", True, "TRUE")])
+        store.mark_loaded(loaded)
+        area = (CellRange("S", 2, 1, 5, 1),)
+        # Empty intersection in added-only mode.
+        empty = rcl.mask_scope_counts(store, area, scope="added", sheet_bounds={"S": (10, 4)})
+        self.assertEqual((empty.added_total, empty.added_maskable, empty.added_masked), (0, 0, 0))
+        self.assertIn("全体には切り替えません", rcl.mask_scope_tooltip(empty, has_areas=True))
+        # Added A2 (string) and A3 (boolean): only A2 is maskable.
+        store.set_selected([("S", 2, 1), ("S", 3, 1)], True)
+        added = rcl.mask_scope_counts(store, area, scope="added")
+        self.assertEqual((added.added_total, added.added_maskable, added.added_masked), (2, 1, 0))
+        self.assertIn("1 件", rcl.mask_scope_tooltip(added, has_areas=True))
+        store.apply_groups({("S", 2, 1): "共通"})
+        added_masked = rcl.mask_scope_counts(store, area, scope="added")
+        self.assertEqual(added_masked.added_masked, 1)
+        self.assertIn("1 件", rcl.mask_scope_tooltip(added_masked, has_areas=True, clear=True))
+        # Whole scope flags unread rows without fetching them.
+        whole = rcl.mask_scope_counts(store, area, scope="whole", sheet_bounds={"S": (10, 4)})
+        self.assertEqual((whole.known_maskable, whole.known_masked, whole.has_unread), (1, 1, True))
+        self.assertIn("未読", rcl.mask_scope_tooltip(whole, has_areas=True))
+        self.assertFalse(store.is_loaded("S", 4, 1))
 
     def test_added_only_mask_skips_blank_and_boolean_and_undoes_once(self):
         app = self.make_app("added")
@@ -2130,6 +2179,11 @@ class ScreenTest(unittest.TestCase):
         key = ("名簿", 95, 1)
         app.range_text.set("A95:A96")
         app.group.set("氏名")
+        self.assertEqual(app.mask_scope.get(), "added")
+        app.change_mask()
+        self.settle()
+        self.assertFalse(app.store.is_masked(key))  # default added-only leaves unadded cells untouched
+        app.mask_scope.set("whole")
         app.change_mask()
         self.settle()
         self.assertEqual(app.store.group_for(key), "氏名")
@@ -2514,12 +2568,12 @@ class ScreenTest(unittest.TestCase):
         self.assertEqual({key[1] for key, _group in app.store.selected_keys()}, {2, 3})
         app.range_text.set("A2:A5")
 
-        def assert_operable(width, height):
+        def assert_operable(width, height, expected_scope="added"):
             self.root.geometry(f"{width}x{height}")
             self.settle()
             self.assertGreaterEqual(clipped_full_grid_rows(app), 2, f"{width}x{height}")
             self.assertTrue(app._short)
-            self.assertEqual(app.mask_scope.get(), "whole")
+            self.assertEqual(app.mask_scope.get(), expected_scope)
             self.assertTrue(app.mask_scope_group.winfo_viewable())
             for btn in app.mask_scope_buttons.values():
                 self.assertTrue(btn.winfo_viewable(), f"{width}x{height} {btn}")
@@ -2547,12 +2601,10 @@ class ScreenTest(unittest.TestCase):
         for width, height in ((730, 550), (820, 550), (1024, 650)):
             assert_operable(width, height)
 
-        # Switch only through the selector at the minimum width.
+        # Default added-only acts on A2:A3 only; switching to whole reaches A4:A5.
         self.root.geometry("730x550")
         self.settle()
         with mock.patch.object(messagebox, "askokcancel", return_value=True):
-            app.mask_scope_buttons["added"].invoke()
-            self.settle()
             self.assertEqual(app.mask_scope.get(), "added")
             app.mask_button.invoke()
             self.settle()
@@ -2579,7 +2631,7 @@ class ScreenTest(unittest.TestCase):
         self.assertTrue(app.mask_scope_group.winfo_viewable())
         self.assertEqual(app.mask_scope.get(), "whole")
         self.assertTrue(app.detail_label.winfo_viewable())
-        assert_operable(730, 550)
+        assert_operable(730, 550, expected_scope="whole")
         self.assertEqual(app.mask_scope.get(), "whole")
 
     def test_footer_with_the_save_button_stays_visible_at_the_minimum_window_size(self):

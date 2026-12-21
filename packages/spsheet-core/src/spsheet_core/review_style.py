@@ -254,6 +254,56 @@ def wrap_to(widget, parent, margin=36):
                 add="+")
 
 
+def tooltip(widget, text, *, delay_ms=500):
+    """Show *text* (a string or a callable returning one) near *widget* on hover or keyboard focus.
+
+    Details that a person only sometimes needs go here instead of on the screen.
+    """
+    state = {"after": None, "tip": None}
+
+    def hide(_event=None):
+        if state["after"] is not None:
+            try:
+                widget.after_cancel(state["after"])
+            except tk.TclError:
+                pass
+            state["after"] = None
+        if state["tip"] is not None:
+            try:
+                state["tip"].destroy()
+            except tk.TclError:
+                pass
+            state["tip"] = None
+
+    def show():
+        state["after"] = None
+        content = text() if callable(text) else text
+        if not content or not widget.winfo_exists():
+            return
+        tip = tk.Toplevel(widget)
+        tip.wm_overrideredirect(True)
+        tk.Label(tip, text=content, justify="left", background=SUBTLE, foreground=INK, relief="solid",
+                 borderwidth=1, wraplength=420, padx=8, pady=6).pack()
+        tip.update_idletasks()
+        x = widget.winfo_rootx() + 12
+        y = widget.winfo_rooty() + widget.winfo_height() + 4
+        # Keep the tip on screen: flip above widgets near the bottom edge, pull back from the right.
+        if y + tip.winfo_reqheight() > widget.winfo_screenheight():
+            y = widget.winfo_rooty() - tip.winfo_reqheight() - 4
+        x = max(0, min(x, widget.winfo_screenwidth() - tip.winfo_reqwidth()))
+        tip.wm_geometry(f"+{x}+{max(0, y)}")
+        state["tip"] = tip
+
+    def schedule(_event=None):
+        hide()
+        state["after"] = widget.after(delay_ms, show)
+
+    for sequence, handler in (("<Enter>", schedule), ("<FocusIn>", schedule), ("<Leave>", hide),
+                              ("<FocusOut>", hide), ("<ButtonPress>", hide), ("<Destroy>", hide)):
+        widget.bind(sequence, handler, add="+")
+    return widget
+
+
 def steps(parent, current, labels=("セルを選択", "保存内容を確認", "結果")):
     bar = ttk.Frame(parent)
     bar.pack(fill="x", pady=(0, 10))
