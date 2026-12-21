@@ -350,12 +350,28 @@ def verify_shared(project, name, book, *, kind="cells", store=None):
     raw = read_shared(path, book)
     digest = hashlib.sha256(raw).hexdigest()
     doc = structure.parse_reviewed_cells_document(raw, book)
+    identity = gas_project_id(project, create=False)
+    scopes = (kind,) if kind else ("cells", "header")
+
+    def intent_rows(db):
+        return db.execute(
+            "SELECT state, digest, scope FROM publication_intents WHERE project_id=? AND locator=?",
+            (identity, f"shared/{path.name}"),
+        ).fetchall()
+
     try:
         with access.read_history(store) as db:
-            rows = db.execute(
-                "SELECT state, digest, scope FROM publication_intents WHERE project_id=? AND locator=?",
-                (gas_project_id(project, create=False), f"shared/{path.name}"),
-            ).fetchall()
+            rows = intent_rows(db)
+            # A writable caller (a store was given) may settle a pending intent
+            # whose placed bytes match, as the next share would. The read-only
+            # path (store=None, opened mode=ro) never writes: it stays refused
+            # until a share in this project reconciles it.
+            if (store is not None and len(rows) == 1 and rows[0][0] == "PENDING"
+                    and rows[0][1] == digest and rows[0][2] in scopes):
+                from .publication import reconcile_pending
+
+                reconcile_pending(store, project)
+                rows = intent_rows(db)
     except sqlite3.Error:
         raise ValueError("共有履歴を照合できません．") from None
     if (len(rows) != 1 or rows[0][:2] != ("CONFIRMED", digest)

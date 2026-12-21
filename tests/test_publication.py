@@ -78,6 +78,77 @@ class PublicationTest(OfflineProject):
         self.assertEqual(self.other.publication_receipt(self.attempt)[-1], "PENDING")
         self.assertEqual(self.path.read_bytes(), b"{}")
 
+    def next_share(self):
+        """Starting the next share in this project settles what was left behind."""
+        return Publication(self.store, self.store.create_attempt("book", "read"),
+                           self.project, "structure")
+
+    def test_next_share_confirms_placed_file(self):
+        cell_exports.publish_bytes(self.path, b"{}", self.gate)
+        self.next_share()
+        self.assertEqual(self.other.publication_receipt(self.attempt),
+                         ("demo", "structure", "data/" + self.path.name,
+                          hashlib.sha256(b"{}").hexdigest(), "CONFIRMED"))
+        self.assertEqual(self.other.attempt(self.attempt)[6], "PUBLISHED")
+        self.assertEqual(self.other.attempt(self.attempt)[9], "published")
+
+    def test_next_share_aborts_missing_file(self):
+        cell_exports.publish_bytes(self.path, b"{}", self.gate)
+        self.path.unlink()
+        self.next_share()
+        self.assertEqual(self.other.publication_receipt(self.attempt)[-1], "ABORTED")
+        self.assertEqual(self.other.attempt(self.attempt)[6], "ABORTED_PRE_SEND")
+        self.assertEqual(self.other.attempt(self.attempt)[9], "none")
+
+    def test_next_share_leaves_mismatched_bytes(self):
+        cell_exports.publish_bytes(self.path, b"{}", self.gate)
+        self.path.write_bytes(b"different")
+        self.next_share()
+        self.assertEqual(self.other.publication_receipt(self.attempt)[-1], "PENDING")
+        self.assertEqual(self.other.attempt(self.attempt)[6], "VISIBLE_UNCONFIRMED")
+        self.assertEqual(self.other.attempt(self.attempt)[9], "possibly_visible")
+
+    def test_next_share_leaves_symlink(self):
+        cell_exports.publish_bytes(self.path, b"{}", self.gate)
+        target = self.folder / "linked-target.json"
+        target.write_bytes(b"{}")
+        self.path.unlink()
+        try:
+            self.path.symlink_to(target)
+        except OSError:
+            self.skipTest("file symlinks unavailable")
+        self.next_share()
+        self.assertEqual(self.other.publication_receipt(self.attempt)[-1], "PENDING")
+        self.assertEqual(self.other.attempt(self.attempt)[6], "VISIBLE_UNCONFIRMED")
+
+    def test_verify_shared_settles_pending_only_on_writable_path(self):
+        book = "A" * 30
+        store = self.history()
+        payload = {"format_version": 2, "spreadsheet_id": book, "cells": [
+            {"sheet": "Tab", "cell": "A1", "source": "input", "value_type": "string",
+             "value": "synthetic", "display_value": "synthetic"}]}
+        attempt = store.create_attempt(book, "read")
+        gate = Publication(store, attempt, self.project, "cells")
+        gate.check = lambda: None
+        path = cell_exports.publish(self.project, payload,
+                                     name="pending-cells.json", publisher=gate)
+        # Completion recording never ran: the intent stays pending.
+        self.assertEqual(store.publication_receipt(attempt)[-1], "PENDING")
+        self.assertEqual(store.attempt(attempt)[6], "VISIBLE_UNCONFIRMED")
+        # The read-only verification path refuses and writes nothing.
+        with self.assertRaises(ValueError):
+            cell_exports.verify_shared(self.project, "pending-cells.json", book, kind="cells")
+        self.assertEqual(store.publication_receipt(attempt)[-1], "PENDING")
+        # A writable verification settles it from the placed bytes and passes.
+        verified_path, digest, doc = cell_exports.verify_shared(
+            self.project, "pending-cells.json", book, kind="cells", store=store)
+        self.assertEqual(verified_path, path)
+        self.assertEqual(digest, hashlib.sha256(path.read_bytes()).hexdigest())
+        self.assertEqual(len(doc["cells"]), 1)
+        self.assertEqual(store.publication_receipt(attempt)[-1], "CONFIRMED")
+        self.assertEqual(store.attempt(attempt)[6], "PUBLISHED")
+        self.assertEqual(store.attempt(attempt)[9], "published")
+
 
 class HandoffTest(OfflineProject):
     def test_manual_header_is_representable_before_publication(self):

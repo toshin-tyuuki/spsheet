@@ -1,10 +1,92 @@
 """Local disclosure fence. The committed intent survives a process or DB failure."""
+import hashlib
 import json
 import os
 import sqlite3
 
 from spsheet_core import outcome, projects
 from . import cell_exports
+
+
+def _settled_state(path, digest):
+    """(attempt state, effect, receipt) the filesystem facts prove, or None.
+
+    A matching regular file at the locator is visible to the AI side, so the
+    share happened. No file means nothing became visible. Anything else
+    (a link, a directory, different bytes) proves nothing either way.
+    """
+    if not os.path.lexists(path):
+        return ("ABORTED_PRE_SEND", "none", "ABORTED")
+    try:
+        if not path.is_file():
+            return None
+        data = path.read_bytes()
+    except OSError:
+        return None
+    if hashlib.sha256(data).hexdigest() != digest:
+        return None
+    return ("PUBLISHED", "published", "CONFIRMED")
+
+
+def _reconcile_intent(db, root, identity, attempt_id, scope, locator, digest):
+    try:
+        outcome.validate_public_artifact_ref(
+            dict(project=root.name, scope=scope, locator=locator, sha256=digest))
+        folder_name, filename = locator.split("/")
+        folder = projects.direct(root / projects.component(folder_name))
+        path = projects.direct(folder / projects.component(filename))
+    except ValueError:
+        return
+    try:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT scope,locator,digest FROM publication_intents "
+                "WHERE attempt_id=? AND project_id=? AND state='PENDING'",
+                (attempt_id, identity)).fetchone()
+            settled = _settled_state(path, digest) if row == (scope, locator, digest) else None
+            if settled is not None:
+                state, effect, receipt = settled
+                if db.execute(
+                        "UPDATE attempts SET state=?,effect=? "
+                        "WHERE attempt_id=? AND state='VISIBLE_UNCONFIRMED'",
+                        (state, effect, attempt_id)).rowcount != 1:
+                    raise sqlite3.OperationalError("stale publication attempt")
+                if db.execute(
+                        "UPDATE publication_intents SET state=? "
+                        "WHERE attempt_id=? AND state='PENDING' AND scope=? AND locator=? AND digest=?",
+                        (receipt, attempt_id, scope, locator, digest)).rowcount != 1:
+                    raise sqlite3.OperationalError("missing publication intent")
+    except sqlite3.Error:
+        pass  # Left pending for the next share to reconcile.
+
+
+def reconcile_pending(store, project):
+    """Settle this project's unresolved cell/header/structure shares.
+
+    A share whose completion recording failed (the file was placed but
+    ``complete`` could not commit, or the process stopped) leaves the intent
+    PENDING and the attempt VISIBLE_UNCONFIRMED. The filesystem at the
+    recorded locator decides the outcome with no human judgement: matching
+    bytes confirm it, no file aborts it as never published, and anything
+    undecidable is left untouched. GAS generations keep their own reconcile
+    in spsheet_get.gas, so gas intents are never touched here. Best effort:
+    an unregistered project or a busy database simply settles nothing.
+    """
+    db = store.db
+    if db.in_transaction:
+        return
+    try:
+        identity = cell_exports.gas_project_id(project, create=False)
+        root = projects.project(project.name)
+        rows = db.execute(
+            "SELECT attempt_id,scope,locator,digest FROM publication_intents "
+            "WHERE project_id=? AND state='PENDING' AND scope IN ('cells','header','structure')",
+            (identity,)).fetchall()
+    except (ValueError, OSError, sqlite3.Error):
+        return
+    for attempt_id, scope, locator, digest in rows:
+        _reconcile_intent(db, root, identity, attempt_id, scope, locator, digest)
 
 
 class Publication:
@@ -23,6 +105,9 @@ class Publication:
         if not project.samefile(root):
             raise ValueError("案件が一致しません．")
         self.identity = root.stat()
+        # Starting a share in this project first settles any share an earlier
+        # interrupted completion left unresolved.
+        reconcile_pending(store, project)
 
     def _validate(self, path):
         root = projects.project(self.project.name)
