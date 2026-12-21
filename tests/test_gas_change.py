@@ -11,12 +11,13 @@ from unittest.mock import patch
 
 from offline import OfflineProject, text_request
 from spsheet_core import access
-from spsheet_get import cell_exports, cli as read, gas as share, gas_redact
+from spsheet_get import cell_exports, cli as read, gas as share, gas_records, gas_redact
 from spsheet_write import cli as write, engine, gas
 from spsheet_write.changes import ReviewError
 from tk_support import run_with_driver, tk_root, widgets
 
 BOUND = "1BoundSheetIdAbCdEfGhIjKlMnOpQrStUvWxYz012"
+MASTER = "1MasterSheetId9876543210ZyXwVuTsRqPoNmLkJi"
 SLACK = "xoxb-" + "4711" * 3 + "-" + "8642" * 3 + "-QwErTyUiOpAsDfGh"
 CODE = f"""// 担当 山田の通知
 const SLACK_TOKEN = '{SLACK}';
@@ -60,8 +61,10 @@ class GasChangeTest(OfflineProject):
         return sorted((path for path in root.iterdir() if not path.name.startswith(".stage-")),
                       key=lambda path: path.name) if root.exists() else []
 
-    def share(self, disclosure="limited", selected=None):
-        def review(project, sid, maximum, pseudonyms, full_books=None, **_):
+    def share(self, disclosure="limited", selected=None, reveal_books=()):
+        def review(project, sid, pseudonyms, full_books=None, **_):
+            if reveal_books:
+                full_books.books.update(reveal_books)  # checked in the preview for this share
             bundle = share.prepare(project, sid, disclosure, pseudonyms, full_books)
             if selected is not None:
                 bundle.results = [result if result.name in selected else
@@ -407,18 +410,356 @@ class GasChangeTest(OfflineProject):
         self.assertEqual(self.apply(path)[0], 1)
         self.assertIn("原本が変更", self.out.getvalue())
         self.assertIn(b"return 5;", self.original("lib/Util.gs"))
-        # A lowered limit makes the redaction differ from the detailed copy the AI saw.
+        # A later stored-setting change does not alter the recorded share: the candidate
+        # still reproduces the detailed copy the AI saw, from the share-time record.
         self.place({"lib/Util.gs": UTIL})
         store = self.history()
-        store.update(BOUND, {}, disclosure="full")
         self.share("full")
         self.assertIn("売上明細", self.shared_text())
         path = self.util_plan()
-        store.update(BOUND, {}, disclosure="limited")
-        self.assertEqual(self.apply(path)[0], 1)
+        store.update(BOUND, {}, auto_disclosure="full")
+        store.update(BOUND, {}, auto_disclosure="limited")
+        self.assertEqual(self.apply(path)[0], 0, self.out.getvalue())
+        self.assertEqual((self.candidates()[-1] / "lib/Util.gs").read_bytes(),
+                         UTIL.replace("1;", "2;").encode())
+        self.assertEqual(self.original("lib/Util.gs").decode(), UTIL)
+
+    def test_candidate_reproduction_uses_the_books_revealed_at_share_time(self):
+        # The referenced book was checked in the preview for this share: its ID and tab
+        # name are shared, and that exact set is recorded outside the shared tree.
+        store = self.history()
+        self.place({"Code.gs": "function report() { return SpreadsheetApp.openById('%s').getSheetByName('顧客台帳'); }\n" % MASTER})
+        self.share("full", reveal_books={MASTER})
+        self.assertIn(MASTER, self.shared_text())
+        self.assertIn("顧客台帳", self.shared_text())
+        manifest = json.loads((self.shared / "manifest.json").read_text(encoding="utf-8"))
+        self.assertNotIn("revealed_books", manifest)
+        self.assertEqual(manifest["revealed_books_format"], share.REVEALED_BOOKS_FORMAT)
+        self.assertEqual(gas_records.gas_disclosed_books(self.shared), sorted([BOUND, MASTER]))
+        # A later stored-setting change to either book cannot narrow the recorded share.
+        store.update(BOUND, {}, auto_disclosure="full")
+        store.update(MASTER, {}, auto_disclosure="full")
+        store.update(BOUND, {}, auto_disclosure="limited")
+        store.update(MASTER, {}, auto_disclosure="limited")
+        self.assertEqual(self.apply(self.util_plan())[0], 0, self.out.getvalue())
+        self.assertEqual((self.candidates()[-1] / "lib/Util.gs").read_bytes(),
+                         UTIL.replace("1;", "2;").encode())
+        path = self.plan([{"file": "lib/Util.gs", "old": "return 1;", "new": "return 3;"}])
+        before = set(self.candidates())
+        self.assertEqual(self.apply(path)[0], 0, self.out.getvalue())
+        self.assertEqual(((set(self.candidates()) - before).pop() / "lib/Util.gs").read_bytes(),
+                         UTIL.replace("1;", "3;").encode())
+        self.assertEqual(self.original("lib/Util.gs").decode(), UTIL)
+
+    def test_a_book_revealed_in_a_later_included_file_reproduces_after_the_first_is_excluded(self):
+        # Code.gs (processed first) and Report.gs both show MASTER in detail, but only
+        # Report.gs is shared. The recorded set must still contain MASTER from the
+        # included file: the candidate reproduces the share, and a setting change to
+        # MASTER during review then stops the next candidate.
+        store = self.history()
+        code = "function report() { return SpreadsheetApp.openById('%s').getSheetByName('顧客台帳'); }\n" % MASTER
+        self.place({"Code.gs": code, "Report.gs": code})
+        self.share("full", selected={"Report.gs", "lib/Util.gs"}, reveal_books={MASTER})
+        self.assertEqual(gas_records.gas_disclosed_books(self.shared), sorted([BOUND, MASTER]))
+        self.assertIn(MASTER, self.shared_text("Report.gs"))
+        self.assertIn("顧客台帳", self.shared_text("Report.gs"))
+        self.assertEqual(self.apply(self.util_plan())[0], 0, self.out.getvalue())
+        self.assertEqual((self.candidates()[-1] / "lib/Util.gs").read_bytes(),
+                         UTIL.replace("1;", "2;").encode())
+
+        path = self.util_plan()
+
+        def change_reference(change):
+            store.update(MASTER, {}, auto_disclosure="full")
+            store.update(MASTER, {}, auto_disclosure="limited")
+            return {e.number for e in change.edits}
+
+        before = set(self.candidates())
+        applied, _seen = self.apply(path, choose=change_reference)
+        self.assertEqual(applied, 1)
+        self.assertEqual(set(self.candidates()), before)
+        self.assertEqual(self.original("lib/Util.gs").decode(), UTIL)
+
+    def test_a_later_setting_does_not_widen_a_masked_share(self):
+        # Shared masked: a later setting cannot add the reference to the reproduction.
+        store = self.history()
+        self.place({"Code.gs": "function report() { return SpreadsheetApp.openById('%s').getSheetByName('顧客台帳'); }\n" % MASTER})
+        self.share("limited")
+        self.assertNotIn(MASTER, self.shared_text())
+        self.assertNotIn("顧客台帳", self.shared_text())
+        store.update(MASTER, {}, auto_disclosure="full")
+        store.update(BOUND, {}, auto_disclosure="full")
+        self.assertEqual(self.apply(self.util_plan())[0], 0, self.out.getvalue())
+        self.assertEqual((self.candidates()[-1] / "lib/Util.gs").read_bytes(),
+                         UTIL.replace("1;", "2;").encode())
+
+    def test_a_reference_changed_during_review_stops_the_candidate(self):
+        # MASTER was shown in detail in the share. Changing its setting after confirmation
+        # started (Change construction) stops the output, although the share-time
+        # reproduction set itself does not move.
+        store = self.history()
+        self.place({"Code.gs": "function report() { return SpreadsheetApp.openById('%s').getSheetByName('顧客台帳'); }\n" % MASTER})
+        self.share("full", reveal_books={MASTER})
+        path = self.util_plan()
+
+        def change_reference(change):
+            store.update(MASTER, {}, auto_disclosure="full")
+            store.update(MASTER, {}, auto_disclosure="limited")
+            return {e.number for e in change.edits}
+
+        code, _seen = self.apply(path, choose=change_reference)
+        self.assertEqual(code, 1)
+        self.assertEqual(self.candidates(), [])
+        self.assertEqual(self.original("lib/Util.gs").decode(), UTIL)
+        self.assertIn(MASTER, self.shared_text())
+
+    def test_a_reference_changed_while_staging_stops_the_candidate(self):
+        # The same change lands after the intent is recorded and the stage is written:
+        # the recheck just before placement refuses it and no candidate is placed.
+        store = self.history()
+        self.place({"Code.gs": "function report() { return SpreadsheetApp.openById('%s').getSheetByName('顧客台帳'); }\n" % MASTER})
+        self.share("full", reveal_books={MASTER})
+        path = self.util_plan()
+        open_private = share.private_open
+
+        def during_stage(p):
+            if p.name == "manifest.json":
+                store.update(MASTER, {}, auto_disclosure="full")
+                store.update(MASTER, {}, auto_disclosure="limited")
+            return open_private(p)
+
+        with patch.object(share, "private_open", side_effect=during_stage):
+            self.assertEqual(self.apply(path)[0], 1)
+        self.assertEqual(store.db.execute(
+            "SELECT state FROM gas_candidate_intents ORDER BY rowid DESC LIMIT 1").fetchone(),
+            ("ABORTED",))
+        self.assertEqual(self.candidates(), [])
+        self.assertEqual(self.original("lib/Util.gs").decode(), UTIL)
+
+    def test_an_unselected_or_excluded_reference_change_does_not_stop_the_candidate(self):
+        # MASTER was not shown in detail in the shared copy — masked because unselected in
+        # an included file, or revealed only in an excluded file. Its setting change during
+        # review is outside the reproduction set and must not stop the candidate.
+        store = self.history()
+        code = "function report() { return SpreadsheetApp.openById('%s').getSheetByName('顧客台帳'); }\n" % MASTER
+        for selected, reveal in ((None, ()), ({"lib/Util.gs"}, {MASTER})):
+            with self.subTest(selected=selected):
+                self.place({"Code.gs": code})
+                self.share("full", selected=selected, reveal_books=reveal)
+                self.assertEqual(gas_records.gas_disclosed_books(self.shared), [BOUND])
+                self.assertNotIn(MASTER, self.shared_text("lib/Util.gs"))
+                path = self.util_plan()
+
+                def change_reference(change):
+                    store.update(MASTER, {}, auto_disclosure="full")
+                    store.update(MASTER, {}, auto_disclosure="limited")
+                    return {e.number for e in change.edits}
+
+                before = set(self.candidates())
+                applied, _seen = self.apply(path, choose=change_reference)
+                self.assertEqual(applied, 0, self.out.getvalue())
+                self.assertEqual(((set(self.candidates()) - before).pop() / "lib/Util.gs").read_bytes(),
+                                 UTIL.replace("1;", "2;").encode())
+
+    def test_an_old_release_without_a_recorded_set_is_refused_for_reshare(self):
+        # A release recorded before the share-time set existed: neither the manifest nor the
+        # private record carries it. The revealed set cannot be guessed from the stored
+        # settings, so the candidate stops and the GAS must be shared again.
+        store = self.history()
+        store.update(BOUND, {}, auto_disclosure="full")
+        store.update(MASTER, {}, auto_disclosure="full")
+        self.place({"Code.gs": "function report() { return SpreadsheetApp.openById('%s').getSheetByName('顧客台帳'); }\n" % MASTER})
+
+        def review(project, sid, pseudonyms, full_books=None, **_):
+            full_books.books.add(MASTER)
+            bundle = share.prepare(project, sid, "full", pseudonyms, full_books)
+            manifest = bundle.manifest
+            bundle.manifest = lambda p: {k: v for k, v in manifest(p).items()
+                                         if k not in ("revealed_books", "revealed_books_format")}
+            return bundle
+
+        real_receipt = gas_records.gas_receipt
+
+        def old_receipt(folder, digest=None, originals=None, revealed_books=None):
+            return real_receipt(folder, digest, originals)
+
+        with patch.object(share, "review", side_effect=review), \
+                patch.object(gas_records, "gas_receipt", side_effect=old_receipt):
+            self.assertEqual(read.main(["request", "gas", "--project", self.project.name, "--id", BOUND]), 0,
+                             self.err.getvalue())
+        self.names = cell_exports.project_pseudonyms(self.project)
+        self.shared = share.verify(self.project, BOUND, self.names)
+        self.assertIs(gas_records.gas_disclosed_books(self.shared),
+                      gas_records.INVALID_RECORDED_BOOKS)
+        self.assertIn(MASTER, self.shared_text())
+        self.assertEqual(self.apply(self.util_plan())[0], 1)
+        self.assertEqual(self.candidates(), [])
         self.assertIn("再現できません", self.out.getvalue())
         self.assertEqual(self.original("lib/Util.gs").decode(), UTIL)
-        self.assertEqual(self.history().history()[0][2], "候補出力前に拒否")
+
+    def test_reproduction_books_reject_an_inconsistent_recorded_set(self):
+        store = self.history()
+        marked = {"disclosure": "full", "revealed_books_format": share.REVEALED_BOOKS_FORMAT}
+        books = gas._reproduction_books(marked, [MASTER])
+        self.assertEqual(books, frozenset({MASTER}))
+        # No expansion: a book missing from the record is not added from any current setting.
+        books = gas._reproduction_books(marked, [])
+        self.assertEqual(books, frozenset())
+        # An old-format release (neither the identifier nor a recorded set) is
+        # refused for re-sharing rather than judged from the stored limits.
+        for manifest, recorded in (
+                # New-format identifier with a missing or invalid record: refused outright,
+                # never fell back to the old stored-limit judgement.
+                (marked, None),
+                (marked, "MASTER"),
+                (marked, [MASTER, MASTER]),
+                (marked, gas_records.INVALID_RECORDED_BOOKS),
+                ({"disclosure": "limited", "revealed_books_format": share.REVEALED_BOOKS_FORMAT}, [MASTER]),
+                ({"disclosure": "full", "revealed_books_format": "spsheet-gas-revealed-books-v0"}, [MASTER]),
+                ({"disclosure": "full", "revealed_books_format": share.REVEALED_BOOKS_FORMAT,
+                  "revealed_books": [MASTER]}, [MASTER]),
+                # An explicit null format identifier is present-but-malformed, not the
+                # old format: it must not fall back beside an old plain record either.
+                ({"disclosure": "full", "revealed_books_format": None}, None),
+                ({"disclosure": "full", "revealed_books_format": None}, [MASTER]),
+                ({"disclosure": "full", "revealed_books_format": None}, gas_records.INVALID_RECORDED_BOOKS),
+                ({"disclosure": "full", "revealed_books_format": 123}, [MASTER]),
+                ({"disclosure": "full", "revealed_books_format": [share.REVEALED_BOOKS_FORMAT]}, None),
+                # A recorded set on an unmarked old-format release is the reverse mismatch;
+                # a raw book list in the public manifest is neither format. A private
+                # record whose set is null or malformed arrives as the invalid marker
+                # (never None), so it is refused here instead of taking the old path.
+                ({"disclosure": "full"}, [MASTER]),
+                ({"disclosure": "full"}, "MASTER"),
+                ({"disclosure": "full"}, None),
+                ({"disclosure": "full"}, gas_records.INVALID_RECORDED_BOOKS),
+                ({"disclosure": "full", "revealed_books": [MASTER]}, None),
+                ({"disclosure": "full", "revealed_books": None}, None)):
+            with self.assertRaises(ReviewError) as error:
+                gas._reproduction_books(manifest, recorded)
+            self.assertEqual(error.exception.reason, "gas_redaction_changed")
+
+    def test_a_new_release_missing_its_recorded_set_is_not_fallen_back(self):
+        # Marked new-format in the public manifest, but the private record was rewritten
+        # to the plain old shape: the candidate stops instead of retrying the old judgement.
+        self.place({"Code.gs": "function report() { return SpreadsheetApp.openById('%s').getSheetByName('顧客台帳'); }\n" % MASTER})
+        self.share("full", reveal_books={MASTER})
+        self.assertEqual(gas_records.gas_disclosed_books(self.shared), sorted([BOUND, MASTER]))
+        plain = gas_records.gas_originals(self.shared)
+        path = os.path.normcase(str(self.shared.absolute()))
+        with cell_exports._registry() as db, db:
+            db.execute("UPDATE gas_originals SET files=? WHERE path=?", (json.dumps(plain), path))
+        self.assertIs(gas_records.gas_disclosed_books(self.shared),
+                      gas_records.INVALID_RECORDED_BOOKS)
+        self.assertEqual(self.apply(self.util_plan())[0], 1)
+        self.assertEqual(self.candidates(), [])
+        self.assertEqual(self.original("lib/Util.gs").decode(), UTIL)
+        self.assertIn(MASTER, self.shared_text())
+
+    def test_a_null_recorded_books_is_not_the_old_plain_record(self):
+        # A new-shape private record with revealed_books: null must not read back as
+        # the old plain record (None), and the legacy accessors keep their names.
+        plain = gas_records.gas_originals(self.shared)
+        path = os.path.normcase(str(self.shared.absolute()))
+        with cell_exports._registry() as db, db:
+            db.execute("UPDATE gas_originals SET files=? WHERE path=?",
+                       (json.dumps({"files": plain, "revealed_books": None}), path))
+        self.assertEqual(gas_records.gas_originals(self.shared), plain)
+        self.assertIs(gas_records.gas_disclosed_books(self.shared), gas_records.INVALID_RECORDED_BOOKS)
+        digests, books = gas_records.gas_originals_and_books(self.shared)
+        self.assertEqual(digests, plain)
+        self.assertIs(books, gas_records.INVALID_RECORDED_BOOKS)
+        self.assertEqual(self.apply(self.util_plan())[0], 1)
+        self.assertEqual(self.candidates(), [])
+        self.assertEqual(self.original("lib/Util.gs").decode(), UTIL)
+        # The old plain record reads back as invalid too: no revealed set is guessed.
+        with cell_exports._registry() as db, db:
+            db.execute("UPDATE gas_originals SET files=? WHERE path=?", (json.dumps(plain), path))
+        self.assertIs(gas_records.gas_disclosed_books(self.shared),
+                      gas_records.INVALID_RECORDED_BOOKS)
+        self.assertEqual(gas_records.gas_originals_and_books(self.shared),
+                         (plain, gas_records.INVALID_RECORDED_BOOKS))
+
+    def test_gas_originals_and_books_reads_the_record_once(self):
+        real = gas_records._gas_original_record
+        expected = real(self.shared)
+        with patch.object(gas_records, "_gas_original_record", wraps=real) as loaded:
+            digests, books = gas_records.gas_originals_and_books(self.shared)
+        self.assertEqual(loaded.call_count, 1)
+        self.assertEqual(digests, expected["files"])
+        self.assertEqual(books, expected["revealed_books"])
+        # The cell_exports names are aliases of the records module, not copies.
+        self.assertIs(gas_records.gas_originals_and_books, gas_records.gas_originals_and_books)
+        self.assertIs(gas_records.INVALID_RECORDED_BOOKS, gas_records.INVALID_RECORDED_BOOKS)
+
+    def test_reproduction_judgment_is_the_records_modules(self):
+        marked = {"disclosure": "full", "revealed_books_format": share.REVEALED_BOOKS_FORMAT}
+        self.assertEqual(gas_records.reproduction_books(marked, [MASTER]), frozenset({MASTER}))
+        self.assertEqual(gas_records.reproduction_books(marked, [MASTER]),
+                         gas._reproduction_books(marked, [MASTER]))
+        with self.assertRaises(gas_records.RecordRefused) as error:
+            gas_records.reproduction_books(marked, gas_records.INVALID_RECORDED_BOOKS)
+        self.assertEqual(error.exception.reason, "gas_redaction_changed")
+
+    def share_old_style(self, transform):
+        # Publish through the real path with the manifest identifier rewritten and the
+        # private record left in the plain old shape, as a rolled-back writer would.
+        # Stored auto values stay "full", so a judgement from stored settings would
+        # reproduce the share and export a candidate unless the malformed pairing
+        # is refused.
+        store = self.history()
+        store.update(BOUND, {}, auto_disclosure="full")
+        store.update(MASTER, {}, auto_disclosure="full")
+        self.place({"Code.gs": "function report() { return SpreadsheetApp.openById('%s').getSheetByName('顧客台帳'); }\n" % MASTER})
+
+        def review(project, sid, pseudonyms, full_books=None, **_):
+            full_books.books.add(MASTER)
+            bundle = share.prepare(project, sid, "full", pseudonyms, full_books)
+            manifest = bundle.manifest
+            bundle.manifest = lambda p: transform(manifest(p))
+            return bundle
+
+        real_receipt = gas_records.gas_receipt
+
+        def old_receipt(folder, digest=None, originals=None, revealed_books=None):
+            return real_receipt(folder, digest, originals)
+
+        with patch.object(share, "review", side_effect=review), \
+                patch.object(gas_records, "gas_receipt", side_effect=old_receipt):
+            self.assertEqual(read.main(["request", "gas", "--project", self.project.name, "--id", BOUND]), 0,
+                             self.err.getvalue())
+        self.names = cell_exports.project_pseudonyms(self.project)
+        self.shared = share.verify(self.project, BOUND, self.names)
+
+    def test_a_manifest_with_an_explicit_null_format_is_not_an_old_release(self):
+        self.share_old_style(lambda m: {**m, "revealed_books_format": None})
+        manifest = json.loads((self.shared / "manifest.json").read_text(encoding="utf-8"))
+        self.assertIn("revealed_books_format", manifest)
+        self.assertIsNone(manifest["revealed_books_format"])
+        self.assertIs(gas_records.gas_disclosed_books(self.shared),
+                      gas_records.INVALID_RECORDED_BOOKS)
+        self.assertIn(MASTER, self.shared_text())
+        self.assertEqual(self.apply(self.util_plan())[0], 1)
+        self.assertEqual(self.candidates(), [])
+        self.assertEqual(self.original("lib/Util.gs").decode(), UTIL)
+
+    def test_a_private_record_with_null_books_is_not_an_old_release(self):
+        self.share_old_style(lambda m: {k: v for k, v in m.items() if k != "revealed_books_format"})
+        self.assertIs(gas_records.gas_disclosed_books(self.shared),
+                      gas_records.INVALID_RECORDED_BOOKS)
+        plain = gas_records.gas_originals(self.shared)
+        path = os.path.normcase(str(self.shared.absolute()))
+        with cell_exports._registry() as db, db:
+            db.execute("UPDATE gas_originals SET files=? WHERE path=?",
+                       (json.dumps({"files": plain, "revealed_books": None}), path))
+        self.assertIs(gas_records.gas_disclosed_books(self.shared), gas_records.INVALID_RECORDED_BOOKS)
+        digests, books = gas_records.gas_originals_and_books(self.shared)
+        self.assertEqual(digests, plain)
+        self.assertIs(books, gas_records.INVALID_RECORDED_BOOKS)
+        self.assertIn(MASTER, self.shared_text())
+        self.assertEqual(self.apply(self.util_plan())[0], 1)
+        self.assertEqual(self.candidates(), [])
+        self.assertEqual(self.original("lib/Util.gs").decode(), UTIL)
 
     def test_a_structure_read_after_sharing_stops_the_change_and_names_the_cause(self):
         path = self.util_plan()
@@ -855,7 +1196,7 @@ class GasChangeTest(OfflineProject):
         folder = share.ensure_folder(self.project)
         (folder / "gas" / "Main.gs").write_text("function main() {\n  return 'x';\n}\n", encoding="utf-8")
 
-        def review(project, sid, maximum, pseudonyms, full_books=None, **_):
+        def review(project, sid, pseudonyms, full_books=None, **_):
             return share.prepare(project, sid, "limited", pseudonyms, full_books)
         with patch.object(share, "review", side_effect=review):
             self.assertEqual(read.main(["request", "gas", "--project", self.project.name, "--standalone"]), 0)
@@ -866,7 +1207,7 @@ class GasChangeTest(OfflineProject):
         self.assertIn("function start()", (self.candidates()[-1] / "Main.gs").read_text(encoding="utf-8"))
 
     def test_named_scripts_with_identical_code_cannot_exchange_manifests(self):
-        def review(project, sid, maximum, pseudonyms, full_books=None, *, standalone, **_):
+        def review(project, sid, pseudonyms, full_books=None, *, standalone, **_):
             return share.prepare(project, sid, "limited", pseudonyms, full_books, standalone=standalone)
 
         labels = [share.standalone_label(name) for name in ("集計1", "集計2")]
@@ -890,7 +1231,7 @@ class GasChangeTest(OfflineProject):
         (unnamed / "gas" / "Main.gs").write_text("function other() {\n  return 'y';\n}\n", encoding="utf-8")
         (named / "gas" / "Main.gs").write_text("function main() {\n  return 'x';\n}\n", encoding="utf-8")
 
-        def review(project, sid, maximum, pseudonyms, full_books=None, *, standalone, **_):
+        def review(project, sid, pseudonyms, full_books=None, *, standalone, **_):
             return share.prepare(project, sid, "limited", pseudonyms, full_books, standalone=standalone)
         with patch.object(share, "review", side_effect=review):
             for args in (["--standalone"], ["--standalone", "フォームA"]):
@@ -911,6 +1252,114 @@ class GasChangeTest(OfflineProject):
                 share.standalone_label(bad)
         self.assertFalse(share.is_standalone("独立型スクリプト-../x"))
         self.assertNotEqual(read.main(["request", "gas", "--project", self.project.name, "--standalone", "../x"]), 0)
+
+    def test_gas_change_unsaved_items(self):
+        self.assertEqual(gas.gas_change_unsaved_items({1, 2}, {1, 2}), ())
+        self.assertEqual(gas.gas_change_unsaved_items({1, 2}, {1}), ("選択の変更",))
+        # Rejected edits are already persisted and excluded from selection diffs.
+        self.assertEqual(gas.gas_change_unsaved_items({1, 2}, {2}, vetoed={1}), ())
+        self.assertEqual(
+            gas.gas_change_unsaved_items({1, 2}, {1}, feedback_texts=("メモ",), feedback_sent=False),
+            ("選択の変更", "AIへのメッセージ"),
+        )
+        self.assertEqual(
+            gas.gas_change_unsaved_items({1, 2}, {1}, feedback_texts=("メモ",), feedback_sent=True),
+            ("選択の変更",),
+        )
+
+    def test_gas_change_review_discard_and_post_export(self):
+        import tkinter as tk
+        from tkinter import ttk
+        from spsheet_core import feedback as feedback_module
+        from tk_support import find_named, pump, raise_first, tk_root, widgets
+
+        tk_root().destroy()
+        path = self.plan([
+            {"file": "lib/Util.gs", "old": "return 1;", "new": "return 2;"},
+            {"file": "lib/Extra.gs", "new": "function extra() { return 0; }\n"},
+        ])
+        store = self.history(engine.Store)
+        plan = write.load_plan(path)
+        change = gas.Change(store, self.project, plan, self.names)
+        errors = []
+        exported = []
+        original_mainloop = tk.Tk.mainloop
+        self.addCleanup(feedback_module.messages.reset, feedback_module.messages.set(None))
+
+        def drive(shell_self):
+            root = shell_self.root
+            root.report_callback_exception = lambda *args: errors.append(args[1] if len(args) > 1 else args)
+
+            def script():
+                try:
+                    pump(root, 4)
+                    # Uncheck edit 2 and enter an AI message.
+                    checkbox = next(w for w in widgets(root) if isinstance(w, ttk.Checkbutton)
+                                    and str(w.cget("text")).startswith("変更 2　"))
+                    var_name = str(checkbox.cget("variable"))
+                    checkbox.invoke()
+                    self.assertFalse(bool(root.tk.getboolean(root.getvar(var_name))))
+                    msg_toggle = next(w for w in widgets(root) if isinstance(w, ttk.Button)
+                                      and "AIへのメッセージ" in str(w.cget("text")))
+                    msg_toggle.invoke()
+                    msg_entry = next(w for w in widgets(root) if type(w) is ttk.Entry)
+                    msg_entry.insert(0, "理由メモ")
+                    self.assertEqual(msg_entry.get(), "理由メモ")
+                    pump(root, 2)
+
+                    # Esc asks once (default Cancel) and preserves both selection and message on cancel.
+                    with patch("tkinter.messagebox.askokcancel", return_value=False) as ask:
+                        shell_self._request_escape()
+                    self.assertEqual(ask.call_count, 1)
+                    self.assertEqual(ask.call_args.kwargs["default"], "cancel")
+                    self.assertIn("選択の変更", ask.call_args.args[1])
+                    self.assertIn("AIへのメッセージ", ask.call_args.args[1])
+                    self.assertFalse(bool(root.tk.getboolean(root.getvar(var_name))))
+                    self.assertEqual(msg_entry.get(), "理由メモ")
+
+                    # Explicit decline excludes the sent message and asks once.
+                    with patch("tkinter.messagebox.askokcancel", return_value=False) as ask:
+                        find_named(root, "decline").invoke()
+                    self.assertEqual(ask.call_count, 1)
+                    lost_line = ask.call_args.args[1].splitlines()[0]
+                    self.assertIn("選択の変更", lost_line)
+                    self.assertNotIn("AIへのメッセージ", lost_line)
+                    self.assertIn("送信されます", ask.call_args.args[1])
+
+                    # Modal child open: Esc yields to the child without confirming discard on parent.
+                    child = tk.Toplevel(root)
+                    with patch("tkinter.messagebox.askokcancel") as ask:
+                        shell_self._request_escape()
+                    ask.assert_not_called()
+                    child.destroy()
+                    pump(root, 2)
+
+                    # Exporting marks the screen committed; subsequent Esc closes with no prompt.
+                    find_named(root, "execute").invoke()
+                    pump(root, 3)
+                    self.assertEqual(len(exported), 1)
+                    with patch("tkinter.messagebox.askokcancel") as ask:
+                        shell_self._request_escape()
+                    ask.assert_not_called()
+                except Exception as exc:
+                    errors.append(exc)
+                    try:
+                        root.destroy()
+                    except tk.TclError:
+                        pass
+
+            root.after(200, script)
+            root.after(15000, lambda: (errors.append(TimeoutError("gas review still open")), root.destroy()))
+            original_mainloop(root)
+
+        def on_export(changed, count):
+            exported.append((changed.selection, count))
+            return "出力済み（合成）"
+
+        from spsheet_core.task_shell import TaskReviewShell
+        with patch.object(TaskReviewShell, "wait", drive):
+            gas.review(change, on_export)
+        raise_first(errors)
 
 
 if __name__ == "__main__":

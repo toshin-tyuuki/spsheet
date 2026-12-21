@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 from offline import OfflineProject, text_request
 from spsheet_core import access, guard
-from spsheet_get import cell_exports, cli as read, execution, gas, gas_redact
+from spsheet_get import cell_exports, cli as read, execution, gas, gas_records, gas_redact
 from spsheet_get.redact import Pseudonyms, limited
 from tk_support import find_button, tk_root
 
@@ -392,6 +392,77 @@ class RedactionTest(unittest.TestCase):
                 self.assertNotIn("Payroll", result.text)
                 self.assertNotIn(MASTER, context.revealed)
 
+    def test_selected_books_decide_disclosure_without_observing_revisions(self):
+        class FakeStore:
+            def __init__(self):
+                self.rev = {BOUND: 3, MASTER: 5}
+
+            def policy_revision(self, book):
+                return self.rev[book]
+
+        store = FakeStore()
+        revisions = gas_redact.BookRevisions(store)
+        selected = gas_redact.SelectedBooks({BOUND}, revisions)
+        self.assertFalse(None in selected)
+        self.assertNotIn(MASTER, selected)  # unchecked: no detail
+        self.assertFalse(selected.allows(MASTER))
+        self.assertEqual(revisions.versions, {})  # deciding alone observes nothing
+        self.assertIn(BOUND, selected)
+        self.assertTrue(selected.allows(BOUND))
+        self.assertEqual(revisions.versions, {})
+        selected.books.add(MASTER)
+        self.assertIn(MASTER, selected)
+        self.assertEqual(revisions.versions, {})
+        # The revision is observed when the context actually shows the book in detail.
+        context = gas_redact.Context(Pseudonyms(b"k" * 32), "full", BOUND, selected,
+                                     revisions=revisions)
+        self.assertTrue(context.reveals(BOUND))
+        self.assertEqual(revisions.versions, {BOUND: 3})
+        self.assertTrue(context.reveals(MASTER))
+        self.assertEqual(revisions.versions, {BOUND: 3, MASTER: 5})
+        store.rev[MASTER] = 6
+        self.assertTrue(revisions.changed({MASTER}))
+        selected.books.discard(MASTER)
+        self.assertNotIn(MASTER, selected)
+        self.assertTrue(revisions.changed({MASTER}))  # the first observation is kept either way
+
+    def test_detected_references_are_seen_even_when_masked(self):
+        context = gas_redact.Context(Pseudonyms(b"k" * 32), "limited", BOUND)
+        gas_redact.process({"Code.gs": CODE}, context)
+        self.assertIn(MASTER, context.seen)
+        self.assertIn(BOUND, context.seen)
+        self.assertEqual(context.revealed, set())
+
+    def test_each_file_records_the_books_it_reveals_whatever_their_order(self):
+        # Two files show the same referenced book in detail. Each file records that book
+        # independently, so excluding the first file from a share cannot drop the book
+        # from the set the remaining shared files actually disclosed (and its version
+        # check); the context still keeps the whole run's set.
+        reveal = f"function report() {{ return SpreadsheetApp.openById('{MASTER}').getSheetByName('顧客台帳'); }}\n"
+        broken = f"function broken() {{ return SpreadsheetApp.openById('{MASTER}').getSheetByName('顧客台帳'; }}\n"
+        files = {"A.gs": reveal, "B.gs": reveal, "Broken.gs": broken}
+        for order in (files, dict(reversed(list(files.items())))):
+            with self.subTest(order=list(order)):
+                context = gas_redact.Context(Pseudonyms(b"k" * 32), "full", BOUND, {BOUND, MASTER})
+                results = {r.name: r for r in gas_redact.process(order, context)}
+                for name in ("A.gs", "B.gs"):
+                    self.assertIn(MASTER, results[name].text)
+                    self.assertIn("顧客台帳", results[name].text)
+                    self.assertEqual(results[name].revealed, frozenset({MASTER}), name)
+                self.assertIsNone(results["Broken.gs"].text)
+                self.assertEqual(results["Broken.gs"].revealed, frozenset())
+                self.assertEqual(context.revealed, {MASTER})
+
+                def disclosed(names):
+                    bundle = gas.Bundle(BOUND, "", Path("synthetic"), "full", "",
+                                        [results[name] for name in names], [],
+                                        frozenset(context.revealed))
+                    return bundle.disclosed_books()
+
+                self.assertEqual(disclosed(["B.gs"]), frozenset({MASTER}))  # first revealing file excluded
+                self.assertEqual(disclosed(["Broken.gs"]), frozenset())     # withheld body discloses nothing
+                self.assertEqual(disclosed(["A.gs", "B.gs", "Broken.gs"]), frozenset({MASTER}))
+
     def test_range_sheet_prefix_preserves_quotes_and_rejects_unquoted_special_names(self):
         names = Pseudonyms(b"k" * 32)
         names.remember(BOUND, {"sheets": [
@@ -574,8 +645,8 @@ class FolderTest(OfflineProject):
         return code, self.history()
 
     def confirm(self, disclosure="limited"):
-        def review(project, sid, maximum, pseudonyms, full_books=None, **_):
-            self.assertLessEqual({"limited": 0, "full": 1}[disclosure], {"limited": 0, "full": 1}[maximum])
+        def review(project, sid, pseudonyms, full_books=None, **_):
+            # The preview choice is one-time; nothing stored gates it.
             return gas.prepare(project, sid, disclosure, pseudonyms, full_books)
         return review
 
@@ -592,7 +663,7 @@ class FolderTest(OfflineProject):
         attempt, = store.db.execute("SELECT attempt_id FROM publication_intents").fetchone()
         receipt = store.publication_receipt(attempt)
         self.assertEqual(receipt[-1], "CONFIRMED")
-        self.assertEqual(receipt[3], cell_exports.gas_receipt(active))
+        self.assertEqual(receipt[3], gas_records.gas_receipt(active))
         self.assertEqual((self.project / receipt[2]).resolve(), active.resolve())
 
     def test_gas_reader_publish_shares_release_but_not_private_copies(self):
@@ -1026,37 +1097,61 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
         self.assertEqual({p: p.read_bytes() for p in shared.rglob("*") if p.is_file()}, before)
         self.assertEqual(gas.verify(self.project, BOUND, pseudonyms), shared)
 
-        real_release = cell_exports.gas_release
+        real_release = gas_records.gas_release
         def fail_active(project, label, release_id, path, digest, state, **kwargs):
             if state == "PUBLISHED":
                 raise OSError("synthetic journal failure")
             return real_release(project, label, release_id, path, digest, state, **kwargs)
-        with patch.object(cell_exports, "gas_release", side_effect=fail_active):
+        with patch.object(gas_records, "gas_release", side_effect=fail_active):
             code, store = self.request("--id", BOUND, review=self.confirm())
         self.assertEqual(code, 3)
         self.assertEqual(store.db.execute("SELECT count(*) FROM publication_intents WHERE state='PENDING'").fetchone(),
                          (1,))
         self.assertEqual(gas.verify(self.project, BOUND, pseudonyms), shared)
 
-    def test_a_limit_lowered_during_review_stops_detailed_sharing(self):
+    def test_a_reference_changed_during_review_stops_detailed_sharing(self):
         folder = gas.ensure_folder(self.project, BOUND, "売上")
         self.place(folder, {"Code.gs": CODE})
         store = self.history()
-        store.update(BOUND, {}, disclosure="full")
-        store.update(MASTER, {}, disclosure="full")
 
-        def lower(project, sid, maximum, pseudonyms, full_books=None, **_):
+        def selecting(project, sid, pseudonyms, full_books=None, **_):
+            full_books.books.add(MASTER)  # the person checked this reference for this share
             bundle = gas.prepare(project, sid, "full", pseudonyms, full_books)
-            self.assertIn(MASTER, bundle.revealed)
-            store.update(MASTER, {}, disclosure="limited")
+            self.assertIn(MASTER, bundle.disclosed_books())
+            # Any policy change to the selected book during confirmation stops the share.
+            store.update(MASTER, {}, auto_disclosure="full")
+            store.update(MASTER, {}, auto_disclosure="limited")
             return bundle
-        self.assertEqual(self.request("--id", BOUND, review=lower)[0], 1)
-        self.assertFalse((self.project / "sources").exists())
-        store.update(MASTER, {}, disclosure="full")
+        self.assertEqual(self.request("--id", BOUND, review=selecting)[0], 1)
+        self.assertFalse(list((self.project / "sources").rglob("manifest.json")))
         self.assertEqual(self.request("--id", BOUND, review=self.confirm("full"))[0], 0)
-        label = cell_exports.project_pseudonyms(self.project).spreadsheet(BOUND)[1:-1]
         body = (gas.verify(self.project, BOUND, cell_exports.project_pseudonyms(self.project)) / "Code.gs").read_text(encoding="utf-8")
-        self.assertIn("顧客台帳", body)
+        self.assertIn("売上明細", body)       # the bound book, chosen in full for this share
+        self.assertNotIn(MASTER, body)      # an unselected reference stays a pseudonym
+        self.assertNotIn("顧客台帳", body)
+
+    def test_a_reference_revealed_in_a_later_included_file_still_stops_the_share_on_change(self):
+        # Code.gs (processed first) and Report.gs both show MASTER in detail, but the
+        # person excludes Code.gs from this share. The book is still disclosed by the
+        # included Report.gs, so a setting change during confirmation stops the share.
+        folder = gas.ensure_folder(self.project, BOUND, "売上")
+        code = "function report() { return SpreadsheetApp.openById('%s').getSheetByName('顧客台帳'); }\n" % MASTER
+        self.place(folder, {"Code.gs": code, "Report.gs": code})
+        store = self.history()
+        disclosed = []
+
+        def selecting(project, sid, pseudonyms, full_books=None, **_):
+            full_books.books.add(MASTER)  # the person checked this reference for this share
+            bundle = gas.prepare(project, sid, "full", pseudonyms, full_books)
+            bundle.results = [r for r in bundle.results if r.name == "Report.gs"]
+            disclosed.append(bundle.disclosed_books())
+            store.update(MASTER, {}, auto_disclosure="full")
+            store.update(MASTER, {}, auto_disclosure="limited")
+            return bundle
+
+        self.assertEqual(self.request("--id", BOUND, review=selecting)[0], 1)
+        self.assertEqual(disclosed, [frozenset({BOUND, MASTER})])
+        self.assertFalse(list((self.project / "sources").rglob("manifest.json")))
 
     def test_declining_or_prohibiting_shares_nothing(self):
         folder = gas.ensure_folder(self.project, BOUND, "売上")
@@ -1083,14 +1178,25 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
         self.assertTrue(store.read_vetoed(BOUND, "gas"))
         self.assertFalse((self.project / "sources").exists())
 
-    def test_full_disclosure_needs_the_stored_limit(self):
+    def test_full_disclosure_is_one_time_and_stores_nothing(self):
         folder = gas.ensure_folder(self.project, BOUND, "売上")
         self.place(folder, {"Code.gs": CODE})
 
-        def full(project, sid, maximum, pseudonyms, full_books=None, **_):
+        def full(project, sid, pseudonyms, full_books=None, **_):
             return gas.prepare(project, sid, "full", pseudonyms, {sid})
-        self.assertEqual(self.request("--id", BOUND, review=full)[0], 1)
-        self.assertFalse((self.project / "sources").exists())
+        self.assertEqual(self.request("--id", BOUND, review=full)[0], 0)
+        # Chosen for this share only: nothing stored changes, and the share-time
+        # revealed set is recorded only in the private record. The public manifest carries
+        # a non-secret format identifier and no raw book list.
+        self.assertEqual(self.history().auto_disclosure(BOUND), "limited")
+        names = cell_exports.project_pseudonyms(self.project)
+        shared = gas.verify(self.project, BOUND, names)
+        manifest = json.loads((shared / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["disclosure"], "full")
+        self.assertNotIn("revealed_books", manifest)
+        self.assertEqual(manifest["revealed_books_format"], gas.REVEALED_BOOKS_FORMAT)
+        self.assertEqual(gas_records.gas_disclosed_books(shared), [BOUND])
+        self.assertIn("売上明細", (shared / "Code.gs").read_text(encoding="utf-8"))
 
     def test_gas_target_must_be_unambiguous_before_share_or_verify(self):
         base = ["--project", self.project.name]
@@ -1112,38 +1218,55 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
                 self.assertFalse(gas.is_standalone(f"{gas.STANDALONE}-{alias}"))
                 self.assertTrue(gas.is_standalone(f"{gas.STANDALONE}-{existing}"))
 
-    def test_standalone_detail_is_per_review_and_respects_reference_limits(self):
+    def test_standalone_detail_is_per_review_and_selects_its_references(self):
         names = cell_exports.project_pseudonyms(self.project)
         store = self.history()
         code = (f"// 合成コメント\nconst SLACK_TOKEN = '{SLACK}';\n"
                 f"SpreadsheetApp.openById('{MASTER}').getSheetByName('顧客台帳');")
 
-        def detail(project, sid, maximum, pseudonyms, full_books, *, standalone, on_update_disclosure):
+        def detail(project, sid, pseudonyms, full_books, *, standalone, **_):
             self.assertIsNone(sid)
-            self.assertIsNone(on_update_disclosure)
-            self.assertEqual(maximum, "full")
             return gas.prepare(project, sid, "full", pseudonyms, full_books, standalone=standalone)
+
+        def selecting(project, sid, pseudonyms, full_books, *, standalone, **_):
+            full_books.books.add(MASTER)
+            return detail(project, sid, pseudonyms, full_books, standalone=standalone)
 
         for target in (["--standalone"], ["--standalone", "申込"]):
             label = gas.standalone_label(*target[1:])
             self.place(gas.ensure_folder(self.project, standalone=label), {"Main.gs": code})
+            # Unselected, the referenced book stays a pseudonym even in full.
             self.assertEqual(self.request(*target, review=detail)[0], 0, self.err.getvalue())
             folder, raw, files = gas.verified_contents(self.project, None, names, standalone=label)
             self.assertEqual(json.loads(raw)["disclosure"], "full")
+            self.assertNotIn("revealed_books", json.loads(raw))
+            self.assertEqual(json.loads(raw)["revealed_books_format"], gas.REVEALED_BOOKS_FORMAT)
+            self.assertEqual(gas_records.gas_disclosed_books(folder), [])
             body = files["Main.gs"].decode()
             self.assertIn("合成コメント", body)
             self.assertIn(names.sheet(MASTER, "顧客台帳"), body)
             for private in (MASTER, "顧客台帳", SLACK):
                 self.assertNotIn(private, body)
 
-            def lower(*args, **kwargs):
-                bundle = detail(*args, **kwargs)
-                self.assertIn(MASTER, bundle.revealed)
-                store.update(MASTER, {}, disclosure="limited")
+            # Explicitly selected for this share, its detail is shown and recorded.
+            self.assertEqual(self.request(*target, review=selecting)[0], 0, self.err.getvalue())
+            folder, raw, files = gas.verified_contents(self.project, None, names, standalone=label)
+            self.assertNotIn("revealed_books", json.loads(raw))
+            self.assertEqual(json.loads(raw)["revealed_books_format"], gas.REVEALED_BOOKS_FORMAT)
+            self.assertEqual(gas_records.gas_disclosed_books(folder), [MASTER])
+            body = files["Main.gs"].decode()
+            self.assertIn(MASTER, body)
+            self.assertIn("顧客台帳", body)
+            self.assertNotIn(SLACK, body)
+
+            def changed(*args, **kwargs):
+                bundle = selecting(*args, **kwargs)
+                self.assertIn(MASTER, bundle.disclosed_books())
+                store.update(MASTER, {}, auto_disclosure="full")
+                store.update(MASTER, {}, auto_disclosure="limited")
                 return bundle
 
-            store.update(MASTER, {}, disclosure="full")
-            self.assertEqual(self.request(*target, review=lower)[0], 1)
+            self.assertEqual(self.request(*target, review=changed)[0], 1)
             self.assertEqual(gas.verified_contents(self.project, None, names, standalone=label)[0], folder)
 
     def test_standalone_scripts_have_their_own_folder(self):
@@ -1186,15 +1309,22 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
         self.addCleanup(close)
         folder = gas.ensure_folder(self.project, BOUND, "売上")
         names = cell_exports.project_pseudonyms(self.project)
-        app = gas.GasReview(root, self.project, BOUND, "limited", names)
+        app = gas.GasReview(root, self.project, BOUND, names)
         self.assertEqual(str(app.share_button.cget("state")), "disabled")
         self.place(folder, {"Code.gs": CODE})
         app.reload()
         self.assertNotIn(SLACK, app.preview.get("1.0", "end"))
         with patch("tkinter.messagebox.askyesno", return_value=False) as confirm:
-            app.cancel()
             app.share()
-        self.assertEqual([call.kwargs["default"] for call in confirm.call_args_list], ["no", "no"])
+        self.assertEqual([call.kwargs["default"] for call in confirm.call_args_list], ["no"])
+        # With selection changed, decline confirms once (default Cancel) and keeps the choice.
+        app.choice.set("full")
+        with patch("tkinter.messagebox.askokcancel", return_value=False) as discard_confirm:
+            app.cancel()
+        self.assertEqual(discard_confirm.call_count, 1)
+        self.assertEqual(discard_confirm.call_args.kwargs["default"], "cancel")
+        self.assertEqual(app.choice.get(), "full")
+        app.choice.set("limited")
         self.assertTrue(root.winfo_exists())
         self.assertIsNone(app.result)
         # A failure inside the window is logged by type only and disables sharing.
@@ -1226,16 +1356,30 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
         self.assertFalse(any(app.preview.tag_ranges(tag) for tag in gas.SYNTAX_TAGS))
         app.toggle_included()
         app.find_text.set("")
-        # Can raise to full disclosure in place via callback and lower back to limited.
-        updated = []
-        app.on_update_disclosure = lambda level: (updated.append(level), True)[1]
+        # Full disclosure is a one-time preview choice: it starts masked and
+        # switching back stores nothing. A detected reference to another book
+        # starts unchecked (pseudonym) and is shown in detail only when checked.
+        self.assertEqual(app.choice.get(), "limited")
+        self.assertIn(MASTER, app.reference_vars)
+        self.assertFalse(app.reference_vars[MASTER].get())
+        self.assertNotIn(MASTER, app.books.books)
         app.choice.set("full")
-        with patch("tkinter.messagebox.askyesno", return_value=True):
-            app._on_level_change()
-        self.assertEqual(updated, ["full"])
+        app._on_level_change()
         self.assertEqual(app.bundle.disclosure, "full")
-        app._lower_limit()
-        self.assertEqual(updated, ["full", "limited"])
+        self.assertIn(MASTER, app.bundle.referenced)
+        self.assertNotIn(MASTER, app.bundle.disclosed_books())
+        self.assertNotIn("顧客台帳", app.preview.get("1.0", "end"))
+        app.reference_vars[MASTER].set(True)
+        app._toggle_reference(MASTER)
+        self.assertIn(MASTER, app.books.books)
+        self.assertIn(MASTER, app.bundle.disclosed_books())
+        self.assertIn("顧客台帳", app.preview.get("1.0", "end"))
+        self.assertIn(MASTER, app.preview.get("1.0", "end"))
+        app.reference_vars[MASTER].set(False)
+        app._toggle_reference(MASTER)
+        self.assertNotIn(MASTER, app.bundle.disclosed_books())
+        app.choice.set("limited")
+        app._on_level_change()
         self.assertEqual(app.bundle.disclosure, "limited")
         with patch("tkinter.messagebox.askyesno", return_value=True):
             app.share()
@@ -1389,6 +1533,87 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
                 self.assertEqual(result.text.count("\n"), page.count("\n"))
                 self.assertNotIn("__spsheet_scriptlet_", result.text)
 
+    def test_gas_review_find_reaches_past_limit_and_resets_on_file_switch(self):
+        import tkinter as tk
+
+        root = tk_root()
+
+        def close():
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
+        self.addCleanup(close)
+        folder = gas.ensure_folder(self.project, BOUND, "売上")
+        names = cell_exports.project_pseudonyms(self.project)
+        many = "\n".join(f"const v{i} = {i}; // tok" for i in range(1001)) + "\n"
+        # Use full mode so comments containing 'tok' stay disclosed in the preview.
+        self.place(folder, {"a_many.gs": many, "b_other.gs": "const tok = 1;\n"})
+        app = gas.GasReview(root, self.project, BOUND, names)
+        app.choice.set("full")
+        app._on_level_change()
+        app.files.selection_clear(0, "end")
+        app.files.selection_set(0)
+        app.show()
+        app.find_text.set("tok")
+        self.assertEqual(len(app.preview.tag_ranges("found")) // 2, gas._FIND_LIMIT)
+        self.assertIn("以上", app.find_status.cget("text"))
+        for _ in range(1000):
+            app.find(advance=True)
+        self.assertEqual(app._find_state.position, 1000)
+        self.assertFalse(app._find_state.wrapped)
+        app.find(advance=True)
+        self.assertEqual(app._find_state.position, 1001)
+        self.assertFalse(app._find_state.wrapped)
+        cur = app.preview.tag_ranges("found_current")
+        self.assertEqual(len(cur), 2)
+        self.assertEqual(str(cur[0]).split(".")[0], "1001")
+        # Advancing past the 1,001st match wraps to the first match and notifies.
+        app.find(advance=True)
+        self.assertEqual(app._find_state.position, 1)
+        self.assertTrue(app._find_state.wrapped)
+        self.assertIn("先頭に戻りました", app.find_status.cget("text"))
+        # Switching files resets the search cursor.
+        app.files.selection_clear(0, "end")
+        app.files.selection_set(1)
+        app.show()
+        self.assertEqual(app._find_state.position, 0)
+        self.assertEqual(len(app.preview.tag_ranges("found_current")), 0)
+        app.find(advance=True)
+        self.assertEqual(app._find_state.position, 1)
+        self.assertEqual(str(app.preview.tag_ranges("found_current")[0]).split(".")[0], "1")
+
+    def test_gas_review_close_confirm_and_post_share(self):
+        import tkinter as tk
+
+        root = tk_root()
+
+        def close():
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
+        self.addCleanup(close)
+        folder = gas.ensure_folder(self.project, BOUND, "売上")
+        names = cell_exports.project_pseudonyms(self.project)
+        self.place(folder, {"Code.gs": CODE})
+        app = gas.GasReview(root, self.project, BOUND, names)
+        app.choice.set("full")
+        app.feedback.entry.insert(0, "確認メモ")
+        with patch("tkinter.messagebox.askokcancel", return_value=False) as ask:
+            app.close()
+        self.assertEqual(ask.call_count, 1)
+        self.assertEqual(ask.call_args.kwargs["default"], "cancel")
+        self.assertIn("選択の変更", ask.call_args.args[1])
+        self.assertIn("AIへのメッセージ", ask.call_args.args[1])
+        self.assertEqual(app.choice.get(), "full")
+        self.assertEqual(app.feedback.entry.get(), "確認メモ")
+        # Once share() succeeds, close() asks nothing.
+        app.result = app.bundle
+        with patch("tkinter.messagebox.askokcancel") as ask:
+            app.close()
+        ask.assert_not_called()
+
     def test_non_gui_gas_modules_import_without_tkinter_or_pygments(self):
         roots = Path(__file__).resolve().parent.parent
         sources = [roots / "packages" / name / "src" for name in
@@ -1446,6 +1671,121 @@ class HookTest(unittest.TestCase):
             ):
                 review._copy_sources([source])
             self.assertEqual(existing.read_text(encoding="utf-8"), "existing")
+
+    def test_gas_review_escape_yields_to_modal_child(self):
+        calls = []
+        review = gas.GasReview.__new__(gas.GasReview)
+        review.close = lambda: calls.append("close")
+        review.shell = SimpleNamespace(_modal_child_open=lambda: True)
+        review._escape()
+        self.assertEqual(calls, [])  # the child owns Escape; this screen stays open
+        review.shell = SimpleNamespace(_modal_child_open=lambda: False)
+        review._escape()
+        self.assertEqual(calls, ["close"])
+
+    @unittest.skipUnless(os.environ.get("SPSHEET_RUN_GUI_TESTS") == "1", "GUI tests disabled")
+    def test_gas_review_760x500_keeps_list_preview_and_controls_visible(self):
+        import tkinter as tk
+        from tk_support import pump
+
+        helper = OfflineProject()
+        helper.setUp()
+        self.addCleanup(helper.doCleanups)
+        self.project = helper.project
+        root = tk.Tk()
+        def close():
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
+        self.addCleanup(close)
+        folder = gas.ensure_folder(self.project, BOUND, "売上")
+        (folder / "gas" / "Code.gs").write_text(CODE, encoding="utf-8")
+        names = cell_exports.project_pseudonyms(self.project)
+        app = gas.GasReview(root, self.project, BOUND, names, reason="通知の条件分岐を確認するため")
+        root.deiconify()
+        root.geometry("760x500")
+        pump(root, 6)
+        self.assertFalse(app._folder_panel.winfo_manager())
+        self.assertFalse(app._legend_panel.winfo_manager())
+        self.assertTrue(app.files.winfo_viewable())
+        self.assertGreater(app.files.winfo_height(), 40)
+        self.assertTrue(app.preview.winfo_viewable())
+        self.assertGreater(app.preview.winfo_height(), 40)
+        self.assertTrue(app.toggle_file.winfo_viewable())
+        self.assertTrue(app.selected_file_label.winfo_viewable())
+        self.assertIn("Code.gs", app.selected_file_label.cget("text"))
+
+    def test_paste_text_pending(self):
+        self.assertTrue(gas.paste_text_pending("コード"))
+        self.assertFalse(gas.paste_text_pending("  \n "))
+        self.assertFalse(gas.paste_text_pending(""))
+
+    def test_gas_share_unsaved_items(self):
+        self.assertEqual(gas.gas_share_unsaved_items(
+            bundle_present=True, choice="limited", excluded=(), shared_names=("a.gs",)), ())
+        self.assertEqual(gas.gas_share_unsaved_items(
+            bundle_present=True, choice="full", excluded=(), shared_names=("a.gs",)), ("選択の変更",))
+        self.assertEqual(gas.gas_share_unsaved_items(
+            bundle_present=True, choice="limited", excluded=("a.gs",), shared_names=("a.gs",)), ("選択の変更",))
+        # Excluding a name that is not currently shared does not count as changed.
+        self.assertEqual(gas.gas_share_unsaved_items(
+            bundle_present=True, choice="limited", excluded=("gone.gs",), shared_names=("a.gs",)), ())
+        self.assertEqual(gas.gas_share_unsaved_items(
+            bundle_present=True, choice="limited", selected_books=("b1", "b2"), initial_books=("b1",)), ("選択の変更",))
+        self.assertEqual(gas.gas_share_unsaved_items(
+            bundle_present=False, choice="full", feedback_texts=("メモ",), feedback_sent=False), ("AIへのメッセージ",))
+        self.assertEqual(gas.gas_share_unsaved_items(
+            bundle_present=False, choice="full", feedback_texts=("メモ",), feedback_sent=True), ())
+
+    def test_preview_find_state_reaches_end_for_boundary_counts(self):
+        def make_finder(text):
+            low = text.lower()
+
+            def find_from(needle, start):
+                pos = 0 if start is None else start
+                idx = low.find(needle.lower(), pos)
+                if idx < 0:
+                    return None
+                return (idx, idx + len(needle))
+
+            return find_from
+
+        for count in (0, 1, 999, 1000, 1001, 1005):
+            with self.subTest(count=count):
+                text = " ".join(["needle"] * count)
+                finder = make_finder(text)
+                state = gas._PreviewFindState(limit=1000)
+                highlights = state.scan("NEEDLE", finder)
+                self.assertEqual(len(highlights), min(count, 1000))
+                if count == 0:
+                    self.assertEqual(state.status_text(), "見つかりません")
+                    self.assertIsNone(state.advance("NEEDLE", finder))
+                    continue
+                if count <= 1000:
+                    self.assertFalse(state.has_more)
+                    self.assertEqual(state.status_text(), f"{count} 件")
+                else:
+                    self.assertTrue(state.has_more)
+                    self.assertEqual(state.status_text(), "1000 件以上")
+                seen_spans = []
+                for step in range(1, count + 1):
+                    span = state.advance("NEEDLE", finder)
+                    self.assertIsNotNone(span)
+                    self.assertFalse(state.wrapped)
+                    self.assertEqual(state.position, step)
+                    seen_spans.append(span)
+                self.assertEqual(len(set(seen_spans)), count)
+                # Next advance wraps from end back to the first match and notifies.
+                wrapped_span = state.advance("NEEDLE", finder)
+                self.assertEqual(wrapped_span, seen_spans[0])
+                self.assertEqual(state.position, 1)
+                self.assertTrue(state.wrapped)
+                self.assertEqual(state.total, count)
+                self.assertIn("先頭に戻りました", state.status_text())
+                # Reset clears state completely.
+                state.reset()
+                self.assertEqual((state.position, state.current_span, state.known_count), (0, None, 0))
 
 
 if __name__ == "__main__":

@@ -30,7 +30,7 @@ import shutil
 import sqlite3
 
 from spsheet_core import access, outcome, projects, receiver
-from spsheet_get import cell_exports, execution, gas as share, gas_redact
+from spsheet_get import cell_exports, gas as share, gas_records, gas_redact, redact
 
 from .changes import LIMIT, ReviewError, check, show
 from .plan import label
@@ -53,6 +53,20 @@ def _checked_manifest(plan, raw, *, bind=False):
         raise ReviewError("変更案と現在共有しているGASが異なります．照合後に変更案を作り直してください．",
                           reason="gas_plan_stale")
     return digest
+
+
+def _reproduction_books(manifest, recorded):
+    """The books a candidate may show in detail, judged in gas_records.
+
+    The judgment itself lives beside the private record it reads
+    (``gas_records.reproduction_books``), so candidate creation and any other
+    record check apply the same rule; this wrapper only maps its refusal onto
+    the proposal-facing error type and reason.
+    """
+    try:
+        return gas_records.reproduction_books(manifest, recorded)
+    except gas_records.RecordRefused as exc:
+        raise ReviewError(str(exc), reason=exc.reason) from None
 
 
 def _candidate_digest(files):
@@ -81,7 +95,7 @@ class GasPlan:
     manifest: str = ""  # SHA-256 of the shared manifest.json the edits were written against
 
     def __post_init__(self):
-        check(share.is_standalone(self.gas) or (isinstance(self.gas, str) and re.fullmatch(r"spreadsheet-[0-9a-f]{10}", self.gas)),
+        check(share.is_standalone(self.gas) or redact.is_book_folder_name(self.gas),
               "gas には共有先フォルダ名（sources/ の下の spreadsheet-…，独立型スクリプト，独立型スクリプト-名前）を指定してください．")
         check(label(self.purpose, 300), "purpose に目的を300文字以内で指定してください．")
         check(isinstance(self.manifest, str) and re.fullmatch(r"(?:[0-9a-f]{64})?", self.manifest))
@@ -268,27 +282,28 @@ class Change:
                 sid = share.spreadsheet_of(project_root, plan.gas, pseudonyms)
                 folder = share.existing_folder(project_root, sid,
                                                standalone=plan.gas if not sid else STANDALONE)
-                source_id = cell_exports.gas_source_id(project_root, sid, folder, register=False)
+                source_id = gas_records.gas_source_id(project_root, sid, folder, register=False)
             except (OSError, ValueError):
                 raise ReviewError("共有元と gas のフォルダ名を確認してください．", reason="gas_source_changed") from None
             source = (sid, folder, source_id)
         self.sid, self.folder, self.source_id = source
-        self.title = share._metadata(self.folder).get("title", "") if self.sid else plan.gas
+        self.title = share.metadata(self.folder).get("title", "") if self.sid else plan.gas
         manifest, self.files, self.raw = self.current()
         self.release_id = manifest["release_id"]
         self.disclosure = manifest["disclosure"]
         names = set(self.files) | {name for name, _ in self.skipped}
-        context = gas_redact.Context(pseudonyms, self.disclosure, self.sid, execution._FullBooks(store))
-        results = {r.name: r for r in gas_redact.process(self.files, context)}
-        expected = {f["name"]: f.get("sha256") for f in manifest["files"]}
-        found = {name: hashlib.sha256(results[name].text.encode()).hexdigest()
-                 for name in expected if name in results and results[name].text is not None}
-        if found != expected:
-            raise ReviewError("共有時の伏せた結果を再現できません．渡せる範囲の上限を変更した場合や，構造を再取得して"
-                              "仮名が変わった場合があります．人がAIに渡す範囲を確認し，最新の共有から案を作り直してください．",
-                              reason="gas_redaction_changed")
+        # Confirmation starts here. The reproduction below observes the current policy
+        # revision of each reference it actually shows in detail; a change to one of those
+        # from now until the output is finalised stops the candidate (recheck_reproduction
+        # and export_candidate). Settings changed between sharing and here never enter the
+        # reproduction set, which for a recorded release is exactly the share-time set.
+        self.book_revisions = gas_redact.BookRevisions(store)
+        plain = _reproduction_books(manifest, self.recorded_books)
+        self._recorded_books = plain
+        self.reproduction_books = plain
+        results = self._reproduce(manifest, self.files, self.reproduction_books)
         aliases = {}
-        approved = set(expected)
+        approved = {f["name"] for f in manifest["files"]}
         for name in approved:
             result = results[name]
             for key, values in result.aliases.items():
@@ -320,7 +335,7 @@ class Change:
         try:
             shared, raw, _ = share.verified_contents(self.project, self.sid, self.pseudonyms, store=self.store,
                                                      standalone=self.plan.gas if not self.sid else STANDALONE)
-            recorded = cell_exports.gas_originals(shared)
+            recorded, self.recorded_books = gas_records.gas_originals_and_books(shared)
         except share.VerifyFailed as exc:
             raise ReviewError("再共有せず，管理者にGASの共有履歴の照合を依頼してください．", reason=exc.reason) from None
         except (OSError, ValueError):
@@ -331,6 +346,57 @@ class Change:
             raise ReviewError("共有後に原本が変更されたか，原本の記録がありません．人が配置先と原本を確認してください．",
                               reason="gas_source_changed")
         return json.loads(raw), files, originals
+
+    def _reproduce(self, manifest, files, books):
+        """Redact ``files`` with ``books`` and require exactly the shared texts.
+
+        ``books`` is the pure disclosure decision (the recorded set); the
+        revision sink travels beside it on the context, so a book is observed
+        when this reproduction actually shows it -- first in __init__, which
+        fixes the baseline -- and never by membership alone.
+        """
+        context = gas_redact.Context(self.pseudonyms, manifest["disclosure"], self.sid, books,
+                                     revisions=getattr(self, "book_revisions", None))
+        results = {r.name: r for r in gas_redact.process(files, context)}
+        expected = {f["name"]: f.get("sha256") for f in manifest["files"]}
+        found = {name: hashlib.sha256(results[name].text.encode()).hexdigest()
+                 for name in expected if name in results and results[name].text is not None}
+        if found != expected:
+            raise ReviewError("共有時の伏せた結果を再現できません．原本が変わったか，構造を再取得して"
+                              "仮名が変わった場合があります．最新の共有から案を作り直してください．",
+                              reason="gas_redaction_changed")
+        return results
+
+    def _book_revisions_changed(self):
+        """Whether a reference shown in detail at confirmation start has since changed.
+
+        Only books actually observed then are compared (the bound book is checked through
+        the gas_edit prohibition instead, as at sharing time); unselected or excluded
+        references were never observed and are not pulled in here.
+        """
+        revisions = getattr(self, "book_revisions", None)
+        return revisions is not None and revisions.changed(set(revisions.versions) - {self.sid})
+
+    def recheck_reproduction(self):
+        """Re-verify the release, originals, redaction and referenced revisions before output.
+
+        current() re-checks the release record, the plan's manifest and the originals'
+        digests; this also re-runs the redaction with the share-time set, so a change in the
+        pseudonym index or a newly resolved reference since the review stops the candidate
+        instead of being silently widened or narrowed. A policy-revision change to a
+        reference shown in detail since confirmation started likewise stops it: the
+        reproduction set itself does not move, but the candidate is not output on a
+        superseded setting.
+        """
+        manifest, files, _ = self.current()
+        recorded = _reproduction_books(manifest, getattr(self, "recorded_books", None))
+        if recorded != getattr(self, "_recorded_books", None):
+            raise ReviewError("共有時に開示した参照先が変わりました．", reason="gas_redaction_changed")
+        self._reproduce(manifest, files, recorded)
+        if self._book_revisions_changed():
+            raise ReviewError("参照先の設定が確認中に変更されました．候補を出力しません．",
+                              reason="gas_redaction_changed")
+        return manifest, files
 
     def _restore(self, edit, text, aliases):
         """The text with each label replaced by the one original value it stands for.
@@ -457,7 +523,8 @@ class Change:
         texts, layout = dict(self.files), {}
         for name, hunks in by_file.items():
             texts[name], layout[name] = self._apply(texts.get(name, ""), hunks)
-        context = gas_redact.Context(self.pseudonyms, self.disclosure, self.sid, execution._FullBooks(self.store))
+        context = gas_redact.Context(self.pseudonyms, self.disclosure, self.sid, self.reproduction_books,
+                                     revisions=getattr(self, "book_revisions", None))
         results = gas_redact.process(texts, context)
         for result in results:
             if result.name not in by_file:
@@ -500,7 +567,7 @@ class Change:
         manifest = {
             "format": "spsheet-gas-candidate-v1",
             "candidate_id": candidate_id,
-            "project_id": cell_exports.gas_project_id(self.project, create=False),
+            "project_id": gas_records.gas_project_id(self.project, create=False),
             "source_id": self.source_id,
             "release_id": self.release_id,
             "base_manifest_sha256": self.plan.manifest,
@@ -554,9 +621,9 @@ class Change:
                 raise ReviewError("候補のファイル権限を安全に確認できません．", reason="gas_candidate_acl")
             # Verify again after staging, not twice before writing. The DB
             # fence serializes local policy changes, not external editors.
-            self.current()
+            self.recheck_reproduction()
             try:
-                current_source = cell_exports.gas_source_id(self.project, self.sid, self.folder, register=False)
+                current_source = gas_records.gas_source_id(self.project, self.sid, self.folder, register=False)
             except (OSError, ValueError):
                 current_source = None
             if current_source != self.source_id:
@@ -565,6 +632,11 @@ class Change:
                 self.store.db.execute("BEGIN IMMEDIATE")
                 if self.sid and self.store.mode(self.sid, "gas_edit") == "禁止":
                     raise ReviewError("許可が変更されたため候補を出力しません．", reason="forbidden")
+                # Last check inside the fence, immediately before the rename: a referenced
+                # book whose setting changed since confirmation started stops the output.
+                if self._book_revisions_changed():
+                    raise ReviewError("参照先の設定が変更されたため候補を出力しません．",
+                                      reason="gas_redaction_changed")
                 os.rename(stage, final)
                 on_placed()
         except BaseException:
@@ -588,6 +660,19 @@ def _check_gas_vetoes(store, book, edits, zero_based_selection):
                           reason="vetoed")
 
 
+def gas_change_unsaved_items(initial_selection, current_selection, *, vetoed=(),
+                             feedback_texts=(), feedback_sent=False):
+    """Items that closing the GAS candidate review without exporting would lose."""
+    from spsheet_core import task_shell
+
+    return task_shell.unsaved_items(
+        selection_changed=task_shell.selection_differs(
+            set(initial_selection), set(current_selection), ignored=vetoed),
+        feedback_texts=feedback_texts,
+        feedback_sent=feedback_sent,
+    )
+
+
 def review(change, on_export, on_failure=None):
     """The person selects edits, sees each one in the originals, and exports the composed selection.
 
@@ -595,11 +680,10 @@ def review(change, on_export, on_failure=None):
     """
     import tkinter as tk
     from tkinter import messagebox, ttk
-    from spsheet_core import review_style as ui
+    from spsheet_core import review_style as ui, task_shell
     from spsheet_core.feedback import Feedback
 
-    from spsheet_core.task_shell import TaskReviewShell
-    shell = TaskReviewShell()
+    shell = task_shell.TaskReviewShell()
     root = shell.root
     vetoed = set(getattr(change, "vetoed", ()))
     on_reject = getattr(change, "on_reject", None)
@@ -615,8 +699,8 @@ def review(change, on_export, on_failure=None):
         reject_button.destroy()
         status.set(message)
         decline.configure(text="閉じる", command=root.destroy)
-        root.bind("<Escape>", lambda _e: root.destroy())
-        root.protocol("WM_DELETE_WINDOW", root.destroy)
+        shell.bind_window(root.destroy)
+        shell.mark_committed()
 
     def failed(_type, exc, _traceback):
         access.record_error(exc)
@@ -712,6 +796,7 @@ def review(change, on_export, on_failure=None):
                         state="disabled" if blocked else "normal",
                         command=lambda e=edit: show_edit(e)).pack(anchor="w", fill="x", pady=2)
     details.configure(state="disabled")
+    initial_selection = frozenset(number for number, var in selected.items() if var.get())
 
     def chosen():
         return {number for number, var in selected.items() if var.get()}
@@ -772,9 +857,13 @@ def review(change, on_export, on_failure=None):
             files = dict(changed.files)
             copy_row = ttk.Frame(frame, padding=(0, 6))
             copy_row.pack(fill="x")
-            selected_file = tk.StringVar(root, value=next(iter(files)))
-            ttk.Combobox(copy_row, textvariable=selected_file, values=list(files), state="readonly",
-                         width=28).pack(side="left")
+            first_file = next(iter(files))
+            selected_file = tk.StringVar(root, value=first_file)
+            if len(files) == 1:
+                ttk.Label(copy_row, text=first_file, style="Strong.TLabel").pack(side="left")
+            else:
+                ttk.Combobox(copy_row, textvariable=selected_file, values=list(files), state="readonly",
+                             width=28).pack(side="left")
 
             def copy_candidate():
                 path = selected_file.get()
@@ -796,13 +885,32 @@ def review(change, on_export, on_failure=None):
             except OSError:
                 status.set(status.get() + "\nフォルダを開けませんでした．上の保存先を開いてください．")
 
+    def confirm_close(*, feedback_sent=False):
+        if getattr(shell, "committed", False):
+            return True
+        texts = feedback.pending_texts()
+        items = gas_change_unsaved_items(
+            initial_selection, chosen(), vetoed=vetoed,
+            feedback_texts=texts, feedback_sent=feedback_sent,
+        )
+        consequence = ""
+        if feedback_sent:
+            consequence = ("候補を出力せずに終了します．入力したAIへのメッセージは送信されます．"
+                           if texts else "候補を出力せずに終了します．同じ案を再送した場合は人の確認画面を開きます．")
+        return task_shell.confirm_discard(root, items, title="入力を破棄", consequence=consequence)
+
     def cancel():
-        if messagebox.askyesno("GAS候補の見送り", "候補を出力せずに終了しますか？\n"
-                                  "「いいえ」で選択に戻ります．同じ案を再送した場合は人の確認画面を開きます．",
-                                  parent=root, default="no"):
+        if getattr(shell, "committed", False) or getattr(shell, "_cancelling", False):
+            return
+        shell._cancelling = True
+        try:
+            if not confirm_close(feedback_sent=True):
+                return
             if not feedback.commit():
                 return
             root.destroy()
+        finally:
+            shell._cancelling = False
 
     def reject_selected():
         numbers = sorted(chosen())
@@ -827,17 +935,16 @@ def review(change, on_export, on_failure=None):
                 child.configure(state="disabled")
         refresh()
 
-    def close():
-        if feedback.discard():
-            root.destroy()
+    def close_confirmed():
+        feedback.clear()
+        root.destroy()
 
     buttons = review_frame.decisions(layout, on_decline=cancel, on_reject=reject_selected,
                                      on_execute=submit, execute_label="候補を出力する")
     decline, reject_button, apply_button = buttons["decline"], buttons["reject"], buttons["execute"]
     reject_button.configure(state="disabled")
     root.after_idle(refresh)  # as a Tk callback, so an unexpected error reaches failed()
-    root.bind("<Escape>", lambda _e: close())
-    root.protocol("WM_DELETE_WINDOW", close)
+    shell.bind_window(close_confirmed, before_cancel=lambda: confirm_close(feedback_sent=False))
     try:
         shell.wait()
     finally:
@@ -879,7 +986,7 @@ def process(store, plan, project, *, retry=False):
         # Read-only resolution, before the proposal is claimed: an unshared source is
         # refused here without creating a folder or a registration row.
         source_folder = share.existing_folder(root, sid, standalone=plan.gas if not sid else STANDALONE)
-        source_id = cell_exports.gas_source_id(root, sid, source_folder, register=False)
+        source_id = gas_records.gas_source_id(root, sid, source_folder, register=False)
     except (OSError, ValueError):
         return outcome.Outcome("invalid", "共有元を特定できません．",
                                reason="gas_release_mismatch", stage="admission", proposed_count=total)
@@ -936,7 +1043,7 @@ def process(store, plan, project, *, retry=False):
                     or not store.transition_attempt(attempt_id, "REVIEW", "READY")):
                 raise ReviewError("依頼の選択件数を確定できません．", reason="history_db")
             check_policy()
-            change.current()
+            change.recheck_reproduction()
             artifact_data, candidate_digest = change.candidate_artifact(changed, candidate_id)
             stage = "history"
             intent_started = True

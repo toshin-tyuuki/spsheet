@@ -24,8 +24,8 @@ import subprocess
 import sys
 import unicodedata
 
-from spsheet_core import access, outcome, projects
-from . import cell_exports, gas_redact
+from spsheet_core import access, json_bytes, outcome, projects
+from . import gas_records, gas_redact, redact
 
 STANDALONE = "独立型スクリプト"
 STANDALONE_NAME = re.compile(r"[^\W_][\w・ー-]{0,39}")
@@ -38,6 +38,11 @@ MAX_DEPTH = 3
 # release owner-only; an empty or unresolvable value stops sharing.
 GAS_READER_ENV = "SPSHEET_GAS_READER"
 _READER_MESSAGE = "GAS共有の読み取りアカウントの設定（SPSHEET_GAS_READER）を確認してください．"
+# Non-secret format identifier in the public manifest: that the exact set of spreadsheets
+# shown in detail was recorded for this release in the executor's private record. The set
+# itself (raw spreadsheet IDs) is never written to the shared tree. The constant lives with
+# the record judgment in gas_records; this alias keeps the share-side name.
+REVEALED_BOOKS_FORMAT = gas_records.REVEALED_BOOKS_FORMAT
 
 
 def _is_link(path):
@@ -74,10 +79,25 @@ class Bundle:
     skipped: list
     revealed: frozenset = frozenset()  # spreadsheets whose names and IDs are shown in detail
     originals: dict | None = None  # SHA-256 of each original read, kept by the executor only
+    referenced: frozenset = frozenset()  # every spreadsheet a reference resolved to, executor only
 
     @property
     def shared(self):
         return [r for r in self.results if r.text is not None]
+
+    def disclosed_books(self):
+        """The spreadsheets actually shown in detail in the files being shared.
+
+        A book revealed only in a file the person excluded is not disclosed, so the set is the
+        union over the shared results (plus the bound book, whose ID the manifest itself shows
+        in full), not the whole preview's revealed set.
+        """
+        books = set()
+        for result in self.shared:
+            books.update(result.revealed)
+        if self.spreadsheet_id and self.spreadsheet_id in self.revealed:
+            books.add(self.spreadsheet_id)
+        return frozenset(books)
 
     def manifest(self, pseudonyms):
         shared = self.shared
@@ -91,6 +111,11 @@ class Bundle:
             "format": "spsheet-gas-v1",
             "shared_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "disclosure": self.disclosure,
+            # Only a format identifier: the exact set shown in detail is recorded in the
+            # executor's private record for this release (see publish), never in the shared
+            # tree, so a later candidate reproduces this share without asking any current
+            # setting and without widening it.
+            "revealed_books_format": REVEALED_BOOKS_FORMAT,
             "binding": "container" if self.spreadsheet_id else "standalone",
             "spreadsheet": spreadsheet,
             # Every shared file with its digest: a missing or altered file is evident to the reader.
@@ -118,14 +143,12 @@ def write_private(root, relative_name, body):
         root = projects.direct(root / projects.component(part))
         root.mkdir(mode=0o700, exist_ok=True)
     with private_open(projects.direct(root / projects.component(filename))) as out:
-        out.write(body)
-        out.flush()
-        os.fsync(out.fileno())
+        projects.write_synced(out, body)
 
 
 def private_root(project, *, create=True) -> Path:
     home = projects.direct(access.home())
-    return projects.direct(projects.direct(home / "sources") / cell_exports.gas_project_id(project, create=create))
+    return projects.direct(projects.direct(home / "sources") / gas_records.gas_project_id(project, create=create))
 
 
 def _drop_gas_folder(project, folder):
@@ -153,6 +176,11 @@ def _metadata(folder):
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def metadata(folder):
+    """The drop folder's spreadsheet record; the public name for candidate-side title lookups."""
+    return _metadata(folder)
 
 
 def _bound_folders(root):
@@ -207,7 +235,7 @@ def spreadsheet_of(project, label, pseudonyms):
     except ValueError:
         raise ValueError("共有元のスプレッドシートを特定できません．") from None
     for _, sid in _bound_folders(root):
-        if pseudonyms.spreadsheet(sid)[1:-1] == label:
+        if redact.book_label_folder_name(pseudonyms.spreadsheet(sid)) == label:
             return sid
     raise ValueError("共有元のスプレッドシートを特定できません．")
 
@@ -235,23 +263,19 @@ def ensure_folder(project, spreadsheet_id=None, title=None, *, standalone=STANDA
         folder = projects.direct(root / standalone)
         folder.mkdir(mode=0o700, exist_ok=True)
         projects.direct(folder / "gas").mkdir(mode=0o700, exist_ok=True)
-        cell_exports.gas_source_id(project, None, folder)
+        gas_records.gas_source_id(project, None, folder)
         return folder
     existing = find(root, spreadsheet_id)
     if existing is not None:
-        cell_exports.gas_source_id(project, spreadsheet_id, existing)
+        gas_records.gas_source_id(project, spreadsheet_id, existing)
         return existing
     base = folder_name(title, spreadsheet_id)
-    folder, number = root / base, 1
-    while folder.exists():
-        number += 1
-        folder = root / f"{base}-{number}"
+    folder = projects.fresh_path(root / base, exists=lambda path: path.exists(), before_suffix=False)
     folder.mkdir(mode=0o700)
     (folder / "gas").mkdir(mode=0o700)
     with private_open(folder / "spreadsheet.json") as out:
-        out.write(json.dumps({"spreadsheet_id": spreadsheet_id, "title": title or ""},
-                             ensure_ascii=False, indent=2).encode())
-    cell_exports.gas_source_id(project, spreadsheet_id, folder)
+        out.write(json_bytes({"spreadsheet_id": spreadsheet_id, "title": title or ""}, indent=2))
+    gas_records.gas_source_id(project, spreadsheet_id, folder)
     return folder
 
 
@@ -356,18 +380,22 @@ def digests(raw):
 
 
 def prepare(project, spreadsheet_id, disclosure, pseudonyms, full_books=None, *, standalone=STANDALONE) -> Bundle:
-    """full_books: the spreadsheets whose stored limit is "full" (supports `in`). Others keep their labels."""
+    """full_books decides, for this run only, which referenced spreadsheets may be shown in
+    detail (supports `in`); every other book keeps its pseudonym."""
     folder = ensure_folder(project, spreadsheet_id, standalone=standalone)
     title = _metadata(folder).get("title", "") if spreadsheet_id else standalone
     files, skipped, raw = read_sources(folder)
-    context = gas_redact.Context(pseudonyms, disclosure, spreadsheet_id,
-                                 full_books if full_books is not None else frozenset())
+    # The disclosure decision (full_books) and the revision recheck (the sink a
+    # SelectedBooks may carry) meet only inside Context.reveals, the same
+    # judgment candidate reproduction uses.
+    context = gas_redact.Context(pseudonyms, disclosure, spreadsheet_id, full_books,
+                                 revisions=getattr(full_books, "revisions", None))
     results = gas_redact.process(files, context)
-    label = pseudonyms.spreadsheet(spreadsheet_id)[1:-1] if spreadsheet_id else standalone
+    label = redact.book_label_folder_name(pseudonyms.spreadsheet(spreadsheet_id)) if spreadsheet_id else standalone
     if spreadsheet_id and disclosure == "full":
         context.reveals(spreadsheet_id)  # the bound file's own ID in the manifest follows its limit too
     return Bundle(spreadsheet_id, title, folder, disclosure, label, results, skipped,
-                  frozenset(context.revealed), digests(raw))
+                  frozenset(context.revealed), digests(raw), frozenset(context.seen))
 
 
 def _verify_tree(folder, digest):
@@ -756,8 +784,8 @@ class VerifyFailed(ValueError):
 
 
 def verified_contents(project, sid, pseudonyms, *, store=None, standalone=STANDALONE):
-    label = pseudonyms.spreadsheet(sid)[1:-1] if sid else standalone
-    active = cell_exports.active_gas_release(project, label)
+    label = redact.book_label_folder_name(pseudonyms.spreadsheet(sid)) if sid else standalone
+    active = gas_records.active_gas_release(project, label)
     if active is None:
         raise VerifyFailed("共有したGASがありません．案件と実行ユーザーを確認してください．", "gas_release_missing")
     folder, expected_digest = active
@@ -766,7 +794,7 @@ def verified_contents(project, sid, pseudonyms, *, store=None, standalone=STANDA
         raise VerifyFailed("共有したGASの配置が記録と一致しません．", "gas_release_mismatch")
     if not verify_release_acl((expected.parent.parent, expected.parent, expected, folder, *folder.rglob("*"))):
         raise VerifyFailed("共有したGASのアクセス制限を確認できません．管理者に確認してください．", "gas_release_acl")
-    digest = cell_exports.gas_receipt(folder)
+    digest = gas_records.gas_receipt(folder)
     if not digest:
         raise VerifyFailed("共有記録がありません．", "gas_receipt_missing")
     if digest != expected_digest:
@@ -778,7 +806,7 @@ def verified_contents(project, sid, pseudonyms, *, store=None, standalone=STANDA
         with access.read_history(store) as db:
             receipts = db.execute(
                 "SELECT digest,state FROM publication_intents WHERE project_id=? AND scope='gas' AND locator=?",
-                (cell_exports.gas_project_id(project), locator)).fetchall()
+                (gas_records.gas_project_id(project, create=False), locator)).fetchall()
     except sqlite3.Error:
         raise VerifyFailed("GASの共有履歴を照合できません．", "history_db") from None
     if receipts != [(digest, "CONFIRMED")]:
@@ -852,7 +880,7 @@ def publish(project, bundle, pseudonyms, *, publisher) -> Path:
         for result in bundle.shared:
             write_private(staging, result.name, result.text.encode("utf-8"))
         manifest = dict(bundle.manifest(pseudonyms), release_id=release_id)
-        raw = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode()
+        raw = json_bytes(manifest, indent=2) + b"\n"
         write_private(staging, "manifest.json", raw)
         digest = hashlib.sha256(raw).hexdigest()
         _verify_tree(staging, digest)
@@ -877,7 +905,7 @@ def publish(project, bundle, pseudonyms, *, publisher) -> Path:
                     raise PublicationRejected(_READER_MESSAGE, "gas_release_acl")
             except (OSError, ValueError):
                 raise PublicationRejected(_READER_MESSAGE, "gas_release_acl") from None
-        cell_exports.gas_release(project, bundle.label, release_id, final, digest, "READY")
+        gas_records.gas_release(project, bundle.label, release_id, final, digest, "READY")
 
         def expose():
             nonlocal may_be_visible
@@ -888,12 +916,12 @@ def publish(project, bundle, pseudonyms, *, publisher) -> Path:
         publisher(final, digest, expose)
         if not verify_release_acl((parent, releases, final, *final.rglob("*"))):
             raise PublicationUncertain("GASの共有先から見える可能性があります．アクセス制限を管理者が確認してください．")
-        cell_exports.gas_release(project, bundle.label, release_id, final, digest,
-                                 "VISIBLE_UNCONFIRMED", expected="READY")
+        gas_records.gas_release(project, bundle.label, release_id, final, digest,
+                                "VISIBLE_UNCONFIRMED", expected="READY")
         _verify_tree(final, digest)
-        cell_exports.gas_receipt(final, digest, bundle.originals)
-        cell_exports.gas_release(project, bundle.label, release_id, final, digest,
-                                 "PUBLISHED", expected="VISIBLE_UNCONFIRMED", activate=True)
+        gas_records.gas_receipt(final, digest, bundle.originals, bundle.disclosed_books())
+        gas_records.gas_release(project, bundle.label, release_id, final, digest,
+                                "PUBLISHED", expected="VISIBLE_UNCONFIRMED", activate=True)
     except BaseException as exc:
         # expose() marks may_be_visible before the rename, because the rename may
         # take effect even when it raises. Once exposure has begun the outcome is
@@ -968,6 +996,124 @@ def syntax_spans(name, text):
     return spans
 
 
+def paste_text_pending(text):
+    """Whether discarding a paste dialog would lose typed source."""
+    return bool(text and text.strip())
+
+
+def gas_share_unsaved_items(*, bundle_present, choice, initial_choice="limited",
+                            excluded=(), shared_names=(),
+                            selected_books=(), initial_books=(),
+                            feedback_texts=(), feedback_sent=False):
+    """Items that closing the GAS share review without sharing would lose."""
+    from spsheet_core import task_shell
+
+    selection_changed = False
+    if bundle_present:
+        shared = set(shared_names)
+        selection_changed = (
+            choice != initial_choice
+            or bool(set(excluded) & shared)
+            or frozenset(selected_books) != frozenset(initial_books)
+        )
+    return task_shell.unsaved_items(
+        selection_changed=selection_changed,
+        feedback_texts=feedback_texts,
+        feedback_sent=feedback_sent,
+    )
+
+
+class _PreviewFindState:
+    """Bounded highlight + unbounded sequential Enter navigation for preview text."""
+
+    def __init__(self, *, limit=_FIND_LIMIT):
+        self.limit = limit
+        self.query = ""
+        self.known_count = 0
+        self.has_more = False
+        self.total = None  # exact total once known (<= limit, or after wrapping)
+        self.position = 0  # 1-based index of the current match (0 before first Enter)
+        self.current_span = None  # (start, end) returned by finder
+        self.wrapped = False
+
+    def reset(self):
+        self.query = ""
+        self.known_count = 0
+        self.has_more = False
+        self.total = None
+        self.position = 0
+        self.current_span = None
+        self.wrapped = False
+
+    def scan(self, needle, find_from):
+        """Find matches from the beginning up to *limit* (+1 probe for exact count)."""
+        self.reset()
+        self.query = needle
+        if not needle:
+            return []
+        highlighted = []
+        cursor = None
+        while len(highlighted) < self.limit:
+            span = find_from(needle, cursor)
+            if span is None:
+                break
+            highlighted.append(span)
+            cursor = span[1]
+        self.known_count = len(highlighted)
+        if self.known_count == self.limit:
+            self.has_more = find_from(needle, cursor) is not None
+        else:
+            self.has_more = False
+        if not self.has_more:
+            self.total = self.known_count
+        return highlighted
+
+    def advance(self, needle, find_from):
+        """Move to the next match after the current one, wrapping to the start at EOF."""
+        self.wrapped = False
+        if not needle or self.known_count == 0:
+            self.current_span = None
+            self.position = 0
+            return None
+        after = self.current_span[1] if self.current_span is not None else None
+        span = find_from(needle, after)
+        if span is not None:
+            self.position += 1
+            self.current_span = span
+            return span
+        # Reached the end: we now know the exact total and wrap to the first match.
+        if after is not None:
+            self.total = self.position
+            self.has_more = False
+            self.wrapped = True
+        span = find_from(needle, None)
+        if span is None:
+            self.reset()
+            self.query = needle
+            return None
+        self.position = 1
+        self.current_span = span
+        return span
+
+    def status_text(self):
+        if not self.query:
+            return ""
+        if self.known_count == 0:
+            return "見つかりません"
+        if self.total is not None:
+            total_text = f"{self.total} 件"
+            text = f"{self.position} / {total_text}" if self.position > 0 else total_text
+        elif self.position > self.limit:
+            text = f"{self.position} 件目（強調は先頭 {self.limit} 件まで）"
+        elif self.position > 0:
+            text = f"{self.position} / {self.limit} 件以上"
+        else:
+            text = f"{self.limit} 件以上"
+        if self.wrapped:
+            text += "（先頭に戻りました）"
+        return text
+
+
 def preview_body(result, included):
     """Text for one entry and whether it is disclosed: only a shared file's body is ever shown."""
     if result.text is None:
@@ -987,24 +1133,36 @@ REJECTED = "rejected"  # review(): the person rejected this read; None is a decl
 class GasReview:
     """The person checks what will be shared and confirms it. Closing the window shares nothing."""
 
-    def __init__(self, root, project, spreadsheet_id, maximum, pseudonyms, full_books=None, *,
-                 on_update_disclosure=None, standalone=STANDALONE):
+    def __init__(self, root, project, spreadsheet_id, pseudonyms, full_books=None, *,
+                 standalone=STANDALONE, shell=None, reason=None):
         import tkinter as tk
         from tkinter import ttk
         from spsheet_core import review_style as ui
 
         self.root, self.project, self.spreadsheet_id = root, project, spreadsheet_id
+        self.shell = shell
         self.standalone = standalone
-        self.maximum = maximum
         self.pseudonyms = pseudonyms
-        self.full_books = full_books
-        self.on_update_disclosure = on_update_disclosure
+        if isinstance(full_books, gas_redact.SelectedBooks):
+            self.books = full_books
+        else:
+            seeded = {spreadsheet_id} if spreadsheet_id else set()
+            if isinstance(full_books, (set, frozenset, list, tuple)):
+                seeded.update(full_books)
+            self.books = gas_redact.SelectedBooks(seeded)
+        self.full_books = self.books
         self.result = None
         self.bundle = None
         self._last_signature = None
         self.entries = []
         self.included = set()
         self.excluded = set()
+        self._initial_choice = "limited"
+        self._initial_books = frozenset(self.books.books)
+        self._committed = False
+        self._cancelling = False
+        self._folder_user_toggled = False
+        self._reason_text = reason.strip() if isinstance(reason, str) and reason.strip() else ""
         from spsheet_core.feedback import Feedback
 
         root.title("GASソースの共有  |  spsheet")
@@ -1013,81 +1171,100 @@ class GasReview:
 
         from spsheet_core import review_frame
 
-        outer = ttk.Frame(root, padding=(18, 14))
+        outer = ttk.Frame(root, padding=(14, 8))
         outer.pack(fill="both", expand=True)
         layout = review_frame.build(outer, "AIに渡すGASソースを確認")
         frame, top_card = layout.body, layout.card
-        self.summary = ttk.Label(frame, wraplength=960)
-        self.summary.pack(side="bottom", anchor="w", pady=(6, 0))
-        ui.wrap_to(self.summary, frame, 40)
+        header_children = layout.header.winfo_children()
+        self._header_title = header_children[0] if header_children else None
+        self._top_card = top_card
+        self._short = False
+        top_card.pack_configure(pady=(2, 4))
+        top_card.configure(padding=(10, 4))
+        self.summary = ttk.Label(frame, style="Hint.TLabel", wraplength=960)
+        self.summary.pack(side="bottom", anchor="w", pady=(2, 0))
+        ui.wrap_to(self.summary, frame, 24)
 
         # A standalone script has no file to keep the rejection against.
         self.share_button = review_frame.decisions(
             layout, on_decline=self.cancel, on_reject=self.reject if spreadsheet_id else None,
             on_execute=self.share, execute_label="共有する")["execute"]
-        self.feedback = Feedback(layout.options)
 
-        # Target & folder card
-        self.target = ttk.Label(top_card, style="CardStrong.TLabel", wraplength=960)
-        self.target.pack(anchor="w")
-        ui.wrap_to(self.target, top_card, 28)
-        # The path gets its own wrapped line; the buttons a row of their own, so neither clips the other.
-        self.folder = ttk.Label(top_card, style="CardHint.TLabel", wraplength=960)
-        self.folder.pack(anchor="w", pady=(4, 0))
-        ui.wrap_to(self.folder, top_card, 28)
-        folder_row = ttk.Frame(top_card, style="CardRow.TFrame")
-        folder_row.pack(fill="x", pady=(6, 0))
-        for text, command in (("コードを貼り付け", self.paste_source), ("ファイルを追加", self.add_files),
-                              ("フォルダを追加", self.add_folder), ("再読み込み", self.reload),
-                              ("フォルダを開く", self.open), ("パスをコピー", self.copy_folder_path)):
-            ttk.Button(folder_row, text=text, command=command).pack(side="left", padx=(0, 6))
-
-        # Disclosure level switcher (supports switching between limited and full in place)
-        # The ceiling permits a choice; it is not consent to the detailed preview.
-        self.choice = tk.StringVar(root, value="limited")
-        levels = ttk.LabelFrame(frame, text="AIに渡す範囲（認証情報は常に伏せます）", padding=(10, 6))
-        levels.pack(fill="x", pady=(0, 8))
-        row_limited = ttk.Frame(levels)
-        row_limited.pack(fill="x")
-        ttk.Radiobutton(
-            row_limited, text="シート名や文字を伏せる　文字列・コメント・タブ名などを伏せる",
-            variable=self.choice, value="limited", command=self._on_level_change,
-        ).pack(side="left")
-        if spreadsheet_id:
-            self.lower_limit_button = ttk.Button(
-                row_limited, text="渡せる範囲の上限を「シート名や文字を伏せる」に戻す",
-                command=self._lower_limit,
+        # Collapsible auxiliary controls (folder path/import actions, legend, AI message)
+        # live in the common capped strip so 760x500 keeps file list and code visible.
+        toggle_row = ttk.Frame(layout.toggles)
+        toggle_row.pack(fill="x", pady=(4, 0))
+        self._folder_panel = ttk.LabelFrame(layout.options, text="配置先・取込操作", padding=(10, 6))
+        self.folder = ttk.Label(self._folder_panel, style="Hint.TLabel", wraplength=920)
+        self.folder.pack(anchor="w", pady=(0, 4))
+        ui.wrap_to(self.folder, self._folder_panel, 28)
+        folder_grid = ttk.Frame(self._folder_panel)
+        folder_grid.pack(fill="x")
+        for idx, (text, command) in enumerate((
+            ("コードを貼り付け", self.paste_source), ("ファイルを追加", self.add_files),
+            ("フォルダを追加", self.add_folder), ("再読み込み", self.reload),
+            ("フォルダを開く", self.open), ("パスをコピー", self.copy_folder_path),
+        )):
+            ttk.Button(folder_grid, text=text, style="Compact.TButton", command=command).grid(
+                row=idx // 3, column=idx % 3, sticky="w", padx=(0, 6), pady=(0, 4 if idx < 3 else 0),
             )
-            if self.maximum == "full" and self.on_update_disclosure is not None:
-                self.lower_limit_button.pack(side="right")
-        else:
-            self.lower_limit_button = None
-        detail = "シート名や文字も渡す" if spreadsheet_id else "シート名や文字も渡す（今回のみ）"
-        ttk.Radiobutton(
-            levels,
-            text=f"{detail}　認証情報以外の文字列とコメントを含める（参照先のタブ名やIDはそのファイルの渡せる範囲の上限に従う）",
-            variable=self.choice, value="full", command=self._on_level_change,
-        ).pack(anchor="w", pady=(3, 0))
-
-        # Legend for redacted markers
-        legend = ttk.Frame(frame)
-        legend.pack(fill="x", pady=(0, 6))
-        ttk.Label(legend, text="プレビュー凡例：", style="Hint.TLabel").pack(side="left")
+        self._legend_panel = ttk.Frame(layout.options, padding=(4, 4))
+        ttk.Label(self._legend_panel, text="凡例：", style="Hint.TLabel").pack(side="left")
         for text, bg, fg in (
             ("〈秘密〉認証情報", ui.DANGER_BG, ui.DANGER_FG),
             ("〈文字列…〉伏せ字", ui.OK_BG, ui.OK_FG),
             ("シート_… 共通仮名", ui.TINT, ui.BLUE),
             ("〈未解決…〉未解決の参照", ui.WARN_BG, ui.WARN_FG),
         ):
-            tk.Label(legend, text=f" {text} ", bg=bg, fg=fg, font="TkDefaultFont").pack(side="left", padx=(4, 0))
+            tk.Label(self._legend_panel, text=f" {text} ", bg=bg, fg=fg, font="TkDefaultFont").pack(side="left", padx=(4, 0))
+
+        self._folder_toggle = ttk.Button(toggle_row, command=self._toggle_folder_panel)
+        self._folder_toggle.pack(side="left")
+        self._legend_toggle = ttk.Button(toggle_row, command=self._toggle_legend_panel)
+        self._legend_toggle.pack(side="left", padx=(6, 0))
+        self.feedback = Feedback(layout.options, toggle_parent=toggle_row)
+        self._sync_aux_toggles()
+
+        # Target card (1 concise line; path and actions live in the collapsible panel)
+        self.target = ttk.Label(top_card, style="CardStrong.TLabel", wraplength=960)
+        self.target.pack(anchor="w")
+        ui.wrap_to(self.target, top_card, 24)
+
+        # AI request reason directly under the target card (only when provided)
+        if self._reason_text:
+            reason_box, _reason_widget, _reason_toggle = review_frame.reason_block(
+                frame, self._reason_text, collapsed_lines=2, max_lines=6,
+            )
+            reason_box.pack(fill="x", pady=(0, 4))
+
+        # Disclosure level switcher: a one-time choice for this share only. It starts masked
+        # and neither browsing nor declining it changes any stored setting.
+        self.choice = tk.StringVar(root, value="limited")
+        self.lower_limit_button = None
+        levels = ttk.LabelFrame(frame, text="今回共有する内容（認証情報は常に伏せます）", padding=(8, 2))
+        levels.pack(fill="x", pady=(0, 4))
+        for value, heading, detail, pad in (
+            ("limited", "シート名や文字を伏せる（今回のみ）", "文字列・コメント・タブ名・参照先IDを伏せる", 0),
+            ("full", "シート名や文字も共有する（今回のみ）", "認証情報以外の文字列・コメント・対象ブック名を含める", 1),
+        ):
+            row = ttk.Frame(levels)
+            row.pack(fill="x", pady=(pad, 0))
+            ttk.Radiobutton(
+                row, text=heading, variable=self.choice, value=value, command=self._on_level_change,
+            ).pack(side="left")
+            hint = ttk.Label(row, text=detail, style="Hint.TLabel", wraplength=420)
+            hint.pack(side="left", padx=(8, 0))
+            ui.wrap_to(hint, row, 260)
+        self.reference_box = ttk.Frame(levels)
+        self.reference_vars = {}
 
         # Main split view with scrollbars
         body = ttk.PanedWindow(frame, orient="horizontal")
-        body.pack(fill="both", expand=True, pady=(2, 4))
+        body.pack(fill="both", expand=True, pady=(0, 2))
 
         list_frame = ttk.Frame(body)
         self.files = tk.Listbox(
-            list_frame, width=32, activestyle="none", exportselection=False,
+            list_frame, width=24, activestyle="none", exportselection=False,
             background=ui.PAPER, foreground=ui.INK, selectbackground=ui.TINT,
             selectforeground=ui.BLUE, borderwidth=0, highlightthickness=1,
             highlightbackground=ui.LINE, highlightcolor=ui.BLUE,
@@ -1103,16 +1280,22 @@ class GasReview:
 
         preview_frame = ttk.Frame(body)
         find_row = ttk.Frame(preview_frame)
-        find_row.pack(side="top", fill="x", pady=(0, 4))
-        ttk.Label(find_row, text="検索（Ctrl+F，Enterで次へ）", style="Hint.TLabel").pack(side="left")
+        find_row.pack(side="top", fill="x", pady=(0, 3))
+        self.selected_file_label = ttk.Label(find_row, text="", style="Strong.TLabel")
+        self.selected_file_label.pack(side="left", padx=(0, 10))
+        ttk.Label(find_row, text="検索", style="Hint.TLabel").pack(side="left")
         self.find_text = tk.StringVar(root)
-        self.find_entry = ttk.Entry(find_row, textvariable=self.find_text, width=28)
-        self.find_entry.pack(side="left", padx=(6, 6))
+        self.find_entry = ttk.Entry(find_row, textvariable=self.find_text, width=18)
+        self.find_entry.pack(side="left", padx=(4, 6))
         self.find_entry.bind("<Return>", lambda _e: (self.find(advance=True), "break")[1])
-        self.find_text.trace_add("write", lambda *_: (setattr(self, "_find_at", -1), self.find()))
+        # Escape in the search field clears the filter only; it must not reach
+        # the window-level Escape binding that closes the whole review.
+        self.find_entry.bind("<Escape>", lambda _e: (self.find_text.set(""), "break")[1])
+        self.find_text.trace_add("write", lambda *_: (setattr(self, "_find_at", -1), self._find_state.reset(), self.find()))
         self.find_status = ttk.Label(find_row, style="Hint.TLabel")
         self.find_status.pack(side="left")
         self._find_at = -1
+        self._find_state = _PreviewFindState()
         self._disclosed = False
         from tkinter import font
         self._gutter_font = font.nametofont("TkFixedFont", root=root)
@@ -1143,17 +1326,45 @@ class GasReview:
         self.preview.tag_configure("pseudonym", background=ui.TINT, foreground=ui.BLUE)
         self.preview.tag_configure("redacted", background=ui.OK_BG, foreground=ui.OK_FG)
         self.preview.tag_configure("found", background=ui.WARN_BORDER, foreground=ui.INK)
+        self.preview.tag_configure("found_current", background=ui.FOCUS, foreground=ui.PAPER)
         self.preview.tag_raise("found")
+        self.preview.tag_raise("found_current")
         body.add(preview_frame, weight=1)
 
-        root.bind("<Escape>", lambda _e: self.close())
+        root.bind("<Escape>", lambda _e: self._escape())
         root.bind("<Control-f>", lambda _e: (self.find_entry.focus_set(), self.find_entry.select_range(0, "end"), "break")[2])
         root.bind("<F5>", lambda _e: self.reload())
         root.bind("<FocusIn>", self._check_folder_changes, add="+")
+        outer.bind("<Configure>", self._sync_compact_header, add="+")
         root.protocol("WM_DELETE_WINDOW", self.close)
         # Tk prints callback tracebacks to stderr, which the AI may read: keep only the type, in the executor's log.
         root.report_callback_exception = self.failed
         self.reload()
+
+    def _sync_compact_header(self, event=None):
+        """Hide the redundant heading at short heights so file list and code keep space."""
+        try:
+            height = self.root.winfo_height()
+        except Exception:
+            return
+        if height <= 1:
+            return
+        short = height < 580
+        if short == self._short:
+            return
+        self._short = short
+        title = getattr(self, "_header_title", None)
+        card = getattr(self, "_top_card", None)
+        if title is None or card is None:
+            return
+        if short:
+            if title.winfo_manager():
+                title.pack_forget()
+            card.pack_configure(pady=(0, 3))
+        else:
+            if not title.winfo_manager():
+                title.pack(anchor="w", before=card)
+            card.pack_configure(pady=(2, 4))
 
     @staticmethod
     def _iter_safe_files(root):
@@ -1192,54 +1403,70 @@ class GasReview:
             self.reload()
 
     def _on_level_change(self):
-        selected = self.choice.get()
-        if selected == "full" and self.maximum != "full":
-            from tkinter import messagebox
-            if self.on_update_disclosure is None:
-                messagebox.showinfo(
-                    "渡せる範囲の上限の変更が必要です",
-                    "このファイルの渡せる範囲の上限は現在「シート名や文字を伏せる」です．管理画面で渡せる範囲の上限を「シート名や文字も渡す」に変更してください．",
-                    parent=self.root,
-                )
-                self.choice.set("limited")
-                return
-            if not messagebox.askyesno(
-                "渡せる範囲の上限を「シート名や文字も渡す」に変更",
-                "このファイルの渡せる範囲の上限を「シート名や文字も渡す」に変更して，シート名や文字も渡す形のプレビューを表示しますか？\n"
-                "（認証情報以外の文字列やコメントも含まれます．あとから「シート名や文字を伏せる」に戻せます．）",
-                parent=self.root, default="no",
-            ):
-                self.choice.set("limited")
-                return
-            try:
-                ok = self.on_update_disclosure("full")
-            except Exception as exc:
-                access.record_error(exc)
-                messagebox.showerror("変更できません", "渡せる範囲の上限を変更できませんでした．", parent=self.root)
-                self.choice.set("limited")
-                return
-            if not ok:
-                self.choice.set("limited")
-                return
-            self.maximum = "full"
-            if self.lower_limit_button is not None and not self.lower_limit_button.winfo_manager():
-                self.lower_limit_button.pack(side="right")
+        # One-time preview choice only: no stored setting is consulted or changed.
         self.reload()
 
-    def _lower_limit(self):
-        from tkinter import messagebox
-        if self.on_update_disclosure is None:
+    def _toggle_reference(self, book):
+        if self.reference_vars[book].get():
+            self.books.books.add(book)
+        else:
+            self.books.books.discard(book)
+        self.reload()
+
+    def _set_folder_panel_visible(self, visible):
+        if visible:
+            if not self._folder_panel.winfo_manager():
+                self._folder_panel.pack(fill="x", pady=(4, 2))
+        elif self._folder_panel.winfo_manager():
+            self._folder_panel.pack_forget()
+        self._sync_aux_toggles()
+
+    def _toggle_folder_panel(self):
+        self._folder_user_toggled = True
+        self._set_folder_panel_visible(not bool(self._folder_panel.winfo_manager()))
+
+    def _toggle_legend_panel(self):
+        if self._legend_panel.winfo_manager():
+            self._legend_panel.pack_forget()
+        else:
+            self._legend_panel.pack(fill="x", pady=(2, 2))
+        self._sync_aux_toggles()
+
+    def _sync_aux_toggles(self):
+        self._folder_toggle.configure(
+            text=("− " if self._folder_panel.winfo_manager() else "＋ ") + "配置先・取込操作")
+        self._legend_toggle.configure(
+            text=("− " if self._legend_panel.winfo_manager() else "＋ ") + "凡例")
+
+    def _show_references(self, bundle):
+        """One checkbox per detected other spreadsheet, by pseudonym only.
+
+        Detection comes from the sources already read for this preview; nothing is fetched
+        to name them. The bound spreadsheet follows the radio choice above and is not listed.
+        """
+        import tkinter as tk
+        from tkinter import ttk
+        for child in self.reference_box.winfo_children():
+            child.destroy()
+        self.reference_vars = {}
+        books = sorted((set(bundle.referenced) | set(self.books.books)) - {self.spreadsheet_id})
+        if not books:
+            if self.reference_box.winfo_manager():
+                self.reference_box.pack_forget()
             return
-        try:
-            if self.on_update_disclosure("limited"):
-                self.maximum = "limited"
-                if self.lower_limit_button is not None:
-                    self.lower_limit_button.pack_forget()
-                self.choice.set("limited")
-                self.reload()
-        except Exception as exc:
-            access.record_error(exc)
-            messagebox.showerror("変更できません", "渡せる範囲の上限を変更できませんでした．", parent=self.root)
+        if not self.reference_box.winfo_manager():
+            self.reference_box.pack(fill="x", pady=(2, 0))
+        ttk.Label(self.reference_box, style="Hint.TLabel",
+                  text="別ブック参照（今回だけ共有する場合のみ選択）：",
+                  ).pack(side="left", padx=(0, 6))
+        for book in books:
+            var = tk.BooleanVar(self.root, value=book in self.books.books)
+            self.reference_vars[book] = var
+            ttk.Checkbutton(
+                self.reference_box, variable=var,
+                text=f"{self.pseudonyms.spreadsheet(book)}",
+                command=lambda book=book: self._toggle_reference(book),
+            ).pack(side="left", padx=(0, 8))
 
     def failed(self, _type, exc, _traceback):
         access.record_error(exc)
@@ -1258,6 +1485,7 @@ class GasReview:
                               standalone=self.standalone)
         self._last_signature = self._folder_signature()
         bundle = self.bundle
+        self._show_references(bundle)
         what = f"対象　{bundle.title or 'スプレッドシート'}（{self.spreadsheet_id}）" if self.spreadsheet_id else f"対象　{self.standalone}"
         self.target.configure(text=f"案件　{self.project.name}　｜　{what}")
         folder = bundle.folder / "gas"
@@ -1284,10 +1512,10 @@ class GasReview:
         hidden, secrets_found = sum(counts.values()), counts["secret"]
         withheld = len(self.entries) - len(bundle.shared)
         self.summary.configure(text=(
-            f"共有 {len(self.included)} ファイル，共有しない項目 {withheld + len(current_names - self.included)} 件．伏せた箇所 {hidden}（うち認証情報 {secrets_found}）．\n"
-            # Tk wraps only at spaces; break at the sentence, not inside 「認証情報 N」.
-            "伏せ字の漏れがないか確認してください．ファイル名・関数名・変数名は原本のまま残ります．"
-            if bundle.results or bundle.skipped else "配置フォルダにGASのファイルがありません．「フォルダを開く」から .gs / .js / .html / appsscript.json を配置してください．"))
+            f"共有 {len(self.included)} 件／非共有 {withheld + len(current_names - self.included)} 件・伏せ字 {hidden}（認証情報 {secrets_found}）．ファイル名・関数名・変数名は原本のまま残ります．"
+            if bundle.results or bundle.skipped else "配置フォルダにGASのファイルがありません．下の「配置先・取込操作」から追加してください．"))
+        if not self._folder_user_toggled:
+            self._set_folder_panel_visible(not (bundle.results or bundle.skipped))
         self.share_button.configure(state="normal" if self.included else "disabled")
         self.toggle_file.configure(state="normal" if bundle.shared else "disabled")
         if self.entries:
@@ -1302,6 +1530,8 @@ class GasReview:
         selected = self.files.curselection()
         if selected:
             result = self.entries[selected[0]]
+            mark = ("共有" if result.name in self.included else "除外") if result.text is not None else "非開示"
+            self.selected_file_label.configure(text=f"{result.name}（{mark}）")
             self.toggle_file.configure(
                 text="このファイルを共有しない" if result.name in self.included else "このファイルを共有する",
                 state="normal" if result.text is not None else "disabled")
@@ -1322,11 +1552,14 @@ class GasReview:
                         ranges.setdefault(tag, []).extend((index(start), index(end)))
                 for tag, indices in ranges.items():
                     self.preview.tag_add(tag, *indices)
+        else:
+            self.selected_file_label.configure(text="ファイル未選択")
         self.preview.configure(state="disabled")
         lines = int(self.preview.index("end-1c").split(".")[0]) if self._disclosed else 0
         self.gutter.configure(width=self._gutter_font.measure("0" * max(3, len(str(lines)))) + 12)
         self._draw_line_numbers()
         self._find_at = -1
+        self._find_state.reset()
         self.find()
 
     def _draw_line_numbers(self):
@@ -1347,30 +1580,48 @@ class GasReview:
             line += 1
 
     def find(self, advance=False):
-        """Highlight literal matches in the disclosed preview only; Enter moves to the next one."""
+        """Highlight up to _FIND_LIMIT literal matches; Enter steps through every match."""
         import tkinter as tk
-        self.preview.tag_remove("found", "1.0", "end")
+
         needle = self.find_text.get()
         if not needle or not self._disclosed:
+            self.preview.tag_remove("found", "1.0", "end")
+            self.preview.tag_remove("found_current", "1.0", "end")
+            self._find_state.reset()
+            self._find_at = -1
             self.find_status.configure(text="")
             return
-        hits, index, length = [], "1.0", tk.IntVar(self.root)
-        while len(hits) < _FIND_LIMIT:  # bounds work per keystroke on a large file
-            index = self.preview.search(needle, index, stopindex="end", exact=True, nocase=True, count=length)
+        length = tk.IntVar(self.root)
+
+        def find_from(target, start):
+            origin = "1.0" if start is None else start
+            if self.preview.compare(origin, ">=", "end"):
+                return None
+            index = self.preview.search(target, origin, stopindex="end", exact=True, nocase=True, count=length)
             if not index or not length.get():
-                break
-            end = f"{index}+{length.get()}c"
-            self.preview.tag_add("found", index, end)
-            hits.append(index)
-            index = end
-        if not hits:
-            self.find_status.configure(text="見つかりません")
-            return
+                return None
+            return (index, f"{index}+{length.get()}c")
+
+        if not advance or self._find_state.query != needle:
+            self.preview.tag_remove("found", "1.0", "end")
+            self.preview.tag_remove("found_current", "1.0", "end")
+            hits = self._find_state.scan(needle, find_from)
+            if hits:
+                indices = []
+                for start, end in hits:
+                    indices.extend((start, end))
+                self.preview.tag_add("found", *indices)
+            self._find_at = -1
         if advance:
-            self._find_at = (self._find_at + 1) % len(hits)
-            self.preview.see(hits[self._find_at])
-        total = f"{len(hits)} 件" + ("以上" if len(hits) >= _FIND_LIMIT else "")
-        self.find_status.configure(text=f"{self._find_at + 1} / {total}" if self._find_at >= 0 else total)
+            self.preview.tag_remove("found_current", "1.0", "end")
+            span = self._find_state.advance(needle, find_from)
+            if span is not None:
+                self.preview.tag_add("found_current", span[0], span[1])
+                self.preview.see(span[0])
+                self._find_at = self._find_state.position - 1
+            else:
+                self._find_at = -1
+        self.find_status.configure(text=self._find_state.status_text())
 
     def toggle_included(self):
         selected = self.files.curselection()
@@ -1492,28 +1743,114 @@ class GasReview:
             dialog.destroy()
             self.reload()
 
+        closing_dialog = [False]
+
+        def discard_dialog():
+            # Typed source or an edited filename is unsaved input: confirm once
+            # before losing it, yielding Escape to any modal child over this dialog.
+            from spsheet_core import task_shell
+
+            if closing_dialog[0]:
+                return
+            closing_dialog[0] = True
+            try:
+                edited_name = name.get().strip()
+                items = task_shell.unsaved_items(
+                    input_text=editor.get("1.0", "end-1c"),
+                    extras=("ファイル名の変更",) if edited_name and edited_name != "Code.gs" else (),
+                )
+                if not task_shell.confirm_discard(
+                        dialog, items, title="入力を破棄",
+                        consequence="貼り付けた内容は保存されません．"):
+                    return
+                dialog.destroy()
+            finally:
+                closing_dialog[0] = False
+
+        def escape_dialog():
+            from spsheet_core.task_shell import modal_child_open
+
+            if not modal_child_open(dialog):
+                discard_dialog()
+
         ttk.Button(dialog, text="追加する", command=save).pack(anchor="e", padx=12, pady=(0, 12))
+        dialog.bind("<Escape>", lambda _e: escape_dialog())
+        dialog.protocol("WM_DELETE_WINDOW", discard_dialog)
         dialog.grab_set()
         editor.focus_set()
 
+    def _confirm_close(self, *, feedback_sent=False):
+        if (getattr(self, "_committed", False)
+                or getattr(self, "result", None) is not None
+                or (self.shell is not None and getattr(self.shell, "committed", False))):
+            return True
+        from spsheet_core import task_shell
+
+        shared_names = {r.name for r in self.bundle.shared} if self.bundle is not None else ()
+        feedback_texts = self.feedback.pending_texts() if self.feedback is not None else ()
+        items = gas_share_unsaved_items(
+            bundle_present=self.bundle is not None,
+            choice=self.choice.get(),
+            initial_choice=self._initial_choice,
+            excluded=self.excluded,
+            shared_names=shared_names,
+            selected_books=self.books.books,
+            initial_books=self._initial_books,
+            feedback_texts=feedback_texts,
+            feedback_sent=feedback_sent,
+        )
+        consequence = ""
+        if feedback_sent:
+            consequence = ("今回は共有せずに終了します．入力したAIへのメッセージは送信されます．"
+                           if feedback_texts else "今回は共有せずに終了します．")
+        return task_shell.confirm_discard(self.root, items, title="入力を破棄", consequence=consequence)
+
     def cancel(self):
-        from tkinter import messagebox
-        if self.bundle is None or messagebox.askyesno(
-                "GAS共有の見送り", "今回はAIに共有せずに終了しますか？\n"
-                "「いいえ」で確認画面に戻ります．変更済みの渡せる範囲の上限は元に戻りません．",
-                parent=self.root, default="no"):
-            if not self.feedback.commit():
+        if getattr(self, "_cancelling", False):
+            return
+        self._cancelling = True
+        try:
+            if not self._confirm_close(feedback_sent=True):
+                return
+            if self.feedback is not None and not self.feedback.commit():
                 return
             self.root.destroy()
+        finally:
+            self._cancelling = False
 
     def reject(self):
         if self.feedback.commit():
             self.result = REJECTED
+            self._committed = True
+            if self.shell is not None:
+                self.shell.mark_committed()
             self.root.destroy()
 
+    def _escape(self):
+        # Escape belongs to a modal child (paste dialog, file dialog, message
+        # box, combobox popdown) while one is open; closing this screen under
+        # it would stack the discard confirmation over the child. The window
+        # close button keeps the unguarded close() path, as in task_shell.
+        if self.shell is not None:
+            child_open = self.shell._modal_child_open()
+        else:
+            from spsheet_core.task_shell import modal_child_open
+            child_open = modal_child_open(self.root)
+        if not child_open:
+            self.close()
+
     def close(self):
-        if self.feedback.discard():
+        if getattr(self, "_cancelling", False):
+            return
+        self._cancelling = True
+        try:
+            if not self._confirm_close(feedback_sent=False):
+                return
+            if self.feedback is not None:
+                self.feedback.clear()
             self.root.destroy()
+        finally:
+            self._cancelling = False
 
     def share(self):
         from tkinter import messagebox
@@ -1521,8 +1858,12 @@ class GasReview:
         included = frozenset(self.included)
         if not bundle or not included:
             return
-        level = "シート名や文字も渡す" if bundle.disclosure == "full" else "シート名や文字を伏せる"
-        if messagebox.askyesno("AIに共有", f"{self.target.cget('text')}\n{len(included)} ファイルを{level}形でAIに共有します．"
+        level = "シート名や文字も共有する" if bundle.disclosure == "full" else "シート名や文字を伏せる"
+        shown = {book for r in bundle.results if r.name in included and r.text is not None
+                 for book in r.revealed}
+        others = len(shown - {self.spreadsheet_id})
+        detail = f"選んだ参照先 {others} 件も含めます．" if others else ""
+        if messagebox.askyesno("AIに共有", f"{self.target.cget('text')}\n{len(included)} ファイルを{level}形でAIに共有します．{detail}"
                                "新しい版を共有します．以前に共有した版も残ります．", parent=self.root, default="no"):
             if bundle is not self.bundle or included != self.included:
                 return  # A reload during the dialog invalidates this confirmation.
@@ -1532,18 +1873,21 @@ class GasReview:
             bundle.results = [r for r in bundle.results if r.name in included]
             bundle.skipped.extend([("", "利用者が共有対象から外したファイル")] * omitted)
             self.result = bundle
+            self._committed = True
+            if self.shell is not None:
+                self.shell.mark_committed()
             self.root.destroy()
 
 
-def review(project, spreadsheet_id, maximum, pseudonyms, full_books=None, *, on_update_disclosure=None,
-           standalone=STANDALONE):
+def review(project, spreadsheet_id, pseudonyms, full_books=None, *, standalone=STANDALONE, reason=None):
+    """Preview for this share only: the choice starts masked and is never stored."""
     from spsheet_core.task_shell import TaskReviewShell
 
     shell = TaskReviewShell()
     root = shell.root
     try:
-        app = GasReview(root, project, spreadsheet_id, maximum, pseudonyms, full_books,
-                        on_update_disclosure=on_update_disclosure, standalone=standalone)
+        app = GasReview(root, project, spreadsheet_id, pseudonyms, full_books,
+                        standalone=standalone, shell=shell, reason=reason)
         root.wait_window(root)
         if app.result is REJECTED:
             return REJECTED

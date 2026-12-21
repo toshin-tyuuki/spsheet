@@ -3,6 +3,7 @@ import argparse
 import gc
 from dataclasses import asdict
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from pathlib import Path
 import sys
 import sqlite3
@@ -20,7 +21,7 @@ def target_text(plan, project, title=None, connected=True):
     label = f"案件　{project}\n" if project else ""
     name = (title if title is not None else "（現在の値を取得すると表示します）" if connected
             else "（未接続のため表示できません）")
-    return label + f"スプレッドシート　{name}\n対象ID　{plan.spreadsheet_id}"
+    return label + f"スプレッドシート　{name}　対象ID　{plan.spreadsheet_id}"
 
 
 def target_label(frame, plan, project, title=None, connected=True):
@@ -70,7 +71,7 @@ def warning_banner(ticket, batch):
         "rich_text_loss": f"部分書式喪失の可能性 {len(batch.rich)} セル",
     }
     danger = "deletion_or_clear" in ticket.warnings
-    return danger, "確認が必要な内容　" + "　／　".join(risks[k] for k in ticket.warnings)
+    return danger, "確認が必要な内容　" + "／".join(risks[k] for k in ticket.warnings)
 
 
 def review_notice(current, http, batch, ticket):
@@ -91,8 +92,240 @@ def backup_available(current, backup_banned):
     return not backup_banned and bool(current.chosen) and bool(backup_sources(current.chosen))
 
 
-def execute_button_text(ticket):
-    return f"バックアップ {len(ticket.backups)} 枚を追加して適用" if ticket and ticket.backups else "適用する"
+def execute_button_text(ticket, selected_count=None):
+    apply = f"選択した変更 {selected_count} 件を適用" if selected_count else "適用する"
+    return f"バックアップ {len(ticket.backups)} 枚を追加して{apply}" if ticket and ticket.backups else apply
+
+
+def reject_targets(groups, selected, rejected_groups, indices=None):
+    """Groups one reject action applies to; empty means it must do nothing.
+
+    Without *indices* (the bottom button) only selected groups apply; a row
+    button names its one group. Already rejected groups are excluded, and
+    each target is a whole approval group, so linked changes stay together.
+    """
+    if indices is None:
+        wanted = {index for index, on in enumerate(selected) if on}
+    else:
+        wanted = set(indices)
+    rejected = set(rejected_groups)
+    return tuple(index for index in sorted(wanted)
+                 if 0 <= index < len(groups) and index not in rejected)
+
+
+def denied_op_numbers(groups, rejected_groups, op_ids):
+    """Original operation numbers vetoed with their whole groups."""
+    return sorted(int(op_ids[i]) + 1 for k in rejected_groups for i in groups[k])
+
+
+def reject_closes_screen(group_count, rejected_groups, targets):
+    """Whether rejecting *targets* moves this action onto the closing path.
+
+    The last remaining group(s) close the screen straight after recording,
+    bypassing the decline/Esc close paths, so callers must route unsaved
+    input through the same discard confirmation before recording.
+    """
+    if not group_count:
+        return False
+    return len(set(rejected_groups) | set(targets)) >= group_count
+
+
+def reject_confirmation_text(captions, *, discards_input=False):
+    """What rejecting *captions* will do, shown before anything is recorded."""
+    listing = "\n".join(f"・{caption}" for caption in captions)
+    text = (f"次の変更 {len(captions)} 件を却下します．\n{listing}\n"
+            "却下した変更は，同じ変更案を再送しても適用されません．\n"
+            "解除する場合は，管理画面で対象ファイルの「このファイルの却下」からこの却下を選んで解除してください．"
+            "解除後は人の確認を経て再送できます．")
+    if discards_input:
+        text += ("\nこの操作で画面を閉じるため，選択した次回以降の設定は保存されずに失われます．"
+                 "入力したAIへのメッセージは記録されます．")
+    return text
+
+
+def perm_discard_text(*, veto_recorded=False):
+    """Discard confirmation for a future-permission choice that was never saved."""
+    if veto_recorded:
+        return ("却下は記録されます．選択した次回以降の設定は保存されずに失われます．破棄して閉じますか？\n"
+                "キャンセルすると画面に戻り，却下は記録されません．")
+    return ("選択した次回以降の設定は保存されずに閉じます．破棄して閉じますか？\n"
+            "キャンセルすると画面に戻ります．")
+
+
+def page_label_text(*, filtering, total, selected_count, first, last, current_page, pages):
+    """Pager caption: the apply-target count first while filtered, never clipped away."""
+    if filtering:
+        note = f"適用対象 {selected_count} 件" if selected_count else "適用対象なし"
+        return f"{note}　{total} 行 {current_page + 1}/{pages} 頁"
+    return f"{first}–{last} / {total} 行　{current_page + 1}/{pages} 頁"
+
+
+def permission_toggle_text(visible, summary, notice=""):
+    """Toggle caption: a reset notice is shown instead of a stale choice, never as one."""
+    label = "− 次回以降の設定" if visible else "＋ 次回以降の設定"
+    detail = summary or notice
+    return label + (f"　{detail}" if detail else "")
+
+
+def has_unsaved_close_input(permission_summary, feedback_texts=(), *, feedback_sent=False,
+                            selection_changed=False, backup_changed=False):
+    """Whether closing by this path would discard entered input or selections.
+
+    The decline button sends the AI message instead of discarding it
+    (``feedback_sent``), so the message is excluded there; Esc/× discards
+    both entered choices and messages.
+    """
+    from spsheet_core import task_shell
+
+    return bool(task_shell.unsaved_items(
+        selection_changed=selection_changed,
+        future_permission=bool(permission_summary and str(permission_summary).strip()),
+        feedback_texts=feedback_texts,
+        feedback_sent=feedback_sent,
+        extras=("バックアップの選択",) if backup_changed else (),
+    ))
+
+
+def detail_line(row):
+    """Diff line with its change number at the head, before the cell address.
+
+    Wrapping a long formula keeps this head on its first visual line; with
+    horizontal scrolling the change number and address scrolled away.
+    """
+    if getattr(row, "role", "") == "detail" and row.op_id is not None and row.text != row.operation:
+        return f"変更 {int(row.op_id) + 1}　{row.text.lstrip()}"
+    return row.text
+
+
+def bulk_picks(mode, dangers, rejected_groups):
+    """Checkbox values for a bulk choice (すべて/削除・消去を除く/解除).
+
+    Rejected groups always stay off, whatever the bulk choice.
+    """
+    return tuple(index not in rejected_groups
+                 and (mode == "all" or (mode == "safe" and not danger))
+                 for index, danger in enumerate(dangers))
+
+
+def first_op_row(lines, op_ids):
+    """Row index of a group's first diff line, for jumping to it; 0 when absent."""
+    ids = set(op_ids)
+    return next((n for n, row in enumerate(lines) if row.op_id in ids), 0)
+
+
+_DETAIL_MOVES = {"Down": "insert+1displayline", "Up": "insert-1displayline",
+                 "Left": "insert-1c", "Right": "insert+1c",
+                 "Home": "insert linestart", "End": "insert lineend"}
+
+
+def details_key_action(keysym, *, ctrl=False, shift=False):
+    """What the read-only details pane does with a key, without touching Tk.
+
+    Returns "search", "next"/"prev" (focus), "move:<mark>", "page:<-1|1>",
+    "pass" (let Tk handle it: Escape still reaches the window binding and
+    Ctrl+C still copies), or "break" (swallow the key).
+    """
+    if ctrl and keysym in ("f", "F"):
+        return "search"
+    if keysym == "Tab":
+        return "prev" if shift else "next"
+    if keysym == "ISO_Left_Tab":
+        return "prev"
+    if keysym in _DETAIL_MOVES:
+        return f"move:{_DETAIL_MOVES[keysym]}"
+    if keysym in ("Prior", "Next"):
+        return f"page:{-1 if keysym == 'Prior' else 1}"
+    if keysym == "Escape" or (ctrl and keysym in ("c", "C")):
+        return "pass"
+    return "break"
+
+
+def review_close_kind(problem, batch_empty):
+    """How closing the Sheets review through close_review is recorded.
+
+    A selection that could not be read is a stop with its reason, not a
+    decline; a read whose batch is empty applied nothing. Rejecting the
+    last group(s) never reaches this judgement: it records the veto and
+    closes as 却下 even when the selection was unreadable, because the
+    recorded veto, not the failed read, is then why nothing applies.
+    """
+    if problem:
+        return "problem"
+    if batch_empty:
+        return "no_change"
+    return "decline"
+
+
+def footer_state(*, choosable, selected_count, group_count, shown, ticket, batch,
+                 session_present, groups, selected, rejected_groups,
+                 has_execute, has_reject, backup_ok):
+    """Every label/state refresh() applies, decided from the screen state alone."""
+    banner = warning_banner(ticket, batch) if shown and ticket and ticket.warnings else None
+    no_change = batch is not None and not batch.requests
+    targets = reject_targets(groups, selected, rejected_groups)
+    return {
+        "summary": f"選択 {selected_count} / {group_count} 件" if choosable else None,
+        "banner": banner,
+        "backup_state": "normal" if backup_ok else "disabled",
+        "close_label": "今回は見送る" if session_present and not no_change else "閉じる",
+        "execute_label": execute_button_text(ticket, selected_count) if has_execute else None,
+        "execute_style": ("Danger.TButton" if batch is not None and bool(batch.deletions)
+                          else "Primary.TButton") if has_execute else None,
+        "execute_state": ("normal" if shown and (batch is None or batch.requests)
+                          else "disabled") if has_execute else None,
+        "reject_label": (f"選択した変更を却下（{len(targets)} 件）" if targets
+                         else "選択した変更を却下") if has_reject else None,
+        "reject_state": ("normal" if targets else "disabled") if has_reject else None,
+    }
+
+
+def group_captions(plan, current, groups, dangers, rejected_groups):
+    """Picker heading texts and style kinds ("rejected"/"danger"/"normal") per group."""
+    return [(group_caption(plan, current, group, index, danger, rejected_groups),
+             "rejected" if index in rejected_groups else "danger" if danger else "normal")
+            for index, (group, danger) in enumerate(zip(groups, dangers))]
+
+
+def selection_reset_notice(summary):
+    """Caption note for a future-permission choice reset by a selection change."""
+    return "（選択が変わったため今回のみに戻しました）" if summary else ""
+
+
+def picker_sash_minimum(sash_pos, canvas_width, checkbox_width, deny_width):
+    """Smallest sash position keeping the picker usable at the details pane.
+
+    Heading wraps at a 160px minimum, so the pane must stay wide enough for
+    the checkbox, heading and per-row reject button plus the scrollbar.
+    Widths measure smaller before the first layout than once settled, hence
+    the allowance on top of the settled sizes.
+    """
+    needed_canvas = checkbox_width + deny_width + 160 + 6 + 18
+    return sash_pos - canvas_width + needed_canvas
+
+
+def picker_row(parent, var, *, danger, on_toggle, on_reject=None):
+    """One picker row: a checkbox, its wrapping heading, optional reject button.
+
+    The heading is the hit target: clicking it toggles the same group the
+    checkbox would (ttk.Checkbutton has no wraplength). Returns
+    (box, heading, deny_button_or_None); captions() sets the heading text.
+    """
+    from tkinter import ttk
+
+    row = ttk.Frame(parent)
+    row.pack(anchor="w", fill="x", pady=1)
+    box = ttk.Checkbutton(row, variable=var, command=on_toggle,
+                          style="Danger.TCheckbutton" if danger else "TCheckbutton")
+    box.pack(side="left", anchor="nw")
+    heading = ttk.Label(row, style="DangerStrong.TLabel" if danger else "TLabel")
+    heading.pack(side="left", fill="x", expand=True, padx=(2, 4))
+    heading.bind("<Button-1>", lambda _e, b=box, v=var:
+                 None if b.instate(["disabled"]) else (v.set(not v.get()), on_toggle()))
+    deny = None
+    if on_reject is not None:
+        deny = ttk.Button(row, text="この変更を却下", command=on_reject)
+        deny.pack(side="right")
+    return box, heading, deny
 
 
 def review(plan, http=None, *, session=None, project=None):
@@ -205,53 +438,67 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
                           min_width=720 if choosable else 660, min_height=480,
                           heading="変更内容を確認" if http is not None else "提案のプレビュー（未接続）")
     frame, footer = layout.body, layout.footer
-    toggle_row = ttk.Frame(layout.options)
-    toggle_row.pack(fill="x")
+    # Toggles sit in the always-visible bar above the footer; their panels
+    # use the shared frame's capped options strip, so expanding one only
+    # shrinks the body within that cap and closing it leaves no strip behind.
+    toggle_row = ttk.Frame(layout.toggles)
+    toggle_row.pack(fill="x", pady=(6, 0))
     permission_panel = ttk.Frame(layout.options)
     permission_panel.pack(fill="x")
     perm_visible = tk.BooleanVar(root, value=False)
     perm_summary = ""
-    perm_toggle = ttk.Button(toggle_row, text="＋ 次回以降の設定",
-                             command=lambda: toggle_permissions())
-    perm_toggle.pack(side="left")
+    perm_notice = ""
     perm_host = ttk.Frame(permission_panel)
 
+    def refresh_permission_caption():
+        perm_toggle.configure(text=permission_toggle_text(
+            perm_visible.get(), perm_summary, perm_notice))
+
     def toggle_permissions():
+        nonlocal perm_notice
+        # Opening or closing the panel acknowledges a one-time reset notice.
+        perm_notice = ""
         if perm_visible.get():
-            perm_host.pack_forget()
             perm_visible.set(False)
+            perm_host.pack_forget()
         else:
             perm_visible.set(True)
             perm_host.pack(fill="x", pady=(4, 0))
-        update_permission_caption(perm_summary)
+        refresh_permission_caption()
 
     def update_permission_caption(summary):
-        nonlocal perm_summary
+        # A fresh choice (including an explicit 今回のみ, reported as "")
+        # supersedes any reset notice; the notice is never stored as a choice.
+        nonlocal perm_summary, perm_notice
         perm_summary = summary
-        label = "− 次回以降の設定" if perm_visible.get() else "＋ 次回以降の設定"
-        perm_toggle.configure(text=label + (f"　{summary}" if summary else ""))
+        perm_notice = ""
+        refresh_permission_caption()
 
-    status = ttk.Label(frame, wraplength=820)
-    status.pack(side="bottom", anchor="w", pady=(6, 8))
+    perm_toggle = ttk.Button(toggle_row, text="＋ 次回以降の設定",
+                             command=toggle_permissions)
+    perm_toggle.pack(side="left")
+
+    status = ttk.Label(frame, wraplength=820, style="Status.TLabel")
+    status.pack(side="bottom", anchor="w", pady=(1, 2))
     ui.wrap_to(status, frame)
 
     book = target_label(layout.card, plan, project, current.title, connected=http is not None)
     book.configure(style="CardStrong.TLabel")
     book.pack_configure(pady=0)
-    if getattr(session, "legacy_append_review", False):
-        warning = ttk.Label(frame, style="WarnStrong.TLabel", wraplength=820,
-                            text="旧版で複数のタブに追記した可能性があります．履歴と各タブの末尾を照合し，重複がないか確認してください．")
-        warning.pack(anchor="w")
-        ui.wrap_to(warning, frame)
-    warn_banner = ttk.Frame(frame, padding=(10, 6))
-    warning_label = ttk.Label(warn_banner, wraplength=820)
+    # Keep the project/title/ID card, but give its height back to the body at
+    # the minimum window size: the shared frame's card padding is generous
+    # for a two-line target line.
+    layout.card.pack_configure(pady=(4, 6))
+    layout.card.configure(padding=(12, 4))
+    warn_banner = ttk.Frame(frame, padding=(10, 4), style="Warn.TFrame")
+    warning_label = ttk.Label(warn_banner, wraplength=760, style="WarnStrong.TLabel")
     warning_label.pack(anchor="w")
     ui.wrap_to(warning_label, warn_banner, 24)
     warn_anchor = ttk.Frame(frame)
     warn_anchor.pack(fill="x")
 
-    body = ttk.Frame(frame)
-    body.pack(side="top", fill="both", expand=True, pady=(10, 4))
+    body = ttk.PanedWindow(frame, orient="horizontal")
+    body.pack(side="top", fill="both", expand=True, pady=(1, 1))
     controls, boxes, deny_buttons = [], [], []
     backup = tk.BooleanVar(root)
     backup_box = backup_banned = None
@@ -266,49 +513,135 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
     rejected_groups = set()
     if choosable:
         picker = ttk.Frame(body)
-        picker.pack(side="left", fill="y", padx=(0, 10))
-        summary = ttk.Label(picker, style="Strong.TLabel")
-        summary.pack(anchor="w")
-        bulk = ttk.Frame(picker)
-        bulk.pack(fill="x", pady=(4, 6))
+        picker_head = ttk.Frame(picker)
+        picker_head.pack(fill="x", pady=(0, 1))
+        summary = ttk.Label(picker_head, style="Strong.TLabel")
+        summary.pack(side="left")
+        bulk = ttk.Frame(picker_head)
+        bulk.pack(side="right")
         for text, mode in (("すべて", "all"), ("削除・消去を除く", "safe"), ("解除", "none")):
-            button = ttk.Button(bulk, text=text, command=lambda m=mode: set_all(m))
+            button = ttk.Button(bulk, text=text, command=lambda m=mode: set_all(m), padding=(8, 2))
             button.pack(side="left", padx=(0, 4))
             controls.append(button)
         cards = ui.ScrollableFrame(picker)
-        cards.canvas.configure(width=260)
+        cards.canvas.configure(width=340, height=60)
         cards.pack(fill="both", expand=True)
         for index, (group, var, danger) in enumerate(zip(groups, picks, dangers)):
-            # One hit target: the name toggles the group and shows its rows.
-            row = ttk.Frame(cards.inner)
-            row.pack(anchor="w", fill="x", pady=2)
-            box = ttk.Checkbutton(row, variable=var, command=lambda k=index: changed(k),
-                                  style="Danger.TCheckbutton" if danger else "TCheckbutton")
-            box.pack(side="left", anchor="w", fill="x", expand=True)
+            box, heading, deny = picker_row(
+                cards.inner, var, danger=danger, on_toggle=lambda k=index: changed(k),
+                on_reject=(lambda k=index: reject_groups([k])) if session else None)
             controls.append(box)
-            boxes.append((box, group, danger))
-            if session:
-                deny = ttk.Button(row, text="却下",
-                                  command=lambda k=index: reject_groups([k]))
-                deny.pack(side="right")
+            boxes.append((box, heading, group, danger))
+            if deny is not None:
                 controls.append(deny)
                 deny_buttons.append(deny)
+        # The sash (not a resize binding) sizes the picker; each heading's
+        # wraplength follows the row width via the shared wrap_to helper,
+        # reserving the checkbox and per-row reject button measured once.
+        root.update_idletasks()
+        margin = (boxes[0][0].winfo_reqwidth() if boxes else 0) + \
+            max((w.winfo_reqwidth() for w in deny_buttons), default=0) + 10
+        for _box, heading, _group, _danger in boxes:
+            ui.wrap_to(heading, cards.inner, margin)
+        body.add(picker, weight=0)
 
     def captions():
         """Group names with live tab titles, refreshed once any read has seen them."""
-        for index, (box, group, danger) in enumerate(boxes):
-            box.configure(text=group_caption(plan, current, group, index, danger, rejected_groups))
+        styles = {"rejected": "Hint.TLabel", "danger": "DangerStrong.TLabel", "normal": "TLabel"}
+        for (_box, heading, _group, _danger), (text, kind) in zip(
+                boxes, group_captions(plan, current, groups, dangers, rejected_groups)):
+            heading.configure(text=text, style=styles[kind])
 
     captions()
     from spsheet_core.feedback import Feedback
     feedback = Feedback(layout.options, current.feedback_labels(), toggle_parent=toggle_row) if session else None
-    details = tk.Text(body, width=84, height=16, font="TkTextFont", wrap="none",
+    controls.append(perm_toggle)
+    if feedback is not None:
+        controls.append(feedback.toggle)
+    # One logical line per row, wrapped at the pane width: the change number
+    # and cell address stay at the head of the first visual line (see
+    # detail_line), instead of scrolling away with horizontal scrolling.
+    # The pane rests in state="disabled" (render_page enables it only to
+    # refill the text), so Tk itself rejects every edit, including paste
+    # selection; this one key handler only moves focus/cursor, passes
+    # copy and Escape through, and sends Ctrl+F to the search field.
+    details_pane = ttk.Frame(body)
+    details = tk.Text(details_pane, width=48, height=12, font="TkTextFont", wrap="word",
                       relief="flat", background=ui.SUBTLE, foreground=ui.INK,
-                      padx=14, pady=12, spacing1=2, spacing3=4,
+                      padx=10, pady=6, spacing1=2, spacing3=2, takefocus=True,
+                      state="disabled",
                       highlightthickness=1, highlightbackground=ui.LINE)
     ui.scroll_when_needed(details)
-    ui.scroll_when_needed(details, "x")
     details.pack(side="left", fill="both", expand=True)
+    body.add(details_pane, weight=1)
+    if choosable:
+        # ttk.PanedWindow has no per-pane minimum, so clamp the sash
+        # wherever the picker reports a move past it: the heading wraps
+        # at a 160px minimum (wrap_to), so the pane must stay wide enough
+        # for the checkbox, heading and per-row reject button (margin)
+        # plus the cards scrollbar, or the reject button leaves the list.
+        root.update_idletasks()
+        with suppress(tk.TclError):
+            clamp_queued = False
+            picker_min_sash = None
+
+            def picker_min():
+                # Requested widths only settle once the screen is laid out,
+                # which is after this runs at build time, so measure once
+                # at the first idle (after the first layout) and cache it.
+                nonlocal picker_min_sash
+                if picker_min_sash is None:
+                    picker_min_sash = picker_sash_minimum(
+                        body.sashpos(0), cards.canvas.winfo_width(), boxes[0][0].winfo_reqwidth(),
+                        max((button.winfo_reqwidth() for button in deny_buttons), default=0))
+                return picker_min_sash
+
+            root.after_idle(picker_min)
+
+            def clamp_picker_sash(_event=None):
+                # Setting the sash inside the picker's Configure event lands
+                # in the paned window's own layout pass and does not resize
+                # the panes; apply it at idle, once that pass has finished.
+                nonlocal clamp_queued
+                if clamp_queued:
+                    return
+                with suppress(tk.TclError):
+                    if body.sashpos(0) >= picker_min():
+                        return
+                clamp_queued = True
+
+                def apply_clamp():
+                    nonlocal clamp_queued
+                    clamp_queued = False
+                    with suppress(tk.TclError):
+                        if body.sashpos(0) < picker_min():
+                            body.sashpos(0, picker_min())
+
+                root.after_idle(apply_clamp)
+
+            picker.bind("<Configure>", clamp_picker_sash, add="+")
+
+    def _details_key(event):
+        action = details_key_action(event.keysym, ctrl=bool(event.state & 0x4),
+                                    shift=bool(event.state & 0x1))
+        if action == "search":
+            with suppress(tk.TclError):
+                search.focus_set()
+        elif action in ("next", "prev"):
+            step = "tk_focusNext" if action == "next" else "tk_focusPrev"
+            nxt = details.tk.call(step, str(details))
+            if nxt:
+                details.tk.call("focus", nxt)
+        elif action.startswith("move:"):
+            details.mark_set("insert", action[5:])
+            details.see("insert")
+        elif action.startswith("page:"):
+            details.yview_scroll(int(action[5:]), "pages")
+        elif action == "pass":
+            return None
+        return "break"
+
+    details.bind("<KeyPress>", _details_key)
     details.tag_configure("heading", font=("TkDefaultFont", 10, "bold"), foreground=ui.BLUE)
     details.tag_configure("danger", background=ui.DANGER_BG, foreground=ui.DANGER_FG)
     details.tag_configure("warn", background=ui.WARN_BG, foreground=ui.WARN_FG)
@@ -317,15 +650,19 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
     review_lines = []
     pager = ttk.Frame(frame)
     # Packed ahead of the expanding body so a short window shrinks the text, not these controls.
-    pager.pack(side="bottom", fill="x", pady=(8, 0), before=body)
+    pager.pack(side="bottom", fill="x", pady=(1, 0), before=body)
     query = tk.StringVar(root)
     ttk.Label(pager, text="変更内容を検索").pack(side="left")
     search = ttk.Entry(pager, textvariable=query, width=16)
     issues_only = tk.BooleanVar(root)
     search.pack(side="left", padx=(6, 10))
-    page_label = ttk.Label(pager, style="Status.TLabel")
+    page_label = ttk.Label(pager, style="Status.TLabel", wraplength=240)
     page_index = 0
     debounce = reading = pending = focus_group = None
+    # Set when this screen ends: delayed callbacks check it and drop their
+    # results instead of touching widgets the next screen already replaced.
+    closed = False
+    poll_id = search_trace = find_id = None
 
     def options():
         """Future-permission choices for the plan and observation now on screen, never an older one."""
@@ -335,8 +672,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
             child.destroy()
         session.collect = None
         shown = current.approvable()
-        # The choice belonged to the previous selection; say so instead of resetting silently.
-        update_permission_caption("（選択が変わったため今回のみに戻しました）" if perm_summary else "")
+        refresh_permission_caption()
         if shown:
             session.options(perm_host, *shown, on_choice=update_permission_caption)
 
@@ -345,30 +681,37 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         batch = reviewed.batch if reviewed else None
         ticket = reviewed.ticket if reviewed else None
         shown = current.approvable()
-        if choosable:
-            count = sum(1 for on in current.selected if on)
-            summary.configure(text=f"選択 {count} / {len(groups)} 件")
+        state = footer_state(
+            choosable=choosable, selected_count=sum(1 for on in current.selected if on),
+            group_count=len(groups), shown=shown is not None, ticket=ticket, batch=batch,
+            session_present=bool(session), groups=groups, selected=current.selected,
+            rejected_groups=rejected_groups, has_execute=create is not None,
+            has_reject=reject_button is not None,
+            backup_ok=backup_available(current, backup_banned) if backup_box is not None else False)
+        if state["summary"] is not None:
+            summary.configure(text=state["summary"])
         warn_banner.pack_forget()
-        if shown and ticket and ticket.warnings:
-            danger, text = warning_banner(ticket, batch)
+        if state["banner"] is not None:
+            danger, text = state["banner"]
             warn_banner.configure(style="Danger.TFrame" if danger else "Warn.TFrame")
             warning_label.configure(text=text, style="DangerStrong.TLabel" if danger else "WarnStrong.TLabel")
-            warn_banner.pack(fill="x", pady=(8, 0), after=warn_anchor)
+            warn_banner.pack(fill="x", pady=(1, 0), after=warn_anchor)
         if pending is not None:
             return
         if backup_box is not None:
-            backup_box.configure(state="normal" if backup_available(current, backup_banned) else "disabled")
+            backup_box.configure(state=state["backup_state"])
         status.configure(text=review_notice(current, http, batch, ticket))
-        no_change = batch is not None and not batch.requests
-        close.configure(text="今回は見送る" if session and not no_change else "閉じる")
+        close.configure(text=state["close_label"])
         if create is not None:
-            removal = batch is not None and bool(batch.deletions)
-            create.configure(text=execute_button_text(ticket))
-            create.configure(style="Danger.TButton" if removal else "Primary.TButton",
-                             state="normal" if shown and (batch is None or batch.requests) else "disabled")
+            create.configure(text=state["execute_label"])
+            create.configure(style=state["execute_style"], state=state["execute_state"])
+        if reject_button is not None:
+            reject_button.configure(text=state["reject_label"], state=state["reject_state"])
 
     def render_page():
         nonlocal page_index, debounce
+        if closed:
+            return
         if debounce is not None:
             root.after_cancel(debounce)
             debounce = None
@@ -379,20 +722,34 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         details.delete("1.0", "end")
         operation = None
         for row in shown:
-            if row.operation and row.operation != operation and row.text != row.operation:
-                details.insert("end", row.operation + "　", "excluded" if row.tag == "excluded" else "heading")
+            if row.role == "detail":
+                text = detail_line(row)
+            else:
+                if row.operation and row.operation != operation and row.text != row.operation:
+                    details.insert("end", row.operation + "　", "excluded" if row.tag == "excluded" else "heading")
+                text = row.text
             operation = row.operation
-            details.insert("end", row.text + "\n", row.tag or ())
-        details.configure(state="disabled")
+            details.insert("end", text + "\n", row.tag or ())
+        if not shown:
+            details.insert("end", "該当する差分はありません．\n")
+        # Rest in Tk's disabled state: it stays focusable, scrollable and
+        # copyable, but nothing can edit the text on screen.
+        details.mark_set("insert", "1.0")
         details.yview_moveto(0)
+        details.configure(state="disabled")
         first = start + 1 if total else 0
         last = start + len(shown)
-        page_label.configure(text=f"{first}–{last} / {total} 行　{current_page + 1}/{pages} 頁")
+        page_label.configure(text=page_label_text(
+            filtering=bool(query.get()) or issues_only.get(), total=total,
+            selected_count=sum(1 for on in current.selected if on),
+            first=first, last=last, current_page=current_page, pages=pages))
         previous.configure(state="normal" if current_page else "disabled")
         following.configure(state="normal" if current_page + 1 < pages else "disabled")
 
     def schedule_render(*_args):
         nonlocal debounce, page_index, focus_group
+        if closed:
+            return
         focus_group = None
         if debounce is not None:
             root.after_cancel(debounce)
@@ -407,15 +764,16 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
 
     def jump(index):
         nonlocal page_index
-        ids = {current.op_ids[i] for i in groups[index]}
-        position = next((n for n, row in enumerate(review_lines) if row.op_id in ids), 0)
+        position = first_op_row(review_lines, {current.op_ids[i] for i in groups[index]})
         page_index = position // 100
         render_page()
-        details.see(f"{position % 100 + 1}.0")
+        line = f"{position % 100 + 1}.0"
+        details.mark_set("insert", line)
+        details.see(line)
 
     def set_all(mode):
-        for index, (var, danger) in enumerate(zip(picks, dangers)):
-            var.set(index not in rejected_groups and (mode == "all" or (mode == "safe" and not danger)))
+        for var, on in zip(picks, bulk_picks(mode, dangers, rejected_groups)):
+            var.set(on)
         changed()
 
     def show():
@@ -437,10 +795,15 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         changed()
 
     def changed(index=None):
-        nonlocal focus_group
+        nonlocal focus_group, perm_summary, perm_notice
         if index is not None:
             query.set("")
             issues_only.set(False)
+        # A choice belonged to the previous selection/observation: reset it
+        # once, say so in the toggle caption, and drop any older notice.
+        perm_notice = selection_reset_notice(perm_summary)
+        perm_summary = ""
+        refresh_permission_caption()
         # Resolve the row after the selected group's fresh diff arrives.
         focus_group = index
         current.select(selection())
@@ -449,10 +812,20 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         show()
 
     def poll_future(future, on_done):
+        nonlocal poll_id
+        poll_id = None
+        if closed:
+            return
         if not future.done():
-            root.after(50, poll_future, future, on_done)
+            poll_id = root.after(50, poll_future, future, on_done)
             return
         on_done()
+
+    def schedule_poll(future, on_done):
+        nonlocal poll_id
+        if closed:
+            return
+        poll_id = root.after(50, poll_future, future, on_done)
 
     def read_latest():
         # One read runs at a time. Selections made meanwhile collapse into the latest one,
@@ -460,10 +833,12 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         nonlocal reading
         reading = pool.submit(target, http, current.chosen, backup=backup.get())
         future, generation = reading, current.generation
-        root.after(50, poll_future, future, lambda: finished(future, generation))
+        schedule_poll(future, lambda: finished(future, generation))
 
     def finished(future, generation):
         nonlocal reading
+        if closed:
+            return
         reading = None
         try:
             reviewed, error = future.result(), None
@@ -476,47 +851,127 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         show()
 
     ttk.Checkbutton(pager, text="注意だけ表示", variable=issues_only, command=schedule_render).pack(side="left")
-    query.trace_add("write", schedule_render)
-    root.bind("<Control-f>", lambda _: search.focus_set())
+    search_trace = query.trace_add("write", schedule_render)
+
+    def clear_search(_event):
+        # Escape in the search field clears the filter; it must not reach
+        # the window-level Escape binding that closes the whole review.
+        query.set("")
+        return "break"
+
+    search.bind("<Escape>", clear_search)
+
+    def focus_search(_event):
+        if closed:
+            return "break"
+        try:
+            if search.winfo_exists():
+                search.focus_set()
+        except tk.TclError:
+            pass
+        return "break"
+
+    find_id = root.bind("<Control-f>", focus_search)
     following = ttk.Button(pager, text="次へ", command=lambda: move_page(1))
     following.pack(side="right")
     previous = ttk.Button(pager, text="前へ", command=lambda: move_page(-1))
     previous.pack(side="right", padx=(0, 6))
     page_label.pack(side="left", expand=True, anchor="w", padx=(14, 0))
 
-    def close_review(explicit=False):
+    def confirm_permission_discard(*, veto_recorded=False):
+        # Rejecting the last group(s) closes the screen too; *veto_recorded*
+        # changes the wording to state that consequence up front.
+        return not has_unsaved_close_input(perm_summary) or messagebox.askokcancel(
+            "次回設定を破棄", perm_discard_text(veto_recorded=veto_recorded),
+            parent=root, default="cancel")
+
+    def collect_unsaved_items(*, feedback_sent=False):
+        from spsheet_core import task_shell
+
+        selection_changed = bool(groups) and task_shell.selection_differs(
+            defaults, current.selected, ignored=rejected_groups)
+        backup_changed = backup_box is not None and bool(backup.get())
+        feedback_texts = feedback.pending_texts() if feedback is not None else ()
+        return task_shell.unsaved_items(
+            selection_changed=selection_changed,
+            future_permission=bool(perm_summary and str(perm_summary).strip()),
+            feedback_texts=feedback_texts,
+            feedback_sent=feedback_sent,
+            extras=("バックアップの選択",) if backup_changed else (),
+        ), feedback_texts
+
+    def confirm_close(*, feedback_sent=False):
+        # Single discard confirmation for Esc, × and the decline button.
+        # Cancelling leaves selections, future permissions, backup and messages intact.
+        from spsheet_core import task_shell
+
+        if not session or pending is not None or getattr(shell, "committed", False):
+            return True
+        items, feedback_texts = collect_unsaved_items(feedback_sent=feedback_sent)
+        consequence = "入力したAIへのメッセージは送信されます．" if (
+            feedback_sent and feedback_texts) else ""
+        return task_shell.confirm_discard(
+            root, items, title="入力を破棄", consequence=consequence)
+
+    def close_review(explicit=False, *, confirmed=False):
         reviewed = current.reviewed
-        if session and explicit and not feedback.commit():
+        # Esc/× confirm once via shell.before_cancel and pass confirmed=True.
+        # The decline button (explicit) confirms once here with feedback_sent=True.
+        if session and not confirmed and not confirm_close(feedback_sent=explicit):
             return
-        if session and not explicit and not feedback.discard():
+        if session and explicit and feedback is not None and not feedback.commit():
             return
-        if session and current.problem:
+        if session and not explicit and feedback is not None:
+            feedback.clear()
+        batch = reviewed.batch if reviewed else None
+        kind = review_close_kind(current.problem, bool(batch) and not batch.requests)
+        if session and kind == "problem":
             # Closing on a selection that could not be read is a stop with its reason, not a decline.
             session.error, session.reason, session.stage = current.problem, current.reason, "prepare"
-        elif session and reviewed and reviewed.batch and not reviewed.batch.requests:
+        elif session and kind == "no_change":
             session.no_change = True
         shell.finish(result)
 
-    def reject_groups(indices):
-        if session is None or pending is not None or not feedback.commit():
+    def reject_groups(indices=None):
+        # Confirm first (initially cancel): only consent commits the message
+        # and records the veto, so cancelling changes neither.
+        if session is None or pending is not None:
             return
-        indices = set(indices) - rejected_groups
-        if not indices:
+        targets = reject_targets(groups, current.selected, rejected_groups, indices)
+        if not targets:
+            return
+        captions = [group_caption(plan, current, groups[i], i, dangers[i], rejected_groups)
+                    for i in targets]
+        # Rejecting the last group(s) closes the screen without going
+        # through close_review, so apply the decline button's judgement
+        # here: the message is sent by the commit below (feedback_sent),
+        # and only an unsaved future-permission choice needs a discard ask.
+        # Both asks run before anything is recorded; cancelling either
+        # leaves the veto unrecorded and every input intact.
+        closing = reject_closes_screen(len(groups), rejected_groups, targets)
+        discards_input = closing and has_unsaved_close_input(
+            perm_summary, feedback_sent=True)
+        if not messagebox.askyesno("変更案を却下",
+                                   reject_confirmation_text(captions, discards_input=discards_input),
+                                   parent=root, default="no"):
+            return
+        if discards_input and not confirm_permission_discard(veto_recorded=True):
+            return
+        if feedback is not None and not feedback.commit():
             return
         try:
-            session.store.reject_groups(plan, [i + 1 for i in indices])
+            session.store.reject_groups(plan, [i + 1 for i in targets])
         except (sqlite3.Error, ValueError) as exc:
             access.record_error(exc)
             messagebox.showerror("却下できませんでした", "履歴の記録を確認してください．", parent=root)
             return
-        rejected_groups.update(indices)
-        session.denied_ops = sorted(int(current.op_ids[i]) + 1
-                                    for k in rejected_groups for i in groups[k])
+        rejected_groups.update(targets)
+        session.denied_ops = denied_op_numbers(groups, rejected_groups, current.op_ids)
         session.decline_veto = True
-        if len(rejected_groups) == len(groups):
+        if closing:
             shell.finish(1)
             return
-        for index in indices:
+        for index in targets:
             picks[index].set(False)
             boxes[index][0].configure(state="disabled")
             deny_buttons[index].configure(state="disabled", text="却下済み")
@@ -539,6 +994,8 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
             return
         if session:
             session.freeze()
+        if feedback is not None:
+            feedback.set_visible(False)
         for widget in controls:
             widget.configure(state="disabled")
         create.destroy()
@@ -553,7 +1010,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
                               impact_ticket=impact_ticket,
                               before_send=session.before_send if session else None,
                               on_approval=session.on_approval if session else None)
-        root.after(50, poll_future, pending, finish)
+        schedule_poll(pending, finish)
 
     def settle():
         """Consume a worker result exactly once, before touching any result widgets."""
@@ -567,22 +1024,45 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         status.configure(text=message)
         root.protocol("WM_DELETE_WINDOW", shell._cancel)
         close.configure(state="normal", text="閉じる")
+        shell.mark_committed()
         shell.finish(result)
 
-    create = None
+    create = reject_button = None
     if http is not None:
         # refresh() turns the decline into 「閉じる」 when there is nothing to decline.
         buttons = review_frame.decisions(
             layout, on_decline=lambda: close_review(explicit=bool(session)), on_execute=submit, execute_label="適用する",
-            on_reject=(lambda: reject_groups(range(len(groups)))) if session and groups else None)
+            on_reject=(lambda: reject_groups()) if session and groups else None,
+            reject_label="選択した変更を却下")
         close, create = buttons["decline"], buttons["execute"]
-        if "reject" in buttons:
-            controls.append(buttons["reject"])
+        reject_button = buttons.get("reject")
+        if reject_button is not None:
+            controls.append(reject_button)
     else:
         close = ttk.Button(footer, text="閉じる", command=lambda: close_review(explicit=bool(session)))
         close.pack(side="left")
+    def cleanup_screen():
+        # The same root serves the next screen: cancel this screen's timers,
+        # poll, Ctrl+F binding and search trace, and drop queued callbacks.
+        nonlocal closed, debounce, poll_id, reading
+        closed = True
+        for timer in (debounce, poll_id):
+            if timer is not None:
+                with suppress(tk.TclError):
+                    root.after_cancel(timer)
+        debounce = poll_id = reading = None
+        if find_id is not None:
+            with suppress(tk.TclError):
+                root.unbind("<Control-f>", find_id)
+        if search_trace is not None:
+            with suppress(tk.TclError):
+                query.trace_remove("write", search_trace)
+
     show()
-    shell._cancel = lambda: None if pending is not None else close_review()
+    shell.bind_window(
+        lambda: None if pending is not None else close_review(confirmed=True),
+        before_cancel=lambda: confirm_close(feedback_sent=False),
+    )
     try:
         with ThreadPoolExecutor(max_workers=1) as pool:
             shell.wait()
@@ -591,6 +1071,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
             # A Tk callback may have terminated the loop while work was in flight.
             # The executor has joined; preserve the result even with no window left.
             settle()
+        cleanup_screen()
     return result
 
 
@@ -654,9 +1135,12 @@ def execute_local(proposal, *, require_review, project, report=print, retry=Fals
             message += "　今後の許可は保存されていません．今回の変更は再送しないでください．"
         if outcome.stage:
             message += f"　段階: {results.STAGES[outcome.stage]}"
-        code = results.finish(outcome)
-        report(message)
-        return code
+        try:
+            report(message)
+        except Exception as exc:
+            # Displaying the settled result must not replace its effect verdict.
+            access.record_error(exc, stage="execute")
+        return outcome
 
     return access.run(execute, store_class=engine.Store, report=report)
 
@@ -687,7 +1171,8 @@ def main(argv=None, *, expected_ref=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if results.json_requested(argv):
         return results.run_json("write", lambda: _main(argv, expected_ref=expected_ref))
-    return _main(argv, expected_ref=expected_ref)
+    result = _main(argv, expected_ref=expected_ref)
+    return result.code if isinstance(result, results.Outcome) else result
 
 
 def _main(argv, *, expected_ref=None):
@@ -726,8 +1211,8 @@ def _main(argv, *, expected_ref=None):
         except SystemExit as exc:
             if exc.code == 2:
                 line = err.getvalue().rstrip().rpartition("\n")[2]
-                return results.finish(results.Outcome("invalid", reason="write_arguments_invalid",
-                                                      stage="prepare", hint=_plan_argparse_hint(line)))
+                return results.Outcome("invalid", reason="write_arguments_invalid",
+                                       stage="prepare", hint=_plan_argparse_hint(line))
             raise
     else:
         args = vars(parser.parse_args(argv))
@@ -735,8 +1220,8 @@ def _main(argv, *, expected_ref=None):
 
     def plan_invalid(message, hint):
         if results.request_ref.get() is not None:
-            return results.finish(results.Outcome("invalid", reason="write_arguments_invalid",
-                                                  stage="prepare", hint=hint))
+            return results.Outcome("invalid", reason="write_arguments_invalid",
+                                   stage="prepare", hint=hint)
         parser.error(message)
 
     try:
@@ -775,8 +1260,8 @@ def _main(argv, *, expected_ref=None):
                     hint = ("受信プロセスを使ってGASの変更案を作成するには，--verify で得た public_artifact_ref.sha256 "
                             "を下書きの manifest に指定してください．"
                             if exc.reason == "write_arguments_invalid" else None)
-                    return results.finish(results.Outcome("invalid", reason=exc.reason, stage="prepare",
-                                                          proposed_count=len(proposal.edits), hint=hint))
+                    return results.Outcome("invalid", reason=exc.reason, stage="prepare",
+                                           proposed_count=len(proposal.edits), hint=hint)
             try:
                 proposal.save(path)
             except FileExistsError:
@@ -786,7 +1271,7 @@ def _main(argv, *, expected_ref=None):
                 return plan_invalid(str(exc), _plan_draft_hint(exc))
             except OSError:
                 if results.request_ref.get() is not None:
-                    return results.finish(results.Outcome("invalid", reason="local_io", stage="prepare"))
+                    return results.Outcome("invalid", reason="local_io", stage="prepare")
                 parser.error("提案ファイルを読み書きできません．")
             if isinstance(proposal, GasPlan):
                 names = "・".join(dict.fromkeys(edit["file"] for edit in proposal.edits))
@@ -816,7 +1301,7 @@ def _main(argv, *, expected_ref=None):
         parser.error("同名のファイルがあります．別の保存先を指定してください．")
     except OSError:
         if command == "plan" and results.request_ref.get() is not None:
-            return results.finish(results.Outcome("invalid", reason="local_io", stage="prepare"))
+            return results.Outcome("invalid", reason="local_io", stage="prepare")
         parser.error("提案ファイルを読み書きできません．")
     except ValueError as exc:
         parser.error(str(exc))
@@ -827,7 +1312,7 @@ def _main(argv, *, expected_ref=None):
         print("原本には未適用です．" if isinstance(proposal, GasPlan) else "シートには未接続・未適用です．")
         print("人がターミナルで次のコマンドを実行し，提案ファイルを選んでください．")
         print("uv run --locked --no-sync spsheet-write apply")
-        return results.finish(results.Outcome("proposal_saved"))
+        return results.Outcome("proposal_saved")
     if command == "apply":
         return send(proposal, require_review=True, project=projects.proposal_project(path))
     if command == "retry":

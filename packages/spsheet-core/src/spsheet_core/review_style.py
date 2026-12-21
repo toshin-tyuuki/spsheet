@@ -100,10 +100,14 @@ def configure(root):
         ("Primary.TButton", BLUE, PAPER, "#00473f"),
         ("Soft.TButton", TINT, BLUE, "#c2e4d9"),
         ("Danger.TButton", DANGER_BG, DANGER_FG, "#f9d6d6"),
+        ("Compact.TButton", SUBTLE, INK, "#e5ebf1"),
+        ("Compact.Soft.TButton", TINT, BLUE, "#c2e4d9"),
     ):
+        compact = name.startswith("Compact.")
         # A 1px border keeps every button visible on cards, whose fill matches the button's.
         style.configure(name, background=bg, foreground=fg, relief="solid", borderwidth=1,
-                        padding=(12, 6), width=0, bordercolor=LINE, lightcolor=bg, darkcolor=bg,
+                        padding=(7, 5) if compact else (12, 6), width=0,
+                        bordercolor=LINE, lightcolor=bg, darkcolor=bg,
                         font=(family, 10, "bold" if name in ("Primary.TButton", "Danger.TButton") else "normal"))
         style.map(name, background=[("disabled", "#f7f9f8"), ("pressed", hover), ("active", hover)],
                   bordercolor=[("disabled", "#dde5e2")],
@@ -139,6 +143,96 @@ def configure(root):
     style.map("TNotebook.Tab", background=[("selected", PAPER), ("active", TINT)],
               foreground=[("selected", BLUE), ("active", INK)],
               font=[("selected", (family, 10, "bold"))])
+    ensure_segmented_style(root)
+
+
+def ensure_segmented_style(widget):
+    """Register the shared Seg.TRadiobutton style idempotently on the Tk theme."""
+    style = ttk.Style(widget)
+    family = tkfont.nametofont("TkDefaultFont", widget).actual("family")
+    style.layout("Seg.TRadiobutton", [
+        ("Button.border", {"sticky": "nswe", "border": "1", "children": [
+            ("Button.focus", {"sticky": "nswe", "children": [
+                ("Button.padding", {"sticky": "nswe", "children": [
+                    ("Radiobutton.label", {"sticky": "nswe"}),
+                ]}),
+            ]}),
+        ]}),
+    ])
+    style.configure(
+        "Seg.TRadiobutton",
+        background=PAPER, foreground=MUTED,
+        bordercolor=LINE, lightcolor=PAPER, darkcolor=PAPER,
+        relief="solid", borderwidth=1, padding=(7, 4),
+        font=(family, 9), focuscolor=FOCUS,
+    )
+    style.map(
+        "Seg.TRadiobutton",
+        background=[
+            ("disabled", "selected", "#54736c"),
+            ("disabled", "#f7f9f8"),
+            ("selected", "pressed", "#00473f"),
+            ("selected", "active", "#00473f"),
+            ("selected", BLUE),
+            ("pressed", TINT),
+            ("active", SUBTLE),
+        ],
+        foreground=[
+            ("disabled", "selected", PAPER),
+            ("disabled", "#98a4a0"),
+            ("selected", PAPER),
+            ("active", INK),
+        ],
+        bordercolor=[
+            ("disabled", "selected", "#54736c"),
+            ("disabled", "#dde5e2"),
+            ("selected", "focus", FOCUS),
+            ("selected", BLUE),
+            ("focus", FOCUS),
+            ("active", BORDER),
+        ],
+        lightcolor=[
+            ("disabled", "selected", "#54736c"),
+            ("disabled", "#f7f9f8"),
+            ("selected", "pressed", "#00473f"),
+            ("selected", "active", "#00473f"),
+            ("selected", BLUE),
+            ("pressed", TINT),
+            ("active", SUBTLE),
+        ],
+        darkcolor=[
+            ("disabled", "selected", "#54736c"),
+            ("disabled", "#f7f9f8"),
+            ("selected", "pressed", "#00473f"),
+            ("selected", "active", "#00473f"),
+            ("selected", BLUE),
+            ("pressed", TINT),
+            ("active", SUBTLE),
+        ],
+        focuscolor=[("selected", "focus", PAPER), ("focus", FOCUS)],
+    )
+
+
+def segmented_choice(parent, variable, options, *, command=None, style="Seg.TRadiobutton", name=None):
+    """Pack mutually exclusive options as always-visible segmented radiobuttons.
+
+    Each entry in *options* is either a value string (used as both label and
+    value) or a ``(label, value)`` pair. Returns ``(group, buttons)`` where
+    *buttons* maps each value to its ``ttk.Radiobutton``.
+    """
+    ensure_segmented_style(parent)
+    frame_kwargs = {} if name is None else {"name": name}
+    group = ttk.Frame(parent, **frame_kwargs)
+    buttons: dict[str, ttk.Radiobutton] = {}
+    for item in options:
+        label, value = item if isinstance(item, tuple) else (item, item)
+        kwargs = {"text": label, "variable": variable, "value": value, "style": style}
+        if command is not None:
+            kwargs["command"] = command
+        button = ttk.Radiobutton(group, **kwargs)
+        button.pack(side="left")
+        buttons[value] = button
+    return group, buttons
 
 
 def fit_window(window, width, height, *, min_width=None, min_height=None):
@@ -218,6 +312,7 @@ class ScrollableFrame(ttk.Frame):
         self._window = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
         self.canvas.pack(side="left", fill="both", expand=True)
 
+        self._mapped_pack = {}
         self.inner.bind("<Configure>", self._sync_region)
         self.canvas.bind("<Configure>", self._sync_width)
         ScrollableFrame._instances.append(self)
@@ -226,12 +321,143 @@ class ScrollableFrame(ttk.Frame):
         if not getattr(top, "_spsheet_scroll_bound", False):
             top._spsheet_scroll_bound = True
             bind_wheel(top, ScrollableFrame._dispatch_wheel)
+        if not getattr(top, "_spsheet_focus_bound", False):
+            top._spsheet_focus_bound = True
+            top.bind("<FocusIn>", ScrollableFrame._dispatch_focus, add="+")
+        if not getattr(top, "_spsheet_map_bound", False):
+            top._spsheet_map_bound = True
+            top.bind("<Map>", lambda event: ScrollableFrame._dispatch_mapped(event, True), add="+")
+            top.bind("<Unmap>", lambda event: ScrollableFrame._dispatch_mapped(event, False), add="+")
+            top.bind("<Destroy>", ScrollableFrame._dispatch_destroy, add="+")
 
     def _sync_region(self, _event=None):
         self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+        self._sync_height()
 
     def _sync_width(self, event):
         self.canvas.itemconfigure(self._window, width=event.width)
+
+    def _content_height(self, widget, cache=None):
+        """Requested height of *widget* after a packed slave is forgotten.
+
+        Tk's pack requested size does not shrink when a slave is
+        ``pack_forget``-ed (grid does), so a container keeps reporting the
+        height its forgotten slave used to need. Subtract that stale part:
+        for a still-packed slave the difference between its reported and
+        true height, and for a forgotten one (remembered when it was
+        mapped) its whole contribution. Widgets that were never mapped
+        were never counted in the requested height and stay out of it.
+        """
+        if cache is not None and id(widget) in cache:
+            return cache[id(widget)]
+        try:
+            requested = widget.winfo_reqheight()
+        except tk.TclError:
+            return 0
+        inflation = 0
+        for child in widget.winfo_children():
+            manager = child.winfo_manager()
+            if manager in ("pack", "grid"):
+                inflation += max(0, child.winfo_reqheight() - self._content_height(child, cache))
+            elif not manager:
+                recorded = self._mapped_pack.get(str(child))
+                if recorded is not None and recorded[0] == "pack":
+                    inflation += child.winfo_reqheight() + recorded[1]
+        result = max(0, requested - inflation)
+        if cache is not None:
+            cache[id(widget)] = result
+        return result
+
+    def content_height(self):
+        """True height of the scrollable content, unlike ``winfo_reqheight``."""
+        return self._content_height(self.inner)
+
+    def _sync_height(self):
+        """Apply true content heights to frame containers in the inner frame.
+
+        A container whose packed slave was forgotten keeps its old
+        requested height, so pack keeps allocating that much to it and
+        the canvas item (which follows the requested height) never
+        shrinks. Setting the frame's ``height`` option to its true
+        content height releases the stale allocation; when the content
+        grows again (a slave is packed back) the option is reset to
+        automatic. Leaves and non-frame widgets are left alone.
+        """
+        try:
+            if not self.winfo_exists() or not self.inner.winfo_exists():
+                return
+            containers = []
+
+            def collect(widget):
+                for child in widget.winfo_children():
+                    if isinstance(child, tk.Toplevel):
+                        continue
+                    collect(child)
+                    if child.winfo_class() in ("Frame", "TFrame", "Labelframe", "TLabelframe") \
+                            and not isinstance(child, ScrollableFrame):
+                        containers.append(child)
+
+            collect(self.inner)
+            containers.append(self.inner)
+            cache = {}
+            for widget in containers:
+                if not widget.winfo_exists():
+                    continue
+                try:
+                    specified = int(widget.cget("height") or 0)
+                except (tk.TclError, ValueError):
+                    continue
+                true_height = self._content_height(widget, cache)
+                if specified:
+                    if true_height > specified:
+                        widget.configure(height=0)
+                elif true_height < widget.winfo_reqheight():
+                    widget.configure(height=max(1, true_height))
+        except tk.TclError:
+            return
+
+    @classmethod
+    def _dispatch_mapped(cls, event, mapped):
+        for inst in list(cls._instances):
+            try:
+                if not inst.winfo_exists() or not inst.inner.winfo_exists():
+                    continue
+            except tk.TclError:
+                continue
+            owner = False
+            current = event.widget
+            while current is not None:
+                if current is inst.inner:
+                    owner = True
+                    break
+                if isinstance(current, tk.Toplevel):
+                    break
+                current = getattr(current, "master", None)
+            if not owner:
+                continue
+            if mapped:
+                extra = 0
+                try:
+                    manager = event.widget.winfo_manager()
+                    if manager == "pack":
+                        info = event.widget.pack_info()
+                        pady = info.get("pady", 0)
+                        extra = (pady[0] + pady[1] if isinstance(pady, (tuple, list))
+                                 else 2 * int(pady or 0)) + 2 * int(info.get("ipady", 0) or 0)
+                except (tk.TclError, ValueError):
+                    continue
+                inst._mapped_pack[str(event.widget)] = (manager, extra)
+            inst._sync_height()
+            return None
+
+    @classmethod
+    def _dispatch_destroy(cls, event):
+        path = str(event.widget)
+        for inst in list(cls._instances):
+            prefix = path + "."
+            for known in [p for p in inst._mapped_pack if p == path or p.startswith(prefix)]:
+                del inst._mapped_pack[known]
+        return None
 
     def _forget_destroyed(self, event):
         if event.widget is self and self in ScrollableFrame._instances:
@@ -264,6 +490,45 @@ class ScrollableFrame(ttk.Frame):
             return "break"
         return None
 
+    @classmethod
+    def _dispatch_focus(cls, event):
+        # Tabbing to a field below the fold must scroll it into view; Tk does
+        # not scroll a canvas window item to the focused widget by itself.
+        widget = event.widget
+        for inst in list(cls._instances):
+            try:
+                if not inst.winfo_exists():
+                    cls._instances.remove(inst)
+                    continue
+                inside = False
+                current = widget
+                while current is not None:
+                    if current is inst.inner:
+                        inside = True
+                        break
+                    current = getattr(current, "master", None)
+            except tk.TclError:
+                continue
+            if inside:
+                inst._ensure_visible(widget)
+                return None
+        return None
+
+    def _ensure_visible(self, widget):
+        try:
+            region = self.canvas.bbox("all")
+            if not region or region[3] <= 0 or self.canvas.winfo_height() <= 1:
+                return
+            offset = widget.winfo_rooty() - self.inner.winfo_rooty()
+            height = widget.winfo_height()
+            viewport = self.canvas.winfo_height()
+            first = float(self.canvas.yview()[0])
+            top = first * region[3]
+            if offset < top + 2 or offset + height > top + viewport - 2:
+                self.canvas.yview_moveto(max(0.0, min(1.0, (offset - 4) / region[3])))
+        except (tk.TclError, ValueError, ZeroDivisionError):
+            return
+
     def destroy(self):
         if self in ScrollableFrame._instances:
             ScrollableFrame._instances.remove(self)
@@ -275,14 +540,23 @@ def divider(parent, **pack):
 
 
 class ThreadWorker:
-    """Runs blocking network calls off the UI thread and delivers results on it."""
+    """Runs blocking network calls off the UI thread and delivers results on it.
+
+    With ``serialize=True`` (the default) every submission joins one FIFO
+    queue drained by a single worker thread, so work runs and results are
+    delivered in submission order. With ``serialize=False`` each submission
+    gets its own thread and results arrive in completion order. ``submit``
+    is called from the UI thread; after the root is destroyed no further
+    work runs and no callback fires.
+    """
 
     def __init__(self, root: tk.Misc, interval_ms: int = 40, serialize: bool = True) -> None:
         self.root = root
         self.interval_ms = interval_ms
         self.serialize = serialize
         self.results: queue.Queue = queue.Queue()
-        self.lock = threading.Lock()
+        self.jobs: queue.Queue = queue.Queue()
+        self.thread: threading.Thread | None = None
         self.timer = None
         self.pending = 0
         self.closed = False
@@ -297,29 +571,40 @@ class ThreadWorker:
                 except tk.TclError:
                     pass
                 self.timer = None
+            if self.thread is not None:
+                self.jobs.put(None)
 
     def _schedule(self):
         if self.pending and self.timer is None and not self.closed:
             self.timer = self.root.after(self.interval_ms, self._poll)
 
+    def _execute(self, work, done):
+        try:
+            result = work()
+        except Exception as exc:
+            self.results.put((done, None, exc))
+        else:
+            self.results.put((done, result, None))
+
+    def _drain(self):
+        while True:
+            item = self.jobs.get()
+            if item is None or self.closed:
+                return
+            work, done = item
+            self._execute(work, done)
+
     def submit(self, work, done) -> None:
         if self.closed:
             return
-
-        def run():
-            try:
-                if self.serialize:
-                    with self.lock:
-                        result = work()
-                else:
-                    result = work()
-            except Exception as exc:
-                self.results.put((done, None, exc))
-            else:
-                self.results.put((done, result, None))
-
-        threading.Thread(target=run, daemon=True).start()
         self.pending += 1
+        if self.serialize:
+            self.jobs.put((work, done))
+            if self.thread is None:
+                self.thread = threading.Thread(target=self._drain, daemon=True)
+                self.thread.start()
+        else:
+            threading.Thread(target=self._execute, args=(work, done), daemon=True).start()
         self._schedule()
 
     def _poll(self) -> None:

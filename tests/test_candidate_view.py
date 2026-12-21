@@ -1,14 +1,18 @@
 """Synthetic final diff, independent of publication or a source directory."""
+from contextlib import chdir
 from dataclasses import FrozenInstanceError
-from pathlib import Path
 import unittest
 from unittest.mock import Mock
 
+from offline import OfflineProject
+from spsheet_core import projects
+from spsheet_get import cell_exports, gas as share, gas_records
 from spsheet_write import gas
 
 
-class CandidateViewTest(unittest.TestCase):
+class CandidateViewTest(OfflineProject):
     def setUp(self):
+        super().setUp()
         body = "".join(f"const item{i} = {i};\r\n" for i in range(250))
         self.model = gas.GasReviewVM("a" * 64, (0, 1), (("合成.gs", b"\xef\xbb\xbf" + body.encode()),))
 
@@ -18,54 +22,40 @@ class CandidateViewTest(unittest.TestCase):
             gas.locate(plan, {}, {"Code.gs"})
 
     def test_project_registration_and_source_identity(self):
-        from contextlib import chdir
-        from tempfile import TemporaryDirectory
-        from unittest.mock import patch
-        from spsheet_core import access, projects
-        from spsheet_get import gas as share
-
-        with TemporaryDirectory() as temp, patch.object(access, "home", return_value=Path(temp) / "private"):
-            roots = []
-            for repo in ("one", "two"):
-                path = Path(temp) / repo
-                path.mkdir()
-                with chdir(path):
-                    project = projects.project("same", create=True)
-                    source = share.ensure_folder(project)
-                    self.assertEqual(source, share.ensure_folder(project))
-                    roots.append(source)
-                    (source / "gas" / "mixed.gs").write_bytes(b"a();\r\nb();\r")
-                    (source / "gas" / "mixed2.gs").write_bytes(b"a();\r\nb();\n")
-                    files, skipped, raw = share.read_sources(source)
-                    self.assertFalse(files or raw)
-                    self.assertEqual(len(skipped), 2)
-                    self.assertTrue(all("改行" in reason for _, reason in skipped))
-            self.assertNotEqual(*roots)
+        roots = []
+        for repo in ("one", "two"):
+            path = self.folder / repo
+            path.mkdir()
+            with chdir(path):
+                project = projects.project("same", create=True)
+                source = share.ensure_folder(project)
+                self.assertEqual(source, share.ensure_folder(project))
+                roots.append(source)
+                (source / "gas" / "mixed.gs").write_bytes(b"a();\r\nb();\r")
+                (source / "gas" / "mixed2.gs").write_bytes(b"a();\r\nb();\n")
+                files, skipped, raw = share.read_sources(source)
+                self.assertFalse(files or raw)
+                self.assertEqual(len(skipped), 2)
+                self.assertTrue(all("改行" in reason for _, reason in skipped))
+        self.assertNotEqual(*roots)
 
     def test_pending_publication_blocks_followup_and_digest_swap(self):
-        from contextlib import chdir
-        from tempfile import TemporaryDirectory
-        from unittest.mock import patch
-        from spsheet_core import access, projects
-        from spsheet_get import cell_exports as registry
+        project = self.project
+        base = project / "sources" / "script" / "releases"
+        def issue(key, digest="a", state="READY", **kw):
+            gas_records.gas_release(project, "script", key, base / key, digest, state, **kw)
 
-        with TemporaryDirectory() as temp, chdir(temp), patch.object(access, "home", return_value=Path(temp) / "private"):
-            project = projects.project("demo", create=True)
-            base = project / "sources" / "script" / "releases"
-            def issue(key, digest="a", state="READY", **kw):
-                registry.gas_release(project, "script", key, base / key, digest, state, **kw)
-
-            self.assertIsNone(registry.active_gas_release(project, "script"))
-            issue("rel-a")
-            (base / "rel-a").mkdir(parents=True)
-            with self.assertRaises(ValueError):
-                issue("rel-b")
-            with self.assertRaises(ValueError):
-                issue("rel-a", "different", "VISIBLE_UNCONFIRMED", expected="READY")
-            issue("rel-a", "a", "VISIBLE_UNCONFIRMED", expected="READY")
-            with self.assertRaises(ValueError):
-                issue("rel-c")
-            self.assertIsNone(registry.active_gas_release(project, "script"))
+        self.assertIsNone(gas_records.active_gas_release(project, "script"))
+        issue("rel-a")
+        (base / "rel-a").mkdir(parents=True)
+        with self.assertRaises(ValueError):
+            issue("rel-b")
+        with self.assertRaises(ValueError):
+            issue("rel-a", "different", "VISIBLE_UNCONFIRMED", expected="READY")
+        issue("rel-a", "a", "VISIBLE_UNCONFIRMED", expected="READY")
+        with self.assertRaises(ValueError):
+            issue("rel-c")
+        self.assertIsNone(gas_records.active_gas_release(project, "script"))
 
     def test_proposal_normalizes_crlf_and_rejects_bare_cr(self):
         draft = {"file": "New.gs", "new": "f();\r\n"}
