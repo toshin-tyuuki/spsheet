@@ -11,7 +11,8 @@ from urllib.parse import parse_qs, urlsplit
 import requests
 
 from spsheet_core import access_scopes, google
-from spsheet_get import review_cells, structure
+from spsheet_get import structure
+from spsheet_get.cell_fetch import FIELDS, SHEET_FIELDS
 from spsheet_write import cli, sheet_review
 from spsheet_write.changes import ChangePlan, ReviewError, SendRejected
 from test_changes import ADD, WRITE, op, plan
@@ -282,7 +283,7 @@ class SheetsContract(unittest.TestCase):
         for fields in (structure.META_FIELDS, structure.HEADER_FIELDS, structure.GRID_FIELDS,
                        structure.GRID_FIELDS_NO_FORMAT, structure.FORMAT_FIELDS,
                        structure.GRID_FIELDS.replace("dataValidation(", "dataValidation(inputMessage,"),
-                       review_cells.FIELDS, review_cells.SHEET_FIELDS,
+                       FIELDS, SHEET_FIELDS,
                        access_scopes.BOOK_FIELDS, access_scopes.TAB_FIELDS):
             with self.subTest(fields=fields):
                 self.assertIn("sheets.properties.sheetId", projection(fields))

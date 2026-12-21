@@ -9,7 +9,7 @@ import weakref
 from typing import Any, NamedTuple
 from urllib.parse import quote_plus
 
-from spsheet_core import ID, cell, column_number, projects
+from spsheet_core import ID, MAX_COLUMN, cell, column_number, json_bytes, parse_cell, projects, quote_sheet
 from spsheet_core.google import is_splittable_grid_error, metadata_sheets
 from . import formatting
 from .plan import LOCAL_TAB_CELLS, Pivot, ReviewError, check, integer, label
@@ -29,7 +29,8 @@ class SendRejected(Exception):
 def valid_range_name(name):
     return (label(name, 250) and not name[0].isnumeric() and re.fullmatch(r"\w+", name)
             and not name.casefold().startswith(("true", "false"))
-            and not re.fullmatch(r"(?:[A-Za-z]{1,3}[1-9][0-9]*|[Rr][0-9]*[Cc][0-9]*)", name))
+            and parse_cell(name, absolute=False) is None
+            and not re.fullmatch(r"[Rr][0-9]*[Cc][0-9]*", name))
 
 
 def title(name):
@@ -41,16 +42,17 @@ def show(value):
 
 
 def canonical(value):
-    return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True,
-                      separators=(",", ":")).encode("utf-8")
+    return json_bytes(value, allow_nan=False, sort_keys=True, separators=(",", ":"))
 
 
 def area(gid, text, size):
-    match = re.fullmatch(r"([A-Z]{1,3})([1-9]\d{0,7})(?::([A-Z]{1,3})([1-9]\d{0,7}))?", text)
-    check(match, "範囲は A1 または A1:C5 の形式で指定してください．")
-    a, b, c, d = match.groups()
-    x, y = column_number(a) - 1, int(b) - 1
-    right, bottom = column_number(c or a), int(d or b)
+    parts = text.split(":")
+    first = parse_cell(parts[0], any_case=False, absolute=False, row_digits=8) \
+        if len(parts) in (1, 2) else None
+    last = parse_cell(parts[-1], any_case=False, absolute=False, row_digits=8) if first else None
+    check(first and last, "範囲は A1 または A1:C5 の形式で指定してください．")
+    x, y = first[1] - 1, first[0] - 1
+    right, bottom = last[1], last[0]
     check(x < right <= size[1] and y < bottom <= size[0], "範囲がタブの外にあります．")
     return dict(sheetId=gid, startRowIndex=y, endRowIndex=bottom,
                 startColumnIndex=x, endColumnIndex=right)
@@ -225,7 +227,7 @@ class _CompileState:
             if name != f"sheet_id:{gid}":
                 title(name)
             check(integer(gid, 0, 2**31-1))
-            sizes[name] = (LOCAL_TAB_CELLS, 18278)
+            sizes[name] = (LOCAL_TAB_CELLS, MAX_COLUMN)
             if meta:
                 tab = (next((p for p in live.values() if p.get("sheetId", 0) == gid), None)
                        if name == f"sheet_id:{gid}" else live.get(name))
@@ -312,7 +314,7 @@ class _CompileState:
     def insert_dimension(self, name, axis, size, count):
         new_size = size + count
         if self.meta is not None and axis == "COLUMNS":
-            check(new_size <= 18278, "列数がGoogle Sheetsの上限（18,278列）を超えます．")
+            check(new_size <= MAX_COLUMN, "列数がGoogle Sheetsの上限（18,278列）を超えます．")
         self.resize(name, axis, new_size)
         return new_size
 
@@ -532,7 +534,7 @@ def compile_changes(plan, meta=None, *, allocations=None, titles=None):
                 state.set_new_size(name, sizes[source])
             elif op == "add":
                 rows, cols = item["rows"], item["cols"]
-                check(type(rows) is int and rows > 0 and integer(cols, 1, 18278))
+                check(type(rows) is int and rows > 0 and integer(cols, 1, MAX_COLUMN))
                 check(rows * cols <= LOCAL_TAB_CELLS, "新規タブがローカルの安全上限（1,000万セル）を超えます．")
                 state.set_new_size(name, (rows, cols))
             check(name in ids, "既存タブのID指定または新規タブの追加が必要です．")
@@ -954,7 +956,7 @@ def observed_rows(plan, batch, previous):
             request = batch.compiled.get(number)
             if request is None:
                 # Tab size was checked when compiling; only the rule body is rebuilt here.
-                grid = area(gid, item["range"], (LOCAL_TAB_CELLS, 18278))
+                grid = area(gid, item["range"], (LOCAL_TAB_CELLS, MAX_COLUMN))
                 request, _ = formatting.compile_conditional(gid, grid, item, {})
             new = _rule_text(next(iter(request.values()))["rule"], batch.names)
             if action == "update":
@@ -1143,7 +1145,7 @@ def _observe_by_tab(http, spreadsheet_id, params):
             continue
         part = http.fetch_sheet_metadata(spreadsheet_id, params={
             "fields": "spreadsheetId,sheets(properties(sheetId,title)" + _PIVOT_DATA + ")",
-            "ranges": "'" + props["title"].replace("'", "''") + "'"})
+            "ranges": quote_sheet(props["title"])})
         try:
             found = metadata_sheets(part, spreadsheet_id)
         except ValueError:
@@ -1207,7 +1209,7 @@ def snapshot(http, plan, *, allocations=None):
             name, a1 = ranges[end][:2]
             if any(r[0] == name and r[2] == ranges[end][2] for r in ranges[start:end]):
                 break
-            address = "'" + name.replace("'", "''") + "'!" + a1
+            address = quote_sheet(name) + "!" + a1
             query_bytes += len("&ranges=") + len(quote_plus(address))
             if requested and query_bytes > RANGE_QUERY_BYTES:
                 break

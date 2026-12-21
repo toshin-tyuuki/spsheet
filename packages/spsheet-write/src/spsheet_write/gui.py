@@ -39,8 +39,10 @@ def permission_options(frame, plan, reviewed, store, *, on_choice=None):
     if on_choice:
         def changed(*_):
             mode = option.get()
+            detail = sum(len(value) if isinstance(value, dict) else 1
+                         for key, value in pending.items() if key != "base") if pending else 0
             on_choice(f"{ACTIONS[action]}を無期限で許可" if mode == "always"
-                      else f"詳細設定 {len(pending)} 件" if mode == "custom" and pending else "")
+                      else f"詳細設定 {detail} 件" if mode == "custom" and pending else "")
         option.trace_add("write", changed)
 
     def _disable(widget):
@@ -55,6 +57,6 @@ def permission_options(frame, plan, reviewed, store, *, on_choice=None):
         choice = option.get()
         _disable(panel)
         if choice == "always":
-            return {action: ("許可", 0)}
+            return {"rules": {action: ("許可", 0)}}
         return pending if choice == "custom" else {}
     return collect

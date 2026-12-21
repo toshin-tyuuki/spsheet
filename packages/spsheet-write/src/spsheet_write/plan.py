@@ -2,7 +2,7 @@
 import re
 from dataclasses import dataclass, fields
 
-from spsheet_core import column_number
+from spsheet_core import MAX_COLUMN, column_number
 
 FUNCTIONS = {
     "SUM": "合計", "AVERAGE": "平均", "COUNT": "数値の個数",
@@ -57,7 +57,7 @@ class Pivot:
         if not isinstance(self.area, str) or not RANGE.fullmatch(self.area):
             raise ValueError("範囲は見出しを含む B1:F500 または B1:F の形式で指定してください．")
         left, top, right, bottom = self.bounds
-        if not left < right <= 18278 or not top < (bottom or 10_000_000) <= 10_000_000:
+        if not left < right <= MAX_COLUMN or not top < (bottom or 10_000_000) <= 10_000_000:
             raise ValueError("見出しとデータ行を含む範囲を指定してください．")
         if not 1 <= len(self.groups) <= 5 or not 1 <= len(self.metrics) <= 20:
             raise ValueError("分類は1～5列，集計項目は1～20件で指定してください．")

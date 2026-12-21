@@ -183,6 +183,27 @@ class ChangesTest(unittest.TestCase):
             self.assertEqual(load_plan(dest), proposal)
             writer.assert_not_called()
 
+    def test_plan_parser_accepts_bom_and_rejects_malformed_or_oversized_input(self):
+        from spsheet_write import changes
+
+        proposal = plan(ADD)
+        body = json.dumps(vars(proposal), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(changes.parse_plan(b"\xef\xbb\xbf" + body), proposal)
+        malformed = {
+            "duplicate_top": body[:-1] + b',"purpose":"duplicate"}',
+            "duplicate_nested": body.replace(b'"op":"add"', b'"op":"add","op":"add"', 1),
+            "invalid_utf8": body.replace(b'"purpose":"', b'"purpose":"\xff', 1),
+        }
+        for name, raw in malformed.items():
+            with self.subTest(case=name), self.assertRaises(ReviewError) as caught:
+                changes.parse_plan(raw)
+            self.assertEqual(caught.exception.reason, "request_invalid")
+        padded = body + b" " * (changes.LIMIT - len(body))
+        self.assertEqual(changes.parse_plan(padded), proposal)
+        with self.assertRaises(ReviewError) as caught:
+            changes.parse_plan(padded + b" ")
+        self.assertEqual(caught.exception.reason, "request_invalid")
+
     def test_formula_and_tab_mutation_cannot_share_the_initial_catalog(self):
         for mutation in (op("delete"), op("rename", title="改名後")):
             for expr in ("=明細!A1", "=改名後!A1", '=INDIRECT("明細!A1")'):

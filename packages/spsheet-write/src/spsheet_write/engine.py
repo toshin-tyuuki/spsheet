@@ -8,7 +8,7 @@ import sqlite3
 import time
 from decimal import Decimal, InvalidOperation
 
-from spsheet_core import access
+from spsheet_core import access, json_bytes
 from spsheet_core import outcome
 from . import sheet_review
 from .changes import ChangePlan, OPERATIONS, ReviewError, SendRejected, approval_groups, destructive
@@ -128,31 +128,6 @@ def _subset_plan(plan, prepared, selected):
     return subset
 
 
-_READ_LABELS = frozenset(access.Store.READ_VETOES.values())
-
-
-def _legacy_sheets_digest(digest, label):
-    """Whether a memberless veto row can be a pre-members Sheets fingerprint.
-
-    Past Sheets vetoes are plan fingerprints: 64 lowercase hex digits, which
-    read vetoes (``read:...``) never match. GAS edit vetoes share that hex
-    shape, so their rows are recognised by the file-label shape as well; a
-    legacy veto on a sheet literally named GAS keeps matching because an
-    operation label never looks like a file name. A missing label is treated
-    as legacy: the fingerprint comparison itself decides, at worst costing
-    the cached computation once.
-    """
-    if not re.fullmatch(r"[0-9a-f]{64}", digest):
-        return False
-    if label in _READ_LABELS:
-        return False
-    if label:
-        head, sep, rest = label.partition("：")
-        if head == "GAS" and sep and "." in rest and "：" not in rest:
-            return False
-    return True
-
-
 def classify(plan, managed):
     required = set()
     manual = bool(plan.checks)
@@ -183,26 +158,15 @@ class Store(access.Store):
         if not isinstance(plan, ChangePlan):
             return []
         prepared = _prepared if _prepared is not None else _prepare(plan)
-        veto_rows = self.db.execute(
-            "SELECT v.digest, EXISTS(SELECT 1 FROM write_veto_members m "
-            "WHERE m.book=v.book AND m.digest=v.digest), l.summary "
-            "FROM write_vetoes v LEFT JOIN write_veto_labels l "
-            "ON l.book=v.book AND l.digest=v.digest WHERE v.book=?",
-            (plan.spreadsheet_id,),
-        ).fetchall()
-        if not veto_rows:
-            return []
         members = {row[0] for row in self.db.execute(
             "SELECT m.member FROM write_veto_members m JOIN write_vetoes v "
             "ON v.book=m.book AND v.digest=m.digest WHERE m.book=?", (plan.spreadsheet_id,))}
-        legacy = {digest for digest, has_members, label in veto_rows
-                  if not has_members and _legacy_sheets_digest(digest, label)}
-        group_fingerprints = prepared.group_fingerprints if legacy else ()
+        if not members:
+            return []
         ids = getattr(plan, "_op_ids", tuple(range(len(plan.changes))))
         return [(number, tuple(int(ids[i]) + 1 for i in group))
                 for number, group in enumerate(prepared.groups, 1)
-                if any(prepared.keys[i] in members for i in group)
-                or (legacy and group_fingerprints[number - 1] in legacy)]
+                if any(prepared.keys[i] in members for i in group)]
 
     def without_vetoed_groups(self, plan, _prepared=None):
         prepared = _prepared if _prepared is not None else (
@@ -276,28 +240,6 @@ class Store(access.Store):
                 if not gids or not gids.issubset(self.append_ids(book)):
                     manual = True
         return "確認" if manual or not actions else "許可"
-
-    def legacy_append_review(self, plan):
-        gids = {plan.tabs[item["sheet"]] for item in plan.changes if item["op"] == "append"}
-        if len(gids) < 2:
-            return False
-        # v2 stores no tab list. Only a single selected operation rules out multiple tabs.
-        rows = self.db.execute("""
-            SELECT DISTINCT t.state,t.effect FROM (
-                SELECT attempt_id FROM append_attempts WHERE book=?1 AND semantic_key GLOB 'append:v2:*'
-                UNION ALL
-                SELECT owner_attempt FROM append_reservations WHERE book=?1 AND semantic_key GLOB 'append:v2:*'
-            ) a LEFT JOIN attempts t ON t.attempt_id=a.attempt_id AND t.book=?1
-            WHERE t.selected_count IS NOT 1
-        """, (plan.spreadsheet_id,))
-        review = False
-        for state, effect in rows:
-            if (state, effect) == ("APPLIED", "applied"):
-                review = True
-            elif state != "REJECTED_NOT_APPLIED" or effect not in ("none", ""):
-                raise ReviewError("旧版の追記結果が未確認です．履歴と各タブの末尾を照合してください．",
-                                  reason="already_submitted")
-        return review
 
     def append_history(self, book, *keys):
         slots = ",".join("?" for _ in keys)
@@ -468,7 +410,6 @@ class Store(access.Store):
         proposal_ref = _prepare(plan).fingerprint
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            self.legacy_append_review(plan)  # Stop before consuming authorization if unresolved.
             history, latest = self.append_history(book, *keys)
             if history != "applied" or not latest or latest != prior_attempt_id:
                 return None
@@ -589,8 +530,6 @@ class Store(access.Store):
             op_ids = selected_op_ids(plan)
             append_key = keys[0] if keys else None
             if append_key is not None:
-                if self.legacy_append_review(plan) and automatic:
-                    raise ReviewError("旧版の追記履歴を確認してください．", reason="already_submitted")
                 history, owner = self.append_history(plan.spreadsheet_id, *keys)
                 if new_append_after is not None:
                     authorization = self.db.execute(
@@ -699,7 +638,7 @@ def selected_op_ids(plan):
 
 
 def append_keys(plan):
-    """Write the first key. Also recognize v2 in submitted and canonical order."""
+    """The canonical v3 append key."""
     if not isinstance(plan, ChangePlan):
         return ()
     rows = []
@@ -730,14 +669,12 @@ def append_keys(plan):
         return ()
 
     def digest(items):
-        body = json.dumps([["book", plan.spreadsheet_id], *items], ensure_ascii=False,
-                          separators=(",", ":"), allow_nan=False).encode("utf-8")
+        body = json_bytes([["book", plan.spreadsheet_id], *items],
+                          separators=(",", ":"), allow_nan=False)
         return hashlib.sha256(body).hexdigest()
 
     ordered = sorted(rows, key=lambda row: row[0])  # Stable within each tab.
-    canonical = digest(ordered)
-    keys = ("append:v3:" + canonical, "append:v2:" + canonical)
-    return keys if ordered == rows else (*keys, "append:v2:" + digest(rows))
+    return ("append:v3:" + digest(ordered),)
 
 
 class Session:
@@ -942,8 +879,6 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
         decision = store.decide(plan)
         if decision == "禁止":
             return unsent("rejected", "禁止", "forbidden")
-        session.legacy_append_review = store.legacy_append_review(plan)
-        require_review = require_review or session.legacy_append_review
         session.stage = "prepare"
         http = connect()
         if not store.transition_attempt(attempt_id, "PREPARED", "REVIEW"):
