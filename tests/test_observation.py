@@ -107,7 +107,7 @@ class Observation(OfflineProject):
         self.http.batch_update.assert_called_once()
         request, = self.http.batch_update.call_args.args[1]["requests"]
         self.assertEqual(request["updateCells"]["range"]["startColumnIndex"], 1)
-        from spsheet_auto.cli import attempt_notes
+        from spsheet_auto.dashboard_data import attempt_notes
         note = attempt_notes(store, store.find_attempt(result["request_ref"])[0])
         self.assertIn("2", note)
 

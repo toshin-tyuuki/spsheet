@@ -42,40 +42,22 @@ def dispatch(request):
     command = "read" if "read" in payload else "write"
     outcome.Outcome("invalid").project(command, ref)  # Validate before executing.
     messages = []
-    with outcome.request_ref.set(ref), outcome.current.set(None), feedback.messages.set(None):
+    with outcome.request_ref.set(ref), feedback.messages.set(None):
         try:
-            result = outcome.resolved(_execute(payload, messages.append))
+            result = _execute(payload, messages.append)
+            if type(result) is int:  # A plain exit path settled no Outcome.
+                result = outcome._from_exit_code(result)
         except _InvalidRequest:
-            known = outcome.current.get()
-            if known is not None:
-                result = known
-            else:
-                result = outcome.Outcome("invalid")
-                messages[:] = ["依頼の形式，案件名，保存先を確認してください．"]
-        except SystemExit:
-            result = outcome.current.get()
-            if result is None:
-                raise
-        except KeyboardInterrupt as exc:
-            result = outcome.current.get()
-            if result is None:
-                raise
-            access.record_error(exc, stage="execute")
+            result = outcome.Outcome("invalid")
+            messages[:] = ["依頼の形式，案件名，保存先を確認してください．"]
         except Exception as exc:
             # After validation an unexpected failure cannot prove no side effect.
+            # A failure after settlement is guarded inside the executing path
+            # and returns its Outcome instead of reaching here.
             access.record_error(exc, stage="execute")
-            result = outcome.current.get()
-            if result is None:
-                result = outcome.Outcome("unknown", reason=outcome.reason_for(exc), stage="execute")
-                messages[:] = [TEXT_UNKNOWN]
-        try:
-            items = feedback.messages.get()
-            if items:
-                feedback.validate(items)
-                result.feedback = items
-        except Exception as exc:
-            # Supplementary messages cannot change an operation result that is already known.
-            access.record_error(exc, stage="execute")
+            result = outcome.Outcome("unknown", reason=outcome.reason_for(exc), stage="execute")
+            messages[:] = [TEXT_UNKNOWN]
+        outcome.attach_feedback(result)
     # Display text goes to a person's terminal only when asked; the AI's channel gets the projection.
     return result.code, "\n".join(messages) if text else receiver.encode(result.project(command, ref)).decode()
 

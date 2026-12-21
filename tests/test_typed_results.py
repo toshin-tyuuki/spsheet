@@ -363,7 +363,7 @@ else:
 
         def run(_store, kind, args, report):
             report("private-canary")
-            return outcome.finish(result)
+            return result
 
         for result, code in ((released, 0), (rejected, 1), (staged, 1)):
             with self.subTest(status=result.status, reason=result.reason):
@@ -431,30 +431,66 @@ else:
             error.assert_called_once()
             self.assertEqual(error.call_args.kwargs.get("stage"), "reconcile")
 
-    def test_local_typed_result_survives_post_finish_exception(self):
-        for failure in (RuntimeError("private-canary"), SystemExit(2)):
-            with self.subTest(failure=type(failure).__name__):
-                def invoke(failure=failure):
-                    outcome.finish(outcome.Outcome("applied"))
-                    raise failure
+    def test_local_typed_result_is_returned_directly_by_invoke(self):
+        def invoke():
+            return outcome.Outcome("applied")
 
-                with patch.object(access, "record_error") as error:
-                    code = outcome.run_json("write", invoke)
-                self.assertEqual(code, 0)
-                data = self.result("applied")
-                self.assertEqual((data["status"], data["effect"], data["safe_next"]),
-                                 ("applied", "applied", "none"))
-                if isinstance(failure, Exception):
-                    error.assert_called_once()
-                    self.assertEqual(error.call_args.kwargs.get("stage"), "execute")
-                else:
-                    error.assert_not_called()
+        with patch.object(access, "record_error") as error:
+            code = outcome.run_json("write", invoke)
+        self.assertEqual(code, 0)
+        data = self.result("applied")
+        self.assertEqual((data["status"], data["effect"], data["safe_next"]),
+                         ("applied", "applied", "none"))
+        error.assert_not_called()
+
+    def test_unsettled_failure_in_invoke_becomes_unknown_never_applied(self):
+        # An exception before invoke returns an Outcome settled nothing, even
+        # though a result object was built along the way.
+        def invoke():
+            outcome.Outcome("applied")
+            raise RuntimeError("private-canary")
+
+        with patch.object(access, "record_error") as error:
+            code = outcome.run_json("write", invoke)
+        self.assertEqual(code, 3)
+        data = self.result("unknown")
+        self.assertEqual((data["effect"], data["safe_next"]), ("unknown", "ask_human_reconcile"))
+        error.assert_called_once()
+        self.assertEqual(error.call_args.kwargs.get("stage"), "execute")
+        self.assertNotIn("private-canary", self.err.getvalue())
+
+    def test_local_typed_result_maps_pre_finish_stops_without_disclosure(self):
+        def system_exit():
+            print("private-canary")
+            print("private-canary", file=sys.stderr, flush=True)
+            raise SystemExit(2)
+
+        with patch.object(access, "record_error") as error:
+            code = outcome.run_json("write", system_exit)
+        self.assertEqual(code, 2)
+        data = self.result("invalid")
+        self.assertEqual((data["effect"], data["safe_next"]), ("none", "ask_human_review"))
+        error.assert_not_called()
+
+        def interrupt():
+            raise KeyboardInterrupt("private-canary")
+
+        with patch.object(access, "record_error") as error:
+            code = outcome.run_json("write", interrupt)
+        self.assertEqual(code, 3)
+        data = self.result("unknown")
+        self.assertEqual((data["effect"], data["history"], data["safe_next"]),
+                         ("unknown", "unverified", "ask_human_reconcile"))
+        self.assertEqual((data["reason"], data["stage"]), ("interrupted", "execute"))
+        error.assert_called_once()
+        self.assertEqual(error.call_args.args[0].__class__, KeyboardInterrupt)
+        self.assertEqual(error.call_args.kwargs.get("stage"), "execute")
 
     def test_local_typed_result_survives_invalid_supplementary_feedback(self):
         def invoke():
             from spsheet_core import feedback
             feedback.messages.set([{"target": True, "text": "合成"}])
-            return outcome.finish(outcome.Outcome("applied"))
+            return outcome.Outcome("applied")
 
         with patch.object(access, "record_error") as error:
             code = outcome.run_json("write", invoke)
@@ -465,6 +501,56 @@ else:
         error.assert_called_once()
         self.assertEqual(error.call_args.kwargs.get("stage"), "execute")
 
+    def test_attach_feedback_preserves_the_settled_result(self):
+        from spsheet_core import feedback
+        preset = [{"target": 0, "text": "元の補足"}]
+        valid = [{"target": 0, "text": "次はD列を確認"}]
+        ref = "R-" + "e" * 32
+        # No supplementary notes: the settled feedback is kept and nothing is recorded.
+        settled = outcome.Outcome("applied", feedback=preset)
+        for empty in (None, []):
+            token = feedback.messages.set(empty)
+            try:
+                with patch.object(access, "record_error") as error:
+                    self.assertIs(outcome.attach_feedback(settled), settled)
+            finally:
+                feedback.messages.reset(token)
+            error.assert_not_called()
+            self.assertEqual(settled.feedback, preset)
+        # Valid notes are attached to the same settled result and projected unchanged.
+        token = feedback.messages.set(valid)
+        try:
+            with patch.object(access, "record_error") as error:
+                self.assertIs(outcome.attach_feedback(settled), settled)
+        finally:
+            feedback.messages.reset(token)
+        error.assert_not_called()
+        self.assertEqual(settled.project("write", ref)["feedback"], valid)
+        # Invalid notes are recorded once and ignored: identity, status and prior feedback survive.
+        settled = outcome.Outcome("applied", feedback=preset)
+        token = feedback.messages.set([{"target": True, "text": "private-canary"}])
+        try:
+            with patch.object(access, "record_error") as error:
+                self.assertIs(outcome.attach_feedback(settled), settled)
+        finally:
+            feedback.messages.reset(token)
+        error.assert_called_once()
+        self.assertEqual(error.call_args.kwargs.get("stage"), "execute")
+        self.assertEqual((settled.status, settled.code, settled.effect), ("applied", 0, "applied"))
+        self.assertEqual(settled.feedback, preset)
+        self.assertNotIn("private-canary", json.dumps(settled.project("write", ref)))
+        # Interruption is not supplementary-note handling: it must propagate.
+        token = feedback.messages.set(valid)
+        try:
+            for failure in (KeyboardInterrupt(), SystemExit(2)):
+                with self.subTest(failure=type(failure).__name__), \
+                        patch.object(feedback, "validate", side_effect=failure):
+                    with self.assertRaises(type(failure)):
+                        outcome.attach_feedback(settled)
+        finally:
+            feedback.messages.reset(token)
+        self.assertEqual(settled.feedback, preset)
+
     def test_invalid_result_is_projected_once_for_hint_and_output(self):
         calls = []
         original = outcome.Outcome.project
@@ -474,8 +560,8 @@ else:
             return original(result, command, ref)
 
         def invoke():
-            return outcome.finish(outcome.Outcome(
-                "invalid", reason="read_arguments_invalid", stage="prepare", hint="固定ヒント"))
+            return outcome.Outcome(
+                "invalid", reason="read_arguments_invalid", stage="prepare", hint="固定ヒント")
 
         with patch.object(outcome.Outcome, "project", counting):
             code = outcome.run_json("read", invoke)

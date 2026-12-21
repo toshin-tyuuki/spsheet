@@ -10,7 +10,6 @@ from . import feedback as notes, projects
 SCHEMA = "spsheet.result/7"
 HEADER_NAME = re.compile(r"header-\d{8}-\d{6}-\d{6}-[0-9a-f]{10}\.json")
 request_ref = ContextVar("request_ref", default=None)
-current = ContextVar("current", default=None)
 # Exit code, effect. Unknown status is a protocol error, never a success.
 RESULTS = {
     "proposal_saved": (0, "none"), "applied": (0, "applied"),
@@ -64,7 +63,7 @@ REASONS = {
     "approval_mismatch": "表示内容，注意事項，参照先の条件を承認時の内容と照合できません．変更案を再確認してください",
     "gas_plan_stale": "変更案の作成後にGASが再共有されました．共有した版を確認し，変更案を作り直してください",
     "gas_source_changed": "共有時から原本が変更されたか，照合できません",
-    "gas_redaction_changed": "共有時の伏せ方を再現できません．渡せる範囲の上限を変更した場合や構造を再取得した場合は最新の共有を確認してください",
+    "gas_redaction_changed": "共有時の伏せ方を再現できません．原本が変わったか，構造を再取得して仮名が変わった場合や，共有記録・参照先の設定が共有時と一致しない場合があります．最新の共有を確認し，変更案を作り直してください",
     "gas_candidate_acl": "非公開候補のアクセス制限を確認できません",
     "gas_publish_volume": "作業領域と共有先のボリュームが異なります",
 }
@@ -261,16 +260,31 @@ class Outcome:
         return result
 
 
-def finish(result):
-    current.set(result)
-    return result.code
+def _from_exit_code(code):
+    """The result for a stop that never settled one (exit code only).
 
-
-def resolved(code):
-    result = current.get()
-    if result is not None and result.code == code:
-        return result
+    Used solely where processing stopped before returning an Outcome, such
+    as an argument parser's SystemExit. Settled processing returns its
+    Outcome directly; only CLI exits convert it to an integer code.
+    """
     return Outcome({1: "rejected", 2: "invalid", 4: "busy"}.get(code, "unknown"))
+
+
+def attach_feedback(result):
+    """Attach validated supplementary notes to a settled result.
+
+    The operation has already finished, so malformed notes are recorded
+    and ignored instead of replacing or undoing the settled result.
+    """
+    try:
+        items = notes.messages.get()
+        if items:
+            notes.validate(items)
+            result.feedback = items
+    except Exception as exc:
+        from . import access
+        access.record_error(exc, stage="execute")
+    return result
 
 
 def json_requested(argv):
@@ -282,34 +296,30 @@ def json_requested(argv):
 
 
 def run_json(command, invoke):
+    """Run one JSON-mode command and return its exit code (the CLI exit).
+
+    ``invoke`` settles and returns its Outcome directly. A reporting failure
+    after settlement happens inside the invoke path, which guards its own
+    report, so an exception reaching here never settled a result: it becomes
+    "unknown" (or the exit-code result for a parser's SystemExit).
+    """
     from contextlib import redirect_stdout, redirect_stderr
     from io import StringIO
     ref = "R-" + secrets.token_hex(16)
-    with request_ref.set(ref), current.set(None), notes.messages.set(None):
+    with request_ref.set(ref), notes.messages.set(None):
         print(ref, file=sys.stderr, flush=True)
         with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
             try:
-                result = resolved(invoke())
+                result = invoke()
+                if type(result) is int:  # A plain exit path settled no Outcome.
+                    result = _from_exit_code(result)
             except SystemExit as exc:
-                result = current.get()
-                if result is None:
-                    result = resolved(exc.code)
+                result = _from_exit_code(exc.code)
             except (Exception, KeyboardInterrupt) as exc:
                 from . import access
                 access.record_error(exc, stage="execute")
-                # A reporting failure after finish() cannot undo an observed effect.
-                result = current.get()
-                if result is None:
-                    result = Outcome("unknown", reason=reason_for(exc), stage="execute")
-        try:
-            items = notes.messages.get()
-            if items:
-                notes.validate(items)
-                result.feedback = items
-        except Exception as exc:
-            # The operation already finished; malformed supplementary notes must not undo it.
-            from . import access
-            access.record_error(exc, stage="execute")
+                result = Outcome("unknown", reason=reason_for(exc), stage="execute")
+        attach_feedback(result)
         projected = result.project(command, ref)
         if result.status == "invalid":
             # Never echo argparse stderr: it may include paths, proposal text or values.

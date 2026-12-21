@@ -8,7 +8,7 @@ import secrets
 import socket
 import sys
 
-from . import column_number, feedback, outcome, projects, protection
+from . import column_number, feedback, json_bytes, outcome, projects, protection
 
 HOST = "127.0.0.1"
 FOLDER = Path(".spsheet-receiver")
@@ -22,7 +22,7 @@ def enabled():
 
 
 def encode(value):
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+    return json_bytes(value, separators=(",", ":"), allow_nan=False)
 
 
 def receive(stream):
@@ -126,7 +126,8 @@ def submit(request, *, proposals=()):
     ref = outcome.request_ref.get()
 
     def fail(status, *, stage=None):
-        return outcome.finish(outcome.Outcome(status, stage=stage)) if ref else outcome.RESULTS[status][0]
+        # JSON mode returns the settled Outcome; text mode has only a code.
+        return outcome.Outcome(status, stage=stage) if ref else outcome.RESULTS[status][0]
 
     issue = protection.warning()
     if issue or os.environ.get("SPSHEET_RECEIVER") != "1":
@@ -192,7 +193,7 @@ def submit(request, *, proposals=()):
                         proposals, (value.denied_cells or []) + (value.skipped_cells or []))
                 if value.code != code or value.project("read" if "read" in request else "write", ref) != result:
                     raise ValueError
-                return outcome.finish(value)
+                return value
             print(message, file=sys.stdout if code == 0 else sys.stderr)
             return code
     except (OSError, ValueError, TypeError, RecursionError, KeyboardInterrupt):
