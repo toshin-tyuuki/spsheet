@@ -2,11 +2,12 @@
 import json
 import os
 from pathlib import Path
+import sqlite3
 from unittest.mock import patch
 
 from offline import OfflineProject
 from spsheet_core import access, projects
-from spsheet_get import cell_exports, cli, execution, structure
+from spsheet_get import cell_exports, cli, execution, gas, gas_records, redact, structure
 
 SID = "A" * 30
 
@@ -208,6 +209,61 @@ class PublicationTest(OfflineProject):
         with self.assertRaises(ValueError):
             cell_exports.publish(self.project, self.payload)
         self.assertFalse(list(target.iterdir()))
+
+    def test_verification_paths_create_nothing_for_an_unshared_project(self):
+        # No home, registry, key row or marker exists yet (OfflineProject only
+        # created the project folder). Every read/verify entry point must refuse
+        # or report absence without creating any of them.
+        before = sorted(p.relative_to(self.project).as_posix() for p in self.project.rglob("*"))
+        with self.assertRaises(ValueError):
+            cell_exports.project_pseudonyms(self.project, create=False)
+        with self.assertRaises(ValueError):
+            cell_exports.read_shared(self.project / "shared" / "never.json", SID)
+        with self.assertRaises(ValueError):
+            cell_exports.verify_shared(self.project, "never.json", SID, kind="cells")
+        self.assertIsNone(gas_records.active_gas_release(self.project, "script"))
+        folder = self.project / "sources" / "script" / "releases" / "release-1"
+        self.assertIsNone(gas_records._gas_original_record(folder))
+        self.assertIsNone(gas_records.gas_receipt(folder))
+        with self.assertRaises(gas.VerifyFailed) as failure:
+            gas.verified_contents(self.project, SID, redact.Pseudonyms(b"k" * 32))
+        self.assertEqual(failure.exception.reason, "gas_release_missing")
+        self.assertFalse(self.home.exists())
+        self.assertFalse((self.home / "releases.sqlite").exists())
+        self.assertFalse((self.project / cell_exports.PROJECT_ID_FILE).exists())
+        self.assertEqual(before, sorted(p.relative_to(self.project).as_posix()
+                                        for p in self.project.rglob("*")))
+
+    def test_receipt_commit_failure_withdraws_published_file_and_frees_name(self):
+        from contextlib import closing
+
+        class FailSecondCommit:
+            def __init__(self, conn):
+                self._conn, self.commits = conn, 0
+
+            def __getattr__(self, name):
+                return getattr(self._conn, name)
+
+            def commit(self):
+                self.commits += 1
+                if self.commits == 2:  # the receipt commit after the file is visible
+                    raise sqlite3.OperationalError("disk full")
+                return self._conn.commit()
+
+        real_registry = cell_exports._registry
+        with patch.object(cell_exports, "_registry",
+                          side_effect=lambda: closing(FailSecondCommit(real_registry().thing))):
+            with self.assertRaises(sqlite3.OperationalError):
+                cell_exports.publish(self.project, self.payload, name="second-commit.json")
+        target = self.project / "shared" / "second-commit.json"
+        self.assertFalse(target.exists())
+        identity = os.path.normcase(str(target.absolute()))
+        with real_registry() as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM pending_cells WHERE path=?", (identity,)).fetchone())
+            self.assertIsNone(db.execute("SELECT 1 FROM releases WHERE path=?", (identity,)).fetchone())
+        # The name is free again and the retry publishes a verifiable file.
+        path = cell_exports.publish(self.project, self.payload, name="second-commit.json")
+        self.assertEqual(cell_exports.read_shared(path, SID), path.read_bytes())
 
     def test_commit_failure_cleans_up_unattested_shared_file(self):
         class FailingCommit:

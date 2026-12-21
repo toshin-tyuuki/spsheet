@@ -1,30 +1,23 @@
 """Real filesystem and independent SQLite connections, no Google calls."""
-from contextlib import chdir
 import hashlib
 import io
 import json
 from contextlib import redirect_stdout, redirect_stderr
-from pathlib import Path
 import sqlite3
-import tempfile
-import unittest
 from unittest.mock import patch
 
 from offline import OfflineProject
-from spsheet_core import access, projects
+from spsheet_core import access
 from spsheet_get import cell_exports, cli, execution, gas
 from spsheet_get.publication import Publication
 
 
-class PublicationTest(unittest.TestCase):
+class PublicationTest(OfflineProject):
     def setUp(self):
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(chdir(root))
-        self.enterContext(patch.object(access, "home", return_value=root / "private"))
-        self.project = projects.project("demo", create=True)
+        super().setUp()
         self.path = self.project / "data" / "structure-20261215-123456-123456.json"
-        self.store = access.Store(root / "history.sqlite")
-        self.other = access.Store(root / "history.sqlite")
+        self.store = access.Store(self.folder / "history.sqlite")
+        self.other = access.Store(self.folder / "history.sqlite")
         for store in (self.store, self.other):
             self.addCleanup(store.db.close)
         self.other.db.execute("PRAGMA busy_timeout=0")
@@ -148,8 +141,8 @@ class HandoffTest(OfflineProject):
                                        return_value={"ok": True, "release": (payload, "cell.json")}))
         folder = gas.ensure_folder(self.project, book)
         (folder / "gas" / "Code.gs").write_text("function hello() {}", encoding="utf-8")
-        self.enterContext(patch.object(gas, "review", side_effect=lambda project, sid, level, names, *_a, **_k:
-                                       gas.prepare(project, sid, level, names)))
+        self.enterContext(patch.object(gas, "review", side_effect=lambda project, sid, names, *_a, **_k:
+                                       gas.prepare(project, sid, "limited", names)))
         for scope in ("structure", "cells", "header", "gas"):
             with self.subTest(scope=scope):
                 args = [book] if scope == "structure" else ["--id", book]

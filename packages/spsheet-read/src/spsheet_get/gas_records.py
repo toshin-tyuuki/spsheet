@@ -1,0 +1,299 @@
+"""Private GAS records in the executor's releases registry.
+
+Project/source registrations, release generations and the per-release record
+of original digests plus the books shown in detail at share time live here,
+beside the registry helpers they share with cell releases (same
+``releases.sqlite`` file). Cell output and candidate creation both go through
+this module for GAS records instead of reaching into each other's internals.
+"""
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import secrets
+import sqlite3
+
+from spsheet_core import access, projects
+
+# Non-secret format identifier in the public manifest: that the exact set of
+# spreadsheets shown in detail was recorded for this release in the executor's
+# private record below. The set itself (raw spreadsheet IDs) is never written
+# to the shared tree.
+REVEALED_BOOKS_FORMAT = "spsheet-gas-revealed-books-v1"
+
+
+class RecordRefused(ValueError):
+    """A recorded GAS set cannot be used as-is; ``reason`` is an outcome code."""
+
+    def __init__(self, message, reason):
+        super().__init__(message)
+        self.reason = reason
+
+
+def _home():
+    folder = projects.direct(access.home())
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return folder
+
+
+def _registry():
+    return closing(sqlite3.connect(projects.direct(_home() / "releases.sqlite")))
+
+
+def _registry_readonly():
+    """Open the existing registry read-only: creates no home, file or table, and writes nothing.
+
+    Mirrors access.read_history's verified-path mode=ro open. A missing or unreadable
+    registry is reported as a plain ValueError, never a sqlite3 error."""
+    path = projects.direct(access.home() / "releases.sqlite")
+    if not path.is_file():
+        raise ValueError("GASの登録記録がありません．")
+    if path.stat().st_nlink != 1:
+        raise ValueError("保存先にハードリンクは使えません．")
+    try:
+        return closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True))
+    except sqlite3.Error:
+        raise ValueError("GASの登録記録がありません．") from None
+
+
+def _has_table(db, table):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                      (table,)).fetchone() is not None
+
+
+def _readonly_row(table, sql, params=(), *, missing=None):
+    """One row from the read-only registry, or None when no such row exists.
+
+    With ``missing``, a missing table or a sqlite failure raises
+    ValueError(missing) instead, while a missing registry file keeps
+    _registry_readonly's own message. Without it every read failure is None."""
+    try:
+        with _registry_readonly() as db:
+            present = _has_table(db, table)
+            row = db.execute(sql, params).fetchone() if present else None
+    except sqlite3.Error:
+        if missing is None:
+            return None
+        raise ValueError(missing) from None
+    except (OSError, ValueError):
+        if missing is not None:
+            raise
+        return None
+    if not present and missing is not None:
+        raise ValueError(missing)
+    return row
+
+
+def gas_project_id(project, *, create=True):
+    root = projects.project(project.name)
+    if not project.samefile(root):
+        raise ValueError("案件フォルダが一致しません．")
+    path = os.path.normcase(str(root.resolve(strict=True)))
+    if not create:
+        row = _readonly_row("gas_projects", "SELECT id FROM gas_projects WHERE path=?", (path,),
+                            missing="案件のGAS登録がありません．")
+        if not row:
+            raise ValueError("案件のGAS登録がありません．")
+        return projects.component(row[0])
+    with _registry() as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS gas_projects (path TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL)")
+        db.execute("INSERT OR IGNORE INTO gas_projects VALUES (?,?)", (path, "project-" + secrets.token_hex(16)))
+        return projects.component(db.execute("SELECT id FROM gas_projects WHERE path=?", (path,)).fetchone()[0])
+
+
+def gas_source_id(project, sid, folder, *, register=True):
+    project_id = gas_project_id(project, create=register)
+    path = os.path.normcase(str(projects.direct(folder).resolve(strict=True)))
+    # Each named standalone folder is its own source; the unnamed one keeps the original empty key.
+    if not sid and folder.name != "独立型スクリプト":
+        sid = folder.name
+    if not register:
+        row = _readonly_row("gas_sources",
+                            "SELECT id FROM gas_sources WHERE project=? AND book=? AND path=?",
+                            (project_id, sid or "", path), missing="GAS原本の登録がありません．")
+        if not row:
+            raise ValueError("GAS原本の登録先と一致しません．")
+        return row[0]
+    with _registry() as db, db:
+        db.execute("""CREATE TABLE IF NOT EXISTS gas_sources (
+            project TEXT, book TEXT, path TEXT UNIQUE NOT NULL, id TEXT UNIQUE NOT NULL,
+            PRIMARY KEY(project,book))""")
+        db.execute("INSERT OR IGNORE INTO gas_sources VALUES (?,?,?,?)",
+                   (project_id, sid or "", path, "source-" + secrets.token_hex(16)))
+        row = db.execute("SELECT id FROM gas_sources WHERE project=? AND book=? AND path=?",
+                         (project_id, sid or "", path)).fetchone()
+        if not row:
+            raise ValueError("GAS原本の登録先と一致しません．")
+        return row[0]
+
+
+def gas_receipt(folder, digest=None, originals=None, revealed_books=None):
+    """The last confirmed manifest, bound to its destination outside the shared tree.
+
+    originals: {file name: SHA-256 of the original bytes} the release was made from. Kept here,
+    never in the shared tree: a digest of a short file can be tested against guesses.
+    revealed_books: the spreadsheets shown in detail in that release. Stored beside the digests
+    in the same JSON record, so reproducing the share later needs no current setting and never
+    widens the set. Releases recorded before this field existed keep the plain digests record
+    and have no revealed set here.
+    """
+    path = os.path.normcase(str(folder.absolute()))
+    if digest is None:
+        # A plain read (verification): register nothing, create no home, file or table.
+        row = _readonly_row("gas_releases", "SELECT digest FROM gas_releases WHERE path=?", (path,))
+        return row[0] if row else None
+    with _registry() as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS gas_releases (path TEXT PRIMARY KEY, digest TEXT)")
+        db.execute("CREATE TABLE IF NOT EXISTS gas_originals (path TEXT PRIMARY KEY, files TEXT)")
+        db.execute("INSERT OR REPLACE INTO gas_releases VALUES (?,?)", (path, digest))
+        db.execute("DELETE FROM gas_originals WHERE path=?", (path,))
+        if originals is not None:
+            record = originals if revealed_books is None else {
+                "files": originals, "revealed_books": sorted(revealed_books)}
+            db.execute("INSERT INTO gas_originals VALUES (?,?)", (path, json.dumps(record)))
+        row = db.execute("SELECT digest FROM gas_releases WHERE path=?", (path,)).fetchone()
+        return row[0] if row else None
+
+
+class _InvalidRecordedBooks:
+    """Marker for a private GAS record whose revealed set must be refused, never read as old."""
+
+    def __repr__(self):
+        return "INVALID_RECORDED_BOOKS"
+
+
+INVALID_RECORDED_BOOKS = _InvalidRecordedBooks()
+
+
+def _gas_original_record(folder):
+    """The recorded originals for one shared folder, read without registering anything.
+
+    A missing registry, table or row is simply no record (None), exactly like an
+    empty registry; callers distinguish that from a malformed record themselves.
+    """
+    path = os.path.normcase(str(folder.absolute()))
+    row = _readonly_row("gas_originals", "SELECT files FROM gas_originals WHERE path=?", (path,))
+    return json.loads(row[0]) if row else None
+
+
+def gas_originals_and_books(folder):
+    """(original digests, recorded revealed books) from one read of the private record.
+
+    Only the current shape (``files`` plus a ``revealed_books`` list) carries a
+    revealed set. An old plain-digests record, a malformed record and a missing
+    record all return INVALID_RECORDED_BOOKS: the revealed set cannot be
+    guessed, so the share must be made again. Both values come from the same
+    read, at the same moment.
+    """
+    record = _gas_original_record(folder)
+    if isinstance(record, dict) and set(record) == {"files", "revealed_books"}:
+        books = record["revealed_books"]
+        return record["files"], books if isinstance(books, list) else INVALID_RECORDED_BOOKS
+    return record, INVALID_RECORDED_BOOKS
+
+
+def gas_originals(folder):
+    return gas_originals_and_books(folder)[0]
+
+
+def gas_disclosed_books(folder):
+    """The revealed set recorded at share time in this private record only.
+
+    An old-format, malformed or missing record returns INVALID_RECORDED_BOOKS;
+    callers must not treat it as an empty set or guess the revealed set.
+    """
+    return gas_originals_and_books(folder)[1]
+
+
+def reproduction_books(manifest, recorded):
+    """The books a candidate may show in detail: exactly the set recorded at share time.
+
+    ``recorded`` is the private share-time record for this release: a list for a
+    current-shape record (validated below), and anything else — the
+    INVALID_RECORDED_BOOKS marker for an old-format, malformed or missing
+    record — for a record that must be refused. The public manifest never lists
+    the books; it only carries the non-secret format identifier
+    ``REVEALED_BOOKS_FORMAT``. The two must agree: an old-format share has
+    no recorded set and cannot be reproduced without guessing the revealed
+    books, so it is refused and must be shared again. A recorded set is used
+    as-is: a current setting can neither widen nor narrow it, and no reference
+    detected later is added.
+    """
+    if (not isinstance(manifest, dict) or "revealed_books" in manifest
+            or manifest.get("revealed_books_format") != REVEALED_BOOKS_FORMAT
+            or not isinstance(recorded, list)
+            or not all(isinstance(book, str) and book for book in recorded)
+            or len(set(recorded)) != len(recorded)):
+        raise RecordRefused("共有時の開示記録が旧形式か一致しません．GASを再共有してください．",
+                            "gas_redaction_changed")
+    books = frozenset(recorded)
+    if manifest.get("disclosure") != "full" and books:
+        raise RecordRefused("共有時に開示した参照先と共有記録が一致しません．", "gas_redaction_changed")
+    return books
+
+
+def gas_release(project, label, release_id, folder, digest, state, *, expected=None, activate=False):
+    """Persist an immutable GAS generation and optionally make a PUBLISHED one current."""
+    if (expected, state, activate) not in {
+            (None, "READY", False), ("READY", "VISIBLE_UNCONFIRMED", False),
+            ("VISIBLE_UNCONFIRMED", "PUBLISHED", True)}:
+        raise ValueError("GASの共有状態を指定の状態に変更できません．")
+    identity = gas_project_id(project)
+    folder = projects.direct(Path(folder))
+    target = projects.project(project.name) / "sources" / projects.component(label) / "releases" / projects.component(release_id)
+    if folder.absolute() != target.absolute():
+        raise ValueError("GASの共有先が一致しません．")
+    path = os.path.normcase(str(folder.absolute()))
+    with _registry() as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS gas_release_generations (
+            project TEXT NOT NULL, label TEXT NOT NULL, release_id TEXT NOT NULL,
+            path TEXT NOT NULL, digest TEXT NOT NULL, state TEXT NOT NULL,
+            PRIMARY KEY(project,label,release_id))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS gas_active_releases (
+            project TEXT NOT NULL, label TEXT NOT NULL, release_id TEXT NOT NULL,
+            PRIMARY KEY(project,label))""")
+        with db:
+            if expected is None:
+                db.execute("BEGIN IMMEDIATE")
+                unresolved = db.execute("SELECT path,state FROM gas_release_generations "
+                                        "WHERE project=? AND label=? AND state!='PUBLISHED'", (identity, label))
+                if any(previous != "READY" or os.path.lexists(location) for location, previous in unresolved):
+                    raise ValueError("共有の結果が不明な版があります．管理者に照合を依頼してください．")
+                db.execute("INSERT INTO gas_release_generations VALUES (?,?,?,?,?,?)",
+                           (identity, label, release_id, path, digest, state))
+            else:
+                changed = db.execute("UPDATE gas_release_generations SET state=? WHERE project=? AND label=? "
+                                     "AND release_id=? AND state=? AND path=? AND digest=?",
+                                     (state, identity, label, release_id, expected, path, digest)).rowcount
+                if changed != 1:
+                    raise ValueError("GASの共有状態が変わりました．")
+            if activate:
+                if state != "PUBLISHED":
+                    raise ValueError("共有を確定する前の版は有効化できません．")
+                db.execute("INSERT INTO gas_active_releases VALUES (?,?,?) ON CONFLICT(project,label) "
+                           "DO UPDATE SET release_id=excluded.release_id", (identity, label, release_id))
+
+
+def active_gas_release(project, label):
+    """Return (folder, expected digest) from the active pointer, not a verified release.
+
+    The shared verification in spsheet_get.gas checks the independent receipt,
+    ledger and files. Keep a missing or inconsistent receipt distinct from a
+    genuinely absent pointer.
+
+    Read-only: an unregistered project or a missing registry simply has no active
+    release (None); nothing is created.
+    """
+    try:
+        identity = gas_project_id(project, create=False)
+    except ValueError:
+        return None
+    row = _readonly_row("gas_active_releases",
+                        "SELECT g.path,g.digest,g.state,a.release_id FROM gas_active_releases a "
+                        "LEFT JOIN gas_release_generations g USING(project,label,release_id) "
+                        "WHERE a.project=? AND a.label=?", (identity, label))
+    if not row:
+        return None
+    if row[2] != "PUBLISHED" or Path(row[0]).name != row[3]:
+        raise ValueError("共有したGASと共有記録が一致しません．")
+    return projects.direct(Path(row[0])), row[1]

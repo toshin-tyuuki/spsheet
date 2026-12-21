@@ -18,7 +18,7 @@ MAX_SEARCH_SUGGESTIONS = 12
 def build_parser(prog=None, *, kind=None) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=prog,
-        description="見出しの共有を依頼します．各範囲は1行に限ります．" if kind == "header" else
+        description="指定した行の値の共有を依頼します．各範囲は1行に限ります．" if kind == "header" else
                     "共有するセルの選択を人に依頼します．" if kind else
                     "共有するセルを画面で選んで保存します．IDを指定すると起動時にシートを読み込みます．",
     )
@@ -41,7 +41,7 @@ def build_parser(prog=None, *, kind=None) -> argparse.ArgumentParser:
                         help="提案内の一致セルを仮名化（部分一致・完全一致・正規表現）")
     parser.add_argument("--reason", default="", help=f"範囲を確認する理由（{MAX_REASON}文字まで）")
     parser.add_argument("--save-as", metavar="PATH",
-                        help="見出しのファイル名は自動で決まるため通常は指定しない（header-日時-乱数.json の形だけ受け付ける）"
+                        help="指定行の値のファイル名は自動で決まるため通常は指定しない（header-日時-乱数.json の形だけ受け付ける）"
                         if kind == "header" else "保存するファイル名の候補")
     if kind in ("cells", "header"):
         parser.add_argument("--verify", metavar="FILE",
@@ -124,6 +124,39 @@ def group_name(text: str) -> str:
     return name
 
 
+def search_condition_error(mode: str, query: str) -> str | None:
+    """Kind of an invalid search condition ("mode", "query" or "regex"), or None when valid."""
+    if mode not in SEARCH_MODES:
+        return "mode"
+    if not isinstance(query, str) or not 1 <= len(query) <= 200 or not query.isprintable():
+        return "query"
+    if mode == "正規表現":
+        try:
+            re.compile(query)
+        except (re.error, RecursionError, OverflowError):
+            return "regex"
+    return None
+
+
+def validate_search_suggestion(area, mode, query, columns) -> str | None:
+    """Validate one proposed search against the shared CLI/screen rules.
+
+    Returns the kind of the first invalid field ("area", "mode", "query",
+    "regex" or "columns"), or None. ``columns`` is the already-parsed tuple:
+    the CLI text parser rejects duplicate labels while parsing, so only the
+    tuple-level rules (count, item type, column range) are checked here.
+    """
+    if not isinstance(area, CellRange) or area.first_col != area.last_col or area.last_row > MAX_SEARCH_ROWS:
+        return "area"
+    kind = search_condition_error(mode, query)
+    if kind is not None:
+        return kind
+    if (not isinstance(columns, tuple) or len(columns) > MAX_SEARCH_COLUMNS
+            or any(type(col) is not int or not 1 <= col <= MAX_COLUMN for col in columns)):
+        return "columns"
+    return None
+
+
 class SuggestionError(ValueError):
     """A local validation message containing no supplied text."""
 
@@ -166,24 +199,28 @@ def suggestion_from_args(parser: argparse.ArgumentParser, args: argparse.Namespa
     if len(raw_searches) > MAX_SEARCH_SUGGESTIONS:
         fail(f"--search-suggest は{MAX_SEARCH_SUGGESTIONS}件までです")
     for index, (text, mode, query, columns) in enumerate(raw_searches, 1):
+        area = None
+        parsed_columns = None
         try:
             area = parse_range(text, max_cells=None)
         except ValueError:
-            fail(f"--search-suggest {index}件目のRANGEは，シート指定と単一列の有界なA1範囲（{MAX_SEARCH_ROWS:,}行以内）を確認してください")
-        if area.first_col != area.last_col or area.last_row > MAX_SEARCH_ROWS:
-            fail(f"--search-suggest {index}件目のRANGEは，シート指定と単一列の有界なA1範囲（{MAX_SEARCH_ROWS:,}行以内）を確認してください")
-        if mode not in SEARCH_MODES:
-            fail("--search-suggest のMODEは部分一致・完全一致・正規表現のいずれかを指定してください")
-        if not 1 <= len(query) <= 200 or not query.isprintable():
-            fail("--search-suggest のQUERYは印字可能な1〜200文字で指定してください")
-        if mode == "正規表現":
-            try:
-                re.compile(query)
-            except (re.error, RecursionError, OverflowError):
-                fail("--search-suggest の正規表現を確認してください")
+            pass
         try:
             parsed_columns = result_columns(columns)
         except ValueError:
+            pass
+        kind = validate_search_suggestion(area, mode, query, parsed_columns or ())
+        if parsed_columns is None and kind is None:
+            kind = "columns"
+        if kind == "area":
+            fail(f"--search-suggest {index}件目のRANGEは，シート指定と単一列の有界なA1範囲（{MAX_SEARCH_ROWS:,}行以内）を確認してください")
+        if kind == "mode":
+            fail("--search-suggest のMODEは部分一致・完全一致・正規表現のいずれかを指定してください")
+        if kind == "query":
+            fail("--search-suggest のQUERYは印字可能な1〜200文字で指定してください")
+        if kind == "regex":
+            fail("--search-suggest の正規表現を確認してください")
+        if kind == "columns":
             fail(f"--search-suggest {index}件目のCOLUMNSはカンマ区切りの列（大文字A〜ZZZ，重複なし，{MAX_SEARCH_COLUMNS}列まで）を確認してください")
         search_suggestions.append(SearchSuggestion(area, mode, query, parsed_columns))
     reason = re.sub(r"\s+", " ", args.reason).strip()
@@ -218,14 +255,11 @@ def suggestion_from_args(parser: argparse.ArgumentParser, args: argparse.Namespa
                         fail("同じセルに異なる仮名グループは指定できません")
             if condition:
                 mode, query = condition
-                if (mode not in ("部分一致", "完全一致", "正規表現")
-                        or not 1 <= len(query) <= 200 or not query.isprintable()):
+                kind = search_condition_error(mode, query)
+                if kind in ("mode", "query"):
                     fail("--mask-if は部分一致・完全一致・正規表現と1〜200文字の検索語を指定してください")
-                if mode == "正規表現":
-                    try:
-                        re.compile(query)
-                    except (re.error, RecursionError, OverflowError):
-                        fail("--mask-if の正規表現を確認してください")
+                if kind == "regex":
+                    fail("--mask-if の正規表現を確認してください")
                 rules.append((area, name, mode, query))
             elif (area, name) not in groups:
                 groups.append((area, name))

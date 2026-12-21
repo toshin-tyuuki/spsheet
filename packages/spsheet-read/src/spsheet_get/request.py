@@ -22,7 +22,8 @@ def main(argv, prog):
     if {"-h", "--help"}.intersection(options):
         execution.request_parser(kind, prog).print_help()
         return 0
-    return _submit(kind, rest)
+    result = _submit(kind, rest)
+    return result.code if isinstance(result, outcome.Outcome) else result
 
 
 def _read_hint(kind, message):
@@ -40,6 +41,8 @@ def _read_hint(kind, message):
         ("--search-suggest", "--search-suggest は範囲・MODE・検索語・列を指定してください．範囲と列の形式も確認してください．"),
         ("範囲", "header と cells には --project，--id，--suggest が必要です．範囲と理由の形式も確認してください．"),
         ("--standalone", "gas には --project と，--id または --standalone の一方が必要です．"),
+        ("--request-detail", "--request-detail には --reason で理由を指定してください．"),
+        ("--reason", "--reason は改行のない1～600文字で指定してください．"),
         ("--reviewed-cells", "--reviewed-cells には案件の shared/ 内のファイル名を指定してください．"),
         ("共有ファイル", "--reviewed-cells には案件の shared/ 内のファイル名を指定してください．"),
         ("unrecognized arguments", f"{kind} で使えない引数が指定されています．--help で引数を確認してください．"),
@@ -57,17 +60,17 @@ def _submit(kind, rest):
     if kind not in execution.KINDS:
         hint = "依頼の種類は structure，header，cells，gas のいずれかを指定してください．"
         print(hint, file=sys.stderr)
-        return outcome.finish(outcome.Outcome("invalid", reason="read_arguments_invalid",
-                                              stage="prepare", hint=hint))
+        return outcome.Outcome("invalid", reason="read_arguments_invalid",
+                               stage="prepare", hint=hint)
     try:
         _sid, args = execution.read_request(kind, rest)
     except execution.Rejected as exc:
         print(exc, file=sys.stderr)
         if exc.reason == "local_io":
-            return outcome.finish(outcome.Outcome("invalid", reason="local_io", stage="prepare"))
-        return outcome.finish(outcome.Outcome("invalid", reason="read_arguments_invalid",
-                                              stage="prepare", hint=(str(exc) if isinstance(exc.__cause__, cell_args.SuggestionError)
-                                                                    else _read_hint(kind, str(exc)))))
+            return outcome.Outcome("invalid", reason="local_io", stage="prepare")
+        return outcome.Outcome("invalid", reason="read_arguments_invalid",
+                               stage="prepare", hint=(str(exc) if isinstance(exc.__cause__, cell_args.SuggestionError)
+                                                      else _read_hint(kind, str(exc))))
     if receiver.enabled():
         return receiver.submit({"read": kind, "args": rest}, proposals=getattr(args, "ranges", ()))
     return execution.run(kind, args)

@@ -19,10 +19,12 @@ from spsheet_get import (
     execution,
     redact,
     review_cells,
+    review_cells_logic,
     review_output,
     show,
     structure,
 )
+from spsheet_get.cell_fetch import candidates_from_response
 from spsheet_get.cell_selection import (
     Candidate,
     CellRange,
@@ -125,7 +127,7 @@ class CellSelectionAndGridFixesTest(unittest.TestCase):
                 }],
             }],
         }
-        cands = review_cells.candidates_from_response(resp, req, expected_gid=0)
+        cands = candidates_from_response(resp, req, expected_gid=0)
         self.assertEqual(cands[0].source, "formula")
         self.assertEqual(cands[0].value_type, "uncalculated")
         self.assertFalse(cands[0].selectable)
@@ -135,7 +137,7 @@ class CellSelectionAndGridFixesTest(unittest.TestCase):
         store.reset(SID, ["S"], epoch="e1", sheet_ids={"S": 0})
         store.update(req, cands)
         store.mark_loaded(req)
-        issues = review_cells.proposal_issues(store, (req,), {"S": (10, 10)})
+        issues = review_cells_logic.proposal_issues(store, (req,), {"S": (10, 10)})
         self.assertTrue(any("未計算 1 件" in line and "空欄 1 件" in line for line in issues))
 
     def test_missing_or_empty_data_field_is_rejected_not_treated_as_blank(self):
@@ -152,7 +154,7 @@ class CellSelectionAndGridFixesTest(unittest.TestCase):
         store.reset(SID, ["S"], epoch="e1", sheet_ids={"S": 0})
         areas = (CellRange("S", 1, 1, 3, 3), CellRange("Missing", 1, 1, 1, 1))
         bounds = {"S": (2, 2)}
-        keys = review_cells.denial_candidates(store, areas, bounds)
+        keys = review_cells_logic.denial_candidates(store, areas, bounds)
         self.assertEqual(keys, [("S", 1, 1), ("S", 1, 2), ("S", 2, 1), ("S", 2, 2)])
 
     def test_real_tk_uncalculated_detail_and_blank_undo_redo(self):
@@ -197,6 +199,26 @@ class ProvenanceVerifyAndSheetIdTest(OfflineProject):
         super().setUp()
         self.reader = self.enterContext(patch("spsheet_core.google.reader"))
         self.store = self.history()
+
+    def _publish_provenance(self, name="prov.json"):
+        store = SelectionStore()
+        store.reset(SID, ["明細"], epoch="1", sheet_ids={"明細": 42})
+        box = CellRange("明細", 1, 1, 1, 2)
+        store.update(box, [
+            Candidate("明細", "A1", "input", "string", "secret-person", "secret-person"),
+            Candidate("明細", "B1", "input", "number", 100, "100"),
+        ])
+        store.mark_loaded(box)
+        store.set_selected([("明細", 1, 1), ("明細", 1, 2)], True)
+        store.apply_groups({("明細", 1, 1): "氏名"})
+        payload = store.payload()
+        with patch.object(execution, "_review_cells", return_value={"ok": True, "release": (payload, name)}):
+            code = cli.main(["request", "cells", "--project", "demo", "--id", SID, "--suggest", "'明細'!A1:B1"])
+        self.assertEqual(code, 0)
+        for stream in (self.out, self.err):
+            stream.seek(0)
+            stream.truncate(0)
+        return payload
 
     def test_v2_cell_provenance_and_independent_verify_for_cells_and_header(self):
         # Publish a v2 cells payload with sheet_id, observed_period, masking provenance.
@@ -279,9 +301,40 @@ class ProvenanceVerifyAndSheetIdTest(OfflineProject):
         with self.assertRaisesRegex(ValueError, "invalid shape"):
             structure.parse_reviewed_cells_document(path.read_bytes(), SID)
 
+    def test_verify_of_unshared_project_registers_nothing(self):
+        # History attempts are recorded as before, but verification itself must
+        # not create the release registry, pseudonym key/index or marker file.
+        code = cli.main(["request", "cells", "--project", "demo", "--id", SID,
+                         "--verify", "never.json", "--result-format=json"])
+        self.assertEqual(code, 1)
+        code = cli.main(["request", "gas", "--project", "demo", "--id", SID,
+                         "--verify", "--result-format=json"])
+        self.assertEqual(code, 1)
+        self.reader.assert_not_called()
+        self.assertFalse((self.home / "releases.sqlite").exists())
+        self.assertFalse((self.project / cell_exports.PROJECT_ID_FILE).exists())
+
+    def test_forbidden_setting_allows_verify_but_blocks_new_share(self):
+        self._publish_provenance()
+        self.store.update(SID, {"cells": ("禁止", 0)})
+        code = cli.main(["request", "cells", "--project", "demo", "--id", SID,
+                         "--verify", "prov.json", "--result-format=json"])
+        self.assertEqual(code, 0)
+        res = json.loads(self.out.getvalue().strip().splitlines()[-1])
+        self.assertEqual(res["status"], "verified")
+        for stream in (self.out, self.err):
+            stream.seek(0)
+            stream.truncate(0)
+        with patch.object(execution, "_review_cells") as review:
+            code = cli.main(["request", "cells", "--project", "demo", "--id", SID,
+                             "--suggest", "'明細'!A1:B1", "--result-format=json"])
+        self.assertEqual(code, 1)
+        review.assert_not_called()
+        self.assertEqual([p.name for p in (self.project / "shared").iterdir()], ["prov.json"])
+
     def test_limited_disclosure_sheet_id_header_and_cells_never_leak_real_sheet_name(self):
         secret_title = "極秘シート_人事給与"
-        self.store.update(SID, {"header": ("許可", 0)}, disclosure="limited", headers=[(42, 1, 1, 2)])
+        self.store.update(SID, {"header": ("許可", 0)}, headers=[(42, 1, 1, 2)])
         props = {"title": secret_title, "sheetType": "GRID", "sheetId": 42,
                  "gridProperties": {"rowCount": 5, "columnCount": 3}}
         metadata = {"spreadsheetId": SID, "properties": {"title": "極秘ブック"}, "sheets": [{"properties": props}]}
@@ -359,6 +412,70 @@ class ProvenanceVerifyAndSheetIdTest(OfflineProject):
         cells_doc = json.loads(cells_file.read_text(encoding="utf-8"))
         self.assertEqual(cells_doc["cells"][0]["sheet"], header_doc["cells"][0]["sheet"])
         self.assertEqual(cells_doc["cells"][0]["sheet_id"], 42)
+
+
+    def _limited_header_mocks(self, secret_title):
+        props = {"title": secret_title, "sheetType": "GRID", "sheetId": 42,
+                 "gridProperties": {"rowCount": 5, "columnCount": 3}}
+        metadata = {"spreadsheetId": SID, "properties": {"title": "極秘ブック"}, "sheets": [{"properties": props}]}
+        values = {"spreadsheetId": SID, "sheets": [{"properties": props, "data": [{"startRow": 0, "startColumn": 0,
+            "rowData": [{"values": [
+                {"userEnteredValue": {"stringValue": "項目A"}},
+                {"userEnteredValue": {"stringValue": "項目B"}},
+            ]}]}]}]}
+        return metadata, values
+
+    def test_automatic_header_share_persists_sheet_pseudonym_index(self):
+        secret_title = "極秘シート_人事給与"
+        self.store.update(SID, {"header": ("許可", 0)}, headers=[(42, 1, 1, 2)])
+        self.reader.return_value.http_client.fetch_sheet_metadata.side_effect = list(
+            self._limited_header_mocks(secret_title))
+        code = cli.main(["request", "header", "--project", "demo", "--id", SID,
+                         "--suggest", "sheet_id:42!A1:B1", "--result-format=json"])
+        self.assertEqual(code, 0)
+        res = json.loads(self.out.getvalue().strip().splitlines()[-1])
+        header_doc = json.loads((self.project / res["public_artifact_ref"]["locator"]).read_text(encoding="utf-8"))
+        # A fresh read-only load (another process) resolves the same label from the saved index.
+        fresh = cell_exports.project_pseudonyms(self.project, create=False)
+        self.assertEqual(fresh.sheet(SID, secret_title), header_doc["cells"][0]["sheet"])
+        self.assertFalse(fresh.sheet(SID, secret_title).startswith("〈未解決シート_"))
+
+    def test_manual_share_persists_sheet_pseudonym_index(self):
+        probe = tk_root()  # SkipTest when Tk is unavailable
+        probe.destroy()
+        secret_title = "極秘シート_人事給与"
+        self.store.update(SID, {"header": ("許可", 0)}, headers=[(42, 1, 1, 2)])
+        fetch = self.reader.return_value.http_client.fetch_sheet_metadata
+        fetch.side_effect = list(self._limited_header_mocks(secret_title))
+        original = review_cells.CellReview
+        errors = []
+
+        def drive(root, **kwargs):
+            app = original(root, **kwargs)
+            close_on_failure(root, errors)
+
+            def step():
+                if not app.sheets or not app.store.is_loaded(secret_title, 1, 1):
+                    root.after(25, step)  # close_on_failure bounds the wait
+                    return
+                app.approve_suggestion()
+                with patch.object(app, "confirm_values", return_value="share"):
+                    app.save()
+            root.after(25, step)
+            return app
+
+        try:
+            with patch.object(review_cells, "CellReview", drive):
+                code = cli.main(["request", "cells", "--project", "demo", "--id", SID,
+                                 "--suggest", "sheet_id:42!A1:B1", "--result-format=json"])
+        finally:
+            raise_first(errors)
+        self.assertEqual(code, 0)
+        res = json.loads(self.out.getvalue().strip().splitlines()[-1])
+        cells_doc = json.loads((self.project / res["public_artifact_ref"]["locator"]).read_text(encoding="utf-8"))
+        fresh = cell_exports.project_pseudonyms(self.project, create=False)
+        self.assertEqual(fresh.sheet(SID, secret_title), cells_doc["cells"][0]["sheet"])
+        self.assertFalse(fresh.sheet(SID, secret_title).startswith("〈未解決シート_"))
 
 
 class RichStructureShowAndFormatFilterTest(unittest.TestCase):

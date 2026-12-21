@@ -1,7 +1,8 @@
 """Mask credentials and business text in Apps Script sources while keeping their structure.
 
 Pure: the caller supplies the source text, the project's pseudonyms and the spreadsheet the
-script is bound to. Nothing here reads files, the network or the executor's settings.
+script is bound to. Nothing here reads files or the network; the book containers alone ask the
+caller's store for a book's stored limit or policy revision.
 
 Policy, from most to least strict:
 - Credentials are hidden at every disclosure level: known token formats, high-entropy strings,
@@ -108,19 +109,77 @@ class Context:
     pseudonyms: object            # redact.Pseudonyms
     disclosure: str               # "limited" or "full"
     bound: str | None = None      # the container spreadsheet's ID; None for a standalone script
-    # Spreadsheets whose stored limit allows detailed disclosure. A reference to any other
-    # spreadsheet, or to one that cannot be determined, keeps its label even in "full".
+    # Spreadsheets allowed detailed disclosure for this run: the books the person selected in
+    # the preview, or the set recorded when an earlier release was shared. A reference to any
+    # other spreadsheet, or to one that cannot be determined, keeps its label even in "full".
     full_books: object = None     # a container: book in full_books; None means only the bound spreadsheet
     revealed: set = field(default_factory=set)  # spreadsheets shown in detail, to recheck before saving
+    seen: set = field(default_factory=set)      # every spreadsheet a reference resolved to, shown or not
+    # Books revealed while processing the current file; process() resets this per file so
+    # each file records what it actually showed, whichever file showed a book first.
+    file_revealed: set = field(default_factory=set, repr=False)
+    # Optional revision sink (BookRevisions): a book is observed when it is actually
+    # shown in detail, never by the disclosure decision alone. Callers recheck the
+    # observed revisions before publishing or exporting.
+    revisions: object = field(default=None, repr=False)
 
     def reveals(self, book) -> bool:
+        if isinstance(book, str) and book:
+            self.seen.add(book)
         if self.disclosure != "full" or book is None:
             return False
         allowed = self.full_books if self.full_books is not None else {self.bound}
-        if book in allowed:
+        decide = allowed.allows if hasattr(allowed, "allows") else lambda candidate: candidate in allowed
+        if decide(book):
+            if self.revisions is not None:
+                self.revisions.observe(book)
             self.revealed.add(book)
+            self.file_revealed.add(book)
             return True
         return False
+
+
+class SelectedBooks:
+    """The spreadsheets the person picked for detailed disclosure in this preview.
+
+    ``books`` is the live selection: the preview adds a book when it is checked and removes it
+    when unchecked, and every reload re-decides from the same set. This is only the disclosure
+    decision -- ``allows``/``in`` never observes a policy revision. A caller that also needs
+    the recheck hands its ``BookRevisions`` sink to the processing context instead
+    (``prepare`` forwards the ``revisions`` kept here, for compatibility), so a book is
+    observed when it is actually shown in detail and a change before publishing or
+    exporting can be refused.
+    """
+
+    def __init__(self, books=(), revisions=None):
+        self.books = set(books)
+        self.revisions = revisions
+
+    def allows(self, book):
+        return isinstance(book, str) and book in self.books
+
+    def __contains__(self, book):
+        return self.allows(book)
+
+
+class BookRevisions:
+    """The policy revision first observed for each referenced spreadsheet.
+
+    Recording revisions is separate from deciding disclosure: the processing
+    context observes a book when it actually shows it in detail, and before
+    publishing or exporting the recorded revisions are compared with the
+    current ones -- a change stops the operation.
+    """
+
+    def __init__(self, store):
+        self.store = store
+        self.versions = {}
+
+    def observe(self, book):
+        self.versions.setdefault(book, self.store.policy_revision(book))
+
+    def changed(self, books):
+        return any(self.versions.get(book) != self.store.policy_revision(book) for book in books)
 
 
 @dataclass
@@ -134,6 +193,9 @@ class Result:
     pieces: list | None = None
     # label -> the original values it stands for, so a proposed change can reuse a label.
     aliases: dict = field(default_factory=dict)
+    # Spreadsheets shown in detail while processing this file, recorded independently of
+    # other files. The share-time set is the union over the files actually shared.
+    revealed: frozenset = frozenset()
 
 
 def entropy(value: str) -> float:
@@ -1074,15 +1136,18 @@ def process(files: dict[str, str], context: Context) -> list[Result]:
                     scripts.collect(tree.root_node)
     results = []
     for name, source in files.items():
+        context.file_revealed.clear()
         if len(source) > LIMIT:
-            results.append(Result(name, None, "大きすぎるため，本文を共有しません．"))
+            result = Result(name, None, "大きすぎるため，本文を共有しません．")
         elif name in trees:
             tree, data = trees[name]
-            results.append(script(name, source, scripts, tree, data))
+            result = script(name, source, scripts, tree, data)
         elif name.lower().endswith((".html", ".htm")):
-            results.append(html(name, source, scripts))
+            result = html(name, source, scripts)
         elif name.rsplit("/", 1)[-1] == "appsscript.json":
-            results.append(manifest(name, source, context))
+            result = manifest(name, source, context)
         else:
-            results.append(Result(name, None, "対象外のファイルです．"))
+            result = Result(name, None, "対象外のファイルです．")
+        result.revealed = frozenset(context.file_revealed)
+        results.append(result)
     return results
