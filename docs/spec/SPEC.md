@@ -213,11 +213,11 @@ spsheet の機能を変更するときは，次の経路に沿って呼び出し
 | 共有形式・仮名 |〔コード: read/redact.py → read/cell_selection.py → read/cell_exports.py → write/changes.py，auto/cli.py〕| 形式の版，決定的仮名と移出入（読み取り専用解決・非上書き），ブック，ハッシュ，照合用範囲 |
 | 案件・ローカル保存先 |〔コード: core/projects.py → core/access.py，read/publication.py，read/cell_exports.py，read/gas.py〕| 案件内のリンク拒否，履歴・ロック・ログのハードリンク拒否，配置先とGAS取込先のパス検査 |
 | AI操作の実行前判定 |〔コード: core/guard.py → core/guard_syntax.py，core/protection.py〕| イベント解釈，構文解析，保護パス・人専用操作の拒否，判定不能時の拒否，モード別の境界，棚卸しコマンドの実行と棚卸しモジュールのインライン実行（両モード），既定名の結果ファイル・認証情報の拒否（フック検査の範囲）．依頼引数（`--reason`，`--request-detail`）の表が実装と一致するか |
-| 変更案の操作・却下 |〔コード: write/changes.py → write/engine.py → write/sheet_review.py → write/approval.py → core/google.py，auto/cli.py〕| 権限分類，承認単位（グループと照合キーはロック外で準備し，送信直前はDBを再照合），却下記録，送信内容，応答検査．Sheetsの却下は，確認後に下部ボタンでは選択中の変更だけ・行ボタンではその変更だけを対象に記録し，確認をやめれば却下もAIへのメッセージも記録しないか．列18,278・ブック総セル1,000万をバックアップ複製込みの送信順に検査し，バックアップ名が既存タブ・提案の新規タブと衝突しないか，確認表示まで同じコンパイル結果を使うか（`tests/test_sheets_write_audit.py`） |
+| 変更案の操作・却下 |〔コード: write/changes.py → write/engine.py → write/sheet_review.py → write/approval.py → core/google.py，auto/cli.py〕| 権限分類，承認単位（グループと照合キーはロック外で準備し，送信直前はDBを再照合），却下記録，送信内容，応答検査．Sheetsの却下は，確認後に下部ボタンでは選択中の変更だけ・行ボタンではその変更だけを対象に記録し，確認をやめれば却下もAIへのメッセージも記録しないか．列18,278・ブック総セル1,000万をバックアップ複製込みの送信順に検査し，バックアップ名が既存タブ・提案の新規タブと衝突しないか，確認表示まで同じコンパイル結果を使うか．既存値は用途に必要な項目だけを保持し，送信直前の照合は生の取得値から作る固定長のダイジェストで行い，保持しない項目の変化も検出するか（`tests/test_sheets_write_audit.py`） |
 | GAS共有時のファイル形式 |〔コード: read/gas.py → read/gas_redact.py，read/gas_records.py → write/gas.py〕| 部分共有，共有した版と原本の対応，却下記録，候補の配置結果．変更案の受理時に共有元と仮名生成情報を読み取り専用で照合し，未共有なら登録を作らず拒否するか．共有時に詳細表示したブックの集合は実行側の非公開記録にだけ保存し，共有manifestには形式識別子だけを置くか．形式識別子と記録が一致しない場合や旧形式の共有は，開示範囲を推測せず止めて再共有を求めるか．確認開始から候補確定まで，詳細表示した参照先の設定版の変化で止まるか．候補の実体と記録用ハッシュを同じ生成結果から作り，配置の失敗・結果不明時は既存の配置と復旧用の複製を残すか．静的テンプレートも通常の文字列と同じ開示判定を使うか |
 | セル確認・構造開示 |〔コード: read/cell_fetch.py，read/cell_search.py，read/cell_search_panel.py，read/cell_selection.py，read/review_cells_logic.py → read/review_cells.py，read/execution.py，read/structure_disclosure.py〕| 可視範囲を覆うタイルを検索・先読みより先に読むか，検索提案は共有候補を変えず一致行の指定列だけを通常の選択経路で追加するか，一括追加中の値更新でも提案座標の仮名化を保つか，取得と開示画面がTk非依存でimportできるか（`tests/test_cell_review_headless.py`） |
 | 確認画面の終了操作 |〔コード: core/task_shell.py，core/feedback.py → read/structure_disclosure.py，read/review_cells.py，read/gas.py，write/cli.py，write/gas.py，core/permissions.py〕| Esc・×・見送りで失われる入力や選択があれば1回だけ確認し（既定はキャンセル），確定後は確認しないか．モーダルな子画面の表示中は Esc を子画面に任せ，補助ウィンドウ（`mark_modeless`）は対象外か．見送りでは「AIへのメッセージ」を送信するため破棄対象に数えないか |
-| 管理画面の読取 |〔コード: core/management_reads.py，auto/dashboard_data.py → auto/cli.py，core/access.py，core/permissions.py〕| 一覧・許可・却下理由を一括取得し，履歴検索で行ごとに理由を問い合わせないか．タイトル更新で選択とページを保つか．履歴の一覧は件数を載せず，詳細では種類ごとに件数を示すか（承認前の予約は「提案 N件・承認記録なし」と読む）．「結果不明」の絞り込みは結果不明だけを示し，見送り・禁止・停止と分けるか．完全な生成IDだけを完全一致で検索するか．照合を別ワーカーで実行し，実行中は状態を表示して再実行を止めるか |
+| 管理画面の読取 |〔コード: core/management_reads.py，auto/dashboard_data.py → auto/cli.py，core/access.py，core/permissions.py〕| 一覧・許可・却下理由を一括取得し，履歴検索で行ごとに理由を問い合わせないか．タイトル更新で選択とページを保つか．履歴の一覧は件数を載せず，詳細では種類ごとに件数を示すか（承認前の予約は「提案 N件・承認記録なし」と読む）．「結果不明」の絞り込みは結果不明だけを示し，見送り・禁止・停止と分けるか．完全な生成IDだけを完全一致で検索し，部分一致の検索と提案ファイルの探索は別ワーカーで行って古い結果を捨てるか．照合は反映を確かめた場合だけ自動記録するか．照合を別ワーカーで実行し，実行中は状態を表示して再実行を止めるか |
 | 履歴DBの移行 |〔コード: scripts/migrate_history.py → core/access.py，write/engine.py〕| v5・v6・移行前のv7から現行形式へ一発で移し，補助表と既存行を保ち，変換できない記録があれば元のDBを変えずに止めるか，再実行しても安全か |
 
 ## 9. モジュール詳細
@@ -235,7 +235,7 @@ spsheet の各分冊では，入力から出力までの処理，異常時の挙
 
 spsheet が人に確認を求める画面は，依頼の種類と許可設定によって変わる．〔コード: read/execution.py，write/cli.py，write/gas.py，auto/cli.py〕
 
-各確認画面は，対象ファイルの直下にAIの依頼理由を独立して示す（理由がなければ欄を出さない）．長い理由は折り返して数行で畳み，全文を開ける．選択肢が少ない設定は常に見える切替ボタンで示し，選択中を塗りで区別する．Esc・×・見送りで失われる入力や選択があれば確認を1回だけ出す（既定はキャンセル，確定後は出さない）．〔コード: core/review_frame.py の reason_block，core/review_style.py の segmented_choice，core/task_shell.py の unsaved_items・confirm_discard〕
+各確認画面は，対象ファイルの直下にAIの依頼理由を独立して示す（理由がなければ欄を出さない）．長い理由は折り返して数行で畳み，全文を開ける．選択肢が少ない設定は常に見える切替ボタンで示し，選択中を塗りで区別する．Esc・×・見送りで失われる入力や選択があれば確認を1回だけ出す（既定はキャンセル，確定後は出さない）．見た目は共通部品にそろえる．文字は4段階（補足9pt，本文10pt，小見出し12pt，見出し16pt）の名前付きフォント，子画面の背景は本体と同じ色，一覧と複数行の欄は共通の `listbox`・`text_box` を使う．ボタンは1画面に確定ボタン1つだけを主ボタンとし，補助の強調と危険操作は別の色で示す．操作の補足はツールチップ（`Esc` を妨げない）に置き，安全上の注意は常時表示する．〔コード: core/review_frame.py の reason_block，core/review_style.py の segmented_choice・named_font・listbox・text_box・tooltip・control_clip_issues，core/task_shell.py の unsaved_items・confirm_discard〕
 
 ```mermaid
 flowchart LR
@@ -282,7 +282,7 @@ spsheet が依頼を受け付けてから結果を返すまでの判定条件を
 | BR-013 | 自動適用 | 手動確認を要する変更（既存タブ書式等，複製・表示切替・タブ色，数式，上書き，追加バックアップ等）は自動で送らない | 禁止は停止，差分なしは送信省略，その他は確認 | 実行側・許可DB |〔コード: write/engine.py，write/approval.py〕|
 | BR-014 | 削除の選択 | 既存タブの削除・消去を含む変更は初期未選択とし，人が明示選択したものだけを送る | 未選択の変更は送信対象外．空選択は拒否 | 選択処理・コード |〔コード: write/changes.py〕|
 | BR-016 | 承認の一致 | 同じタブIDで現状を再取得し，承認したチケット（変更案・選択と順序・観測状態・表示・警告・削除影響・送信内容）と一致するものだけを送る | 差異の種類を返し未送信で停止 | 実行側・コード |〔コード: write/approval.py，write/sheet_review.py〕|
-| BR-017 | 重複防止 | 同じ変更・追記の二重送信を防ぎ，拒否後・未適用確認後の再確認や追記の再入力では履歴・元提案との一致を照合する | 既存の予約がある場合・結果不明・不一致の場合は停止 | 実行側・履歴DB |〔コード: write/engine.py，write/cli.py，auto/cli.py〕|
+| BR-017 | 重複防止 | 同じ変更・追記の二重送信を防ぎ，拒否後・未適用確認後の再確認では履歴・元提案との一致を照合する．適用済みと同じ内容の追記は，確認画面で人が今回だけ許可したときだけ再入力できる | 既存の予約がある場合・結果不明（追記の許可は出せない）・不一致の場合は停止 | 実行側・履歴DB |〔コード: write/engine.py，write/cli.py，auto/cli.py〕|
 | BR-018 | 送信結果の断定と保持 | 明示的な拒否と確認できた応答のみ未適用と断定し，対象・件数・操作応答がすべて一致した場合のみ適用済みとする．結果が確定した後は，例外・中断・不正な補足（`feedback`）が起きても確定結果と再送案内（`safe_next`）を変えない | 送信後に断定できなければ結果不明とし自動再送しない．確定後の不正な補足は記録して結果に付けない | 通信・実行側・結果出力 |〔コード: core/google.py，write/engine.py，core/outcome.py，auto/server.py，core/receiver.py〕|
 | BR-019 | GAS候補の出力 | 確認した選択と共有した版が一致するものだけを非公開の候補に出力し，原本と共有した版は変更しない | 不一致なら配置前に停止．配置不明なら照合 | 実行側・履歴DB |〔コード: write/gas.py，core/access.py〕|
 | BR-020 | 実行方式の固定 | 受信プロセスを使う設定では，送信端末から直接接続へ切り替えず，互換性・上限確認に通った依頼のみ転送する | 無効値・上限超過・非互換・接続失敗で実行依頼を送らない | 転送部・環境設定 |〔コード: core/receiver.py，core/google.py〕|
