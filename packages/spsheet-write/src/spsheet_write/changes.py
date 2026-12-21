@@ -722,14 +722,34 @@ def _merged_chart_spec(found_spec, built_spec, kind):
     for key, value in old_body.items():
         if key not in body and key != "fields":
             body[key] = copy.deepcopy(value)
+    # headerCount is not decided by the proposal (chart() always builds 1),
+    # so an existing count survives the rebuild, and an unspecified one
+    # stays unspecified instead of gaining the built default.
+    if "headerCount" in old_body:
+        body["headerCount"] = copy.deepcopy(old_body["headerCount"])
+    else:
+        body.pop("headerCount", None)
     for key in ("domains", "series"):
         fresh, stale = body.get(key), old_body.get(key)
-        if isinstance(fresh, list) and isinstance(stale, list) and len(fresh) == len(stale):
+        if isinstance(fresh, list) and isinstance(stale, list):
+            # Carry extras positionally even when the count changed: the
+            # surviving series keep their settings, and the caller reports
+            # the series that disappear instead of dropping them silently.
             for new_entry, old_entry in zip(fresh, stale):
                 if isinstance(new_entry, dict) and isinstance(old_entry, dict):
                     for extra, value in old_entry.items():
                         if extra not in new_entry and extra != "fields":
                             new_entry[extra] = copy.deepcopy(value)
+                    # A COMBO series type is not decided by the proposal
+                    # (chart() defaults to COLUMN then LINE), so keep the
+                    # existing type of the series at the same position; an
+                    # unspecified type stays unspecified instead of gaining
+                    # the built default.
+                    if key == "series" and kind == "COMBO":
+                        if "type" in old_entry:
+                            new_entry["type"] = copy.deepcopy(old_entry["type"])
+                        else:
+                            new_entry.pop("type", None)
                     for nested in ("domain", "series"):
                         carry_chart_data(new_entry.get(nested), old_entry.get(nested))
     if kind_key == "pieChart":
@@ -738,6 +758,121 @@ def _merged_chart_spec(found_spec, built_spec, kind):
     result[kind_key] = body
     result["title"] = built_spec["title"]
     return result
+
+
+def _chart_series_count(spec, kind_key):
+    body = spec.get(kind_key) if isinstance(spec, dict) else None
+    if not isinstance(body, dict):
+        return None
+    if kind_key == "pieChart":
+        return 1
+    series = body.get("series")
+    return len(series) if isinstance(series, list) else None
+
+
+def _chart_data_nodes(spec, kind_key):
+    """ChartData nodes of a spec body in built order, or None if unreadable."""
+    body = spec.get(kind_key) if isinstance(spec, dict) else None
+    if not isinstance(body, dict):
+        return None
+    if kind_key == "pieChart":
+        return [body.get("domain"), body.get("pieSeries")]
+    if kind_key == "histogramChart":
+        series = body.get("series")
+        if series is None:
+            return []
+        if not isinstance(series, list):
+            return None
+        return [entry.get("series") if isinstance(entry, dict) else None for entry in series]
+    domains, series = body.get("domains"), body.get("series")
+    if (domains is not None and not isinstance(domains, list)) \
+            or (series is not None and not isinstance(series, list)):
+        return None
+    return ([entry.get("domain") if isinstance(entry, dict) else None for entry in domains or []]
+            + [entry.get("series") if isinstance(entry, dict) else None for entry in series or []])
+
+
+def _normalized_chart_source(node, gid):
+    """The single source of one ChartData node on gid, normalized, or None."""
+    if not isinstance(node, dict):
+        return None
+    source_range = node.get("sourceRange")
+    if not isinstance(source_range, dict):
+        return None
+    sources = source_range.get("sources")
+    if not isinstance(sources, list) or len(sources) != 1:
+        return None
+    source = sources[0]
+    if not isinstance(source, dict) or set(source) - {"sheetId", "startRowIndex", "endRowIndex",
+                                                      "startColumnIndex", "endColumnIndex"}:
+        return None
+    values = {}
+    # An omitted sheetId means sheet 0 (as elsewhere in this module), never
+    # the chart's own sheet: on a non-zero sheet that would misread a
+    # reference to sheet 0 as a same-sheet reference.
+    for key, default in (("sheetId", 0), ("startRowIndex", 0), ("startColumnIndex", 0)):
+        value = source.get(key, default)
+        if type(value) is not int or value < 0:
+            return None
+        values[key] = value
+    for key in ("endRowIndex", "endColumnIndex"):
+        value = source.get(key)
+        if type(value) is not int or value < 0:
+            return None
+        values[key] = value
+    if values["sheetId"] != gid \
+            or not values["startRowIndex"] < values["endRowIndex"] \
+            or not values["startColumnIndex"] < values["endColumnIndex"]:
+        return None
+    return values
+
+
+def _check_chart_sources_expressible(old_spec, kind, gid):
+    """Reject existing references the single proposed range cannot represent.
+
+    Cross-tab, multi-range, gapped or role-swapped references would otherwise
+    be silently replaced by slices of the proposed rectangle while the
+    bounding box is displayed as the current range. A spec whose references
+    cannot be read at all -- a basicChart without exactly one domain or at
+    least one series, a pie/histogram without its data, any node without a
+    well-formed single sourceRange, or no sourceRange anywhere -- is
+    rejected for manual review instead of being silently replaced.
+    """
+    kind_key = _chart_kind_key(kind)
+    body = old_spec.get(kind_key) if isinstance(old_spec, dict) else None
+    check(isinstance(body, dict),
+          "既存グラフの参照範囲を確認できません．手動で確認してください．", "manual_review_required")
+    if kind_key == "basicChart":
+        domains, series = body.get("domains"), body.get("series")
+        check(isinstance(domains, list) and len(domains) == 1
+              and isinstance(series, list) and len(series) >= 1,
+              "既存グラフはドメイン1つと系列1つ以上が必要です．手動で確認してください．",
+              "manual_review_required")
+    elif kind_key == "histogramChart":
+        series = body.get("series")
+        check(isinstance(series, list) and len(series) >= 1,
+              "既存グラフには系列が1つ以上必要です．手動で確認してください．",
+              "manual_review_required")
+    nodes = _chart_data_nodes(old_spec, kind_key)
+    check(nodes,
+          "既存グラフの参照範囲を確認できません．手動で確認してください．", "manual_review_required")
+    check(any(isinstance(node, dict) and "sourceRange" in node for node in nodes),
+          "既存グラフの現在の参照範囲を確認できません．手動で確認してください．",
+          "manual_review_required")
+    sources = [_normalized_chart_source(node, gid) for node in nodes]
+    check(all(source is not None for source in sources),
+          "既存グラフの参照は別タブまたは複数の範囲に分かれており，指定範囲で表せません．手動で確認してください．",
+          "manual_review_required")
+    top = min(source["startRowIndex"] for source in sources)
+    bottom = max(source["endRowIndex"] for source in sources)
+    left = min(source["startColumnIndex"] for source in sources)
+    right = max(source["endColumnIndex"] for source in sources)
+    check(len(sources) == right - left and all(
+        source == dict(sheetId=gid, startRowIndex=top, endRowIndex=bottom,
+                       startColumnIndex=left + index, endColumnIndex=left + index + 1)
+        for index, source in enumerate(sources)),
+        "既存グラフの参照は連続した範囲として表せません．手動で確認してください．",
+        "manual_review_required")
 
 
 def _chart_before(entry):
@@ -1036,6 +1171,7 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
             check(existing_kind == item["kind"],
                   "グラフの種類をまたぐ変更はできません．種類を変える場合は作り直してください．",
                   "manual_review_required")
+            _check_chart_sources_expressible(old_spec, item["kind"], gid)
             spec = _merged_chart_spec(old_spec, built, item["kind"])
             old_kind, old_title, old_range = _chart_before(found)
             parts = []
@@ -1043,6 +1179,17 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
                 parts.append(f"範囲 {old_range} → {item['range']}")
             if old_title != item["title"]:
                 parts.append(f"題名 {old_title or '（なし）'} → {item['title']}")
+            kind_key = _chart_kind_key(item["kind"])
+            old_count = _chart_series_count(old_spec, kind_key)
+            new_count = _chart_series_count(built, kind_key)
+            if old_count is not None and new_count is not None and old_count != new_count:
+                if new_count < old_count:
+                    gone = (f"系列 {old_count}" if new_count + 1 == old_count
+                            else f"系列 {new_count + 1}〜{old_count}")
+                    parts.append(f"系列数 {old_count} → {new_count}"
+                                 f"（消える{gone}の設定は保持されません）")
+                else:
+                    parts.append(f"系列数 {old_count} → {new_count}（追加される系列は既定の設定です）")
             batch.lines[-1] += f"\n    グラフ {number}　" + ("　".join(parts) if parts else "変更なし")
         else:
             spec = built
@@ -1180,12 +1327,22 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
         source = item["source"]
         check(source in tabs and source != name and source not in state.structural,
               "ピボットの元データには既存のタブを指定してください．")
+        state.touched.add(source)
         check(not state.append_only.setdefault(source, False), "追記は同じタブを参照する操作と分けてください．")
         pivot = Pivot(ids[source], item["area"], item["groups"], item["metrics"])
         _, top, right, bottom = pivot.bounds
         check((bottom or top + 1) <= sizes[source][0] and right <= sizes[source][1])
         request = pivot.request(gid)
         request["updateCells"]["start"] = start
+        if meta:
+            old_pivot = _existing_pivot(meta, gid, y, x)
+            if old_pivot is not None:
+                new_pivot = request["updateCells"]["rows"][0]["values"][0]["pivotTable"]
+                merged, notes = _merged_pivot_table(old_pivot, new_pivot)
+                new_pivot.clear()
+                new_pivot.update(merged)
+                if notes:
+                    batch.lines[-1] += "\n    " + "　".join(notes)
         return request
     if op in ("bandingAdd", "bandingUpdate", "bandingDelete"):
         if op == "bandingAdd":
@@ -1380,7 +1537,7 @@ def compile_changes(plan, meta=None, *, allocations=None, titles=None):
                 line += "　メモを消去" if not text else f"　メモ {_note_display(text)}"
             if op == "textFormatRuns":
                 runs = options.pop("runs")
-                line += "　部分書式をすべて解除" if not runs else f"　部分書式 {len(runs)} 件（UTF-16位置）"
+                line += "　部分書式をすべて解除" if not runs or _text_runs_all_empty(item) else f"　部分書式 {len(runs)} 件（UTF-16位置）"
             if options:
                 line += "　" + describe_options(options)
             batch.lines.append(line)
@@ -1847,19 +2004,22 @@ def _pivot_definition_text(pivot, names):
     groups = []
     for row in pivot.get("rows", []) if isinstance(pivot.get("rows"), list) else []:
         offset = row.get("sourceColumnOffset") if isinstance(row, dict) else None
-        groups.append(f"{column(left + offset + 1)}列" if type(offset) is int and type(left) is int
+        groups.append(f"{column(left + offset + 1)}列"
+                      if type(offset) is int and offset >= 0 and type(left) is int and left >= 0
                       else show(row))
     metrics = []
     for value in pivot.get("values", []) if isinstance(pivot.get("values"), list) else []:
         if not isinstance(value, dict) or type(value.get("sourceColumnOffset")) is not int \
-                or type(left) is not int:
+                or value["sourceColumnOffset"] < 0 or type(left) is not int or left < 0:
             metrics.append(show(value))
             continue
         col = f"{column(left + value['sourceColumnOffset'] + 1)}列"
         func = FUNCTIONS.get(value.get("summarizeFunction"), value.get("summarizeFunction", ""))
         name = value.get("name")
         metrics.append(f"{name}（{col}の{func}）" if isinstance(name, str) and name else f"{col}の{func}")
-    return f"元データ {source_text}，分類 {'，'.join(groups) or 'なし'}，集計 {'，'.join(metrics) or 'なし'}"
+    text = f"元データ {source_text}，分類 {'，'.join(groups) or 'なし'}，集計 {'，'.join(metrics) or 'なし'}"
+    extra = _pivot_extra_text(pivot)
+    return f"{text}，{extra}" if extra else text
 
 
 def _pivot_proposal_text(item, names, plan):
@@ -1869,6 +2029,34 @@ def _pivot_proposal_text(item, names, plan):
         metrics.append(f"{entry[2]}（{entry[1]}列の{FUNCTIONS[entry[0]]}）")
     return (f"元データ {show(source_name)}!{item['area']}，分類 {_describe_groups(item['groups'])}，"
             f"集計 {'，'.join(metrics)}")
+
+
+def _pivot_after_definition_text(item, names, plan, batch, number, old_pivot, gid):
+    """After-side pivot text from the definition that will actually be sent.
+
+    The review must describe the existing settings the proposal does not
+    decide as kept, not the bare proposal. Merging the observed pivot into
+    the compiled (or freshly built) definition is idempotent, so the text
+    matches the payload whether or not the snapshot merge has run yet.
+    """
+    request = batch.compiled.get(number) if isinstance(getattr(batch, "compiled", None), dict) else None
+    pivot = None
+    if isinstance(request, dict):
+        try:
+            candidate = request["updateCells"]["rows"][0]["values"][0]["pivotTable"]
+        except (KeyError, IndexError, TypeError):
+            candidate = None
+        if isinstance(candidate, dict):
+            pivot = candidate
+    if pivot is None:
+        try:
+            built = Pivot(plan.tabs[item["source"]], item["area"], item["groups"],
+                          item["metrics"]).request(gid)["updateCells"]["rows"][0]["values"][0]["pivotTable"]
+        except (ValueError, TypeError, KeyError, IndexError):
+            return _pivot_proposal_text(item, names, plan)
+    if isinstance(old_pivot, dict):
+        pivot = _merged_pivot_table(old_pivot, pivot)[0]
+    return _pivot_definition_text(pivot, names)
 
 
 def _pivot_core_changed(pivot, item, source_gid):
@@ -1893,6 +2081,330 @@ def _pivot_core_changed(pivot, item, source_gid):
         tuple((new.offset(col), func) for func, col, _ in item["metrics"]),
     )
     return old_core != new_core
+
+
+def _pivot_extra_text(pivot):
+    """Non-core settings of an existing pivot, for the before/after display."""
+    if not isinstance(pivot, dict):
+        return ""
+    source = pivot.get("source", {}) if isinstance(pivot.get("source"), dict) else {}
+    left = source.get("startColumnIndex", 0) if type(source.get("startColumnIndex", 0)) is int else 0
+    parts = []
+    columns = pivot.get("columns")
+    if isinstance(columns, list) and columns:
+        letters = [f"{column(left + entry['sourceColumnOffset'] + 1)}列"
+                   for entry in columns
+                   if isinstance(entry, dict) and type(entry.get("sourceColumnOffset")) is int
+                   and entry["sourceColumnOffset"] >= 0 and left >= 0]
+        if len(letters) == len(columns):
+            parts.append(f"列分類 {'，'.join(letters)}")
+        else:
+            parts.append(f"列分類 {len(columns)}件")
+    filters = pivot.get("filterSpecs") or pivot.get("criteria")
+    if isinstance(filters, (list, dict)) and filters:
+        parts.append(f"フィルタ {len(filters)}件")
+    layout = pivot.get("valueLayout")
+    if layout and layout != "HORIZONTAL":
+        parts.append(f"値のレイアウト {layout}")
+    displays = []
+    for value in pivot.get("values", []) if isinstance(pivot.get("values"), list) else []:
+        if isinstance(value, dict):
+            for key in ("calculatedDisplayType", "showData"):
+                if value.get(key) and value[key] not in displays:
+                    displays.append(value[key])
+    if displays:
+        parts.append("集計表示 " + "，".join(displays))
+    sorts = {entry.get("sortOrder") for entry in pivot.get("rows", [])
+             if isinstance(entry, dict) and entry.get("sortOrder") not in (None, "ASCENDING")}
+    if sorts:
+        parts.append("並び " + "，".join(sorted(str(sort) for sort in sorts)))
+    if any(isinstance(entry, dict) and entry.get("showTotals") is False
+           for entry in pivot.get("rows", []) if isinstance(pivot.get("rows"), list)):
+        parts.append("総計なしの分類あり")
+    return "，".join(parts)
+
+
+def _merged_pivot_table(old, new):
+    """Proposal pivot with the existing settings it does not decide kept.
+
+    The proposal decides source, row groups (source/sort/total defaults) and
+    values (source/function/name). Everything else -- column groups, filters,
+    value layout, per-group sort/total settings and per-value display
+    settings -- is carried over, remapping column offsets from the old
+    source rectangle to the new one. A valueBucket's valuesIndex is remapped
+    through the old-to-new value correspondence (column, function, then name
+    when needed); a deleted or ambiguous reference stops the update.
+    Settings that cannot be remapped make the update instead of being
+    dropped silently; settings of groups/values the proposal removes are
+    reported as lost.
+    """
+    if old is None:
+        return copy.deepcopy(new), []
+    error = "既存ピボットテーブルの設定を確認できません．手動で確認してください．"
+    check(isinstance(old, dict), error, "manual_review_required")
+    check("dataSourceId" not in old,
+          "外部データソースのピボットは更新できません．手動で確認してください．", "manual_review_required")
+    old_source = old.get("source")
+    check(isinstance(old_source, dict), error, "manual_review_required")
+    for key in ("sheetId", "startColumnIndex"):
+        check(type(old_source.get(key, 0)) is int and old_source.get(key, 0) >= 0,
+              error, "manual_review_required")
+    new_source = new["source"]
+    old_left = old_source.get("startColumnIndex", 0)
+    new_left, new_right = new_source["startColumnIndex"], new_source["endColumnIndex"]
+
+    def remap(offset):
+        if type(offset) is not int or offset < 0 or old_source.get("sheetId", 0) != new_source["sheetId"]:
+            return None
+        converted = old_left + offset - new_left
+        return converted if 0 <= converted < new_right - new_left else None
+
+    result = copy.deepcopy(new)
+    notes = []
+    for key, value in old.items():
+        if key in ("source", "rows", "values", "columns", "filterSpecs", "criteria"):
+            continue
+        result[key] = copy.deepcopy(value)
+        if key == "valueLayout" and value != new.get(key):
+            notes.append(f"値のレイアウト {value} を保持")
+        elif key not in new:
+            notes.append(f"{key} を保持")
+    old_rows = old.get("rows", [])
+    check(isinstance(old_rows, list) and all(isinstance(entry, dict) for entry in old_rows),
+          error, "manual_review_required")
+    old_values = old.get("values", [])
+    check(isinstance(old_values, list) and all(isinstance(entry, dict) for entry in old_values),
+          error, "manual_review_required")
+    new_values = result.get("values", [])
+    if not isinstance(new_values, list):
+        new_values = []
+    # An old value corresponds to a new one only by its remapped column and
+    # function (and formula, for calculated values), narrowed by name when
+    # that is needed to choose between candidates. Anything else is deleted
+    # or ambiguous instead of being matched by position.
+    value_map = {}
+    ambiguous_values = set()
+    for position, old_value in enumerate(old_values):
+        converted = remap(old_value.get("sourceColumnOffset"))
+        candidates = [] if converted is None else [
+            new_position for new_position, new_value in enumerate(new_values)
+            if isinstance(new_value, dict)
+            and new_value.get("sourceColumnOffset") == converted
+            and new_value.get("summarizeFunction") == old_value.get("summarizeFunction")
+            and ("formula" not in old_value or new_value.get("formula") == old_value.get("formula"))]
+        if len(candidates) > 1:
+            old_name = old_value.get("name")
+            named = [new_position for new_position in candidates
+                     if isinstance(old_name, str) and old_name
+                     and new_values[new_position].get("name") == old_name]
+            if len(named) == 1:
+                candidates = named
+            else:
+                ambiguous_values.add(position)
+                continue
+        value_map[position] = candidates[0] if candidates else None
+    claims = {}
+    for position, new_position in value_map.items():
+        if new_position is not None:
+            claims.setdefault(new_position, []).append(position)
+    for new_position, claimants in claims.items():
+        if len(claimants) == 1:
+            continue
+        new_name = new_values[new_position].get("name")
+        named = [position for position in claimants
+                 if isinstance(old_values[position].get("name"), str)
+                 and old_values[position]["name"]
+                 and old_values[position]["name"] == new_name]
+        if len(named) == 1:
+            for position in claimants:
+                if position != named[0]:
+                    value_map[position] = None
+        else:
+            for position in claimants:
+                ambiguous_values.add(position)
+                value_map[position] = None
+    value_reference_error = "既存ピボットの値参照は新しい集計項目で表せません．手動で確認してください．"
+
+    def remap_value_bucket(entry):
+        if "valueBucket" not in entry:
+            return
+        bucket = entry["valueBucket"]
+        check(isinstance(bucket, dict), value_reference_error, "manual_review_required")
+        if "valuesIndex" not in bucket:
+            check(not bucket, value_reference_error, "manual_review_required")
+            return
+        index = bucket["valuesIndex"]
+        check(type(index) is int and 0 <= index < len(old_values)
+              and index not in ambiguous_values and value_map.get(index) is not None,
+              value_reference_error, "manual_review_required")
+        bucket["valuesIndex"] = value_map[index]
+
+    matched_rows = set()
+    for new_row in result.get("rows", []):
+        for position, old_row in enumerate(old_rows):
+            if position not in matched_rows and \
+                    remap(old_row.get("sourceColumnOffset")) == new_row.get("sourceColumnOffset"):
+                matched_rows.add(position)
+                for key, value in old_row.items():
+                    if key != "sourceColumnOffset":
+                        new_row[key] = copy.deepcopy(value)
+                remap_value_bucket(new_row)
+                break
+    for position, old_row in enumerate(old_rows):
+        if position in matched_rows:
+            continue
+        extras = {key: value for key, value in old_row.items()
+                  if key != "sourceColumnOffset"
+                  and not (key == "showTotals" and value is True)
+                  and not (key == "sortOrder" and value == "ASCENDING")}
+        if not extras:
+            continue
+        # A missing or malformed offset cannot show the group is gone, so
+        # its settings must not vanish behind the lost-settings note.
+        offset = old_row.get("sourceColumnOffset")
+        check(type(offset) is int and offset >= 0, error, "manual_review_required")
+        notes.append("消える分類の設定は保持されません")
+        break
+    mapped_old_by_new = {new_position: position for position, new_position in value_map.items()
+                         if new_position is not None and position not in ambiguous_values}
+    for new_position, new_value in enumerate(new_values):
+        position = mapped_old_by_new.get(new_position)
+        if position is None or not isinstance(new_value, dict):
+            continue
+        for key, value in old_values[position].items():
+            if key not in ("sourceColumnOffset", "summarizeFunction", "name"):
+                new_value[key] = copy.deepcopy(value)
+    lost_value = False
+    for position, old_value in enumerate(old_values):
+        extras = set(old_value) - {"sourceColumnOffset", "summarizeFunction", "name", "formula"}
+        if position in ambiguous_values:
+            check(not extras,
+                  "既存ピボットの集計項目を確認できません．手動で確認してください．",
+                  "manual_review_required")
+            continue
+        if value_map.get(position) is not None:
+            continue
+        if extras and "formula" not in old_value:
+            offset = old_value.get("sourceColumnOffset")
+            check(type(offset) is int and offset >= 0, error, "manual_review_required")
+        if extras:
+            lost_value = True
+    if lost_value:
+        notes.append("消える集計の設定は保持されません")
+    if old.get("columns"):
+        check(isinstance(old["columns"], list)
+              and all(isinstance(entry, dict) for entry in old["columns"]), error, "manual_review_required")
+        columns = []
+        for entry in old["columns"]:
+            converted = remap(entry.get("sourceColumnOffset"))
+            check(converted is not None,
+                  "既存ピボットの列分類は新しい元範囲で表せません．手動で確認してください．",
+                  "manual_review_required")
+            copied = copy.deepcopy(entry)
+            copied["sourceColumnOffset"] = converted
+            remap_value_bucket(copied)
+            columns.append(copied)
+        result["columns"] = columns
+        notes.append("列分類を保持")
+    if old.get("filterSpecs"):
+        check(isinstance(old["filterSpecs"], list)
+              and all(isinstance(entry, dict) for entry in old["filterSpecs"]),
+              error, "manual_review_required")
+        filters = []
+        for entry in old["filterSpecs"]:
+            converted = remap(entry.get("columnOffsetIndex"))
+            check(converted is not None,
+                  "既存ピボットのフィルタは新しい元範囲で表せません．手動で確認してください．",
+                  "manual_review_required")
+            copied = copy.deepcopy(entry)
+            copied["columnOffsetIndex"] = converted
+            filters.append(copied)
+        result["filterSpecs"] = filters
+        notes.append("フィルタを保持")
+    if "criteria" in old:
+        check(isinstance(old["criteria"], dict),
+              "既存ピボットのフィルタを確認できません．手動で確認してください．",
+              "manual_review_required")
+        if old["criteria"]:
+            criteria = {}
+            for key, entry in old["criteria"].items():
+                check(isinstance(entry, dict),
+                      "既存ピボットのフィルタを確認できません．手動で確認してください．",
+                      "manual_review_required")
+                if type(key) is int and key >= 0:
+                    offset = key
+                elif isinstance(key, str) and key and all(char in "0123456789" for char in key):
+                    offset = int(key)
+                else:
+                    offset = None
+                converted = remap(offset) if offset is not None else None
+                check(converted is not None,
+                      "既存ピボットのフィルタは新しい元範囲で表せません．手動で確認してください．",
+                      "manual_review_required")
+                criteria[str(converted)] = copy.deepcopy(entry)
+            result["criteria"] = criteria
+            if "フィルタを保持" not in notes:
+                notes.append("フィルタを保持")
+    merged_rows = result.get("rows", [])
+    if any(entry.get("sortOrder") not in (None, "ASCENDING") for entry in merged_rows):
+        notes.append("並びを保持")
+    if any(entry.get("showTotals") is False for entry in merged_rows):
+        notes.append("総計の設定を保持")
+    if any(isinstance(entry, dict)
+           and set(entry) - {"sourceColumnOffset", "summarizeFunction", "name", "formula"}
+           for entry in result.get("values", []) if isinstance(result.get("values", []), list)):
+        notes.append("集計表示の設定を保持")
+    return result, list(dict.fromkeys(notes))
+
+
+def _existing_pivot(meta, gid, y, x):
+    """The pivotTable held by one cell of observed sheet data, if read."""
+    sheet = _meta_sheet(meta, gid) if meta else None
+    blocks = sheet.get("data", []) if sheet else []
+    if not isinstance(blocks, list):
+        return None
+    for block in blocks:
+        if not isinstance(block, dict):
+            continue
+        top, left = block.get("startRow", 0), block.get("startColumn", 0)
+        if type(top) is not int or type(left) is not int:
+            continue
+        for dy, row in enumerate(block.get("rowData", []) if isinstance(block.get("rowData", []), list) else []):
+            if top + dy != y or not isinstance(row, dict):
+                continue
+            for dx, entry in enumerate(row.get("values", []) if isinstance(row.get("values", []), list) else []):
+                if left + dx == x and isinstance(entry, dict) and "pivotTable" in entry:
+                    return entry["pivotTable"]
+    return None
+
+
+def _protect_pivot_updates(plan, batch, previous):
+    """Carry unexpressed existing pivot settings into the compiled requests.
+
+    compile_changes runs before the ranged snapshot read, so the existing
+    pivot definition is available only here. Unmappable column groups or
+    filters reject the review instead of being lost without a word.
+    """
+    for number, name, grid, item in batch.observations:
+        if item.get("op") != "pivotUpdate":
+            continue
+        gid = grid["sheetId"]
+        y, x = grid["startRowIndex"], grid["startColumnIndex"]
+        old = previous.get((gid, y, x), {}).get("pivotTable") \
+            if isinstance(previous.get((gid, y, x), {}), dict) else None
+        if old is None:
+            continue
+        request = batch.compiled.get(number)
+        if request is None:
+            continue
+        new_pivot = request["updateCells"]["rows"][0]["values"][0]["pivotTable"]
+        merged, notes = _merged_pivot_table(old, new_pivot)
+        new_pivot.clear()
+        new_pivot.update(merged)
+        if notes and 0 < number <= len(batch.lines):
+            fresh = [note for note in notes if note not in batch.lines[number - 1]]
+            if fresh:
+                batch.lines[number - 1] += "\n    " + "　".join(fresh)
 
 
 def observed_rows(plan, batch, previous):
@@ -1979,7 +2491,9 @@ def observed_rows(plan, batch, previous):
                     if op == "pivotDelete":
                         text = f"{before} → 削除（集計結果も削除されます）"
                     else:
-                        text = f"{before} → {_pivot_proposal_text(item, batch.names, plan)}"
+                        after_text = _pivot_after_definition_text(
+                            item, batch.names, plan, batch, number, data.get("pivotTable"), gid)
+                        text = f"{before} → {after_text}"
                         if _pivot_core_changed(data.get("pivotTable"), item, plan.tabs[item["source"]]):
                             text += "　集計結果が変わります"
                 else:
@@ -2729,6 +3243,9 @@ def changed_runs(update, previous, name, batch):
 
 
 def omit_unchanged(plan, batch, previous):
+    # A recompiled batch (approval validation) must carry the same preserved
+    # pivot settings as the reviewed one, or its payload would diverge.
+    _protect_pivot_updates(plan, batch, previous or {})
     requests = []
     batch.formulas = False
     batch.unchanged = set()
@@ -2760,7 +3277,7 @@ def omit_unchanged(plan, batch, previous):
                 continue
             batch.formulas |= any("formulaValue" in v.get("userEnteredValue", {})
                                   for row in update["rows"] for v in row["values"])
-        elif "formula" in item or item.get("type") == "ONE_OF_RANGE":
+        elif formula_expressions(item):
             batch.formulas = True
         requests.append(request)
         if item["op"] == "duplicate":
@@ -2771,6 +3288,14 @@ def omit_unchanged(plan, batch, previous):
     batch.payload = check_batch_budget(batch)
 
 
+def _text_runs_all_empty(item):
+    runs = item.get("runs")
+    return (isinstance(runs, list) and bool(runs)
+            and all(isinstance(run, dict) and isinstance(run.get("style"), dict)
+                    and all(value is None for value in run["style"].values())
+                    for run in runs))
+
+
 def destructive(item, existing_tabs=None):
     return (item["op"] in ("delete", "remove", "unname", "chartDelete", "pivotDelete",
                            "bandingDelete", "groupDelete")
@@ -2779,7 +3304,7 @@ def destructive(item, existing_tabs=None):
                 and any(v is None or v == "" for row in item["values"] for v in row))
             or (item["op"] == "note" and not item.get("text")
                 and (existing_tabs is None or item["sheet"] in existing_tabs))
-            or (item["op"] == "textFormatRuns" and not item.get("runs")
+            or (item["op"] == "textFormatRuns" and (not item.get("runs") or _text_runs_all_empty(item))
                 and (existing_tabs is None or item["sheet"] in existing_tabs)))
 
 

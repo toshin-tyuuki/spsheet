@@ -323,6 +323,8 @@ def compile_text_runs(runs):
           "runs の startIndex は重複なく昇順に指定してください．")
     if compiled:
         check(compiled[0]["startIndex"] == 0, "runs の先頭は startIndex 0 から指定してください．")
+    if compiled and all(not run["format"] for run in compiled):
+        return []
     return compiled
 
 

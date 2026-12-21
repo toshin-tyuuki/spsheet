@@ -238,8 +238,16 @@ class SheetsContract(unittest.TestCase):
                                         "format": {"textFormat": {"bold": True}}},
                     }]
                 if kinds in ("updateChartSpec", "deleteEmbeddedObject", "updateEmbeddedObjectPosition"):
+                    def chart_source(column):
+                        return {"sourceRange": {"sources": [{
+                            "sheetId": 0, "startRowIndex": 0, "endRowIndex": 3,
+                            "startColumnIndex": column, "endColumnIndex": column + 1}]}}
+
                     meta["sheets"][0]["charts"] = [{"chartId": 7, "spec": {
-                        "title": "旧", "basicChart": {"chartType": "LINE", "headerCount": 1}}}]
+                        "title": "旧", "basicChart": {
+                            "chartType": "LINE", "headerCount": 1,
+                            "domains": [{"domain": chart_source(0)}],
+                            "series": [{"series": chart_source(1)}]}}}]
                 if kinds in ("updateBanding", "deleteBanding"):
                     meta["sheets"][0]["bandedRanges"] = [{
                         "bandedRangeId": "b1",

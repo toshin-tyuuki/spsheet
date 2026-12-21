@@ -63,7 +63,7 @@
 
 `startIndex` は先頭を0とし，UTF-16のコード単位で数える．例えば「😀受付」の「受」は2から始まる．開始位置は小さい順に並べ，1文字を表すサロゲートペアの途中を指定しない．各書式は次の開始位置の直前まで，最後の書式は末尾まで適用される．
 
-`style` には `bold`，`italic`，`underline`，`strikethrough`，`fontFamily`，`fontSize`，`textColor` を使える．既存の部分書式は一覧ごと置き換わる．残す書式も含めて指定し，すべて解除する場合は `"runs":[]` とする．
+`style` には `bold`，`italic`，`underline`，`strikethrough`，`fontFamily`，`fontSize`，`textColor` を使える．既存の部分書式は一覧ごと置き換わる．残す書式も含めて指定し，すべて解除する場合は `"runs":[]` とする．すべての区間で `style` が空か，各項目が `null` の場合も，全解除として削除の許可を確認する．
 
 ## 入力規則（`validation`）
 

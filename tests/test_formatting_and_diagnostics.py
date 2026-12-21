@@ -14,7 +14,8 @@ from spsheet_auto import server
 from spsheet_core import outcome
 from spsheet_get import cell_exports, cli as read_cli, gas as share
 from spsheet_write import cli as write_cli, gas
-from spsheet_write.changes import ChangePlan, ReviewError, compile_changes
+from spsheet_write.changes import (ChangePlan, ReviewError, approval_groups, compile_changes,
+                                   default_choices, destructive, omit_unchanged)
 from test_changes import op, plan
 from test_write import SID, metadata
 
@@ -281,6 +282,70 @@ class FormattingAndRulesTest(unittest.TestCase):
         ):
             with self.subTest(bad=bad), self.assertRaises(ReviewError):
                 plan(bad)
+
+    def test_omit_unchanged_keeps_formula_flags_from_condition_values(self):
+        cases = (
+            (op("validation", range="C2:C5", type="CUSTOM_FORMULA", values=["=C2>0"]), True),
+            (op("validation", range="C2:C5", type="DATE_AFTER", values=["=TODAY()"]), True),
+            (_cond(range="A1", type="CUSTOM_FORMULA", values=["=A1>0"], style={"bold": True}), True),
+            (_cond(range="A1", type="DATE_EQ", values=["=TODAY()"], style={"bold": True}), True),
+            (op("validation", range="C2:C5", type="ONE_OF_RANGE", source="=明細!A2:A20"), True),
+            (_cond(range="A1", formula="=A1>0", style={"bold": True}), True),
+            (op("validation", range="C2:C5", type="NUMBER_GREATER", values=["0"]), False),
+            (_cond(range="A1", type="NUMBER_EQ", values=["0"], style={"bold": True}), False),
+        )
+        for change, formulas in cases:
+            with self.subTest(change=change):
+                proposal = plan(change)
+                batch = compile_changes(proposal, metadata())
+                self.assertEqual(batch.formulas, formulas)
+                omit_unchanged(proposal, batch, {})
+                self.assertEqual(batch.formulas, formulas)
+
+        # On a newly added tab the same loss would let policy approval apply
+        # a formula-bearing validation without the formula warning.
+        proposal = plan(
+            op("add", "入力", rows=100, cols=10),
+            op("validation", "入力", range="C2:C5", type="CUSTOM_FORMULA", values=["=C2>0"]),
+        )
+        batch = compile_changes(proposal, metadata())
+        omit_unchanged(proposal, batch, {})
+        self.assertTrue(batch.formulas)
+
+    def test_text_runs_all_empty_format_is_a_destructive_clear(self):
+        from spsheet_write import engine
+
+        for runs in (
+            [],
+            [{"startIndex": 0, "style": {}}],
+            [{"startIndex": 0, "style": {"bold": None}}],
+            [{"startIndex": 0, "style": {"bold": None, "italic": None}},
+             {"startIndex": 2, "style": {}}],
+        ):
+            with self.subTest(runs=runs):
+                proposal = plan(op("textFormatRuns", range="A1", runs=runs))
+                item = proposal.changes[0]
+                self.assertTrue(destructive(item))
+                self.assertTrue(destructive(item, proposal.tabs))
+                self.assertEqual(default_choices(proposal, approval_groups(proposal)), [False])
+                self.assertIn("delete", engine.classify(proposal, set())[0])
+                batch = compile_changes(proposal, metadata())
+                self.assertIn("すべて解除", batch.lines[0])
+                self.assertTrue(any("すべて解除" in line for line in batch.deletions))
+                update = batch.requests[0]["updateCells"]
+                self.assertEqual(update["rows"][0]["values"][0], {"textFormatRuns": []})
+
+        # An empty segment beside a real format is a partial clear of that
+        # segment only, not a whole-cell clear.
+        proposal = plan(op("textFormatRuns", range="A1", runs=[
+            {"startIndex": 0, "style": {"bold": True}},
+            {"startIndex": 2, "style": {}}]))
+        self.assertFalse(destructive(proposal.changes[0], proposal.tabs))
+        self.assertNotIn("delete", engine.classify(proposal, set())[0])
+        update = compile_changes(proposal, metadata()).requests[0]["updateCells"]
+        self.assertEqual(update["rows"][0]["values"][0]["textFormatRuns"],
+                         [{"startIndex": 0, "format": {"bold": True}},
+                          {"startIndex": 2, "format": {}}])
 
 
 class RemoteGasAndDiagnosticsTest(OfflineProject):

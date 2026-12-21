@@ -44,7 +44,7 @@ GASを変更する場合は，別の手順で[GASの変更案を作る](gas.md#g
 uv run --locked --no-sync spsheet-write plan --request-undo R-0123456789abcdef0123456789abcdef --result-format=json
 ```
 
-`--project`，`--changes`，`-o`，`--send`，`--send-for-review` は併用できない．変更前の値を含む下書きは作らない．実行側で[取り消しの確認画面](../user/write.md#適用した変更を取り消す)を開き，人が承認した場合だけ反映する．元の依頼番号が分からない場合は，管理画面の「依頼の記録」で対象を選ぶよう人に頼む．履歴を探索したり，依頼番号を推測したりしない．結果不明の場合は，先に人に照合を依頼する．
+`--project`，`--changes`，`-o`，`--send`，`--send-for-review` は併用できない．変更前の値を含む下書きは作らない．実行側で[取り消しの確認画面](../user/write.md#適用した変更を取り消す)を開き，人が承認した場合だけ反映する．元の依頼番号が分からない場合は，管理画面の「依頼の記録」で対象を選ぶよう人に頼む．履歴を探索したり，依頼番号を推測したりしない．`duplicate` や `already_submitted` が返ったら再送しない．結果不明の場合は，先に人に照合を依頼する．
 
 ## 下書きと提案の例
 
@@ -108,12 +108,12 @@ uv run --locked --no-sync spsheet-write plan --project 受付管理 --changes dr
 | conditional | `range` と `action`（add，update，delete）．詳細は[書式ガイド](formatting.md#条件付き書式conditional) |
 | validation | `range` と規則（`choices`，`type`，`source`，`clear`）．詳細は[書式ガイド](formatting.md#入力規則validation) |
 | chart | `range` の先頭行を見出し，先頭列を分類とする．`kind` は LINE，COLUMN，BAR，AREA，SCATTER，COMBO（先頭の系列を縦棒，残りを折れ線），PIE（分類列と数値列を1列ずつ），HISTOGRAM（全列を系列）．`title` と配置先セル `anchor` も指定 |
-| chartUpdate / chartDelete | 構造JSONの `charts` の `chart_id` を `id` に指定する．更新は `range`，`kind`，`title` を指定する．`chart` と同じ8種類に対応する．既存のグラフと同じ種類を指定する．位置は変わらない |
+| chartUpdate / chartDelete | 構造JSONの `charts` の `chart_id` を `id` に指定する．更新は `range`，`kind`，`title` を指定する．`chart` と同じ8種類に対応する．既存のグラフと同じ種類を指定する．別タブのデータや非連続の範囲を参照するグラフは更新できない．系列を減らすと末尾から順に設定も失われる．位置は変わらない |
 | chartPosition | 同じタブ上のグラフの `id` と，配置先の左上のセル `anchor`，幅 `width`，高さ `height` のうち変更する項目を指定する．幅と高さの単位はピクセル |
 | textFormatRuns | 既存の文字列の `range` と部分書式の一覧 `runs` を指定する．[部分書式の指定例](formatting.md#部分書式textformatruns)を参照する |
 | spreadsheetProperties | 地域 `locale`（例 `ja_JP`），タイムゾーン `timeZone`（例 `Asia/Tokyo`）の一方または両方を指定する．`sheet` に指定したタブを含むファイル全体に影響する |
 | pivot | 新規タブのA1へ作成．既存タブのキー `source`，見出し込みの `area`（例 B1:F），`groups`（例 ["B"]），`metrics`（例 [["SUM","F","合計"]]） |
-| pivotUpdate / pivotDelete | 既存ピボットの起点セルを `range`（1セル）で指定する．更新は `source`，`area`，`groups`，`metrics` を pivot と同じ形で指定する．集計結果が変わる変更と削除は確認画面で示される |
+| pivotUpdate / pivotDelete | 既存ピボットの起点セルを `range`（1セル）で指定する．更新は `source`，`area`，`groups`，`metrics` を pivot と同じ形で指定する．元タブの構造変更は別の案に分ける．集計結果が変わる変更と削除は確認画面で示される |
 | freeze | `frozenRows` と `frozenCols`（0以上，タブの行数・列数以内）を両方指定する |
 | merge / unmerge | `range` を結合・解除する．結合は `mode` に MERGE_ALL，MERGE_COLUMNS，MERGE_ROWS．左上以外の値とメモは失われ，削除・消去として扱われる．既存の結合と重なる結合や，現在の結合と一致しない解除は止まる．既存タブでは単独操作にする |
 | dimension | `axis`（ROWS または COLUMNS），`start`，`count` に加え，`size`（幅・高さのピクセル数）か `hidden`（true で非表示，false で再表示）のどちらか一方．両方とも省略すると内容に合わせて自動調整する |

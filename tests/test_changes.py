@@ -718,8 +718,9 @@ class ChangesTest(unittest.TestCase):
         source = {"sheetId": 0, "startRowIndex": 4, "endRowIndex": 6,
                   "startColumnIndex": 0, "endColumnIndex": 1}
         position = {"overlayPosition": {"anchorCell": anchor}}
-        chart = {"position": position, "spec": {"basicChart": {"series": [
-            {"series": {"sourceRange": {"sources": [source]}}}]}}}
+        chart = {"position": position, "spec": {"basicChart": {
+            "domains": [{"domain": {"sourceRange": {"sources": [source]}}}],
+            "series": [{"series": {"sourceRange": {"sources": [source]}}}]}}}
         meta["sheets"][0]["charts"] = [chart]
         batch = compile_changes(plan(op("remove", axis="ROWS", start=2, count=1)), meta)
         with self.assertRaisesRegex(ReviewError, "グラフ"):
@@ -1173,7 +1174,15 @@ class Stage2ObjectsTest(unittest.TestCase):
         self.assertEqual(cli.default_choices(delete, cli.approval_groups(delete)), [False])
 
         pie_meta = self.meta_with_objects()
-        pie_meta["sheets"][0]["charts"][0]["spec"] = {"title": "円", "pieChart": {}}
+
+        def pie_source(column):
+            return {"sourceRange": {"sources": [{"sheetId": 0, "startRowIndex": 0, "endRowIndex": 11,
+                                                  "startColumnIndex": column,
+                                                  "endColumnIndex": column + 1}]}}
+
+        pie_meta["sheets"][0]["charts"][0]["spec"] = {
+            "title": "円", "pieChart": {"headerCount": 1, "domain": pie_source(0),
+                                        "pieSeries": pie_source(1)}}
         pie_update = compile_changes(
             plan(op("chartUpdate", id=7, range="A1:B11", kind="PIE", title="新しい円")), pie_meta)
         self.assertIn("pieChart", pie_update.requests[0]["updateChartSpec"]["spec"])
@@ -1202,7 +1211,9 @@ class Stage2ObjectsTest(unittest.TestCase):
                     "stackedType": "STACKED", "threeDimensional": True,
                     "domains": [{"domain": data(0, "SUM"), "reversed": True}],
                     "series": [{"series": data(i + 1, "AVERAGE"), "targetAxis": "RIGHT_AXIS",
-                                "colorStyle": {"themeColor": "ACCENT1"}} for i in range(count)]}
+                                "colorStyle": {"themeColor": "ACCENT1"},
+                                **({"type": "COLUMN" if i == 0 else "LINE"} if count == 2 else {})}
+                               for i in range(count)]}
             shifted = "B1:D11" if count == 2 else "B1:C11"
             cases.append((kind, shifted, {"basicChart": body}, "basicChart"))
         cases.append(("PIE", "B1:C11",
@@ -1281,6 +1292,220 @@ class Stage2ObjectsTest(unittest.TestCase):
                     compile_changes(plan(op("chartUpdate", id=7, range="A1:B11",
                                              kind="LINE", title="新題名")), meta)
                 self.assertEqual(stopped.exception.reason, "manual_review_required")
+
+    def test_chart_update_rejects_inexpressible_references(self):
+        def source(column, sheet=0, top=0, bottom=11):
+            return {"sheetId": sheet, "startRowIndex": top, "endRowIndex": bottom,
+                    "startColumnIndex": column, "endColumnIndex": column + 1}
+
+        def data(*sources):
+            return {"sourceRange": {"sources": list(sources)}}
+
+        variants = {
+            "cross-tab": [data(source(0)), {"series": data(source(1, sheet=1))}],
+            "gapped columns": [data(source(0)), {"series": data(source(2))}],
+            "split rows": [data(source(0, bottom=6)), {"series": data(source(1))}],
+            "multi-source node": [data(source(0), source(0, top=6)),
+                                  {"series": data(source(1))}],
+            "swapped roles": [data(source(1)), {"series": data(source(0))}],
+        }
+        for label, nodes in variants.items():
+            with self.subTest(label=label):
+                meta = self.meta_with_objects()
+                domain, series = nodes
+                meta["sheets"][0]["charts"][0]["spec"] = {
+                    "title": "旧題名",
+                    "basicChart": {"chartType": "COLUMN", "headerCount": 1,
+                                   "domains": [{"domain": domain["domain"] if "domain" in domain
+                                                else domain}],
+                                   "series": [series["series"] if "series" in series else series]}}
+                with self.assertRaises(ReviewError) as stopped:
+                    compile_changes(plan(op("chartUpdate", id=7, range="A1:C11",
+                                             kind="COLUMN", title="旧題名")), meta)
+                self.assertEqual(stopped.exception.reason, "manual_review_required")
+
+    def test_chart_update_rejects_missing_or_malformed_existing_references(self):
+        def source(column, rows=11):
+            return {"sheetId": 0, "startRowIndex": 0, "endRowIndex": rows,
+                    "startColumnIndex": column, "endColumnIndex": column + 1}
+
+        def data(column, rows=11):
+            return {"sourceRange": {"sources": [source(column, rows)]}}
+
+        def basic(domains, series):
+            return {"title": "旧題名",
+                    "basicChart": {"chartType": "COLUMN", "headerCount": 1,
+                                   "domains": domains, "series": series}}
+
+        valid_domain = [{"domain": data(0)}]
+        valid_series = [{"series": data(1)}]
+        variants = {
+            "no domains or series": ({"title": "旧題名", "basicChart": {
+                "chartType": "COLUMN", "headerCount": 1}}, "COLUMN", "A1:B11"),
+            "domains missing": (basic(None, valid_series), "COLUMN", "A1:B11"),
+            "series missing": (basic(valid_domain, None), "COLUMN", "A1:B11"),
+            "domains empty": (basic([], valid_series), "COLUMN", "A1:B11"),
+            "domains two": (basic([{"domain": data(0)}, {"domain": data(1)}],
+                                   [{"series": data(2)}]), "COLUMN", "A1:C11"),
+            "series empty": (basic(valid_domain, []), "COLUMN", "A1:B11"),
+            "domains not a list": (basic({"domain": data(0)}, valid_series), "COLUMN", "A1:B11"),
+            "series not a list": (basic(valid_domain, {"series": data(1)}), "COLUMN", "A1:B11"),
+            "domain entry not a dict": (basic(["x"], valid_series), "COLUMN", "A1:B11"),
+            "series entry not a dict": (basic(valid_domain, ["x"]), "COLUMN", "A1:B11"),
+            "domain key missing": (basic([{}], valid_series), "COLUMN", "A1:B11"),
+            "series key missing": (basic(valid_domain, [{}]), "COLUMN", "A1:B11"),
+            "chart data not a dict": (basic([{"domain": "x"}], valid_series), "COLUMN", "A1:B11"),
+            "all sourceRange missing": (basic([{"domain": {}}], [{"series": {}}]),
+                                        "COLUMN", "A1:B11"),
+            "one sourceRange missing": (basic(valid_domain, [{"series": {}}]),
+                                        "COLUMN", "A1:B11"),
+            "sourceRange not a dict": (basic([{"domain": {"sourceRange": "x"}}], valid_series),
+                                       "COLUMN", "A1:B11"),
+            "sources empty": (basic([{"domain": {"sourceRange": {"sources": []}}}], valid_series),
+                              "COLUMN", "A1:B11"),
+            "sources not a list": (basic([{"domain": {"sourceRange": {"sources": {}}}}],
+                                         valid_series), "COLUMN", "A1:B11"),
+            "basic body not a dict": ({"title": "旧題名", "basicChart": "文字列"},
+                                      "COLUMN", "A1:B11"),
+            "pie empty": ({"title": "旧題名", "pieChart": {}}, "PIE", "A1:B11"),
+            "pie series missing": ({"title": "旧題名", "pieChart": {
+                "headerCount": 1, "domain": data(0)}}, "PIE", "A1:B11"),
+            "pie sources empty": ({"title": "旧題名", "pieChart": {
+                "headerCount": 1, "domain": {"sourceRange": {"sources": []}},
+                "pieSeries": data(1)}}, "PIE", "A1:B11"),
+            "histogram series missing": ({"title": "旧題名", "histogramChart": {
+                "headerCount": 1}}, "HISTOGRAM", "A1:A11"),
+            "histogram series empty": ({"title": "旧題名", "histogramChart": {
+                "headerCount": 1, "series": []}}, "HISTOGRAM", "A1:A11"),
+            "histogram entry not a dict": ({"title": "旧題名", "histogramChart": {
+                "headerCount": 1, "series": ["x"]}}, "HISTOGRAM", "A1:A11"),
+        }
+        for label, (old_spec, kind, rng) in variants.items():
+            with self.subTest(label=label):
+                meta = self.meta_with_objects()
+                meta["sheets"][0]["charts"][0]["spec"] = old_spec
+                with self.assertRaises(ReviewError) as stopped:
+                    compile_changes(plan(op("chartUpdate", id=7, range=rng,
+                                             kind=kind, title="旧題名")), meta)
+                self.assertEqual(stopped.exception.reason, "manual_review_required")
+
+    def test_chart_update_keeps_header_count_and_combo_series_types(self):
+        def data(column):
+            return {"sourceRange": {"sources": [{"sheetId": 0, "startRowIndex": 0, "endRowIndex": 11,
+                                                  "startColumnIndex": column,
+                                                  "endColumnIndex": column + 1}]}}
+
+        meta = self.meta_with_objects()
+        meta["sheets"][0]["charts"][0]["spec"] = {
+            "title": "旧題名",
+            "basicChart": {"chartType": "COMBO", "headerCount": 2,
+                           "domains": [{"domain": data(0)}],
+                           "series": [{"series": data(1), "type": "LINE"},
+                                      {"series": data(2), "type": "COLUMN"}]}}
+        batch = compile_changes(
+            plan(op("chartUpdate", id=7, range="A1:C11", kind="COMBO", title="旧題名")), meta)
+        body = batch.requests[0]["updateChartSpec"]["spec"]["basicChart"]
+        self.assertEqual(body["headerCount"], 2)
+        self.assertEqual([series["type"] for series in body["series"]], ["LINE", "COLUMN"])
+        # Identical range, title and series: nothing changes, and it says so.
+        self.assertIn("変更なし", batch.lines[-1])
+
+        # An unspecified headerCount stays unspecified instead of gaining 1.
+        meta = self.meta_with_objects()
+        meta["sheets"][0]["charts"][0]["spec"] = {
+            "title": "旧題名",
+            "basicChart": {"chartType": "COLUMN",
+                           "domains": [{"domain": data(0)}],
+                           "series": [{"series": data(1)}]}}
+        batch = compile_changes(
+            plan(op("chartUpdate", id=7, range="A1:B11", kind="COLUMN", title="旧題名")), meta)
+        self.assertNotIn("headerCount",
+                         batch.requests[0]["updateChartSpec"]["spec"]["basicChart"])
+
+        # No sourceRange anywhere: rejected, not silently replaced.
+        meta = self.meta_with_objects()
+        meta["sheets"][0]["charts"][0]["spec"] = {
+            "title": "旧題名", "basicChart": {"chartType": "LINE", "headerCount": 1}}
+        with self.assertRaises(ReviewError) as stopped:
+            compile_changes(
+                plan(op("chartUpdate", id=7, range="A1:B11", kind="LINE", title="旧題名")), meta)
+        self.assertEqual(stopped.exception.reason, "manual_review_required")
+
+        # A COMBO series without a type stays unspecified; a specified type
+        # at the same position is kept.
+        meta = self.meta_with_objects()
+        meta["sheets"][0]["charts"][0]["spec"] = {
+            "title": "旧題名",
+            "basicChart": {"chartType": "COMBO", "headerCount": 2,
+                           "domains": [{"domain": data(0)}],
+                           "series": [{"series": data(1), "type": "LINE"},
+                                      {"series": data(2)}]}}
+        batch = compile_changes(
+            plan(op("chartUpdate", id=7, range="A1:C11", kind="COMBO", title="旧題名")), meta)
+        combo_series = batch.requests[0]["updateChartSpec"]["spec"]["basicChart"]["series"]
+        self.assertEqual(combo_series[0]["type"], "LINE")
+        self.assertNotIn("type", combo_series[1])
+        self.assertEqual(batch.requests[0]["updateChartSpec"]["spec"]["basicChart"]["headerCount"], 2)
+
+    def test_chart_update_omitted_sheet_id_means_sheet_zero(self):
+        import copy
+        meta = self.meta_with_objects()
+        meta["sheets"][0]["properties"]["sheetId"] = 5
+
+        def located(sheet_id):
+            def source(column):
+                built = {"startRowIndex": 0, "endRowIndex": 11,
+                         "startColumnIndex": column, "endColumnIndex": column + 1}
+                if sheet_id is not None:
+                    built["sheetId"] = sheet_id
+                return {"sourceRange": {"sources": [built]}}
+            return {"title": "旧題名",
+                    "basicChart": {"chartType": "COLUMN", "headerCount": 1,
+                                   "domains": [{"domain": source(0)}],
+                                   "series": [{"series": source(1)}]}}
+
+        on_this_sheet = ChangePlan(SID, "グラフ更新", {"明細": 5},
+                                   [op("chartUpdate", id=7, range="A1:B11",
+                                       kind="COLUMN", title="旧題名")])
+        meta["sheets"][0]["charts"][0]["spec"] = located(5)
+        compile_changes(on_this_sheet, copy.deepcopy(meta))
+        # Omitting sheetId refers to sheet 0, not to this chart's sheet 5.
+        meta["sheets"][0]["charts"][0]["spec"] = located(None)
+        with self.assertRaises(ReviewError) as stopped:
+            compile_changes(on_this_sheet, meta)
+        self.assertEqual(stopped.exception.reason, "manual_review_required")
+
+    def test_chart_update_series_count_change_is_reported(self):
+        def data(column):
+            return {"sourceRange": {"sources": [{"sheetId": 0, "startRowIndex": 0, "endRowIndex": 11,
+                                                  "startColumnIndex": column,
+                                                  "endColumnIndex": column + 1}]}}
+
+        meta = self.meta_with_objects()
+        meta["sheets"][0]["charts"][0]["spec"] = {
+            "title": "旧題名",
+            "basicChart": {"chartType": "COLUMN", "headerCount": 1,
+                           "domains": [{"domain": data(0)}],
+                           "series": [{"series": data(1), "targetAxis": "RIGHT_AXIS"},
+                                      {"series": data(2), "targetAxis": "RIGHT_AXIS",
+                                       "colorStyle": {"themeColor": "ACCENT1"}}]}}
+        batch = compile_changes(
+            plan(op("chartUpdate", id=7, range="A1:B11", kind="COLUMN", title="旧題名")), meta)
+        body = batch.requests[0]["updateChartSpec"]["spec"]["basicChart"]
+        self.assertEqual(len(body["series"]), 1)
+        # The surviving series keeps its settings; the removed one is named.
+        self.assertEqual(body["series"][0]["targetAxis"], "RIGHT_AXIS")
+        self.assertIn("系列数 2 → 1", batch.lines[-1])
+        self.assertIn("消える系列 2の設定は保持されません", batch.lines[-1])
+
+        meta = self.meta_with_objects()
+        meta["sheets"][0]["charts"][0]["spec"]["basicChart"]["series"] = [
+            {"series": data(1), "targetAxis": "RIGHT_AXIS"}]
+        batch = compile_changes(
+            plan(op("chartUpdate", id=7, range="A1:C11", kind="COLUMN", title="旧題名")), meta)
+        body = batch.requests[0]["updateChartSpec"]["spec"]["basicChart"]
+        self.assertEqual(len(body["series"]), 2)
+        self.assertIn("系列数 1 → 2（追加される系列は既定の設定です）", batch.lines[-1])
 
     def test_chart_change_stops_before_send(self):
         import copy
@@ -1751,3 +1976,109 @@ class Stage2ObjectsTest(unittest.TestCase):
             cli.target(http, proposal)
         self.assertEqual(stopped.exception.reason, "target_changed")
         http.batch_update.assert_not_called()
+
+    def rich_pivot(self):
+        return {"source": {"sheetId": 0, "startRowIndex": 0, "endRowIndex": 50,
+                           "startColumnIndex": 0, "endColumnIndex": 3},
+                "rows": [{"sourceColumnOffset": 0, "showTotals": False,
+                          "sortOrder": "DESCENDING"}],
+                "columns": [{"sourceColumnOffset": 1, "showTotals": True,
+                             "sortOrder": "ASCENDING"}],
+                "filterSpecs": [{"columnOffsetIndex": 2,
+                                 "filterCriteria": {"visibleByDefault": True}}],
+                "values": [{"sourceColumnOffset": 2, "summarizeFunction": "SUM", "name": "合計",
+                            "calculatedDisplayType": "PERCENT_OF_GRAND_TOTAL"}],
+                "valueLayout": "VERTICAL"}
+
+    def pivot_meta_with_data(self, pivot):
+        meta = self.pivot_meta()
+        meta["sheets"][1]["data"] = [{"startRow": 1, "startColumn": 1, "rowData": [
+            {"values": [{"pivotTable": pivot}]}]}]
+        return meta
+
+    def test_pivot_update_keeps_unexpressed_settings(self):
+        import copy
+        meta = self.pivot_meta_with_data(self.rich_pivot())
+        proposal = self.pivot_plan(op("pivotUpdate", "集計", range="B2", source="明細",
+                                       area="A1:C50", groups=["A"],
+                                       metrics=[["SUM", "C", "合計"]]))
+        batch = compile_changes(proposal, meta)
+        pivot = batch.requests[0]["updateCells"]["rows"][0]["values"][0]["pivotTable"]
+        self.assertEqual(pivot["valueLayout"], "VERTICAL")
+        self.assertEqual(pivot["rows"][0]["showTotals"], False)
+        self.assertEqual(pivot["rows"][0]["sortOrder"], "DESCENDING")
+        self.assertEqual(pivot["columns"], [{"sourceColumnOffset": 1, "showTotals": True,
+                                             "sortOrder": "ASCENDING"}])
+        self.assertEqual(pivot["filterSpecs"][0]["columnOffsetIndex"], 2)
+        self.assertEqual(pivot["values"][0]["calculatedDisplayType"], "PERCENT_OF_GRAND_TOTAL")
+        text = "\n".join(batch.lines)
+        for kept in ("列分類を保持", "フィルタを保持", "値のレイアウト VERTICAL を保持",
+                     "並びを保持", "総計の設定を保持", "集計表示の設定を保持"):
+            self.assertIn(kept, text)
+        # Carrying settings over must not mutate the observed pivot.
+        self.assertEqual(meta["sheets"][1]["data"][0]["rowData"][0]["values"][0]
+                         ["pivotTable"]["rows"][0]["sortOrder"], "DESCENDING")
+
+        # A shifted source rectangle remaps offsets by absolute column.
+        shifted_meta = self.pivot_meta_with_data(copy.deepcopy(self.rich_pivot()))
+        shifted = self.pivot_plan(op("pivotUpdate", "集計", range="B2", source="明細",
+                                      area="B1:D50", groups=["B"],
+                                      metrics=[["SUM", "C", "合計"]]))
+        batch = compile_changes(shifted, shifted_meta)
+        pivot = batch.requests[0]["updateCells"]["rows"][0]["values"][0]["pivotTable"]
+        self.assertEqual(pivot["columns"][0]["sourceColumnOffset"], 0)
+        self.assertEqual(pivot["filterSpecs"][0]["columnOffsetIndex"], 1)
+        self.assertEqual(pivot["values"][0]["calculatedDisplayType"], "PERCENT_OF_GRAND_TOTAL")
+        # The old A-column group leaves the proposal, so its settings are named as lost.
+        self.assertIn("消える分類の設定は保持されません", "\n".join(batch.lines))
+
+        # A column group outside the new source cannot be remapped: reject.
+        narrow_meta = self.pivot_meta_with_data(copy.deepcopy(self.rich_pivot()))
+        narrow = self.pivot_plan(op("pivotUpdate", "集計", range="B2", source="明細",
+                                     area="A1:B50", groups=["A"],
+                                     metrics=[["SUM", "B", "合計"]]))
+        with self.assertRaises(ReviewError) as stopped:
+            compile_changes(narrow, narrow_meta)
+        self.assertEqual(stopped.exception.reason, "manual_review_required")
+
+    def test_pivot_update_preservation_survives_snapshot_and_recompile(self):
+        from spsheet_write.changes import omit_unchanged
+        current = {"pivot": self.rich_pivot()}
+        meta = self.pivot_meta()
+
+        def fetch(_sid, params):
+            if "ranges" in params:
+                values = [{"pivotTable": current["pivot"]}] if current["pivot"] else [{}]
+                return {"spreadsheetId": SID, "sheets": [
+                    {"properties": {"sheetId": 1, "title": "集計", "sheetType": "GRID"},
+                     "data": [{"startRow": 1, "startColumn": 1, "rowData": [{"values": values}]}]}]}
+            return meta
+
+        http = Mock()
+        http.fetch_sheet_metadata.side_effect = fetch
+        proposal = self.pivot_plan(op("pivotUpdate", "集計", range="B2", source="明細",
+                                       area="A1:C50", groups=["A"],
+                                       metrics=[["SUM", "C", "合計"]]))
+        reviewed = cli.target(http, proposal)
+        pivot = reviewed.batch.requests[0]["updateCells"]["rows"][0]["values"][0]["pivotTable"]
+        self.assertEqual(pivot["valueLayout"], "VERTICAL")
+        self.assertEqual(pivot["columns"][0]["sourceColumnOffset"], 1)
+        self.assertIn(b"VERTICAL", reviewed.batch.payload)
+        text = "\n".join(row.text for row in reviewed.ticket.render_model)
+        self.assertIn("列分類を保持", text)
+        self.assertIn("フィルタを保持", text)
+        self.assertIn("列分類 B列", text)
+        self.assertIn("値のレイアウト VERTICAL", text)
+        # Approval validation recompiles with the catalog meta; the payload
+        # must still carry the preserved settings instead of diverging.
+        fresh = compile_changes(proposal, reviewed.meta)
+        omit_unchanged(proposal, fresh, reviewed.previous or {})
+        self.assertEqual(fresh.payload, reviewed.batch.payload)
+
+    def test_pivot_update_blocks_later_structural_operation_on_source(self):
+        update = op("pivotUpdate", "集計", range="B2", source="明細", area="A1:C50",
+                    groups=["A"], metrics=[["SUM", "C", "合計"]])
+        for later in (op("insert", "明細", axis="ROWS", start=2, count=1),
+                      op("remove", "明細", axis="COLUMNS", start=2, count=1)):
+            with self.subTest(later=later["op"]), self.assertRaises(ReviewError):
+                compile_changes(self.pivot_plan(update, later))
