@@ -43,7 +43,7 @@ spsheet の `spsheet-auto` は人が用途別に起動する．管理画面と�
 
 spsheet の[送信側](../../packages/spsheet-core/src/spsheet_core/receiver.py)と[受信側](../../packages/spsheet-auto/src/spsheet_auto/server.py)は同じ結果スキーマを使う．BR-020，BR-021 を参照する．〔コード: core/receiver.py，auto/server.py〕
 
-送信側は受信側の対応スキーマを問い合わせ，互換性を確認してから別の接続で依頼を送る．〔コード: core/receiver.py:48,95,101，auto/server.py:21,82〕
+送信側は受信側の対応スキーマを問い合わせ，互換性を確認してから別の接続で依頼を送る．〔コード: core/receiver.py，auto/server.py〕
 
 ```mermaid
 sequenceDiagram
@@ -66,14 +66,14 @@ sequenceDiagram
     end
 ```
 
-- `listen` はループバックアドレスでOSが割り当てたポートを使う．受信プロセスの多重起動を防ぐロックを取得し，セッション情報をランダム名の一時ファイルへ `"xb"`（排他作成）で `0o600` を指定して書いてから `replace` でセッション名へ置き換えて公開する．待受けの開始に失敗した場合も含め，終了時には一時ファイルとセッション情報の削除を試みる．このロックは個々の依頼で使う実行ロックとは別である．〔コード: auto/server.py の listen，core/access.py:707〕
-- `encode` は無限大とNaNを拒否する．`receive` は改行を含めて4,000,000バイト以内の1行を読む．送信側も上限超過時は接続前に `not_sent`（終了コード1）で停止する．チャレンジと乱数は各32バイト．HMAC-SHA256の入力にはサーバー確認，依頼，結果を区別する接頭辞を使う．〔コード: core/receiver.py:23-70,120-121，auto/server.py:82〕
-- `dispatch` は疎通・版照会と業務依頼を分離し，`type(text) is not bool` と非空時の `feedback.validate` を検査する．読み取りは `execution.read_request`，書き込みは案件名・確認フラグの検査と `changes.plan_from_obj` を経由する．再確認と追記の再入力は転送経路に載せない．実行関数が結果を確定（`finish`）した後に例外・`SystemExit`・`KeyboardInterrupt` を出しても確定済みの結果を返し，例外と `KeyboardInterrupt` は `stage="execute"` で記録する（`SystemExit` は記録しない）．確定前に `SystemExit`・`KeyboardInterrupt` が出た場合はそのまま伝播させ，確定前の予期しない例外は `unknown` として返す．不正な申し送りも結果を変えず，除いて記録する．〔コード: auto/server.py の dispatch，write/cli.py:469〕
+- `listen` はループバックアドレスでOSが割り当てたポートを使う．受信プロセスの多重起動を防ぐロックを取得し，セッション情報をランダム名の一時ファイルへ `"xb"`（排他作成）で `0o600` を指定して書いてから `replace` でセッション名へ置き換えて公開する．待受けの開始に失敗した場合も含め，終了時には一時ファイルとセッション情報の削除を試みる．このロックは個々の依頼で使う実行ロックとは別である．〔コード: auto/server.py の listen，core/access.py〕
+- `encode` は無限大とNaNを拒否する．`receive` は改行を含めて4,000,000バイト以内の1行を読む．送信側も上限超過時は接続前に `not_sent`（終了コード1）で停止する．チャレンジと乱数は各32バイト．HMAC-SHA256の入力にはサーバー確認，依頼，結果を区別する接頭辞を使う．〔コード: core/receiver.py，auto/server.py〕
+- `dispatch` は疎通・版照会と業務依頼を分離し，`type(text) is not bool` と非空時の `feedback.validate` を検査する．読み取りは `execution.read_request`，書き込みは案件名・確認フラグの検査と `changes.plan_from_obj` を経由する．再確認と追記の再入力は転送経路に載せない．実行関数が結果を確定（`finish`）した後に例外・`SystemExit`・`KeyboardInterrupt` を出しても確定済みの結果を返し，例外と `KeyboardInterrupt` は `stage="execute"` で記録する（`SystemExit` は記録しない）．確定前に `SystemExit`・`KeyboardInterrupt` が出た場合はそのまま伝播させ，確定前の予期しない例外は `unknown` として返す．AIへのメッセージが不正でも結果は変えず，そのメッセージを除いて記録する．〔コード: auto/server.py の dispatch，write/cli.py〕
 
 ## 3. 結果と障害の切り分け
 <!-- section: auto-result -->
 
-spsheet の受信側は，依頼ごとに照合番号と結果を管理し，人が読む文章か機械可読形式のJSONを返す．送信側は受け取ったJSONから `Outcome` を復元し，そこから作り直したJSONが受信内容と一致するかを検査する．〔コード: auto/server.py:21，core/receiver.py:101，core/outcome.py〕
+spsheet の受信側は，依頼ごとに照合番号と結果を管理し，人が読む文章か機械可読形式のJSONを返す．送信側は受け取ったJSONから `Outcome` を復元し，そこから作り直したJSONが受信内容と一致するかを検査する．〔コード: auto/server.py，core/receiver.py，core/outcome.py〕
 
 | 障害点 | 結果・影響 |
 |---|---|
@@ -81,17 +81,17 @@ spsheet の受信側は，依頼ごとに照合番号と結果を管理し，人
 | 接続・認証時の通信例外 | 依頼の送信開始前なら `connection_unconfirmed`．既に別の処理中の可能性がある |
 | 受信後の入力検査 | `_InvalidRequest` は `invalid` に変換 |
 | 確定前の予期しない例外 | `unknown` と固定の理由を返す．例外メッセージの原文は応答に含めない |
-| 結果確定後の例外・`SystemExit`・`KeyboardInterrupt` | 確定済みの結果を保持して返す．不正な申し送りも，結果を変えずに除く |
+| 結果確定後の例外・`SystemExit`・`KeyboardInterrupt` | 確定済みの結果を保持して返す．AIへのメッセージが不正でも，結果を変えずにそのメッセージを除く |
 | 確定前の `SystemExit`・`KeyboardInterrupt` | そのまま伝播する．結果は返さず，受信プロセスが止まった場合は履歴と対象を確認する |
 | 依頼の送信開始後の切断または応答不整合 | BR-021．管理画面の試行と対象を照合 |
 
-〔コード: core/receiver.py:101，auto/server.py:21，auto/cli.py:71,111〕
+〔コード: core/receiver.py，auto/server.py，auto/cli.py〕
 
 ## 4. 回帰テスト
 <!-- section: auto-tests -->
 
 spsheet の受信機能では，入力を受信側でも検査することと，通信が切れた時点に応じて結果を区別できることを確認する．〔コード: tests/test_receiver.py，tests/test_manage.py，tests/test_diagnostics.py〕
 
-- [test_receiver.py](../../tests/test_receiver.py) で直接実行への切替防止，再確認の転送拒否，送信後切断を確認する．あわせて，結果確定後の例外・`SystemExit`・`KeyboardInterrupt` で確定済みの結果を保持すること，確定前の停止が伝播すること，不正な申し送りを除いて結果を保つこと，セッション一時ファイルの排他作成と失敗時の後処理を確認する．
+- [test_receiver.py](../../tests/test_receiver.py) で直接実行への切替防止，再確認の転送拒否，送信後切断を確認する．あわせて，結果確定後の例外・`SystemExit`・`KeyboardInterrupt` で確定済みの結果を保持すること，確定前の停止が伝播すること，不正なAIへのメッセージを除いて結果を保つこと，セッション一時ファイルの排他作成と失敗時の後処理を確認する．
 - [test_manage.py](../../tests/test_manage.py) で管理画面の単独起動，履歴未確定の場合の表示，結果不明の書き込みの照合（準備ではGoogle接続を開かないこと），却下の解除，診断情報の出力を確認する．あわせて，一覧のタイトル更新で履歴行と選択対応を保つこと，仮名生成情報の移出で既存ファイルを上書きしないこと，`management_reads` の一括取得を確認する．履歴については，完全な生成IDだけが完全一致検索になること，大文字・小文字を区別しないこと，「結果不明」の絞り込みが結果不明だけを示すこと，100件境界で次の1件を先読みして続きを判定すること，読み直した文脈を使い回すことを確認する．
 - [test_diagnostics.py](../../tests/test_diagnostics.py) と [test_formatting_and_diagnostics.py](../../tests/test_formatting_and_diagnostics.py) で環境診断と管理画面からのローカル動作環境確認を検証する．OSユーザーが異なる構成では，本編 Q-001 の確認が別途必要になる．
