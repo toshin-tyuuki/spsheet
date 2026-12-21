@@ -232,7 +232,7 @@ def dashboard(store, *, auto_fetch=True):
     add_var = tk.StringVar(root)
     add_entry = ttk.Entry(add_bar, name="add_entry", textvariable=add_var)
     add_entry.pack(side="left", fill="x", expand=True, padx=(8, 6))
-    add_button = ttk.Button(add_bar, text="追加して開く", style="Soft.TButton")
+    add_button = ttk.Button(add_bar, text="追加して開く")
     add_button.pack(side="left")
     add_tip = "スプレッドシートのURL（/spreadsheets/d/…）またはIDを貼り付けてEnterか「追加して開く」を押します．"
     ui.tooltip(add_entry, add_tip)
@@ -249,25 +249,11 @@ def dashboard(store, *, auto_fetch=True):
     book_filter = tk.StringVar(root)
     ttk.Entry(filter_row, name="book_filter", textvariable=book_filter).pack(side="left", fill="x", expand=True, padx=(6, 0))
 
-    def table(parent, columns, minwidth, *, name=None):
-        frame = ttk.Frame(parent)
-        frame.pack(fill="both", expand=True)
-        options = {} if name is None else {"name": name}
-        tree = ttk.Treeview(frame, columns=tuple(row[0] for row in columns), show="headings", selectmode="browse",
-                            **options)
-        for name, heading, width, stretch in columns:
-            tree.heading(name, text=heading, anchor="w")
-            tree.column(name, width=width, minwidth=minwidth, stretch=stretch)
-        ui.scroll_when_needed(tree)
-        ui.scroll_when_needed(tree, "x")
-        tree.pack(side="left", fill="both", expand=True)
-        return tree
-
-    book_table = table(left, (
+    book_table = ui.treeview(left, (
         ("target", "ファイル名 / ID", 150, True),
         ("structure", "構造の取得", 118, False),
         ("grants", "許可・禁止の数", 120, False),
-    ), minwidth=44, name="book_table")
+    ), minwidth=44, name="book_table", wrap=True)
 
     # Right pane: inline permission editor for the selected spreadsheet
     right = ttk.Frame(paned, padding=(12, 0, 0, 0))
@@ -282,9 +268,7 @@ def dashboard(store, *, auto_fetch=True):
     fetch_meta_button.pack(side="right")
 
     def copy_book_of_editor():
-        if state["selected_book"]:
-            root.clipboard_clear()
-            root.clipboard_append(state["selected_book"])
+        if state["selected_book"] and ui.copy_text(root, state["selected_book"]):
             meta_status.set("スプレッドシートIDをコピーしました．")
 
     def open_book_of_editor():
@@ -365,9 +349,9 @@ def dashboard(store, *, auto_fetch=True):
     )
     attempt_details = ttk.Button(hist_refs, text="依頼の詳細", state="disabled")
     attempt_details.pack(side="left")
-    open_from_hist = ttk.Button(hist_refs, text="選択したファイルの権限を開く", style="Soft.TButton", state="disabled")
+    open_from_hist = ttk.Button(hist_refs, text="選択したファイルの権限を開く", state="disabled")
     open_from_hist.pack(side="left", padx=(6, 0))
-    open_sheet = ttk.Button(hist_refs, text="シートを開く", style="Soft.TButton", state="disabled")
+    open_sheet = ttk.Button(hist_refs, text="シートを開く", state="disabled")
     open_sheet.pack(side="left", padx=(6, 0))
     ui.tooltip(open_sheet, "対象のシートをブラウザで開きます（独立型スクリプトでは使えません）．")
     copy_reference = ttk.Button(hist_refs, name="copy_reference_button", text="番号をコピー", state="disabled")
@@ -376,36 +360,44 @@ def dashboard(store, *, auto_fetch=True):
     copy_book_id.pack(side="right", padx=(0, 6))
     ui.tooltip(copy_book_id, "スプレッドシートIDをコピーします．")
     ttk.Label(hist_recovery, text="復旧・照合", style="Hint.TLabel").pack(side="left", padx=(0, 8))
-    review_again = ttk.Button(hist_recovery, text="変更案を人が再確認", style="Soft.TButton", state="disabled")
+    review_again = ttk.Button(hist_recovery, text="変更案を人が再確認", state="disabled")
     review_again.pack(side="left")
     ui.tooltip(review_again, "未送信の変更案を確認画面で開き直します．適用済みや結果不明の行では使えません．")
     compare_result = ttk.Button(hist_recovery, text="現在値と提案を照合", state="disabled")
     compare_result.pack(side="left", padx=(6, 0))
-    ui.tooltip(compare_result, "シートを変更せず，現在の値と元の提案を比較します．一致だけでは適用を証明できません．")
+    ui.tooltip(
+        compare_result,
+        "シートを変更せず，現在の値と元の提案を比較します．反映を確認できた場合だけ自動で記録します．\n"
+        "未反映に見えても，Google側で処理中の要求がまだ反映されていないだけのことがあります．\n"
+        "「適用されていなかった」と記録する前に，送信から十分な時間がたっているか確認してください．",
+    )
     restore_veto = ttk.Button(hist_recovery, text="却下を解除", state="disabled")
     restore_veto.pack(side="left", padx=(6, 0))
     ui.tooltip(restore_veto, "選んだファイルの却下記録を確認・解除します．解除しても送信や出力は行いません．")
 
-    hist_table = table(hist_tab, (
+    hist_table = ui.treeview(hist_tab, (
         ("date", "日時", 150, False),
         ("status", "結果", 125, False),
         ("ops", "内容", 165, True),
         ("reference", "履歴ID・依頼番号", 185, True),
         ("name", "ファイル名", 155, True),
         ("id", "スプレッドシートID", 190, True),
-    ), minwidth=80, name="history_table")
+    ), minwidth=80, name="history_table", wrap=True)
     # IDs and reference numbers stay in the row (copy, details) but not in the default view.
     hist_table.configure(displaycolumns=("date", "status", "ops", "name"))
     hist_table.tag_configure("attention", foreground=ui.DANGER_FG, background=ui.DANGER_BG)
 
     state = {"selected_book": None, "switching_book": False, "editor": None, "summaries": [],
-             "comparing": False, "history_context": None, "history_job": None,
+             "comparing": False, "finding_proposal": False, "history_context": None, "history_job": None,
+             "history_generation": 0,
              "copy_ref_tip": dashboard_data.copy_reference_tooltip((), "")}
     ui.tooltip(copy_reference, lambda: state["copy_ref_tip"])
     history_rows, row_actions = [], {}
     tabs_cache, fetching, failed = {}, set(), set()
     meta_worker = ThreadWorker(root, interval_ms=80, serialize=False)
     compare_worker = ThreadWorker(root, interval_ms=80, serialize=False)
+    history_worker = ThreadWorker(root, interval_ms=80, serialize=False)
+    proposal_worker = ThreadWorker(root, interval_ms=80, serialize=False)
 
     def fetch_metadata(book, *, force=False):
         if not book or book in fetching:
@@ -475,9 +467,7 @@ def dashboard(store, *, auto_fetch=True):
             footer_status.set(FOOTER_DEFAULT)
 
     def ask_draft_action(reason):
-        dialog = tk.Toplevel(root, name="unsaved_dialog")
-        dialog.title("未保存の変更")
-        dialog.transient(root)
+        dialog = ui.modal_dialog(root, name="unsaved_dialog", title="未保存の変更")
         dialog.resizable(False, False)
         ui.fit_window(dialog, 480, 180, min_width=440, min_height=160)
         body = ttk.Frame(dialog, padding=16)
@@ -486,21 +476,21 @@ def dashboard(store, *, auto_fetch=True):
                   justify="left").pack(anchor="w", fill="x", expand=True)
         # Closing the dialog in any way keeps the draft and returns to editing.
         result = ["continue"]
-        buttons = ttk.Frame(body)
-        buttons.pack(side="bottom", fill="x", pady=(14, 0))
-        back = None
-        for label, value, style, side in (("編集に戻る", "continue", "TButton", "left"),
-                                          ("保存", "save", "Primary.TButton", "right"),
-                                          ("変更を破棄", "discard", "TButton", "right")):
-            button = ttk.Button(buttons, text=label, style=style,
-                                command=lambda v=value: (result.__setitem__(0, v), dialog.destroy()))
-            button.pack(side=side, padx=(0, 0) if side == "left" else (6, 0))
-            back = back or button
-        from spsheet_core.task_shell import modal_child_open
+        def choose(value):
+            result.__setitem__(0, value)
+            dialog.destroy()
+
+        _buttons_row, buttons = ui.button_row(body, (
+            {"key": "back", "text": "編集に戻る", "command": lambda: choose("continue"), "style": "TButton",
+             "pack": {"side": "left", "padx": (0, 0)}},
+            {"text": "保存", "command": lambda: choose("save"), "style": "Primary.TButton",
+             "pack": {"side": "right", "padx": (6, 0)}},
+            {"text": "変更を破棄", "command": lambda: choose("discard"), "style": "TButton",
+             "pack": {"side": "right", "padx": (6, 0)}},
+        ), side="bottom", fill="x", pady=(14, 0))
         dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
-        dialog.bind("<Escape>", lambda _e: None if modal_child_open(dialog) else dialog.destroy())
-        back.focus_set()
-        dialog.grab_set()
+        ui.activate_modal(dialog, on_escape=lambda _e: dialog.destroy(), guard_modal_child=True,
+                          focus=buttons["back"])
         dialog.wait_window()
         return result[0]
 
@@ -590,9 +580,8 @@ def dashboard(store, *, auto_fetch=True):
             ).pack(anchor="nw", pady=16)
 
     def cancel_history_search():
-        if state["history_job"] is not None:
-            root.after_cancel(state["history_job"])
-            state["history_job"] = None
+        ui.cancel_after(root, state["history_job"])
+        state["history_job"] = None
 
     def run_history_search():
         state["history_job"] = None
@@ -600,8 +589,8 @@ def dashboard(store, *, auto_fetch=True):
 
     def schedule_history_search(*_args):
         sync_copy_reference_button()
-        cancel_history_search()
-        state["history_job"] = root.after(dashboard_data.HISTORY_SEARCH_DELAY_MS, run_history_search)
+        state["history_job"] = ui.schedule_debounced(
+            root, state["history_job"], dashboard_data.HISTORY_SEARCH_DELAY_MS, run_history_search)
 
     def load_more_history():
         load_history_page(reset=state["history_job"] is not None)
@@ -640,16 +629,51 @@ def dashboard(store, *, auto_fetch=True):
         update_history_titles(snapshot.titles)
 
     def load_history_page(*, reset=False, titles=None):
+        # Every request supersedes earlier ones; a worker result whose
+        # generation no longer matches is stale and is discarded below.
+        generation = state["history_generation"] + 1
+        state["history_generation"] = generation
         if reset:
             cancel_history_search()
-            history_rows.clear()
-            state["history_context"] = dashboard_data.load_history_context(store, titles=titles)
+            context = dashboard_data.load_history_context(store, titles=titles)
         elif state["history_context"] is None:
-            state["history_context"] = dashboard_data.load_history_context(store)
-        context = state["history_context"]
+            context = state["history_context"] = dashboard_data.load_history_context(store)
+        else:
+            context = state["history_context"]
         category = dashboard_data.HISTORY_FILTERS.get(hist_status_filter.get())
-        cursor = (history_rows[-1][4], history_rows[-1][0]) if history_rows else None
-        rows, more = dashboard_data.history_page(store, hist_filter.get(), status_class=category, cursor=cursor,
+        query = hist_filter.get()
+        cursor = None if reset or not history_rows else (history_rows[-1][4], history_rows[-1][0])
+        if dashboard_data.partial_history_search(query):
+            # The Python scan over all attempts would freeze the UI thread on
+            # a large history, so it runs in the worker; the SQL exact/empty
+            # paths stay synchronous.
+            history_more.configure(state="disabled")
+
+            def work():
+                return dashboard_data.history_page(store, query, status_class=category, cursor=cursor,
+                                                   context=context)
+
+            def done(result, error):
+                if generation != state["history_generation"]:
+                    return
+                if error is not None:
+                    footer_status.set("依頼の記録を検索できませんでした．保存先を確認してください．")
+                    history_more.configure(state="normal" if history_rows else "disabled")
+                    return
+                rows, more = result
+                if reset:
+                    history_rows.clear()
+                    state["history_context"] = context
+                history_rows.extend(rows)
+                history_more.configure(state="normal" if more else "disabled")
+                render_history(rows, reset=reset, context=context)
+
+            history_worker.submit(work, done)
+            return
+        if reset:
+            history_rows.clear()
+            state["history_context"] = context
+        rows, more = dashboard_data.history_page(store, query, status_class=category, cursor=cursor,
                                   context=context)
         history_rows.extend(rows)
         history_more.configure(state="normal" if more else "disabled")
@@ -746,9 +770,7 @@ def dashboard(store, *, auto_fetch=True):
     def copy_selected_book_id():
         attempt_id, _ = selected_history()
         row = next((row for row in history_rows if row[0] == attempt_id), None)
-        if row:
-            root.clipboard_clear()
-            root.clipboard_append(row[3])
+        if row and ui.copy_text(root, row[3]):
             footer_status.set("スプレッドシートIDをコピーしました．")
 
     def open_selected_sheet():
@@ -768,83 +790,129 @@ def dashboard(store, *, auto_fetch=True):
         report = dashboard_data.diagnostic_text(row, version=app_version, platform_name=sys.platform,
                                  stage=row and store.attempt_stage(attempt_id),
                                  reason=row and store.attempt_reason(attempt_id))
-        root.clipboard_clear()
-        root.clipboard_append(report)
-        footer_status.set("シート内容やファイルパスを含まない診断情報をコピーしました．")
+        if ui.copy_text(root, report):
+            footer_status.set("シート内容やファイルパスを含まない診断情報をコピーしました．")
 
     def review_selected_proposal():
+        if state["finding_proposal"]:
+            return
         attempt_id, _ = selected_history()
         row = store.attempt(attempt_id) if attempt_id else None
         if not row:
             return
-        path = dashboard_data.find_proposal(row[2]) or filedialog.askopenfilename(
-            parent=root, title="人が再確認する変更案を選択",
-            filetypes=[("JSON", "*.json"), ("すべてのファイル", "*.*")])
-        if not path:
-            return
-        # The retry opens its own Tk root and loop; hide this one so it cannot be re-entered or closed meanwhile.
-        root.withdraw()
-        try:
-            from spsheet_write.cli import main as write_main
-            if not row[2]:
-                raise ValueError("元の変更案を特定できません．")
-            result = write_main(["retry", str(path)], expected_ref=row[2])
-        except SystemExit as exc:  # argparse refuses an unreadable or invalid file this way.
-            result = exc.code if type(exc.code) is int else 1
-        except Exception as exc:
-            result = exc
-        finally:
-            root.deiconify()
-        if isinstance(result, Exception):
-            messagebox.showerror("再確認できません", f"変更案を再確認できませんでした．\n{type(result).__name__}", parent=root)
-            return
-        footer_status.set("変更案の再確認が終わりました．結果は「依頼の記録」で確認してください．" if result == 0
-                          else "変更の適用や候補の出力を確認できません．再送せず「依頼の記録」で結果を確認してください．")
-        load_history_page(reset=True)
+
+        def located(path, error):
+            state["finding_proposal"] = False
+            if error is not None:
+                path = None
+            path = path or filedialog.askopenfilename(
+                parent=root, title="人が再確認する変更案を選択",
+                filetypes=[("JSON", "*.json"), ("すべてのファイル", "*.*")])
+            if not path:
+                on_hist_select()
+                return
+            # The retry opens its own Tk root and loop; hide this one so it cannot be re-entered or closed meanwhile.
+            root.withdraw()
+            try:
+                from spsheet_write.cli import main as write_main
+                if not row[2]:
+                    raise ValueError("元の変更案を特定できません．")
+                result = write_main(["retry", str(path)], expected_ref=row[2])
+            except SystemExit as exc:  # argparse refuses an unreadable or invalid file this way.
+                result = exc.code if type(exc.code) is int else 1
+            except Exception as exc:
+                result = exc
+            finally:
+                root.deiconify()
+            if isinstance(result, Exception):
+                on_hist_select()
+                messagebox.showerror("再確認できません", f"変更案を再確認できませんでした．\n{type(result).__name__}", parent=root)
+                return
+            footer_status.set("変更案の再確認が終わりました．結果は「依頼の記録」で確認してください．" if result == 0
+                              else "変更の適用や候補の出力を確認できません．再送せず「依頼の記録」で結果を確認してください．")
+            load_history_page(reset=True)
+
+        # Reading and fingerprinting a large proposal stays off the UI thread.
+        location = store.attempt_proposal(attempt_id)
+        state["finding_proposal"] = True
+        review_again.configure(state="disabled")
+        footer_status.set("変更案を探しています…")
+        proposal_worker.submit(lambda: dashboard_data.find_proposal(row[2], location), located)
 
     def compare_selected_proposal():
-        if state["comparing"]:
+        if state["comparing"] or state["finding_proposal"]:
             return
         attempt_id, _ = selected_history()
         if not attempt_id:
             return
         attempt = store.attempt(attempt_id)
-        path = dashboard_data.find_proposal(attempt[2] if attempt else None) or filedialog.askopenfilename(
-            parent=root, title="照合する元の変更案を選択",
-            filetypes=[("JSON", "*.json"), ("すべてのファイル", "*.*")])
-        if not path:
-            return
-        try:
-            from spsheet_write.changes import load_plan
-            plan = load_plan(Path(path))
-            selected = dashboard_data.prepare_unresolved_write(store, attempt_id, plan)
-            pre_values = store.pre_send_values(attempt_id)
-        except Exception as exc:
-            messagebox.showerror("照合できません", f"変更案を照合できませんでした（{type(exc).__name__}）．", parent=root)
-            return
-        state["comparing"] = True
-        compare_result.configure(state="disabled")
-        footer_status.set("現在値と提案を照合しています…")
 
-        def finish_comparison(result, error):
-            state["comparing"] = False
+        def located(path, error):
+            state["finding_proposal"] = False
+            if error is not None:
+                path = None
+            path = path or filedialog.askopenfilename(
+                parent=root, title="照合する元の変更案を選択",
+                filetypes=[("JSON", "*.json"), ("すべてのファイル", "*.*")])
+            if not path:
+                on_hist_select()
+                return
             try:
-                if error is not None:
-                    footer_status.set("変更案を照合できませんでした．")
-                    messagebox.showerror("照合できません",
-                                         f"変更案を照合できませんでした（{type(error).__name__}）．", parent=root)
-                    return
-                messagebox.showinfo("現在値と提案値の照合", dashboard_data.comparison_report(result), parent=root)
-                footer_status.set("現在値と提案の照合が終わりました．")
-                row = store.attempt(attempt_id)
-                if not row or row[6] not in ("UNKNOWN", "DISPATCHING"):
-                    return
-                verdict = dashboard_data.resolution_verdict(result)
-                if verdict is not None:
-                    # Strong read-back evidence only; recorded through the same
-                    # exclusive, atomic path as a person's verified answer.
+                from spsheet_write.changes import load_plan
+                plan = load_plan(Path(path))
+                selected = dashboard_data.prepare_unresolved_write(store, attempt_id, plan)
+                pre_values = store.pre_send_values(attempt_id)
+            except Exception as exc:
+                on_hist_select()
+                messagebox.showerror("照合できません", f"変更案を照合できませんでした（{type(exc).__name__}）．", parent=root)
+                return
+            state["comparing"] = True
+            compare_result.configure(state="disabled")
+            footer_status.set("現在値と提案を照合しています…")
+
+            def finish_comparison(result, error):
+                state["comparing"] = False
+                try:
+                    if error is not None:
+                        footer_status.set("変更案を照合できませんでした．")
+                        messagebox.showerror("照合できません",
+                                             f"変更案を照合できませんでした（{type(error).__name__}）．", parent=root)
+                        return
+                    messagebox.showinfo("現在値と提案値の照合", dashboard_data.comparison_report(result), parent=root)
+                    footer_status.set("現在値と提案の照合が終わりました．")
+                    row = store.attempt(attempt_id)
+                    if not row or row[6] not in ("UNKNOWN", "DISPATCHING"):
+                        return
+                    verdict = dashboard_data.resolution_verdict(result)
+                    if verdict is not None:
+                        # Applied-only: a verified read-back through the same
+                        # exclusive, atomic path as a person's verified answer.
+                        # "Not applied" never reaches here; the person decides
+                        # below after checking enough time has passed.
+                        try:
+                            recorded = dashboard_data.record_resolution(store, attempt_id, row[6], applied=verdict)
+                        except access.Busy:
+                            messagebox.showerror("記録できません", "別の依頼を処理中です．終了後に再度照合してください．", parent=root)
+                            return
+                        except (OSError, ValueError, sqlite3.Error):
+                            messagebox.showerror("記録できません", "実行ロックと履歴の保存先を確認してください．", parent=root)
+                            return
+                        if not recorded:
+                            messagebox.showerror("記録できません", "状態が変わりました．履歴を読み込み直してください．", parent=root)
+                        else:
+                            footer_status.set("照合結果を記録しました．反映されていたことを確認しました．")
+                        load_history_page(reset=True)
+                        return
+                    answer = messagebox.askyesnocancel(
+                        "照合結果を記録",
+                        "スプレッドシートの変更履歴で確かめた結果を記録します．送信や再送はしません．\n"
+                        "「いいえ」の前に，送信から十分な時間がたっているか確認してください．\n\n"
+                        "はい　　　：適用されていた\nいいえ　　：適用されていなかった（人が再確認できるようになります）\n"
+                        "キャンセル：記録しない", parent=root, default="cancel")
+                    if answer is None:
+                        return
                     try:
-                        recorded = dashboard_data.record_resolution(store, attempt_id, row[6], applied=verdict)
+                        recorded = dashboard_data.record_resolution(store, attempt_id, row[6], applied=answer)
                     except access.Busy:
                         messagebox.showerror("記録できません", "別の依頼を処理中です．終了後に再度照合してください．", parent=root)
                         return
@@ -853,39 +921,24 @@ def dashboard(store, *, auto_fetch=True):
                         return
                     if not recorded:
                         messagebox.showerror("記録できません", "状態が変わりました．履歴を読み込み直してください．", parent=root)
-                    else:
-                        footer_status.set("照合結果を記録しました．"
-                                          + ("反映されていたことを確認しました．" if verdict
-                                             else "反映されていなかったことを確認しました．"))
                     load_history_page(reset=True)
-                    return
-                answer = messagebox.askyesnocancel(
-                    "照合結果を記録",
-                    "スプレッドシートの変更履歴で確かめた結果を記録します．送信や再送はしません．\n\n"
-                    "はい　　　：適用されていた\nいいえ　　：適用されていなかった（人が再確認できるようになります）\n"
-                    "キャンセル：記録しない", parent=root, default="cancel")
-                if answer is None:
-                    return
-                try:
-                    recorded = dashboard_data.record_resolution(store, attempt_id, row[6], applied=answer)
-                except access.Busy:
-                    messagebox.showerror("記録できません", "別の依頼を処理中です．終了後に再度照合してください．", parent=root)
-                    return
-                except (OSError, ValueError, sqlite3.Error):
-                    messagebox.showerror("記録できません", "実行ロックと履歴の保存先を確認してください．", parent=root)
-                    return
-                if not recorded:
-                    messagebox.showerror("記録できません", "状態が変わりました．履歴を読み込み直してください．", parent=root)
-                load_history_page(reset=True)
-            finally:
-                on_hist_select()
+                finally:
+                    on_hist_select()
 
-        def work():
-            from spsheet_core import google
-            return dashboard_data.compare_prepared_write(plan, selected, lambda: google.reader().http_client,
-                                                         pre_values=pre_values)
+            def work():
+                from spsheet_core import google
+                return dashboard_data.compare_prepared_write(plan, selected, lambda: google.reader().http_client,
+                                                             pre_values=pre_values)
 
-        compare_worker.submit(work, finish_comparison)
+            compare_worker.submit(work, finish_comparison)
+
+        # Reading and fingerprinting a large proposal stays off the UI thread.
+        location = store.attempt_proposal(attempt_id)
+        state["finding_proposal"] = True
+        compare_result.configure(state="disabled")
+        footer_status.set("変更案を探しています…")
+        proposal_worker.submit(
+            lambda: dashboard_data.find_proposal(attempt[2] if attempt else None, location), located)
 
     def manage_vetoes():
         attempt_id, _ = selected_history()
@@ -908,26 +961,28 @@ def dashboard(store, *, auto_fetch=True):
             return
         title = store.book_title(book)
         book_label = f"{title}（{book}）" if title else book
-        dialog = tk.Toplevel(root, name="veto_dialog")
-        dialog.title("却下の解除")
-        dialog.transient(root)
+        dialog = ui.modal_dialog(root, name="veto_dialog", title="却下の解除")
         ui.fit_window(dialog, 560, 360, min_width=440, min_height=260)
         body = ttk.Frame(dialog, padding=16)
         body.pack(fill="both", expand=True)
-        ttk.Label(body, text=f"対象　{book_label}\n解除すると，同じ内容の取得や変更案を次回から再確認できます．\n項目を選び，対象を確かめてください．",
-                  style="Hint.TLabel", justify="left").pack(anchor="w", pady=(0, 8))
-        tree = ttk.Treeview(body, columns=("digest", "created"), show="headings", selectmode="browse")
-        tree.heading("digest", text="却下した項目")
-        tree.heading("created", text="日時")
-        tree.column("digest", width=350)
-        tree.column("created", width=140)
-        tree.pack(fill="both", expand=True)
+        ui.button_row(body, (
+            {"text": "閉じる", "command": dialog.destroy, "pack": {"side": "right"}},
+            {"text": "選択した却下を解除", "command": lambda: restore(), "pack": {"side": "right", "padx": (0, 6)}},
+        ), side="bottom", fill="x", pady=(10, 0))
+        ui.divider(body, side="bottom", pady=(10, 0))
+        hint_label = ttk.Label(
+            body,
+            text=f"対象　{book_label}\n解除すると，同じ内容の取得や変更案を次回から再確認できます．\n項目を選び，対象を確かめてください．",
+            style="Hint.TLabel", justify="left", wraplength=520,
+        )
+        hint_label.pack(anchor="w", fill="x", pady=(0, 8))
+        ui.wrap_to(hint_label, body, 32)
+        tree = ui.treeview(body, (
+            ("digest", "却下した項目", 350, True),
+            ("created", "日時", 140, False),
+        ), scroll="y", wrap=True, pack_side="left")
         for digest, created in vetoes:
             tree.insert("", "end", iid=digest, values=(labels.get(digest, f"記録なし（{digest[:12]}）"), time.strftime("%Y-%m-%d %H:%M", time.localtime(created))))
-        buttons = ttk.Frame(body)
-        buttons.pack(fill="x", pady=(10, 0))
-        ttk.Button(buttons, text="閉じる", command=dialog.destroy).pack(side="right")
-
         def restore():
             selected = tree.selection()
             if not selected:
@@ -952,23 +1007,18 @@ def dashboard(store, *, auto_fetch=True):
                 return
             if restored:
                 tree.delete(digest)
+                load_history_page(reset=True)
                 footer_status.set("却下を解除しました．取得は人の確認が必要です．" if is_read
                                   else "却下を解除しました．変更案は人の確認が必要です．")
             else:
                 messagebox.showinfo("解除されていません", "却下の状態が変わったため，一覧を更新してください．", parent=dialog)
 
-        from spsheet_core.task_shell import modal_child_open
-        ttk.Button(buttons, text="選択した却下を解除", command=restore).pack(side="right", padx=(0, 6))
-        dialog.bind("<Escape>", lambda _e: None if modal_child_open(dialog) else dialog.destroy())
-        dialog.grab_set()
-        dialog.focus_set()
+        ui.activate_modal(dialog, on_escape=lambda _e: dialog.destroy(), guard_modal_child=True, focus=dialog)
 
     def copy_attempt_reference():
         _, refs = selected_history()
         reference = dashboard_data.select_copy_reference(refs, hist_filter.get())
-        if reference:
-            root.clipboard_clear()
-            root.clipboard_append(reference)
+        if reference and ui.copy_text(root, reference):
             kind = dashboard_data.reference_kind(reference) or "番号"
             footer_status.set(f"{kind}をコピーしました．")
 
@@ -978,14 +1028,13 @@ def dashboard(store, *, auto_fetch=True):
         if not row:
             return
         summary_text, developer_text = dashboard_data.attempt_detail_sections(store, row)
-        dialog = tk.Toplevel(root, name="attempt_detail_dialog")
-        dialog.title("依頼の詳細")
-        dialog.transient(root)
+        dialog = ui.modal_dialog(root, name="attempt_detail_dialog", title="依頼の詳細")
         ui.fit_window(dialog, 580, 360, min_width=460, min_height=260)
         body = ttk.Frame(dialog, padding=16)
         body.pack(fill="both", expand=True)
         footer_bar = ttk.Frame(body)
         footer_bar.pack(side="bottom", fill="x", pady=(10, 0))
+        ui.divider(body, side="bottom", pady=(10, 0))
         summary_label = ttk.Label(
             body, name="detail_summary_text", text=summary_text, justify="left", wraplength=540,
         )
@@ -995,28 +1044,26 @@ def dashboard(store, *, auto_fetch=True):
         toggle_row = ttk.Frame(body)
         toggle_row.pack(fill="x", pady=(12, 4))
         dev_frame = ttk.Frame(body, name="detail_developer_frame")
-        dev_text = tk.Text(
-            dev_frame, name="detail_developer_text", height=9, wrap="word",
-            relief="solid", borderwidth=1, background=ui.SUBTLE, foreground=ui.INK,
-            padx=8, pady=6,
+        dev_text = ui.text_box(
+            dev_frame, name="detail_developer_text", readonly=True, mono=True,
+            height=9, wrap="word", scroll="y", padx=8, pady=6,
         )
         dev_text.insert("1.0", developer_text)
         dev_text.configure(state="disabled")
-        ui.scroll_when_needed(dev_text)
         dev_text.pack(side="left", fill="both", expand=True)
 
-        expanded = {"open": False}
+        expanded = {"open": False, "collapsed_height": 360}
 
         def copy_developer():
-            root.clipboard_clear()
-            root.clipboard_append(developer_text)
-            footer_status.set("開発者向けの詳細をコピーしました．")
+            if ui.copy_text(root, developer_text):
+                footer_status.set("開発者向けの詳細をコピーしました．")
 
         copy_dev_button = ttk.Button(toggle_row, text="詳細をコピー", command=copy_developer)
 
         def toggle_developer():
             expanded["open"] = not expanded["open"]
             if expanded["open"]:
+                expanded["collapsed_height"] = max(dialog.winfo_height(), 360)
                 toggle_button.configure(text="開発者向けの詳細を隠す")
                 copy_dev_button.pack(side="right")
                 dev_frame.pack(fill="both", expand=True, pady=(4, 0))
@@ -1025,7 +1072,7 @@ def dashboard(store, *, auto_fetch=True):
                 toggle_button.configure(text="開発者向けの詳細を表示")
                 copy_dev_button.pack_forget()
                 dev_frame.pack_forget()
-                ui.fit_window(dialog, max(dialog.winfo_width(), 580), 340)
+                ui.fit_window(dialog, max(dialog.winfo_width(), 580), expanded["collapsed_height"])
 
         toggle_button = ttk.Button(
             toggle_row, name="detail_toggle", text="開発者向けの詳細を表示", command=toggle_developer,
@@ -1033,13 +1080,10 @@ def dashboard(store, *, auto_fetch=True):
         toggle_button.pack(side="left")
         ui.tooltip(toggle_button, "内部コード，依頼番号，履歴ID，提案参照，共有記録のハッシュを表示します．")
 
-        from spsheet_core.task_shell import modal_child_open
         close_btn = ttk.Button(footer_bar, text="閉じる", command=dialog.destroy)
         close_btn.pack(side="right")
         dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
-        dialog.bind("<Escape>", lambda _e: None if modal_child_open(dialog) else dialog.destroy())
-        close_btn.focus_set()
-        dialog.grab_set()
+        ui.activate_modal(dialog, on_escape=lambda _e: dialog.destroy(), guard_modal_child=True, focus=close_btn)
         dialog.wait_window()
 
     def open_selected_history_book(_event=None):

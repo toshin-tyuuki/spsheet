@@ -42,6 +42,18 @@ class ManageTest(unittest.TestCase):
                                   cursor=(page[0][4], page[0][0]), limit=1)
         self.assertEqual([row[0] for row in page], [old])
 
+    def test_partial_history_search_marks_only_the_python_scan_queries(self):
+        # Only these take the background scan path in the dashboard; empty and
+        # complete-reference queries stay on the indexed SQL path.
+        self.assertTrue(dashboard_data.partial_history_search("zzz"))
+        self.assertTrue(dashboard_data.partial_history_search("ファイル名の一部"))
+        self.assertTrue(dashboard_data.partial_history_search("att-" + "a" * 8))
+        self.assertFalse(dashboard_data.partial_history_search(""))
+        self.assertFalse(dashboard_data.partial_history_search("   "))
+        self.assertFalse(dashboard_data.partial_history_search("att-" + "a" * 32))
+        self.assertFalse(dashboard_data.partial_history_search("R-" + "a" * 32))
+        self.assertFalse(dashboard_data.partial_history_search("a" * 64))
+
     def test_pending_evidence_is_for_reconciliation_only(self):
         attempt = self.store.create_attempt("book", "gas", state="DISPATCHING")
         self.store.db.execute("INSERT INTO gas_candidate_intents VALUES(?,?,?,?,?,?)",
@@ -100,16 +112,42 @@ class ManageTest(unittest.TestCase):
         for state in access.ATTEMPT_STATES:
             self.assertTrue(conclude(state, None, None, "sheets_write"))
 
-    def test_proposal_is_found_by_fingerprint_not_by_name(self):
+    def test_proposal_is_opened_from_the_recorded_location_only_while_it_matches(self):
         plan = ChangePlan(SID, "合成", {"sheet_id:4": 4},
                           [{"op": "write", "sheet": "sheet_id:4", "range": "A1", "values": [["x"]]}])
+        ref = fingerprint(plan)
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "demo" / "changes").mkdir(parents=True)
             (root / "demo" / "changes" / "draft.json").write_text("{}", encoding="utf-8")
             plan.save(root / "demo" / "changes" / "change.plan.json")
-            self.assertEqual(dashboard_data.find_proposal(fingerprint(plan), root).name, "change.plan.json")
-            self.assertIsNone(dashboard_data.find_proposal("0" * 64, root))
+            plan.save(root / "demo" / "changes" / "copy.plan.json")
+            self.assertEqual(dashboard_data.find_proposal(ref, ("demo", "change.plan.json"), root),
+                             root / "demo" / "changes" / "change.plan.json")
+            # Nothing is scanned: no location, a stale fingerprint, an edited or
+            # missing file, or a path-like name all leave the choice to the person.
+            self.assertIsNone(dashboard_data.find_proposal(ref, None, root))
+            self.assertIsNone(dashboard_data.find_proposal("0" * 64, ("demo", "change.plan.json"), root))
+            self.assertIsNone(dashboard_data.find_proposal(ref, ("demo", "draft.json"), root))
+            self.assertIsNone(dashboard_data.find_proposal(ref, ("demo", "missing.json"), root))
+            self.assertIsNone(dashboard_data.find_proposal(ref, ("demo", "../demo/change.plan.json"), root))
+
+    def test_sent_proposal_location_is_recorded_with_the_attempt(self):
+        from spsheet_core import outcome
+        store = self.store
+        plan = ChangePlan(SID, "合成", {"sheet_id:4": 4},
+                          [{"op": "write", "sheet": "sheet_id:4", "range": "A1", "values": [["x"]]}])
+        with outcome.proposal_file.set(("demo", "change.plan.json")):
+            digest = store.claim(plan)
+        attempt_id, = store.db.execute("SELECT owner_attempt FROM reservation_owners WHERE digest=?",
+                                       (digest,)).fetchone()
+        self.assertEqual(store.attempt_proposal(attempt_id), ("demo", "change.plan.json"))
+        # A refused duplicate reservation rolls its attempt back together with the location.
+        with outcome.proposal_file.set(("demo", "change.plan.json")):
+            self.assertIsNone(store.claim(plan))
+        self.assertEqual(store.db.execute("SELECT COUNT(*) FROM attempt_proposals").fetchone(), (1,))
+        with self.assertRaises(ValueError):
+            store.create_attempt("book", "sheets_write", proposal_file=("demo", "../x.json"))
 
     def test_retry_checks_loaded_proposal_before_send(self):
         from spsheet_write import cli as write_cli
@@ -262,7 +300,10 @@ class ManageTest(unittest.TestCase):
         not_applied = compare(old, "旧", "前の別")
         self.assertEqual([row[2] for row in not_applied],
                          [dashboard_data.PRE_NOT_APPLIED_LABEL] * 2)
-        self.assertIs(dashboard_data.resolution_verdict(not_applied), False)
+        # Never recorded automatically: the send may still be processing on
+        # Google's side, so a person must confirm after enough time has passed.
+        self.assertIsNone(dashboard_data.resolution_verdict(not_applied))
+        self.assertIn("十分な時間", dashboard_data.comparison_report(not_applied))
         # Mixed evidence, a third-party value, and no informative cell all
         # stay with the person.
         self.assertIsNone(dashboard_data.resolution_verdict(compare(old, "新", "前の別")))
@@ -564,19 +605,32 @@ class ManageTest(unittest.TestCase):
         book = "synthetic-book"
         digest = "c" * 64
         self.store.register_book(book, "合成台帳")
-        self.store.create_attempt(book, "sheets_write", proposal_ref=digest, state="DECLINED")
+        attempt_id = self.store.create_attempt(book, "sheets_write", proposal_ref=digest, state="DECLINED")
+        self.store.set_attempt_reason(attempt_id, "vetoed", "review")
         self.store.db.execute("INSERT INTO write_vetoes VALUES(?,?,?)", (book, digest, 1))
         self.store.reject_read(book, "structure")
 
         def mainloop(window):
+            from spsheet_core import review_style as ui
+
             notebook = find_named(window, "dashboard_tabs")
             select_tab(notebook, "tab_history")
             window.update()
             history = find_named(window, "history_table")
+            self.assertEqual(tree_row(history, history.get_children()[0])["status"], "却下")
             history.selection_set(history.get_children()[0])
             window.update()
             find_button(window, "却下を解除").invoke()
             dialog = find_named(window, "veto_dialog")
+            dialog.update()
+            for label in ("選択した却下を解除", "閉じる"):
+                btn = find_button(dialog, label)
+                self.assertEqual(ui.control_clip_issues(dialog, btn), (), label)
+            dialog.geometry("{}x{}".format(*dialog.minsize()))
+            dialog.update()
+            for label in ("選択した却下を解除", "閉じる"):
+                btn = find_button(dialog, label)
+                self.assertEqual(ui.control_clip_issues(dialog, btn), (), label)
             labels_text = [w.cget("text") for w in widgets(dialog) if isinstance(w, ttk.Label)]
             self.assertTrue(any("取得や変更案" in text for text in labels_text))
             tree = next(w for w in widgets(dialog) if isinstance(w, ttk.Treeview))
@@ -586,10 +640,14 @@ class ManageTest(unittest.TestCase):
                 find_button(dialog, "選択した却下を解除").invoke()
             self.assertIn("再依頼", ask_read.call_args.args[1])
             tree.selection_set(digest)
+            self.store.create_attempt(book, "sheets_write", proposal_ref="e" * 64, state="APPLIED")
             with patch("tkinter.messagebox.askyesno", return_value=True) as ask_write:
                 find_button(dialog, "選択した却下を解除").invoke()
             self.assertIn("再送", ask_write.call_args.args[1])
             self.assertEqual(self.store.list_vetoes(book), [])
+            window.update()
+            self.assertEqual(len(history.get_children()), 2)
+            self.assertIn("却下", [tree_row(history, i)["status"] for i in history.get_children()])
             window.destroy()
 
         run_with_driver(mainloop, lambda: cli.dashboard(self.store, auto_fetch=False))
@@ -614,6 +672,8 @@ class ManageTest(unittest.TestCase):
             with patch.object(dashboard_data, "find_proposal", return_value=path), \
                  patch("spsheet_write.cli.main", return_value=0) as retry:
                 find_button(window, "変更案を人が再確認").invoke()
+                # The proposal is read in a worker thread.
+                wait_until(window, lambda: retry.call_count == 1)
                 retry.assert_called_once_with(["retry", str(path)], expected_ref="d" * 64)
 
             def refuse(_argv, *, expected_ref):
@@ -627,8 +687,32 @@ class ManageTest(unittest.TestCase):
             with patch("tkinter.filedialog.askopenfilename", return_value="C:/synthetic/missing.json"), \
                  patch("spsheet_write.cli.main", side_effect=refuse) as retry:
                 find_button(window, "変更案を人が再確認").invoke()
+                wait_until(window, lambda: retry.call_count == 1, timeout=10)
                 retry.assert_called_once()
             self.assertNotEqual(window.state(), "withdrawn")
+            window.destroy()
+
+        run_with_driver(mainloop, lambda: cli.dashboard(self.store, auto_fetch=False))
+
+    def test_history_partial_search_renders_worker_results(self):
+        root = tk_root()
+        self.addCleanup(root.destroy)
+        book = "synthetic-book"
+        self.store.register_book(book, "合成台帳")
+        self.store.create_attempt(book, "sheets_write", state="APPLIED")
+
+        def mainloop(window):
+            notebook = find_named(window, "dashboard_tabs")
+            select_tab(notebook, "tab_history")
+            window.update()
+            history = find_named(window, "history_table")
+            hist_filter = find_named(window, "history_filter")
+            # A partial (non-exact) query takes the background scan path.
+            hist_filter.insert(0, "合成")
+            wait_until(window, lambda: [tree_row(history, i)["id"] for i in history.get_children()] == [book])
+            hist_filter.delete(0, "end")
+            hist_filter.insert(0, "zzz存在しない")
+            wait_until(window, lambda: history.get_children() == ())
             window.destroy()
 
         run_with_driver(mainloop, lambda: cli.dashboard(self.store, auto_fetch=False))
@@ -845,7 +929,11 @@ class ManageTest(unittest.TestCase):
                 root.update()
 
                 def inspect_detail(dialog=None, *, _summary=summary_expected, _dev=dev_expected, _label=label):
+                    from spsheet_core import review_style as ui
+
                     dialog = find_named(root, "attempt_detail_dialog")
+                    dialog.update()
+                    initial_height = dialog.winfo_height()
                     summary_text = find_named(dialog, "detail_summary_text").cget("text")
                     for text in _summary:
                         self.assertIn(text, summary_text)
@@ -854,11 +942,16 @@ class ManageTest(unittest.TestCase):
                     find_named(dialog, "detail_toggle").invoke()
                     root.update()
                     dev_box = find_named(dialog, "detail_developer_text")
+                    self.assertEqual(str(dev_box.cget("relief")), "flat")
+                    self.assertEqual(str(dev_box.cget("highlightbackground")), ui.LINE)
                     dev_text = dev_box.get("1.0", "end")
                     for text in _dev:
                         self.assertIn(text, dev_text)
                     if _label == "結果不明":
                         self.assertNotIn("共有の記録", dev_text)
+                    find_named(dialog, "detail_toggle").invoke()
+                    dialog.update()
+                    self.assertGreaterEqual(dialog.winfo_height(), initial_height - 2)
                     find_button(dialog, "閉じる").invoke()
 
                 root.after(20, inspect_detail)

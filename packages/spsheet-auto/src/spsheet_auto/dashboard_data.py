@@ -119,6 +119,12 @@ def load_history_context(store, *, titles=None):
     return titles, management_reads.vetoed_attempt_ids(store)
 
 
+def partial_history_search(query):
+    """True when a search must scan rows in Python instead of the SQL exact/empty path."""
+    stripped = query.strip()
+    return bool(stripped) and history_exact_ref(stripped) is None
+
+
 def search_history(store, query, *, status_class=None, cursor=None, limit=100, context=None):
     query = query.strip()
     folded = query.casefold()
@@ -205,19 +211,23 @@ def attempt_evidence(store, attempt_id, state):
     return ""
 
 
-def find_proposal(proposal_ref, root=Path("projects")):
-    """The proposal file the AI saved under projects/*/changes whose fingerprint matches the attempt."""
-    if not proposal_ref:
+def find_proposal(proposal_ref, location, root=Path("projects")):
+    """The proposal file recorded with the attempt, only while its fingerprint still matches.
+
+    ``location`` is the (project, file name) from ``Store.attempt_proposal``.
+    Nothing is scanned: an attempt without a location, or a file that moved or
+    changed, returns None and the person picks the file.
+    """
+    if not proposal_ref or not location:
         return None
     from spsheet_write.changes import load_plan
     from spsheet_write.engine import fingerprint
-    for path in sorted(root.glob("*/changes/*.json")):
-        try:
-            if fingerprint(load_plan(path)) == proposal_ref:
-                return path
-        except Exception:  # Drafts and unrelated JSON are simply not the proposal.
-            continue
-    return None
+    try:
+        project, file = access.proposal_location(*location)
+        path = projects.direct(projects.direct(root / project / "changes") / file)
+        return path if fingerprint(load_plan(path)) == proposal_ref else None
+    except Exception:  # Moved, edited or unreadable: the person chooses the file instead.
+        return None
 
 
 def record_resolution(store, attempt_id, current, *, applied):
@@ -413,8 +423,10 @@ def prepare_unresolved_write(store, attempt_id, plan):
 
 # Strong read-back evidence against the pre-send values recorded at dispatch:
 # the current value differs from what was there before the send and matches
-# what was approved (applied), or it is unchanged from before the send
-# (not applied). Anything else stays a human decision.
+# what was approved (applied). An unchanged value is only shown, never
+# recorded automatically: the send may still be processing on Google's side,
+# and recording "not applied" then could allow a duplicate application.
+# Anything else stays a human decision.
 PRE_APPLIED_LABEL = "反映を確認（送信前の値と異なり提案値と一致）"
 PRE_NOT_APPLIED_LABEL = "未反映を確認（送信前の値のまま）"
 
@@ -438,14 +450,18 @@ def _pre_send_map(pre_values):
 
 
 def resolution_verdict(result):
-    """True/False only when every compared operation carries strong evidence."""
+    """True only when every compared operation shows the approved write landed.
+
+    "Not applied" (still showing the pre-send value) never returns a verdict:
+    a request can still be processing after its response was lost, so that
+    reading alone is not strong evidence. A person decides that case, after
+    confirming enough time has passed since the send.
+    """
     if not result:
         return None
     statuses = [status for _number, _label, status in result]
     if all(status == PRE_APPLIED_LABEL for status in statuses):
         return True
-    if all(status == PRE_NOT_APPLIED_LABEL for status in statuses):
-        return False
     return None
 
 
@@ -727,7 +743,10 @@ def comparison_report(result):
     if resolution_verdict(result) is not None:
         lines.extend(("", "送信前の値・提案値・現在値を比べました．強い証拠がそろったため，"
                       "このまま記録します．自動で再送しません．"))
-    elif any(status in (PRE_APPLIED_LABEL, PRE_NOT_APPLIED_LABEL) for _n, _l, status in result):
+    elif any(status == PRE_NOT_APPLIED_LABEL for _n, _l, status in result):
+        lines.extend(("", "送信前の値・提案値・現在値を比べました．未反映は自動では記録しません．"
+                      "「いいえ」の前に，送信から十分な時間がたっているか確認してください．"))
+    elif any(status == PRE_APPLIED_LABEL for _n, _l, status in result):
         lines.extend(("", "送信前の値・提案値・現在値を比べました．すべての操作で強い証拠が"
                       "そろっていないため，自動では記録しません．変更履歴も確認してください．"))
     else:
