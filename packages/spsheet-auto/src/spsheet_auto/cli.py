@@ -794,6 +794,15 @@ def dashboard(store, *, auto_fetch=True):
         except Exception:
             return False
 
+    def is_undo_attempt(attempt_id):
+        """True when this history row is an undo attempt for an earlier trial."""
+        if not attempt_id:
+            return False
+        try:
+            return store.undo_prior_for(attempt_id) is not None
+        except Exception:
+            return False
+
     def undo_available(attempt_id):
         """A live (unexpired, APPLIED, same-book) undo record for this row."""
         if not attempt_id:
@@ -811,7 +820,7 @@ def dashboard(store, *, auto_fetch=True):
                    "open_sheet": open_sheet, "review_again": review_again,
                    "compare_result": compare_result, "restore_veto": restore_veto}
         states = dashboard_data.history_action_states(attempt_id, selected_row, has_refs=bool(refs),
-                                       comparing=state["comparing"])
+                                       comparing=state["comparing"], undo=is_undo_attempt(attempt_id))
         for name, enabled in states.items():
             buttons[name].configure(state="normal" if enabled else "disabled")
         undo_start.configure(state="normal" if undo_available(attempt_id) else "disabled")
@@ -908,7 +917,7 @@ def dashboard(store, *, auto_fetch=True):
             return
         attempt_id, _ = selected_history()
         row = store.attempt(attempt_id) if attempt_id else None
-        if not row:
+        if not row or is_undo_attempt(attempt_id):
             return
 
         def located(path, error):

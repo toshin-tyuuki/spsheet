@@ -30,8 +30,10 @@ STANDALONE_GAS = "gas-standalone:"  # History key of a standalone script, not a 
 RETRYABLE_STATES = frozenset({"DECLINED", "ABORTED_PRE_SEND", "REJECTED_NOT_APPLIED", "PREPARED", "REVIEW", "READY"})
 
 
-def retry_offered(action, state):
-    return action in ("sheets_write", "gas") and state in RETRYABLE_STATES
+def retry_offered(action, state, *, undo=False):
+    # An undo attempt is never offered the normal proposal-file review:
+    # its restore plan is built in memory, not picked from a proposal file.
+    return not undo and action in ("sheets_write", "gas") and state in RETRYABLE_STATES
 
 
 ATTEMPT_ACTIONS = {"sheets_write": "Sheets変更", "pivot_create": "ピボット作成",
@@ -740,7 +742,7 @@ def history_row_view(store, row, *, vetoed, titles):
     return attempt_id, copy_refs, values, attention
 
 
-def history_action_states(attempt_id, row, *, has_refs, comparing):
+def history_action_states(attempt_id, row, *, has_refs, comparing, undo=False):
     """Which history actions the current selection enables (True means enabled)."""
     book = row[3] if row else None
     sheet = book if book and not book.startswith(STANDALONE_GAS) else None
@@ -750,7 +752,7 @@ def history_action_states(attempt_id, row, *, has_refs, comparing):
         "copy_reference": bool(has_refs),
         "copy_book_id": bool(sheet),
         "open_sheet": bool(sheet),
-        "review_again": bool(attempt_id and row and retry_offered(row[5], row[6])),
+        "review_again": bool(attempt_id and row and retry_offered(row[5], row[6], undo=undo)),
         "compare_result": bool(not comparing and attempt_id and row
                                and row[5] == "sheets_write"
                                and row[6] in ("UNKNOWN", "DISPATCHING")),

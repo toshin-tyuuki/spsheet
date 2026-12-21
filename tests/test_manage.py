@@ -835,6 +835,23 @@ class ManageTest(unittest.TestCase):
         self.assertFalse(dashboard_data.retry_offered("read", "DECLINED"))
         self.assertFalse(dashboard_data.retry_offered("release", "READY"))
 
+    def test_undo_attempt_is_not_offered_the_normal_proposal_review(self):
+        # The restore plan of an undo attempt is built in memory and never
+        # written as a proposal file, so the history row must not offer the
+        # proposal-file review; ordinary rows keep offering it.
+        row = ("att-" + "a" * 32, None, "d" * 64, "synthetic-book", 0,
+               "sheets_write", "DECLINED", 0, 1, "none", None)
+        normal = dashboard_data.history_action_states(row[0], row, has_refs=True, comparing=False)
+        self.assertTrue(normal["review_again"])
+        undo = dashboard_data.history_action_states(
+            row[0], row, has_refs=True, comparing=False, undo=True)
+        self.assertFalse(undo["review_again"])
+        self.assertFalse(dashboard_data.retry_offered("sheets_write", "DECLINED", undo=True))
+        # The rest of the history row keeps its ordinary behaviour.
+        for name, enabled in normal.items():
+            if name != "review_again":
+                self.assertEqual(undo[name], enabled, name)
+
     def test_a1_header_ranges_resolve_to_stable_column_numbers(self):
         self.assertEqual(access_scopes.parse_header_range("B1:D1"), (1, 2, 4))
         self.assertEqual(access_scopes.parse_header_range("$AA$12:$AC$12"), (12, 27, 29))

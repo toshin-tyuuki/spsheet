@@ -311,6 +311,146 @@ class SettlementTest(UndoFlowBase):
         self.assertIsNotNone(self.snapshot_row(prior_id))
 
 
+class UndoReclaimTest(UndoFlowBase):
+    """Re-claiming an undo: safe pre-send history reopens, everything else holds."""
+
+    def setUp(self):
+        super().setUp()
+        self.payload_text, self.undo_plan = applied_payload()
+        self.prior_id = self.prior_attempt(payload=self.payload_text)
+        self.digest = engine.fingerprint(self.undo_plan)
+
+    def declined_undo(self):
+        digest, attempt_id = self.undo_attempt(self.prior_id, self.undo_plan)
+        self.assertTrue(self.store.close_attempt(digest, attempt_id, "見送り", "DECLINED"))
+        return attempt_id
+
+    def variant_plan(self):
+        """Same restore content for the same prior, with a different fingerprint."""
+        changes = copy.deepcopy(self.undo_plan.changes)
+        changes[0]["range"] = "B2:B2"
+        variant = ChangePlan(BOOK, self.undo_plan.purpose, dict(self.undo_plan.tabs),
+                             changes, self.undo_plan.checks)
+        self.assertNotEqual(engine.fingerprint(variant), self.digest)
+        return variant
+
+    def test_declined_same_prior_can_be_claimed_again(self):
+        self.declined_undo()
+        claimed = self.store.claim_undo_review(self.undo_plan, self.prior_id)
+        self.assertIsNotNone(claimed)
+        self.assertEqual(self.store.attempt(self.store.attempt_for(claimed))[6], "PREPARED")
+
+    def test_dispatching_and_unknown_same_prior_stay_blocked(self):
+        _digest, attempt_id = self.undo_attempt(self.prior_id, self.undo_plan)
+        self.assertTrue(self.store.transition_attempt(attempt_id, "REVIEW", "DISPATCHING"))
+        self.assertIsNone(self.store.claim_undo_review(self.undo_plan, self.prior_id))
+        self.store.db.execute(
+            "UPDATE attempts SET state='UNKNOWN',effect='unknown' WHERE attempt_id=?",
+            (attempt_id,))
+        self.store.db.commit()
+        self.assertIsNone(self.store.claim_undo_review(self.undo_plan, self.prior_id))
+
+    def test_vetoed_same_prior_stays_blocked_until_released(self):
+        self.declined_undo()
+        self.store.reject_groups(self.undo_plan, [1])
+        allowed, reason = self.store._undo_history_detail(
+            self.digest, self.prior_id, self.undo_plan, BOOK)
+        self.assertEqual((allowed, reason), (False, "vetoed"))
+        self.assertIsNone(self.store.claim_undo_review(self.undo_plan, self.prior_id))
+
+    def test_unlinked_legacy_applied_attempt_blocks_reclaim(self):
+        legacy = self.store.create_attempt(
+            BOOK, "sheets_write", request_ref="R-" + "3" * 32,
+            proposal_ref=self.digest, state="APPLIED")
+        self.store.db.execute(
+            "UPDATE attempts SET effect='applied' WHERE attempt_id=?", (legacy,))
+        self.store.db.commit()
+        self.assertIsNone(self.store.claim_undo_review(self.undo_plan, self.prior_id))
+
+    def test_unlinked_legacy_declined_attempt_allows_reclaim(self):
+        legacy = self.store.create_attempt(
+            BOOK, "sheets_write", request_ref="R-" + "4" * 32,
+            proposal_ref=self.digest, state="DECLINED")
+        self.store.db.execute(
+            "UPDATE attempts SET effect='none' WHERE attempt_id=?", (legacy,))
+        self.store.db.commit()
+        self.assertIsNotNone(self.store.claim_undo_review(self.undo_plan, self.prior_id))
+
+    def test_different_prior_applied_ignored_but_unresolved_blocks(self):
+        other_id = self.prior_attempt(ref="R-" + "5" * 32)
+        _digest, attempt_id = self.undo_attempt(other_id, self.undo_plan)
+        self.assertTrue(self.store.transition_attempt(attempt_id, "REVIEW", "DISPATCHING"))
+        self.store.db.execute(
+            "UPDATE attempts SET state='UNKNOWN',effect='unknown' WHERE attempt_id=?",
+            (attempt_id,))
+        self.store.db.commit()
+        self.assertIsNone(self.store.claim_undo_review(self.undo_plan, self.prior_id))
+        self.store.db.execute(
+            "UPDATE attempts SET state='APPLIED',effect='applied' WHERE attempt_id=?",
+            (attempt_id,))
+        self.store.db.commit()
+        self.assertIsNotNone(self.store.claim_undo_review(self.undo_plan, self.prior_id))
+
+    def test_orphan_reservation_without_owner_blocks_reclaim(self):
+        # A declined undo leaves its reservation behind; deleting only the
+        # owner row strands it. That orphan stays shut, exactly as a normal
+        # retry refuses it, instead of being reclaimed without an owner.
+        self.declined_undo()
+        self.assertFalse(self.store._undo_prior_blocked(self.prior_id))
+        with self.store.db:
+            self.store.db.execute("DELETE FROM reservation_owners WHERE digest=?", (self.digest,))
+        self.assertIsNotNone(self.store.db.execute(
+            "SELECT 1 FROM reservations WHERE digest=?", (self.digest,)).fetchone())
+        self.assertEqual(self.store._undo_history_detail(
+            self.digest, self.prior_id, self.undo_plan, BOOK), (False, "already_submitted"))
+        self.assertFalse(self.store._retry_history_detail(self.digest, self.undo_plan, BOOK)[0])
+        self.assertIsNone(self.store.claim_undo_review(self.undo_plan, self.prior_id))
+
+    def test_no_history_is_left_to_the_normal_claim(self):
+        self.assertIsNone(self.store.claim_undo_review(self.undo_plan, self.prior_id))
+
+    def test_dispatching_and_unknown_same_prior_block_even_when_fingerprint_differs(self):
+        # The link to the prior trial, not the proposal fingerprint, decides:
+        # a rebuilt restore plan may hash differently (range spelling, title
+        # or other representation changes) and must not slip past the normal
+        # claim while an earlier undo for this prior is still unresolved.
+        _digest, attempt_id = self.undo_attempt(self.prior_id, self.undo_plan)
+        self.assertEqual(self.store.undo_prior_for(attempt_id), self.prior_id)
+        self.assertTrue(self.store.transition_attempt(attempt_id, "REVIEW", "DISPATCHING"))
+        variant = self.variant_plan()
+        self.assertTrue(self.store._undo_prior_blocked(self.prior_id))
+        self.assertIsNone(self.store.claim_undo_review(variant, self.prior_id))
+        self.store.db.execute(
+            "UPDATE attempts SET state='UNKNOWN',effect='unknown' WHERE attempt_id=?",
+            (attempt_id,))
+        self.store.db.commit()
+        self.assertTrue(self.store._undo_prior_blocked(self.prior_id))
+        self.assertIsNone(self.store.claim_undo_review(variant, self.prior_id))
+        allowed, reason = self.store._undo_history_detail(
+            engine.fingerprint(variant), self.prior_id, variant, BOOK)
+        self.assertEqual((allowed, reason), (False, "already_submitted"))
+
+    def test_declined_same_prior_allows_changed_fingerprint_via_normal_claim(self):
+        # A safely stopped earlier undo stays reclaimable when the rebuilt
+        # plan hashes differently: the normal claim owns the new fingerprint.
+        self.declined_undo()
+        variant = self.variant_plan()
+        self.assertFalse(self.store._undo_prior_blocked(self.prior_id))
+        self.assertIsNone(self.store.claim_undo_review(variant, self.prior_id))
+        self.assertIsNotNone(self.store.claim(variant))
+
+    def test_other_prior_unresolved_does_not_block_this_prior_across_fingerprints(self):
+        other_id = self.prior_attempt(ref="R-" + "6" * 32)
+        _digest, attempt_id = self.undo_attempt(other_id, self.undo_plan)
+        self.assertTrue(self.store.transition_attempt(attempt_id, "REVIEW", "DISPATCHING"))
+        self.store.db.execute(
+            "UPDATE attempts SET state='UNKNOWN',effect='unknown' WHERE attempt_id=?",
+            (attempt_id,))
+        self.store.db.commit()
+        self.assertTrue(self.store._undo_prior_blocked(other_id))
+        self.assertFalse(self.store._undo_prior_blocked(self.prior_id))
+
+
 class ResolveTargetTest(UndoFlowBase):
     def test_unique_applied_request_ref_resolves(self):
         payload, _undo_plan = applied_payload()
@@ -631,6 +771,127 @@ class IntegratedUndoProcessTest(unittest.TestCase):
             self.assertIsNone(self.store.claim_retry(self.undo_plan_seen))
         _projected, blob = self.public_blob(again)
         self.assertNotIn(OLD, blob)
+
+    def test_declined_undo_can_be_reviewed_again_for_same_prior(self):
+        prior_id, prior_ref = self.apply_original()
+        with patch.object(write_cli, "review", return_value=None):
+            first = undo_flow.process_undo(self.store, self.connect, request_ref=prior_ref)
+        self.assertEqual(first.status, "declined", first.message)
+        self.assertEqual(self.store.attempt(first.attempt_id)[6], "DECLINED")
+        self.assertIsNotNone(self.snapshot_row(prior_id))
+        self.assertEqual(self.http.send_count, 1)
+
+        with patch.object(write_cli, "review", self.confirm):
+            again = undo_flow.process_undo(self.store, self.connect, request_ref=prior_ref)
+        self.assertEqual(again.status, "applied", again.message)
+        self.assertEqual(self.http.send_count, 2)
+        self.assertIsNone(self.snapshot_row(prior_id))
+        self.assertEqual(self.store.undo_prior_for(again.attempt_id), prior_id)
+
+    def test_pre_send_stopped_undo_can_be_reviewed_again_for_same_prior(self):
+        prior_id, prior_ref = self.apply_original()
+        with patch.object(write_cli, "review", self.confirm_after_external_edit):
+            first = undo_flow.process_undo(self.store, self.connect, request_ref=prior_ref)
+        self.assertEqual((first.status, first.reason), ("rejected", "observation_changed"))
+        self.assertEqual(self.store.attempt(first.attempt_id)[6], "ABORTED_PRE_SEND")
+        self.assertIsNotNone(self.snapshot_row(prior_id))
+
+        # The external edit is reverted by hand; the same prior may be reviewed again.
+        self.http.state[(0, 0, 1)] = {"userEnteredValue": {"stringValue": "new-string"}}
+        with patch.object(write_cli, "review", self.confirm):
+            again = undo_flow.process_undo(self.store, self.connect, request_ref=prior_ref)
+        self.assertEqual(again.status, "applied", again.message)
+        self.assertEqual(self.http.send_count, 2)
+        self.assertIsNone(self.snapshot_row(prior_id))
+
+    def test_rejected_not_applied_undo_can_be_reviewed_again_for_same_prior(self):
+        from gspread.exceptions import APIError
+
+        prior_id, prior_ref = self.apply_original()
+        response = Mock(status_code=403)
+        response.json.return_value = {"error": {"code": 403, "message": "synthetic-refusal"}}
+        real_batch_update = self.http.batch_update
+        self.http.batch_update = Mock(side_effect=APIError(response))
+        try:
+            with patch.object(write_cli, "review", self.confirm):
+                first = undo_flow.process_undo(self.store, self.connect,
+                                                request_ref=prior_ref)
+        finally:
+            self.http.batch_update = real_batch_update
+        self.assertEqual(first.status, "rejected", first.message)
+        self.assertEqual(self.store.attempt(first.attempt_id)[6], "REJECTED_NOT_APPLIED")
+        self.assertIsNotNone(self.snapshot_row(prior_id))
+
+        with patch.object(write_cli, "review", self.confirm):
+            again = undo_flow.process_undo(self.store, self.connect, request_ref=prior_ref)
+        self.assertEqual(again.status, "applied", again.message)
+        self.assertIsNone(self.snapshot_row(prior_id))
+        self.assertEqual(self.store.undo_prior_for(again.attempt_id), prior_id)
+
+    def test_unknown_undo_blocks_rerequest_even_when_fingerprint_differs(self):
+        prior_id, prior_ref = self.apply_original()
+        self.http.fail_send = True
+        with patch.object(write_cli, "review", self.confirm):
+            first = undo_flow.process_undo(self.store, self.connect, request_ref=prior_ref)
+        self.assertEqual(first.status, "unknown", first.message)
+        self.assertEqual(self.store.attempt(first.attempt_id)[6], "UNKNOWN")
+        self.assertEqual(self.store.undo_prior_for(first.attempt_id), prior_id)
+        self.assertIsNotNone(self.undo_plan_seen)
+
+        # Same restore for the same prior, rebuilt with a range spelling that
+        # hashes differently: the normal claim alone would let it through.
+        changes = copy.deepcopy(self.undo_plan_seen.changes)
+        for item in changes:
+            if item.get("range") == "A2":
+                item["range"] = "A2:A2"
+                break
+        variant = ChangePlan(BOOK, self.undo_plan_seen.purpose,
+                             dict(self.undo_plan_seen.tabs), changes,
+                             self.undo_plan_seen.checks)
+        self.assertNotEqual(engine.fingerprint(variant),
+                            engine.fingerprint(self.undo_plan_seen))
+
+        self.http.fail_send = False
+        attempts_before = self.attempt_count()
+        review = Mock(return_value=1)
+        target = undo_flow.resolve_undo_target(self.store, request_ref=prior_ref)
+        context = undo_flow.UndoContext(prior_id, BOOK, target.payload)
+        with patch.object(write_cli, "review", review):
+            again = engine.process(self.store, variant, self.connect,
+                                   require_review=True, undo_context=context)
+        self.assertEqual((again.status, again.reason), ("duplicate", "already_submitted"))
+        review.assert_not_called()
+        self.assertEqual(self.http.send_count, 2)
+        self.assertEqual(self.attempt_count(), attempts_before)
+        self.assertIsNotNone(self.snapshot_row(prior_id))
+
+    def test_same_restore_content_for_a_different_prior_applies_again(self):
+        prior_id, prior_ref = self.apply_original()
+        payload_text = self.snapshot_row(prior_id)[0]
+        with patch.object(write_cli, "review", self.confirm):
+            first = undo_flow.process_undo(self.store, self.connect, request_ref=prior_ref)
+        self.assertEqual(first.status, "applied", first.message)
+        self.assertIsNone(self.snapshot_row(prior_id))
+
+        # A different applied trial re-made the same change and holds the same
+        # restore content; its undo must not be stopped as a duplicate.
+        other_ref = "R-" + "2" * 32
+        other_id = self.store.create_attempt(
+            BOOK, "sheets_write", request_ref=other_ref, proposal_ref="d" * 64,
+            state="APPLIED")
+        self.assertTrue(self.store.record_undo_snapshot(other_id, BOOK, payload_text))
+        self.http.state[(0, 0, 0)] = {"userEnteredValue": {"numberValue": 42}}
+        self.http.state[(0, 0, 1)] = {"userEnteredValue": {"stringValue": "new-string"}}
+        self.http.state[(0, 0, 2)] = {"userEnteredValue": {"stringValue": "filled-blank"}}
+        self.http.state[(0, 1, 0)] = {"userEnteredValue": {"stringValue": "new-note-cell"},
+                                      "note": "新メモ"}
+        with patch.object(write_cli, "review", self.confirm):
+            again = undo_flow.process_undo(self.store, self.connect, request_ref=other_ref)
+        self.assertEqual(again.status, "applied", again.message)
+        self.assertEqual(self.http.send_count, 3)
+        self.assertEqual(self.store.undo_prior_for(again.attempt_id), other_id)
+        self.assertIsNone(self.snapshot_row(other_id))
+        self.assertEqual(self.http.state[(0, 0, 1)], {"userEnteredValue": {"stringValue": OLD}})
 
 
 class CliUndoTest(OfflineProject):

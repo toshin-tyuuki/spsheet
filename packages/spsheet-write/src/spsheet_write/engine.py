@@ -237,6 +237,13 @@ def classify(plan, managed):
     return required, manual
 
 
+# Attempt states that stopped before sending (or were refused unapplied):
+# a retry or undo over them may be claimed again. Anything else — sending,
+# dispatched, unknown, applied — keeps the earlier reservation shut.
+_PRE_SEND_SAFE = frozenset({"PREPARED", "REVIEW", "READY", "REJECTED_NOT_APPLIED",
+                            "ABORTED_PRE_SEND", "DECLINED", "NOOP"})
+
+
 class Store(access.Store):
     """Write-side veto/group decisions. Table storage lives in access.Store."""
 
@@ -426,9 +433,8 @@ class Store(access.Store):
         ).fetchall()
         if not attempts or (owner and not any(identifier == owner[0] for identifier, _, _ in attempts)):
             return False, "already_submitted"
-        safe = {"PREPARED", "REVIEW", "READY", "REJECTED_NOT_APPLIED",
-                "ABORTED_PRE_SEND", "DECLINED", "NOOP"}
-        if any(state not in safe or effect not in ("", "none") for _, state, effect in attempts):
+        if any(state not in _PRE_SEND_SAFE or effect not in ("", "none")
+               for _, state, effect in attempts):
             return False, "already_submitted"
         statuses = self.db.execute(
             """SELECT status FROM jobs
@@ -457,11 +463,14 @@ class Store(access.Store):
         ).fetchall()
         return bool(attempts) and all((state, effect) == ("DECLINED", "none") for state, effect in attempts)
 
-    def duplicate(self, plan, *, retry=False, book=None):
+    def duplicate(self, plan, *, retry=False, book=None, undo_prior=None):
         """This request has no selection, no effect and no new attempt."""
         prepared = _prepare(plan) if isinstance(plan, ChangePlan) else None
         digest = prepared.fingerprint if prepared is not None else fingerprint(plan)
-        _retryable, why = self._retry_history_detail(digest, plan, book)
+        if undo_prior is not None:
+            _retryable, why = self._undo_history_detail(digest, undo_prior, plan, book)
+        else:
+            _retryable, why = self._retry_history_detail(digest, plan, book)
         review = not retry and _retryable
         if review and (keys := append_keys(plan)):
             # A numerically equivalent append may already have succeeded or be
@@ -482,6 +491,26 @@ class Store(access.Store):
                                backend="gas" if hasattr(plan, "edits") else "sheets",
                                reason=reason, stage="admission")
 
+    def _reserve_recovery(self, plan, book, digest, prefix):
+        """Reserve a fresh attempt over an already-claimed digest.
+
+        The caller holds BEGIN IMMEDIATE and has already validated the
+        earlier history. The new attempt takes over the digest reservation
+        and is recorded in ``retry_attempts``; a failed reservation must not
+        transfer ownership of the earlier job.
+        """
+        attempt = prefix + secrets.token_hex(24)
+        attempt_id = self._reserve_job(plan, book, attempt, digest, "再確認中")
+        if not attempt_id:
+            return None
+        self.db.execute(
+            "UPDATE reservation_owners SET owner_attempt=?,proposal_ref=?,selected_op_ids=? WHERE digest=?",
+            (attempt_id, digest, json.dumps(selected_op_ids(plan), separators=(",", ":")), digest),
+        )
+        self.db.execute("INSERT INTO retry_attempts VALUES(?,?,?)",
+                        (attempt, digest, int(time.time())))
+        return attempt
+
     def claim_retry(self, plan, book=None):
         """Create a human-confirmed attempt only after a known pre-send outcome."""
         digest = _prepare(plan).fingerprint if isinstance(plan, ChangePlan) else fingerprint(plan)
@@ -489,18 +518,97 @@ class Store(access.Store):
             self.db.execute("BEGIN IMMEDIATE")
             if not self._retry_history(digest, plan, book):
                 return None
-            attempt = "retry-" + secrets.token_hex(24)
-            attempt_id = self._reserve_job(plan, book or plan.spreadsheet_id, attempt, digest, "再確認中")
-            if not attempt_id:
+            return self._reserve_recovery(
+                plan, book or plan.spreadsheet_id, digest, "retry-")
+
+    def _undo_prior_blocked(self, prior_attempt_id):
+        """True when this prior trial already has an undo attempt that is not
+        safely finished before sending (sending, dispatched, unknown or
+        applied). Keyed by the undo link to the prior trial, never by the
+        proposal fingerprint: a rebuilt restore plan may hash differently
+        and must not slip past an unresolved earlier undo for the same prior.
+        Legacy attempts from before undo links existed carry no link and
+        cannot be attributed this way; the digest-scoped checks still apply.
+        """
+        if not isinstance(prior_attempt_id, str) or not prior_attempt_id:
+            return True
+        self._ensure_undo_links()
+        rows = self.db.execute(
+            "SELECT a.state,a.effect FROM write_undo_links l "
+            "JOIN attempts a ON a.attempt_id=l.undo_attempt_id "
+            "WHERE l.prior_attempt_id=?", (prior_attempt_id,)).fetchall()
+        return any(state not in _PRE_SEND_SAFE or effect not in ("", "none")
+                   for state, effect in rows)
+
+    def _undo_history_detail(self, digest, prior_attempt_id, plan=None, book=None):
+        """(reclaimable, reason) for an undo whose content was already claimed.
+
+        Content alone must not decide: the same restored values may belong
+        to a different applied trial, which stays undoable. Attempts linked
+        to another prior are ignored once they are applied or ended before
+        sending; an unresolved one still blocks. Attempts for this prior,
+        and legacy attempts from before undo links existed (no link row),
+        may be reclaimed only when every one stopped before sending or was
+        refused unapplied, and no veto still covers the plan.
+        """
+        if not isinstance(prior_attempt_id, str) or not prior_attempt_id:
+            return False, "already_submitted"
+        if self._undo_prior_blocked(prior_attempt_id):
+            # An unresolved earlier undo for this prior blocks reclaim under
+            # any fingerprint, not only the digest being checked here.
+            return False, "already_submitted"
+        attempts = self.db.execute(
+            "SELECT a.attempt_id,a.state,a.effect,l.prior_attempt_id FROM attempts a "
+            "LEFT JOIN write_undo_links l ON l.undo_attempt_id=a.attempt_id "
+            "WHERE a.proposal_ref=?", (digest,),
+        ).fetchall()
+        owner = self.db.execute(
+            "SELECT owner_attempt FROM reservation_owners WHERE digest=?", (digest,)
+        ).fetchone()
+        if owner and owner[0] not in {row[0] for row in attempts}:
+            return False, "already_submitted"
+        if not owner and self.db.execute(
+                "SELECT 1 FROM reservations WHERE digest=?", (digest,)).fetchone():
+            # An orphan reservation with no owner row stays shut, as in a
+            # normal retry; reclaiming it would not transfer ownership.
+            return False, "already_submitted"
+        if not attempts:
+            # No attempt backs this reservation (or none exists): the normal
+            # claim owns the first undo, and an orphan reservation stays shut.
+            return False, "already_submitted"
+        for _attempt_id, state, effect, linked_prior in attempts:
+            if linked_prior is not None and linked_prior != prior_attempt_id:
+                if (state, effect) == ("APPLIED", "applied") \
+                        or (state in _PRE_SEND_SAFE and effect in ("", "none")):
+                    continue
+                return False, "already_submitted"
+            if state not in _PRE_SEND_SAFE or effect not in ("", "none"):
+                return False, "already_submitted"
+        if plan is not None and self._vetoed(plan, book):
+            return False, "vetoed"
+        return True, "retry_available"
+
+    def claim_undo_review(self, plan, prior_attempt_id, book=None):
+        """Reserve a fresh undo attempt over a claimed restore plan, scoped to its prior trial.
+
+        Mirrors ``claim_retry``: the new attempt takes over the plan digest
+        reservation and is recorded in ``retry_attempts``. Returns None when
+        the prior trial's own history (or unlinked legacy history) is not
+        safely reclaimable; the first undo of a plan uses ``claim`` instead.
+        """
+        if not isinstance(plan, ChangePlan) or not plan.changes \
+                or not isinstance(prior_attempt_id, str) or not prior_attempt_id:
+            return None
+        book = book or plan.spreadsheet_id
+        if book != plan.spreadsheet_id:
+            return None
+        digest = _prepare(plan).fingerprint
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            allowed, _why = self._undo_history_detail(digest, prior_attempt_id, plan, book)
+            if not allowed:
                 return None
-            # A failed reservation must not transfer ownership of the earlier job.
-            self.db.execute(
-                "UPDATE reservation_owners SET owner_attempt=?,proposal_ref=?,selected_op_ids=? WHERE digest=?",
-                (attempt_id, digest, json.dumps(selected_op_ids(plan), separators=(",", ":")), digest),
-            )
-            self.db.execute("INSERT INTO retry_attempts VALUES(?,?,?)",
-                            (attempt, digest, int(time.time())))
-        return attempt
+            return self._reserve_recovery(plan, book, digest, "undo-")
 
     def claim_duplicate_review(self, plan, book=None):
         """Reserve a fresh attempt for the manual screen when this append already applied or is unresolved.
@@ -1082,20 +1190,41 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
             if state in ("applied", "unknown"):
                 duplicate_state, duplicate_prior, duplicate_created = state, owner, created
     require_review = require_review or duplicate_state is not None
+    undo_prior_id = getattr(undo_context, "prior_attempt_id", None) \
+        if undo_context is not None else None
+    if undo_prior_id is not None and store._undo_prior_blocked(undo_prior_id):
+        # A rebuilt restore plan may hash differently from the earlier undo,
+        # so the normal claim below cannot see it. The link to this prior
+        # trial decides before any claim is attempted: an unresolved earlier
+        # undo (sending, dispatched or unknown) for the same prior stays shut.
+        return store.duplicate(plan, retry=retry, undo_prior=undo_prior_id)
+    undo_retry = False
     try:
         if duplicate_state is not None:
             digest = store.claim_duplicate_review(plan)
         else:
             digest = store.claim_retry(plan) if retry else store.claim(plan)
+            if not digest and undo_context is not None:
+                # The restore plan was already claimed: reclaim it only when
+                # this prior trial's history stopped before sending (or was
+                # refused unapplied), or every earlier claim belongs to a
+                # different prior trial. Unknown/sending/vetoed stay shut.
+                digest = store.claim_undo_review(
+                    plan, getattr(undo_context, "prior_attempt_id", None))
+                undo_retry = digest is not None
     except ReviewError as exc:
         return outcome.Outcome("rejected", str(exc), reason=exc.reason, stage="admission",
                                backend="sheets", proposed_count=operation_count(plan))
     if not digest:
-        return store.duplicate(plan, retry=retry)
+        return store.duplicate(
+            plan, retry=retry,
+            undo_prior=getattr(undo_context, "prior_attempt_id", None)
+            if undo_context is not None else None)
     attempt_id = store.attempt_for(digest)
     session = Session(store, digest,
-                      retry_of=_prepare(plan).fingerprint if retry and isinstance(plan, ChangePlan)
-                      else fingerprint(plan) if retry else None,
+                      retry_of=_prepare(plan).fingerprint
+                      if (retry or undo_retry) and isinstance(plan, ChangePlan)
+                      else fingerprint(plan) if (retry or undo_retry) else None,
                       attempt_id=attempt_id, proposal=original_plan,
                       duplicate_state=duplicate_state, duplicate_prior=duplicate_prior,
                       duplicate_created=duplicate_created,
