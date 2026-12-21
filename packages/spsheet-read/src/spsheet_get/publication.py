@@ -46,10 +46,22 @@ def _reconcile_intent(db, root, identity, attempt_id, scope, locator, digest):
                 (attempt_id, identity)).fetchone()
             settled = _settled_state(path, digest) if row == (scope, locator, digest) else None
             if settled is not None:
+                current = db.execute(
+                    "SELECT state,effect FROM attempts WHERE attempt_id=?",
+                    (attempt_id,)).fetchone()
+                if current == ("HISTORY_PENDING", "published"):
+                    # Placement was already established (only the index save
+                    # failed); a later deletion must not rewrite it as never
+                    # published. Confirm only on the same bytes still present.
+                    if settled[2] != "CONFIRMED":
+                        settled = None
+                elif current is None or current[0] != "VISIBLE_UNCONFIRMED":
+                    settled = None
+            if settled is not None:
                 state, effect, receipt = settled
                 if db.execute(
                         "UPDATE attempts SET state=?,effect=? "
-                        "WHERE attempt_id=? AND state='VISIBLE_UNCONFIRMED'",
+                        "WHERE attempt_id=? AND state IN ('VISIBLE_UNCONFIRMED','HISTORY_PENDING')",
                         (state, effect, attempt_id)).rowcount != 1:
                     raise sqlite3.OperationalError("stale publication attempt")
                 if db.execute(
@@ -66,11 +78,20 @@ def reconcile_pending(store, project):
 
     A share whose completion recording failed (the file was placed but
     ``complete`` could not commit, or the process stopped) leaves the intent
-    PENDING and the attempt VISIBLE_UNCONFIRMED. The filesystem at the
-    recorded locator decides the outcome with no human judgement: matching
-    bytes confirm it, no file aborts it as never published, and anything
-    undecidable is left untouched. GAS generations keep their own reconcile
-    in spsheet_get.gas, so gas intents are never touched here. Best effort:
+    PENDING and the attempt VISIBLE_UNCONFIRMED. A structure share whose
+    pseudonym index save failed after placement instead settles its attempt
+    as HISTORY_PENDING with the intent still PENDING and effect ``published``;
+    that attempt state is accepted here too, but only a file with the same
+    bytes still at the locator confirms it -- a missing or different file
+    leaves it pending instead of rewriting the established placement as
+    never published. Settling only judges the placed bytes at the locator:
+    it never retries or presumes the index save, so an index failure neither
+    blocks nor is hidden by confirming the publication itself. Otherwise the
+    filesystem at the recorded locator decides the outcome with no human
+    judgement: matching bytes confirm it, no file aborts it as never
+    published, and anything undecidable is left untouched. GAS generations
+    keep their own reconcile in spsheet_get.gas, so gas intents are never
+    touched here. Best effort:
     an unregistered project or a busy database simply settles nothing.
     """
     db = store.db

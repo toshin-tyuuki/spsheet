@@ -121,6 +121,39 @@ class PublicationTest(OfflineProject):
         self.assertEqual(self.other.publication_receipt(self.attempt)[-1], "PENDING")
         self.assertEqual(self.other.attempt(self.attempt)[6], "VISIBLE_UNCONFIRMED")
 
+    def _history_pending_gate(self):
+        """A placed structure file whose index save failed after placement."""
+        cell_exports.publish_bytes(self.path, b"{}", self.gate)
+        self.gate.complete("HISTORY_PENDING", "published")
+        self.assertEqual(self.other.attempt(self.attempt)[6], "HISTORY_PENDING")
+        self.assertEqual(self.other.attempt(self.attempt)[9], "published")
+        self.assertEqual(self.other.publication_receipt(self.attempt)[-1], "PENDING")
+
+    def test_next_share_confirms_history_pending_placed_file(self):
+        self._history_pending_gate()
+        self.next_share()
+        self.assertEqual(self.other.publication_receipt(self.attempt),
+                         ("demo", "structure", "data/" + self.path.name,
+                          hashlib.sha256(b"{}").hexdigest(), "CONFIRMED"))
+        self.assertEqual(self.other.attempt(self.attempt)[6], "PUBLISHED")
+        self.assertEqual(self.other.attempt(self.attempt)[9], "published")
+
+    def test_next_share_leaves_history_pending_missing_file(self):
+        self._history_pending_gate()
+        self.path.unlink()
+        self.next_share()
+        self.assertEqual(self.other.publication_receipt(self.attempt)[-1], "PENDING")
+        self.assertEqual(self.other.attempt(self.attempt)[6], "HISTORY_PENDING")
+        self.assertEqual(self.other.attempt(self.attempt)[9], "published")
+
+    def test_next_share_leaves_history_pending_mismatched_bytes(self):
+        self._history_pending_gate()
+        self.path.write_bytes(b"different")
+        self.next_share()
+        self.assertEqual(self.other.publication_receipt(self.attempt)[-1], "PENDING")
+        self.assertEqual(self.other.attempt(self.attempt)[6], "HISTORY_PENDING")
+        self.assertEqual(self.other.attempt(self.attempt)[9], "published")
+
     def test_verify_shared_settles_pending_only_on_writable_path(self):
         book = "A" * 30
         store = self.history()
@@ -142,6 +175,35 @@ class PublicationTest(OfflineProject):
         # A writable verification settles it from the placed bytes and passes.
         verified_path, digest, doc = cell_exports.verify_shared(
             self.project, "pending-cells.json", book, kind="cells", store=store)
+        self.assertEqual(verified_path, path)
+        self.assertEqual(digest, hashlib.sha256(path.read_bytes()).hexdigest())
+        self.assertEqual(len(doc["cells"]), 1)
+        self.assertEqual(store.publication_receipt(attempt)[-1], "CONFIRMED")
+        self.assertEqual(store.attempt(attempt)[6], "PUBLISHED")
+        self.assertEqual(store.attempt(attempt)[9], "published")
+
+    def test_verify_shared_settles_history_pending_only_on_writable_path(self):
+        book = "A" * 30
+        store = self.history()
+        payload = {"format_version": 2, "spreadsheet_id": book, "cells": [
+            {"sheet": "Tab", "cell": "A1", "source": "input", "value_type": "string",
+             "value": "synthetic", "display_value": "synthetic"}]}
+        attempt = store.create_attempt(book, "read")
+        gate = Publication(store, attempt, self.project, "cells")
+        gate.check = lambda: None
+        path = cell_exports.publish(self.project, payload,
+                                     name="history-pending-cells.json", publisher=gate)
+        gate.complete("HISTORY_PENDING", "published")
+        self.assertEqual(store.publication_receipt(attempt)[-1], "PENDING")
+        self.assertEqual(store.attempt(attempt)[6], "HISTORY_PENDING")
+        # The read-only verification path refuses and writes nothing.
+        with self.assertRaises(ValueError):
+            cell_exports.verify_shared(self.project, "history-pending-cells.json", book, kind="cells")
+        self.assertEqual(store.publication_receipt(attempt)[-1], "PENDING")
+        self.assertEqual(store.attempt(attempt)[6], "HISTORY_PENDING")
+        # A writable verification settles it from the placed bytes and passes.
+        verified_path, digest, doc = cell_exports.verify_shared(
+            self.project, "history-pending-cells.json", book, kind="cells", store=store)
         self.assertEqual(verified_path, path)
         self.assertEqual(digest, hashlib.sha256(path.read_bytes()).hexdigest())
         self.assertEqual(len(doc["cells"]), 1)
@@ -233,3 +295,30 @@ class HandoffTest(OfflineProject):
                 self.assertNotIn("synthetic", output.getvalue())
                 attempt = store.find_attempt(result["request_ref"])[0]
                 self.assertEqual(store.publication_receipt(attempt)[2:], (ref["locator"], ref["sha256"], "CONFIRMED"))
+
+    def test_structure_index_failure_recovers_on_next_share(self):
+        book = "A" * 30
+        store = self.history()
+        store.update(book, {"structure": ("許可", 0)})
+        args = ["request", "structure", book, "--project", "demo", "--result-format=json"]
+        attempts = []
+        for _ in range(2):
+            output = io.StringIO()
+            with patch.object(execution.google, "reader", return_value=object()), \
+                    patch.object(execution.structure, "extract", return_value=("{}", 0)), \
+                    patch.object(execution.cell_exports, "save_index",
+                                 side_effect=OSError("synthetic index failure")), \
+                    redirect_stdout(output), redirect_stderr(io.StringIO()):
+                code = cli.main(args)
+            self.assertEqual(code, 3, output.getvalue())
+            result = json.loads(output.getvalue())
+            self.assertEqual(result["status"], "published_unrecorded")
+            attempts.append(store.find_attempt(result["request_ref"])[0])
+        # The second share settles the first from its placed bytes even though
+        # the index save failed again; the first result never claimed the
+        # index succeeded, and the second attempt is left pending on its own.
+        self.assertEqual(store.attempt(attempts[0])[6], "PUBLISHED")
+        self.assertEqual(store.publication_receipt(attempts[0])[-1], "CONFIRMED")
+        self.assertEqual(store.attempt(attempts[1])[6], "HISTORY_PENDING")
+        self.assertEqual(store.publication_receipt(attempts[1])[-1], "PENDING")
+        self.assertEqual(len(list((self.project / "data").glob("structure-*.json"))), 2)
