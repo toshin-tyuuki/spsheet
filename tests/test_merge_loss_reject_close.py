@@ -35,7 +35,11 @@ class MergeLossDefaultChoicesTest(unittest.TestCase):
         from test_auto import AutoTest
 
         for cell, sends in (({}, 1), ({"note": "残す"}, 0),
-                            ({"userEnteredValue": {"numberValue": 0}}, 0)):
+                            ({"userEnteredValue": {"numberValue": 0}}, 0),
+                            ({"effectiveValue": {"stringValue": "計算結果"}}, 0),
+                            ({"effectiveValue": {"stringValue": ""}}, 1),
+                            ({"dataValidation": {"condition": {"type": "ONE_OF_LIST"}}}, 0),
+                            ({"userEnteredFormat": {"textFormat": {"bold": True}}}, 1)):
             with self.subTest(cell=cell):
                 trial = AutoTest()
                 trial.setUp()
@@ -68,6 +72,53 @@ class MergeLossDefaultChoicesTest(unittest.TestCase):
         self.assertFalse(reviewed.batch.merge_losses)
         self.assertEqual(
             default_choices(proposal, groups, reviewed.batch.merge_losses), [True])
+
+    def test_snapshot_merge_losses_include_effective_only_and_validation_only(self):
+        proposal = merge_proposal()
+        groups = approval_groups(proposal)
+
+        def reviewed_with(second):
+            data = ranged([{"userEnteredValue": {"stringValue": "見出し"}}, second, {}])
+            http = Mock()
+            http.fetch_sheet_metadata.side_effect = [metadata(), data]
+            reviewed = cli.target(http, proposal)
+            fields = http.fetch_sheet_metadata.call_args_list[-1].kwargs["params"]["fields"]
+            return reviewed, fields
+
+        for cell in ({"effectiveValue": {"numberValue": 3}},
+                     {"effectiveValue": {"stringValue": "計算結果"}},
+                     {"dataValidation": {"condition": {"type": "ONE_OF_LIST"}}}):
+            with self.subTest(cell=cell):
+                reviewed, fields = reviewed_with(cell)
+                self.assertTrue(reviewed.batch.merge_losses)
+                self.assertEqual(
+                    default_choices(proposal, groups, reviewed.batch.merge_losses), [False])
+                self.assertIn("dataValidation", fields)
+        for cell in ({"effectiveValue": {"stringValue": ""}},
+                     {"userEnteredFormat": {"textFormat": {"bold": True}}}, {}):
+            with self.subTest(cell=cell):
+                reviewed, _ = reviewed_with(cell)
+                self.assertFalse(reviewed.batch.merge_losses)
+                self.assertEqual(
+                    default_choices(proposal, groups, reviewed.batch.merge_losses), [True])
+
+    def test_snapshot_directional_merge_keeps_each_anchor_only_cell(self):
+        # MERGE_ROWS keeps one anchor per row and MERGE_COLUMNS one per
+        # column: an effective-value-only cell on a kept anchor is not a
+        # loss, but the same cell on a discarded position is.
+        effective = {"effectiveValue": {"stringValue": "保持"}}
+        for mode, kept, lost in (("MERGE_ROWS", (1, 0), (0, 1)),
+                                 ("MERGE_COLUMNS", (0, 1), (1, 0))):
+            proposal = plan(op("merge", range="A1:B2", mode=mode))
+            for (row, col), expected in ((kept, False), (lost, True)):
+                rows = [{"values": [{}, {}]} for _ in range(2)]
+                rows[row]["values"][col] = effective
+                data = ranged([{}, {}])
+                data["sheets"][0]["data"][0]["rowData"] = rows
+                http = Mock()
+                http.fetch_sheet_metadata.side_effect = [metadata(), data]
+                self.assertEqual(
+                    bool(cli.target(http, proposal).batch.merge_losses), expected)
 
     def test_merge_loss_on_a_tab_created_by_the_plan_is_ignored(self):
         proposal = plan(op("add", "入力", rows=10, cols=3),

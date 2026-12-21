@@ -280,6 +280,8 @@
       "backgroundColor": "Color",
       "backgroundColorStyle": "ColorStyle",
       "basicChart": "BasicChartSpec",
+      "histogramChart": "HistogramChartSpec",
+      "pieChart": "PieChartSpec",
       "fontName": "string",
       "hiddenDimensionStrategy": [
         "CHART_HIDDEN_DIMENSION_STRATEGY_UNSPECIFIED",
@@ -294,6 +296,41 @@
       "subtitleTextFormat": "TextFormat",
       "title": "string",
       "titleTextFormat": "TextFormat"
+    },
+    "PieChartSpec": {
+      "domain": "ChartData",
+      "legendPosition": [
+        "PIE_CHART_LEGEND_POSITION_UNSPECIFIED",
+        "BOTTOM_LEGEND",
+        "LEFT_LEGEND",
+        "RIGHT_LEGEND",
+        "TOP_LEGEND",
+        "NO_LEGEND",
+        "LABELED_LEGEND"
+      ],
+      "pieHole": "number",
+      "series": "ChartData",
+      "threeDimensional": "boolean"
+    },
+    "HistogramChartSpec": {
+      "bucketSize": "number",
+      "legendPosition": [
+        "HISTOGRAM_CHART_LEGEND_POSITION_UNSPECIFIED",
+        "BOTTOM_LEGEND",
+        "LEFT_LEGEND",
+        "RIGHT_LEGEND",
+        "TOP_LEGEND",
+        "NO_LEGEND",
+        "INSIDE_LEGEND"
+      ],
+      "outlierPercentile": "number",
+      "series": "HistogramSeries[]",
+      "showItemDividers": "boolean"
+    },
+    "HistogramSeries": {
+      "barColor": "Color",
+      "barColorStyle": "ColorStyle",
+      "data": "ChartData"
     },
     "Color": {
       "alpha": "number",
@@ -385,6 +422,15 @@
       "endIndex": "integer",
       "sheetId": "integer",
       "startIndex": "integer"
+    },
+    "DuplicateSheetRequest": {
+      "insertSheetIndex": "integer",
+      "newSheetId": "integer",
+      "newSheetName": "string",
+      "sourceSheetId": "integer"
+    },
+    "DuplicateSheetResponse": {
+      "properties": "SheetProperties"
     },
     "EmbeddedChart": {
       "chartId": "integer",
@@ -557,6 +603,7 @@
       "deleteEmbeddedObject": "DeleteEmbeddedObjectRequest",
       "deleteNamedRange": "DeleteNamedRangeRequest",
       "deleteSheet": "DeleteSheetRequest",
+      "duplicateSheet": "DuplicateSheetRequest",
       "insertDimension": "InsertDimensionRequest",
       "mergeCells": "MergeCellsRequest",
       "moveDimension": "MoveDimensionRequest",
@@ -584,6 +631,7 @@
       "addSheet": "AddSheetResponse",
       "deleteConditionalFormatRule": "DeleteConditionalFormatRuleResponse",
       "deleteDimensionGroup": "DeleteDimensionGroupResponse",
+      "duplicateSheet": "DuplicateSheetResponse",
       "updateConditionalFormatRule": "UpdateConditionalFormatRuleResponse",
       "updateEmbeddedObjectPosition": "UpdateEmbeddedObjectPositionResponse"
     },

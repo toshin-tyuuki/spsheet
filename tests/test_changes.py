@@ -588,6 +588,41 @@ class ChangesTest(unittest.TestCase):
             proposal = plan(ADD, op("write", range="A1", values=[[{"formula": formula}]]))
             self.assertEqual(cli.approval_groups(proposal), groups)
 
+    def test_reference_to_a_tab_created_later_in_the_same_plan_is_rejected(self):
+        duplicate = op("duplicate", "入力", source="明細")
+        early = [
+            op("write", range="A1", values=[[{"formula": "='入力'!A1"}]]),
+            op("conditional", range="A1", formula="='入力'!A1>0", style={"bold": True}),
+            op("validation", range="A1", type="ONE_OF_RANGE", source="='入力'!A1:A2"),
+            op("validation", range="A1", type="CUSTOM_FORMULA", values=["='入力'!A1>0"]),
+            op("conditional", range="A1", type="ONE_OF_RANGE", values=["='入力'!A1:A2"],
+               style={"bold": True}),
+        ]
+        for change in early:
+            with self.subTest(creator="add", change=change["op"]), \
+                    self.assertRaisesRegex(ReviewError, "で作成されます"):
+                plan(change, ADD)
+        # The same references are fine once the tab already exists in
+        # the plan, and references to an existing tab are unaffected.
+        for change in early:
+            plan(ADD, change)
+            plan(duplicate, change)
+        # Duplicate creation is checked the same way, on a referencing op
+        # whose own tab is not the duplicate source (that case is already
+        # stopped by the duplicate-before-edits rule).
+        for change in early:
+            other = dict(change, sheet="別表")
+            with self.subTest(creator="duplicate", change=change["op"]), \
+                    self.assertRaisesRegex(ReviewError, "で作成されます"):
+                ChangePlan(SID, "入力フォームの準備", {"明細": 0, "別表": 1},
+                           [other, duplicate])
+            ChangePlan(SID, "入力フォームの準備", {"明細": 0, "別表": 1},
+                       [duplicate, other])
+        plan(op("write", range="A1", values=[[{"formula": "='明細'!A1"}]]), ADD)
+        # A dynamic reference does not certainly resolve to the new tab.
+        plan(op("write", range="A1",
+                values=[[{"formula": "=INDIRECT(\"'入力'!A1\")"}]]), ADD)
+
     def test_group_dependencies(self):
         proposal = plan(ADD, op("write", range="B2", values=[[{"formula": "='入力'!B1"}]]))
         self.assertEqual(cli.approval_groups(proposal), [[0, 1]])
@@ -738,6 +773,46 @@ class ChangesTest(unittest.TestCase):
         for change in (op("delete"), op("remove", axis="ROWS", start=2, count=1)):
             with self.subTest(change=change), self.assertRaisesRegex(ReviewError, "グラフ"):
                 validate_destructive_structure(meta, compile_changes(plan(change), meta))
+
+    def test_chart_after_anchor_is_a_potential_impact_of_row_and_column_removal(self):
+        from spsheet_write.changes import validate_destructive_structure
+        meta = metadata()
+        source = {"sheetId": 0, "startRowIndex": 40, "endRowIndex": 42,
+                  "startColumnIndex": 0, "endColumnIndex": 1}
+        meta["sheets"][0]["charts"] = [{
+            "position": {"overlayPosition": {
+                "anchorCell": {"sheetId": 0, "rowIndex": 1, "columnIndex": 1},
+                "widthPixels": 600, "heightPixels": 400}},
+            "spec": {"basicChart": {
+                "domains": [{"domain": {"sourceRange": {"sources": [source]}}}],
+                "series": [{"series": {"sourceRange": {"sources": [source]}}}]}}}]
+        # Deleting after the anchor row or column can still hit the chart
+        # body, whose extent row heights / column widths do not give here.
+        for change in (op("remove", axis="ROWS", start=5, count=1),
+                       op("remove", axis="COLUMNS", start=3, count=1)):
+            impacts = []
+            validate_destructive_structure(
+                meta, compile_changes(plan(change), meta), impacts=impacts)
+            self.assertEqual(len(impacts), 1, impacts)
+            self.assertIn("位置や大きさが変わる可能性", impacts[0][1])
+        # Deleting the anchor cell keeps the single existing impact line.
+        impacts = []
+        validate_destructive_structure(
+            meta, compile_changes(plan(op("remove", axis="ROWS", start=2, count=1)), meta),
+            impacts=impacts)
+        self.assertEqual(len([text for _, text in impacts if "グラフ" in text]), 1)
+        self.assertNotIn("位置や大きさが変わる可能性", impacts[0][1])
+        # Deleting entirely before the anchor keeps the current behaviour.
+        before = metadata()
+        before["sheets"][0]["charts"] = [{
+            "position": {"overlayPosition": {
+                "anchorCell": {"sheetId": 0, "rowIndex": 4, "columnIndex": 1}}},
+            "spec": meta["sheets"][0]["charts"][0]["spec"]}]
+        impacts = []
+        validate_destructive_structure(
+            before, compile_changes(plan(op("remove", axis="ROWS", start=2, count=1)), before),
+            impacts=impacts)
+        self.assertEqual(impacts, [])
 
     def test_dimension_groups_use_half_open_intervals_on_the_same_axis(self):
         from spsheet_write.changes import validate_destructive_structure
@@ -1000,6 +1075,70 @@ class Stage1OperationsTest(unittest.TestCase):
                         with self.assertRaises(ReviewError):
                             compile_changes(plan(ADD, *pair))
 
+    def test_existing_merge_protects_non_anchor_cells_for_write_note_runs_and_sort(self):
+        existing = {"sheetId": 0, "startRowIndex": 1, "endRowIndex": 2,
+                    "startColumnIndex": 1, "endColumnIndex": 3}
+        meta = self.meta_with(merges=[existing])
+        # The anchor itself and cells outside the merge stay editable.
+        compile_changes(plan(op("write", range="B2", values=[[1]])), meta)
+        compile_changes(plan(op("write", range="A1", values=[[1]])), meta)
+        compile_changes(plan(op("note", range="B2", text="記録")), meta)
+        compile_changes(plan(op("textFormatRuns", range="B2",
+                                runs=[{"startIndex": 0, "style": {"bold": True}}])), meta)
+        compile_changes(plan(op("sort", range="A1:A3", column="A", order="ASCENDING")), meta)
+        rejected = [
+            op("write", range="C2", values=[[1]]),
+            # A multi-cell write covering the merge is rejected as a whole,
+            # matching writes against a merge created by the same plan.
+            op("write", range="B2:C2", values=[[1, 2]]),
+            op("write", range="C2", values=[[None]]),
+            op("note", range="C2", text="記録"),
+            op("note", range="B2:C2", text=None),
+            op("textFormatRuns", range="C2",
+               runs=[{"startIndex": 0, "style": {"bold": True}}]),
+            op("sort", range="B1:C3", column="B", order="ASCENDING"),
+            op("sort", range="A2:C2", column="A", order="DESCENDING"),
+        ]
+        for change in rejected:
+            with self.subTest(change=change), self.assertRaises(ReviewError):
+                compile_changes(plan(change), meta)
+        # Without a fetched state the draft itself still compiles; the
+        # snapshot at review (and again before sending) is what rejects.
+        compile_changes(plan(op("write", range="C2", values=[[1]])))
+
+    def test_existing_merge_snapshot_fetches_merges_only_when_needed(self):
+        existing = {"sheetId": 0, "startRowIndex": 1, "endRowIndex": 2,
+                    "startColumnIndex": 1, "endColumnIndex": 3}
+        meta = self.meta_with(merges=[existing])
+        proposal = plan(op("write", range="C2", values=[[1]]))
+        http = Mock()
+        http.fetch_sheet_metadata.return_value = meta
+        with self.assertRaises(ReviewError) as caught:
+            cli.target(http, proposal)
+        self.assertEqual(caught.exception.reason, "target_changed")
+        self.assertIn("merges", http.fetch_sheet_metadata.call_args_list[0].kwargs["params"]["fields"])
+        http.batch_update.assert_not_called()
+        # A write on a tab created by the same plan needs no merge read.
+        new_tab = plan(ADD, op("write", "入力", range="A1", values=[[1]]))
+        http = Mock()
+        http.fetch_sheet_metadata.side_effect = [metadata(), self.ranged([{}])]
+        cli.target(http, new_tab)
+        self.assertNotIn(
+            "merges", http.fetch_sheet_metadata.call_args_list[0].kwargs["params"]["fields"])
+
+    def test_existing_merge_appearing_before_send_stops_the_send(self):
+        existing = {"sheetId": 0, "startRowIndex": 1, "endRowIndex": 2,
+                    "startColumnIndex": 1, "endColumnIndex": 3}
+        proposal = plan(op("write", range="C2", values=[[1]]))
+        http = Mock()
+        http.fetch_sheet_metadata.side_effect = [
+            metadata(), self.ranged([{}], 1, 2),
+            self.meta_with(merges=[existing])]
+        reviewed = cli.target(http, proposal)
+        with self.assertRaises(ReviewError):
+            cli.apply_once(http, proposal, reviewed)
+        http.batch_update.assert_not_called()
+
     def test_directional_merge_keeps_each_row_or_column_anchor(self):
         for mode, kept, lost in (("MERGE_ROWS", (1, 0), (0, 1)),
                                  ("MERGE_COLUMNS", (0, 1), (1, 0))):
@@ -1118,14 +1257,17 @@ class Stage1OperationsTest(unittest.TestCase):
             return compile_changes(proposal, metadata()).requests[0]["addChart"]["chart"]["spec"]
 
         pie = spec_for("PIE", "A1:B10")["pieChart"]
-        self.assertEqual(pie["pieSeries"]["sourceRange"]["sources"][0]["startColumnIndex"], 1)
+        self.assertEqual(set(pie), {"domain", "series"})
+        self.assertEqual(pie["series"]["sourceRange"]["sources"][0]["startColumnIndex"], 1)
         self.assertEqual(pie["domain"]["sourceRange"]["sources"][0]["startColumnIndex"], 0)
         self.assertEqual(spec_for("SCATTER", "A1:B10")["basicChart"]["chartType"], "SCATTER")
         combo = spec_for("COMBO", "A1:C10")["basicChart"]
         self.assertEqual(combo["chartType"], "COMBO")
         self.assertEqual([s["type"] for s in combo["series"]], ["COLUMN", "LINE"])
         histogram = spec_for("HISTOGRAM", "A2:A10")["histogramChart"]
+        self.assertEqual(set(histogram), {"series"})
         self.assertEqual(len(histogram["series"]), 1)
+        self.assertEqual(set(histogram["series"][0]), {"data"})
         self.assertEqual(len(spec_for("HISTOGRAM", "A1:B10")["histogramChart"]["series"]), 2)
         for kind, rng in (("PIE", "A1:C10"), ("DOUGHNUT", "A1:B10"), ("LINE", "A1:A10")):
             with self.subTest(kind=kind), self.assertRaises(ReviewError):
@@ -1209,8 +1351,8 @@ class Stage2ObjectsTest(unittest.TestCase):
                                                   "endColumnIndex": column + 1}]}}
 
         pie_meta["sheets"][0]["charts"][0]["spec"] = {
-            "title": "円", "pieChart": {"headerCount": 1, "domain": pie_source(0),
-                                        "pieSeries": pie_source(1)}}
+            "title": "円", "pieChart": {"domain": pie_source(0),
+                                        "series": pie_source(1)}}
         pie_update = compile_changes(
             plan(op("chartUpdate", id=7, range="A1:B11", kind="PIE", title="新しい円")), pie_meta)
         self.assertIn("pieChart", pie_update.requests[0]["updateChartSpec"]["spec"])
@@ -1245,15 +1387,15 @@ class Stage2ObjectsTest(unittest.TestCase):
             shifted = "B1:D11" if count == 2 else "B1:C11"
             cases.append((kind, shifted, {"basicChart": body}, "basicChart"))
         cases.append(("PIE", "B1:C11",
-                      {"pieChart": {"headerCount": 1, "threeDimensional": True,
-                                    "domain": data(0, "SUM"), "pieSeries": data(1, "MAX")}}, "pieChart"))
+                      {"pieChart": {"legendPosition": "RIGHT_LEGEND", "threeDimensional": True,
+                                    "domain": data(0, "SUM"), "series": data(1, "MAX")}}, "pieChart"))
         cases.append(("HISTOGRAM", "B1:B11",
-                      {"histogramChart": {"headerCount": 1, "legendPosition": "BOTTOM_LEGEND",
-                                          "series": [{"series": data(0, "COUNT"),
+                      {"histogramChart": {"legendPosition": "BOTTOM_LEGEND",
+                                          "series": [{"data": data(0, "COUNT"),
                                                       "barColorStyle": {"themeColor": "ACCENT2"}}]}},
                       "histogramChart"))
-        kind_keys = {"basicChart", "pieChart", "scatterChart", "histogramChart", "orgChart",
-                     "waterfallChart", "candlestickChart", "treemapChart", "geoChart"}
+        kind_keys = {"basicChart", "pieChart", "bubbleChart", "candlestickChart", "orgChart",
+                     "histogramChart", "waterfallChart", "treemapChart", "scorecardChart"}
         for kind, shifted, body_spec, body_key in cases:
             with self.subTest(kind=kind):
                 meta = self.meta_with_objects()
@@ -1281,15 +1423,18 @@ class Stage2ObjectsTest(unittest.TestCase):
 
                 if kind == "PIE":
                     self.assertTrue(body["threeDimensional"])
+                    self.assertEqual(body["legendPosition"], "RIGHT_LEGEND")
+                    self.assertNotIn("headerCount", body)
                     self.assertEqual(source_column(body["domain"]), 1)
                     self.assertEqual(body["domain"]["aggregateType"], "SUM")
-                    self.assertEqual(source_column(body["pieSeries"]), 2)
-                    self.assertEqual(body["pieSeries"]["aggregateType"], "MAX")
+                    self.assertEqual(source_column(body["series"]), 2)
+                    self.assertEqual(body["series"]["aggregateType"], "MAX")
                 elif kind == "HISTOGRAM":
                     self.assertEqual(body["legendPosition"], "BOTTOM_LEGEND")
+                    self.assertNotIn("headerCount", body)
                     self.assertEqual(len(body["series"]), 1)
-                    self.assertEqual(source_column(body["series"][0]["series"]), 1)
-                    self.assertEqual(body["series"][0]["series"]["aggregateType"], "COUNT")
+                    self.assertEqual(source_column(body["series"][0]["data"]), 1)
+                    self.assertEqual(body["series"][0]["data"]["aggregateType"], "COUNT")
                     self.assertEqual(body["series"][0]["barColorStyle"], {"themeColor": "ACCENT2"})
                 else:
                     self.assertEqual(body["chartType"], kind)
@@ -1312,7 +1457,10 @@ class Stage2ObjectsTest(unittest.TestCase):
     def test_chart_update_rejects_unknown_existing_kind(self):
         for old_spec in ({"title": "旧"}, {}, {"basicChart": {}},
                          {"basicChart": {"chartType": "BASIC_CHART_TYPE_UNSPECIFIED"}},
-                         {"title": "旧", "pieChart": "文字列"}, {"geoChart": {}}):
+                         {"title": "旧", "pieChart": "文字列"}, {"scatterChart": {}},
+                         {"geoChart": {}}, {"bubbleChart": {}}, {"scorecardChart": {}},
+                         {"orgChart": {}}, {"waterfallChart": {}}, {"candlestickChart": {}},
+                         {"treemapChart": {}}):
             with self.subTest(old_spec=old_spec):
                 meta = self.meta_with_objects()
                 meta["sheets"][0]["charts"][0]["spec"] = old_spec
@@ -1397,16 +1545,17 @@ class Stage2ObjectsTest(unittest.TestCase):
                                       "COLUMN", "A1:B11"),
             "pie empty": ({"title": "旧題名", "pieChart": {}}, "PIE", "A1:B11"),
             "pie series missing": ({"title": "旧題名", "pieChart": {
-                "headerCount": 1, "domain": data(0)}}, "PIE", "A1:B11"),
+                "domain": data(0)}}, "PIE", "A1:B11"),
             "pie sources empty": ({"title": "旧題名", "pieChart": {
-                "headerCount": 1, "domain": {"sourceRange": {"sources": []}},
-                "pieSeries": data(1)}}, "PIE", "A1:B11"),
-            "histogram series missing": ({"title": "旧題名", "histogramChart": {
-                "headerCount": 1}}, "HISTOGRAM", "A1:A11"),
+                "domain": {"sourceRange": {"sources": []}},
+                "series": data(1)}}, "PIE", "A1:B11"),
+            "histogram series missing": ({"title": "旧題名", "histogramChart": {}}, "HISTOGRAM", "A1:A11"),
             "histogram series empty": ({"title": "旧題名", "histogramChart": {
-                "headerCount": 1, "series": []}}, "HISTOGRAM", "A1:A11"),
+                "series": []}}, "HISTOGRAM", "A1:A11"),
             "histogram entry not a dict": ({"title": "旧題名", "histogramChart": {
-                "headerCount": 1, "series": ["x"]}}, "HISTOGRAM", "A1:A11"),
+                "series": ["x"]}}, "HISTOGRAM", "A1:A11"),
+            "histogram data missing": ({"title": "旧題名", "histogramChart": {
+                "series": [{}]}}, "HISTOGRAM", "A1:A11"),
         }
         for label, (old_spec, kind, rng) in variants.items():
             with self.subTest(label=label):
@@ -1873,6 +2022,22 @@ class Stage2ObjectsTest(unittest.TestCase):
             cli.apply_once(http, proposal, reviewed)
         http.batch_update.assert_not_called()
 
+    def test_group_add_then_delete_or_update_of_same_range_is_rejected(self):
+        add = op("groupAdd", axis="ROWS", start=5, count=5)
+        for follow in (op("groupDelete", axis="ROWS", start=5, count=5),
+                       op("groupUpdate", axis="ROWS", start=5, count=5, collapsed=True)):
+            with self.subTest(follow=follow["op"]), self.assertRaises(ReviewError):
+                plan(add, follow)
+        # Adding the same existing range again, recreating a deleted group,
+        # and a different tab/axis/range are unchanged.
+        plan(add, dict(add))
+        plan(op("groupDelete", axis="ROWS", start=5, count=5), add)
+        plan(add, op("groupDelete", axis="COLUMNS", start=5, count=5))
+        plan(add, op("groupDelete", axis="ROWS", start=6, count=5))
+        other_tab = ChangePlan(SID, "グループ", {"明細": 0, "集計": 1}, [
+            add, op("groupDelete", "集計", axis="ROWS", start=5, count=5)])
+        self.assertEqual(len(other_tab.changes), 2)
+
     def test_dimension_groups(self):
         from spsheet_write import engine
         meta = self.meta_with_objects()
@@ -2066,6 +2231,45 @@ class Stage2ObjectsTest(unittest.TestCase):
             "pivotUpdate", "集計", range="B2", source="明細", area="A1:C50",
             groups=["A"], metrics=[["SUM", "C", "合計"]])))
         self.assertEqual(batch.requests[0]["updateCells"]["fields"], "pivotTable")
+
+    def test_writes_overlapping_pivot_output_quadrant_are_rejected(self):
+        pivot = op("pivot", "入力", source="明細", area="B1:F", groups=["C"],
+                   metrics=[["SUM", "F", "金額"]])
+        # A pivot created on a tab added by the same plan anchors at A1, so
+        # every cell is at or below-right of the anchor.
+        for changes in ((ADD, pivot, op("write", "入力", range="B2", values=[[1]])),
+                        (ADD, op("write", "入力", range="B2", values=[[1]]), pivot),
+                        (ADD, pivot, op("write", "入力", range="A1", values=[[1]]))):
+            with self.subTest(changes=[c["op"] for c in changes]), \
+                    self.assertRaises(ReviewError):
+                plan(*changes)
+        # On an existing tab the anchor is the pivotUpdate cell (B2 here):
+        # cells wholly above it or wholly to its left are outside the
+        # output quadrant, cells at or below-right of it are rejected.
+        update = op("pivotUpdate", "集計", range="B2", source="明細", area="A1:C50",
+                    groups=["A"], metrics=[["SUM", "C", "合計"]])
+        for cell_ref in ("A1", "A5", "E1", "B1", "A2"):
+            with self.subTest(allowed=cell_ref):
+                compile_changes(self.pivot_plan(
+                    update, op("write", "集計", range=cell_ref, values=[[1]])))
+                compile_changes(self.pivot_plan(
+                    op("write", "集計", range=cell_ref, values=[[1]]), update))
+        for cell_ref in ("C3", "B5", "E2"):
+            with self.subTest(rejected=cell_ref):
+                with self.assertRaises(ReviewError):
+                    compile_changes(self.pivot_plan(
+                        update, op("write", "集計", range=cell_ref, values=[[1]])))
+                with self.assertRaises(ReviewError):
+                    compile_changes(self.pivot_plan(
+                        op("write", "集計", range=cell_ref, values=[[1]]), update))
+        with self.assertRaises(ReviewError):
+            compile_changes(self.pivot_plan(
+                update, op("write", "集計", range="A1:B2", values=[[1, 2], [3, 4]])))
+        # Another pivot on the same tab is not a cell write, in either order.
+        other = {**update, "range": "H1"}
+        compile_changes(self.pivot_plan(update, other))
+        compile_changes(self.pivot_plan(other, update))
+        compile_changes(self.pivot_plan(op("pivotDelete", "集計", range="H2"), update))
 
     def test_pivot_snapshot_review_and_race(self):
         current = {"pivot": self.old_pivot()}

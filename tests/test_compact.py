@@ -193,6 +193,31 @@ class ChartsAndBandingTest(unittest.TestCase):
         self.assertEqual(compact._banded_range(sheet["banded_ranges"][0], {}),
                          sheet["banded_ranges"][0])
 
+    def test_pie_histogram_and_scatter_kinds_read_legend_and_sources(self):
+        def source(column):
+            return {"sheetId": 0, "startRowIndex": 0, "endRowIndex": 11,
+                    "startColumnIndex": column, "endColumnIndex": column + 1}
+
+        def data(column):
+            return {"sourceRange": {"sources": [source(column)]}}
+
+        charts = [
+            {"chartId": 1, "spec": {"title": "円", "pieChart": {
+                "legendPosition": "RIGHT_LEGEND", "domain": data(0), "series": data(1)}}},
+            {"chartId": 2, "spec": {"title": "分布", "histogramChart": {
+                "legendPosition": "BOTTOM_LEGEND",
+                "series": [{"data": data(0)}, {"data": data(1)}]}}},
+            {"chartId": 3, "spec": {"title": "散布", "basicChart": {
+                "chartType": "SCATTER", "legendPosition": "TOP_LEGEND",
+                "domains": [{"domain": data(0)}], "series": [{"series": data(1)}]}}},
+        ]
+        compacted = [compact._chart(chart, {0: "名簿"}) for chart in charts]
+        self.assertEqual(
+            [(chart["kind"], chart["legend_position"], chart["sources"]) for chart in compacted],
+            [("PIE", "RIGHT_LEGEND", ["'名簿'!A1:A11", "'名簿'!B1:B11"]),
+             ("HISTOGRAM", "BOTTOM_LEGEND", ["'名簿'!A1:A11", "'名簿'!B1:B11"]),
+             ("SCATTER", "TOP_LEGEND", ["'名簿'!A1:A11", "'名簿'!B1:B11"])])
+
     def test_sections_are_left_out_when_empty(self):
         document = {"spreadsheets": [{"sheets": [{
             "properties": {"title": "名簿", "sheetId": 0, "sheetType": "GRID",

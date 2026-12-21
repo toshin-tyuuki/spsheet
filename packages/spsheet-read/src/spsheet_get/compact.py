@@ -383,9 +383,9 @@ def _chart_sources(value):
 
 
 _CHART_KINDS = {
-    "pieChart": "PIE", "scatterChart": "SCATTER", "histogramChart": "HISTOGRAM",
+    "pieChart": "PIE", "histogramChart": "HISTOGRAM", "bubbleChart": "BUBBLE",
     "orgChart": "ORG", "waterfallChart": "WATERFALL", "candlestickChart": "CANDLESTICK",
-    "treemapChart": "TREEMAP", "geoChart": "GEO",
+    "treemapChart": "TREEMAP", "scorecardChart": "SCORECARD",
 }
 
 
@@ -409,8 +409,15 @@ def _chart(item, titles: dict):
             kind = next((_CHART_KINDS[key] for key in _CHART_KINDS if key in spec), None)
         if kind:
             out["kind"] = kind
-        if isinstance(spec.get("legendPosition"), str) and spec["legendPosition"]:
-            out["legend_position"] = spec["legendPosition"]
+        # legendPosition lives inside the kind body (basicChart, pieChart,
+        # histogramChart, ...), never directly on ChartSpec.
+        bodies = [basic] + [spec[key] for key in _CHART_KINDS
+                            if isinstance(spec.get(key), dict)]
+        for body in bodies:
+            legend = body.get("legendPosition") if isinstance(body, dict) else None
+            if isinstance(legend, str) and legend:
+                out["legend_position"] = legend
+                break
         domain_titles = [entry["axisTitle"] for entry in basic.get("domains", [])
                          if isinstance(entry, dict) and isinstance(entry.get("axisTitle"), str)]
         if domain_titles:

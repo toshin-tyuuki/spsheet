@@ -92,10 +92,9 @@ def chart(grid, kind, name, anchor):
         return {"sourceRange": {"sources": [source]}}
 
     if kind == "PIE":
-        spec = {"pieChart": dict(headerCount=1, domain=data(start), pieSeries=data(start + 1))}
+        spec = {"pieChart": dict(domain=data(start), series=data(start + 1))}
     elif kind == "HISTOGRAM":
-        spec = {"histogramChart": dict(headerCount=1,
-                                        series=[{"series": data(i)} for i in range(start, end)])}
+        spec = {"histogramChart": dict(series=[{"data": data(i)} for i in range(start, end)])}
     elif kind == "COMBO":
         basic = dict(chartType="COMBO", headerCount=1, domains=[{"domain": data(start)}],
                      series=[dict(series=data(i), type="COLUMN" if i == start + 1 else "LINE")
@@ -381,6 +380,31 @@ def _sheet_merges(meta, gid):
     return merges if isinstance(merges, list) else []
 
 
+def _lost_by_merge(data):
+    """Whether a non-anchor cell holds content that merging discards."""
+    effective = data.get("effectiveValue")
+    return bool(data.get("userEnteredValue") or "note" in data or "dataValidation" in data
+                or (isinstance(effective, dict) and effective and effective != {"stringValue": ""}))
+
+
+def _existing_merge_non_anchor(meta, gid, row, col):
+    """Cells inside an existing merge other than its top-left anchor."""
+    for other in _sheet_merges(meta, gid):
+        _, top, bottom, left, right = _merge_rect(other)
+        if top <= row < bottom and left <= col < right and (row, col) != (top, left):
+            return True
+    return False
+
+
+def _existing_merge_overlaps(meta, gid, grid):
+    _, top, bottom, left, right = _merge_rect(grid)
+    for other in _sheet_merges(meta, gid):
+        _, other_top, other_bottom, other_left, other_right = _merge_rect(other)
+        if top < other_bottom and other_top < bottom and left < other_right and other_left < right:
+            return True
+    return False
+
+
 _OPTION_FORMATTERS = {
     "metrics": _describe_metrics,
     "groups": _describe_groups,
@@ -511,6 +535,8 @@ class _CompileState:
         self.chart_updates, self.chart_deletes, self.chart_position_fields = set(), set(), {}
         self.book_properties = set()
         self.plan_merges, self.noted = {}, set()  # gid -> [(grid, mode)]; noted cells
+        self.pivot_outputs, self.pivot_cells = {}, set()  # gid -> anchors written; every pivot anchor touched
+        self.plan_groups = set()  # (gid, axis, start, count)
         self.append_only, self.cond_state = {}, {}
         self.allocated = {s.get("sheetId", 0) for s in live.values()} | set(ids.values())
         self.visible = {s.get("sheetId", 0) for s in live.values() if not s.get("hidden", False)}
@@ -651,10 +677,10 @@ def _bounding_range(sources):
 
 
 _CHART_KIND_LABELS = {
-    "LINE": "折れ線", "COLUMN": "縦棒", "BAR": "横棒", "AREA": "面",
-    "pieChart": "円グラフ", "scatterChart": "散布図", "histogramChart": "ヒストグラム",
+    "LINE": "折れ線", "COLUMN": "縦棒", "BAR": "横棒", "AREA": "面", "SCATTER": "散布図",
+    "pieChart": "円グラフ", "histogramChart": "ヒストグラム", "bubbleChart": "バブル図",
     "orgChart": "組織図", "waterfallChart": "滝グラフ", "candlestickChart": "ローソク足グラフ",
-    "treemapChart": "ツリーマップ",
+    "treemapChart": "ツリーマップ", "scorecardChart": "スコアカード",
 }
 
 
@@ -668,8 +694,29 @@ def _chart_kind_label(spec):
     return "種類不明"
 
 
-_CHART_KIND_KEYS = ("basicChart", "pieChart", "scatterChart", "histogramChart", "orgChart",
-                    "waterfallChart", "candlestickChart", "treemapChart", "geoChart")
+_CHART_KIND_KEYS = ("basicChart", "pieChart", "bubbleChart", "candlestickChart", "orgChart",
+                    "histogramChart", "waterfallChart", "treemapChart", "scorecardChart")
+
+# ChartSpec fields outside the kind bodies, and the body/entry fields each
+# kind actually carries. Anything else in a fetched spec is not sent back.
+_CHART_SPEC_KEYS = ("altText", "backgroundColor", "backgroundColorStyle", "dataSourceChartProperties",
+                    "filterSpecs", "fontName", "hiddenDimensionStrategy", "maximized", "sortSpecs",
+                    "subtitle", "subtitleTextFormat", "subtitleTextPosition", "titleTextFormat",
+                    "titleTextPosition")
+_CHART_BODY_KEYS = {
+    "basicChart": {"axis", "chartType", "compareMode", "domains", "headerCount", "interpolateNulls",
+                   "legendPosition", "lineSmoothing", "series", "stackedType", "threeDimensional",
+                   "totalDataLabel"},
+    "pieChart": {"domain", "legendPosition", "pieHole", "series", "threeDimensional"},
+    "histogramChart": {"bucketSize", "legendPosition", "outlierPercentile", "series",
+                       "showItemDividers"},
+}
+_CHART_ENTRY_KEYS = {
+    "basicChart": {"domains": {"domain", "reversed"},
+                   "series": {"color", "colorStyle", "dataLabel", "lineStyle", "pointStyle",
+                              "series", "styleOverrides", "targetAxis", "type"}},
+    "histogramChart": {"series": {"barColor", "barColorStyle", "data"}},
+}
 
 
 def _chart_kind_key(requested):
@@ -712,8 +759,7 @@ def _merged_chart_spec(found_spec, built_spec, kind):
     old = found_spec if isinstance(found_spec, dict) else {}
     result = {}
     for key, value in old.items():
-        if key in ("title", "fields", kind_key) or key in _CHART_KIND_KEYS \
-                or key == "dataSourceChartProperties":
+        if key not in _CHART_SPEC_KEYS or key == "dataSourceChartProperties":
             continue
         result[key] = copy.deepcopy(value)
     body = copy.deepcopy(built_spec[kind_key])
@@ -724,29 +770,33 @@ def _merged_chart_spec(found_spec, built_spec, kind):
         # the like) stay with their series; sourceRange is rebuilt.
         if isinstance(fresh_data, dict) and isinstance(stale_data, dict):
             for extra, value in stale_data.items():
-                if extra not in fresh_data and extra != "fields":
+                if extra in ("aggregateType", "columnReference", "groupRule") \
+                        and extra not in fresh_data:
                     fresh_data[extra] = copy.deepcopy(value)
 
     for key, value in old_body.items():
-        if key not in body and key != "fields":
+        if key in _CHART_BODY_KEYS.get(kind_key, set()) and key not in body:
             body[key] = copy.deepcopy(value)
-    # headerCount is not decided by the proposal (chart() always builds 1),
-    # so an existing count survives the rebuild, and an unspecified one
-    # stays unspecified instead of gaining the built default.
-    if "headerCount" in old_body:
-        body["headerCount"] = copy.deepcopy(old_body["headerCount"])
-    else:
-        body.pop("headerCount", None)
+    # headerCount exists only on BasicChartSpec and is not decided by the
+    # proposal (chart() always builds 1), so an existing count survives the
+    # rebuild, and an unspecified one stays unspecified instead of gaining
+    # the built default.
+    if kind_key == "basicChart":
+        if "headerCount" in old_body:
+            body["headerCount"] = copy.deepcopy(old_body["headerCount"])
+        else:
+            body.pop("headerCount", None)
     for key in ("domains", "series"):
         fresh, stale = body.get(key), old_body.get(key)
         if isinstance(fresh, list) and isinstance(stale, list):
             # Carry extras positionally even when the count changed: the
             # surviving series keep their settings, and the caller reports
             # the series that disappear instead of dropping them silently.
+            entry_keys = _CHART_ENTRY_KEYS.get(kind_key, {}).get(key, set())
             for new_entry, old_entry in zip(fresh, stale):
                 if isinstance(new_entry, dict) and isinstance(old_entry, dict):
                     for extra, value in old_entry.items():
-                        if extra not in new_entry and extra != "fields":
+                        if extra in entry_keys and extra not in new_entry:
                             new_entry[extra] = copy.deepcopy(value)
                     # A COMBO series type is not decided by the proposal
                     # (chart() defaults to COLUMN then LINE), so keep the
@@ -758,10 +808,10 @@ def _merged_chart_spec(found_spec, built_spec, kind):
                             new_entry["type"] = copy.deepcopy(old_entry["type"])
                         else:
                             new_entry.pop("type", None)
-                    for nested in ("domain", "series"):
+                    for nested in ("domain", "series", "data"):
                         carry_chart_data(new_entry.get(nested), old_entry.get(nested))
     if kind_key == "pieChart":
-        for nested in ("domain", "pieSeries"):
+        for nested in ("domain", "series"):
             carry_chart_data(body.get(nested), old_body.get(nested))
     result[kind_key] = body
     result["title"] = built_spec["title"]
@@ -773,7 +823,7 @@ def _chart_series_count(spec, kind_key):
     if not isinstance(body, dict):
         return None
     if kind_key == "pieChart":
-        return 1
+        return 1 if isinstance(body.get("series"), dict) else None
     series = body.get("series")
     return len(series) if isinstance(series, list) else None
 
@@ -784,14 +834,14 @@ def _chart_data_nodes(spec, kind_key):
     if not isinstance(body, dict):
         return None
     if kind_key == "pieChart":
-        return [body.get("domain"), body.get("pieSeries")]
+        return [body.get("domain"), body.get("series")]
     if kind_key == "histogramChart":
         series = body.get("series")
         if series is None:
             return []
         if not isinstance(series, list):
             return None
-        return [entry.get("series") if isinstance(entry, dict) else None for entry in series]
+        return [entry.get("data") if isinstance(entry, dict) else None for entry in series]
     domains, series = body.get("domains"), body.get("series")
     if (domains is not None and not isinstance(domains, list)) \
             or (series is not None and not isinstance(series, list)):
@@ -1031,6 +1081,13 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
                 for merged, mode in state.plan_merges.get(gid, []):
                     check(not _merge_discards(merged, mode, r, c),
                           "結合範囲の左上以外のセルへは入力できません．")
+                if meta:
+                    check(not _existing_merge_non_anchor(meta, gid, r, c),
+                          "既存の結合範囲の左上以外のセルへは入力できません．", "target_changed")
+                for anchor in state.pivot_outputs.get(gid, ()):
+                    check(not (r >= anchor[0] and c >= anchor[1]),
+                          "ピボットテーブルの出力範囲に重なるセルへは入力できません．"
+                          "ピボットテーブルを作成する変更案を分けてください．")
                 state.written.add((gid, r, c))
                 v = entered(value)
                 batch.formulas |= "formulaValue" in v
@@ -1045,6 +1102,10 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
         check(order in ("ASCENDING", "DESCENDING") and re.fullmatch("[A-Z]{1,3}", item["column"]))
         col = column_number(item["column"]) - 1
         check(grid["startColumnIndex"] <= col < grid["endColumnIndex"])
+        if meta:
+            check(not _existing_merge_overlaps(meta, gid, grid),
+                  "既存の結合範囲と重なる範囲は並べ替えできません．結合範囲を含まない範囲で指定してください．",
+                  "target_changed")
         return {"sortRange": {"range": grid, "sortSpecs": [dict(dimensionIndex=col, sortOrder=order)]}}
     if op == "format":
         if set(item["style"]) & formatting.TEXT_FORMAT_KEYS:
@@ -1074,7 +1135,12 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
         _, top, right, bottom = pivot.bounds
         check((bottom or top + 1) <= sizes[source][0] and right <= sizes[source][1])
         check((gid, 0, 0) not in state.written)
+        check(not any(sheet == gid and row >= 0 and col >= 0
+                      for sheet, row, col in state.written if (sheet, row, col) != (gid, 0, 0)),
+              "ピボットテーブルの出力範囲に重なるセルへは入力できません．"
+              "ピボットテーブルを作成する変更案を分けてください．")
         state.written.add((gid, 0, 0))
+        state.pivot_outputs.setdefault(gid, []).append((0, 0))
         return pivot.request(gid)
     if op == "chart":
         check(":" not in item["anchor"])
@@ -1149,6 +1215,9 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
                 for merged, mode in state.plan_merges.get(gid, []):
                     check(not _merge_discards(merged, mode, y, x),
                           "結合範囲の左上以外のセルへはメモを設定できません．")
+                if meta:
+                    check(not _existing_merge_non_anchor(meta, gid, y, x),
+                          "既存の結合範囲の左上以外のセルへはメモを設定できません．", "target_changed")
                 state.noted.add((gid, y, x))
         return {"repeatCell": {"range": grid, "cell": {"note": text} if text else {}, "fields": "note"}}
     if op in ("chartUpdate", "chartDelete"):
@@ -1326,6 +1395,9 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
             for merged, mode in state.plan_merges.get(gid, []):
                 check(not _merge_discards(merged, mode, y, x),
                       "結合範囲の左上以外のセルへは部分書式を設定できません．")
+            if meta:
+                check(not _existing_merge_non_anchor(meta, gid, y, x),
+                      "既存の結合範囲の左上以外のセルへは部分書式を設定できません．", "target_changed")
         state.text_runs.update(cells)
         rows = [{"values": [{"textFormatRuns": copy.deepcopy(api_runs)} for _ in range(
             grid["endColumnIndex"] - grid["startColumnIndex"])]}
@@ -1338,6 +1410,13 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
               "ピボットテーブルの位置は1セルで指定してください．")
         y, x = grid["startRowIndex"], grid["startColumnIndex"]
         check((gid, y, x) not in state.written, "同じセルへの入力が重複しています．")
+        if op == "pivotUpdate":
+            check(not any(sheet == gid and row >= y and col >= x
+                          for sheet, row, col in state.written - state.pivot_cells),
+                  "ピボットテーブルの出力範囲に重なるセルへは入力できません．"
+                  "ピボットテーブルを作成する変更案を分けてください．")
+            state.pivot_outputs.setdefault(gid, []).append((y, x))
+        state.pivot_cells.add((gid, y, x))
         state.written.add((gid, y, x))
         start = dict(sheetId=gid, rowIndex=y, columnIndex=x)
         if op == "pivotDelete":
@@ -1403,7 +1482,11 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
         span = f"{unit} {start}～{end}"
         if op == "groupAdd":
             batch.lines[-1] += f"　{span}をグループ化"
+            state.plan_groups.add((gid, axis, start, count))
             return {"addDimensionGroup": {"range": dim}}
+        check((gid, axis, start, count) not in state.plan_groups,
+              "同じ変更案でグループ化した範囲は解除・更新できません．"
+              "グループ化を解除する変更案を分けてください．")
         check(name in tabs, "既存のタブのグループだけを更新・削除できます．")
         found = _find_group(meta, gid, axis, start, count) if meta else None
         check(not meta or found is not None, "対象の行・列グループがありません．", "target_changed")
@@ -1590,6 +1673,38 @@ def compile_changes(plan, meta=None, *, allocations=None, titles=None):
     check(sum((g["endRowIndex"] - g["startRowIndex"]) * (g["endColumnIndex"] - g["startColumnIndex"])
               for _, _, g, _ in batch.observations) <= 5000,
           "照合・設定・並べ替えは合計5,000セル以内に分割してください．")
+    # A formula evaluated before the tab it names is created cannot resolve
+    # during the send. Only sheets named directly, without dynamic calls or
+    # parse warnings, certainly resolve to a tab this plan creates.
+    from spsheet_get.formula import normalized_name, roles
+
+    existing_names = {normalized_name(name) for name in tabs}
+    created = {}
+    for position, item in enumerate(changes):
+        if item["op"] in ("add", "duplicate"):
+            key = normalized_name(item["sheet"])
+            if key not in existing_names:
+                created.setdefault(key, position)
+    if created:
+        analyses = {}
+        for position, item in enumerate(changes):
+            if item["op"] not in ("write", "conditional", "validation"):
+                continue
+            if not any(target > position for target in created.values()):
+                continue
+            for expression, analysis in analyzed_expressions(item, analyses):
+                if analysis.warnings or any(token.upper() in ("INDIRECT", "OFFSET", "IMPORTRANGE")
+                                             for token, _ in analysis.calls):
+                    continue
+                for _token, role, key in roles(analysis):
+                    if role != "sheet" or not isinstance(key, str):
+                        continue
+                    target = created.get(normalized_name(key))
+                    if target is not None and position < target:
+                        raise ReviewError(
+                            f"変更 {position + 1}：数式が参照するタブ {show(key)} は変更 {target + 1} で作成されます．"
+                            "タブを作成する変更を先に置いてください．",
+                            reason="request_invalid")
     named_changes = [item for item in changes if item["op"] in ("name", "redefine", "unname")]
     if named_changes:
         from spsheet_get.formula import normalized_name
@@ -2521,7 +2636,7 @@ def observed_rows(plan, batch, previous):
                         text += "　メモ " + _note_display(data["note"])
                     if (y, x) == (top, left):
                         text += "　（左上：残ります）"
-                    elif data.get("userEnteredValue") or "note" in data:
+                    elif _lost_by_merge(data):
                         text += "　（失われます）"
                 elif op in ("pivotUpdate", "pivotDelete"):
                     before = _pivot_definition_text(data.get("pivotTable"), batch.names)
@@ -2708,7 +2823,7 @@ def _kept_cell(value, kinds, removal=False):
         kept["note"] = value["note"]
     if "format" in kinds and "userEnteredFormat" in value:
         kept["userEnteredFormat"] = value["userEnteredFormat"]
-    if "validation" in kinds and "dataValidation" in value:
+    if ("validation" in kinds or "merge" in kinds) and "dataValidation" in value:
         kept["dataValidation"] = value["dataValidation"]
     if ("pivotUpdate" in kinds or "pivotDelete" in kinds) and "pivotTable" in value:
         kept["pivotTable"] = value["pivotTable"]
@@ -2847,7 +2962,8 @@ def snapshot(http, plan, *, allocations=None):
     removing = any(item["op"] in ("delete", "remove") for item in plan.changes)
     meta = observe(http, plan.spreadsheet_id, removing=removing,
                    rules=any(i["op"] == "conditional" and i["sheet"] in plan.tabs for i in plan.changes),
-                   merges=any(i["op"] in ("merge", "unmerge") and i["sheet"] in plan.tabs for i in plan.changes),
+                   merges=any(i["op"] in ("merge", "unmerge", "write", "note", "textFormatRuns", "sort")
+                            and i["sheet"] in plan.tabs for i in plan.changes),
                    book=any(i["op"] == "spreadsheetProperties" for i in plan.changes),
                    objects=any(i["op"] in OBJECT_OPERATIONS for i in plan.changes))
     batch = compile_changes(plan, meta, allocations=allocations)
@@ -2903,7 +3019,7 @@ def snapshot(http, plan, *, allocations=None):
             if name_field not in fields:
                 fields.append(name_field)
     if "merge" in kinds:
-        for name_field in ("userEnteredValue", "effectiveValue", "note"):
+        for name_field in ("userEnteredValue", "effectiveValue", "note", "dataValidation"):
             if name_field not in fields:
                 fields.append(name_field)
     block_digests = []
@@ -3044,7 +3160,7 @@ def snapshot(http, plan, *, allocations=None):
                 if not _merge_discards(grid, item["mode"], y, x):
                     continue
                 data = previous.get((gid, y, x), {})
-                if data.get("userEnteredValue") or "note" in data:
+                if _lost_by_merge(data):
                     line = f"{show(name)}!{cell(y + 1, x + 1)} の値を結合で消去"
                     losses.append(line)
                     batch.deletions.append(line)
@@ -3218,7 +3334,11 @@ def validate_destructive_structure(meta, batch, *, impacts=None):
             structures.extend((kind, obj.get("range")) for obj in sheet.get(key, []))
         if "basicFilter" in sheet:
             structures.append(("フィルタ", sheet["basicFilter"].get("range")))
-        for key, kind in (("charts", "グラフ"), ("slicers", "スライサー"),
+        chart_anchors = []
+        for obj in sheet.get("charts", []):
+            chart_anchors.append(_anchor_range(obj, sheet_id))
+        structures.extend(("グラフ", area) for area in chart_anchors)
+        for key, kind in (("slicers", "スライサー"),
                           ("drawings", "図形"), ("embeddedImages", "画像")):
             structures.extend((kind, _anchor_range(obj, sheet_id)) for obj in sheet.get(key, []))
         for dim, key, extent, unit in (("ROWS", "rowGroups", height, "行"), ("COLUMNS", "columnGroups", width, "列")):
@@ -3244,6 +3364,24 @@ def validate_destructive_structure(meta, batch, *, impacts=None):
             if axis == "COLUMNS" and (right <= start or end <= left):
                 continue
             _impact(impacts, number, f"{kind}　{show(name)}!{cell(top+1, left+1)}:{cell(bottom, right)}")
+        # A chart body extends past its anchor cell by an amount the fetched
+        # row heights / column widths do not bound here, so deleting at or
+        # after the anchor on its axis can move or resize it. Deletions
+        # before the anchor keep the one-cell behaviour above.
+        if axis in ("ROWS", "COLUMNS"):
+            for area in chart_anchors:
+                if area is None or area.get("sheetId", sheet_id) != sheet_id:
+                    continue
+                coord = area["startRowIndex"] if axis == "ROWS" else area["startColumnIndex"]
+                if start <= coord and end > coord:
+                    continue  # the anchor cell itself already reported above
+                if start < coord:
+                    continue
+                text = (f"グラフ　{show(name)}!{cell(area['startRowIndex'] + 1, area['startColumnIndex'] + 1)}"
+                        " の位置や大きさが変わる可能性")
+                if impacts is not None and (number, text) in impacts:
+                    continue
+                _impact(impacts, number, text)
 
 
 def changed_runs(update, previous, name, batch):

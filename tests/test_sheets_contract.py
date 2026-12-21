@@ -60,6 +60,10 @@ def grid(start_row=0, start_col=0):
 
 
 def ack(request):
+    if "duplicateSheet" in request:
+        body = request["duplicateSheet"]
+        return {"duplicateSheet": {"properties": dict(sheetId=body["newSheetId"],
+                                                       title=body["newSheetName"])}}
     if "addSheet" in request:
         return request
     if "addNamedRange" in request:
@@ -178,6 +182,21 @@ class SheetsContract(unittest.TestCase):
                  # the specified parts are updated.
                  "updateEmbeddedObjectPosition": ("OverlayPosition",
                                                   ["anchorCell", "widthPixels"])}
+        # Every request kind the body can emit in a batch. A kind added to
+        # the body without a case (or a fixture schema) fails below.
+        generated_kinds = {
+            "addBanding", "addChart", "addConditionalFormatRule", "addDimensionGroup",
+            "addNamedRange", "addSheet", "appendCells", "appendDimension", "autoResizeDimensions",
+            "deleteBanding", "deleteConditionalFormatRule", "deleteDimension", "deleteDimensionGroup",
+            "deleteEmbeddedObject", "deleteNamedRange", "deleteSheet", "duplicateSheet",
+            "insertDimension", "mergeCells", "moveDimension", "repeatCell", "setDataValidation",
+            "sortRange", "unmergeCells", "updateBanding", "updateBorders", "updateCells",
+            "updateChartSpec", "updateConditionalFormatRule", "updateDimensionGroup",
+            "updateDimensionProperties", "updateEmbeddedObjectPosition", "updateNamedRange",
+            "updateSheetProperties", "updateSpreadsheetProperties"}
+        self.assertEqual(set(schemas["Request"]), generated_kinds)
+        self.assertLessEqual(set(schemas["Response"]), generated_kinds)
+        actual_kinds = set()
         cases = {
             "addSheet addNamedRange addChart updateCells": MIXED,
             "addSheet updateCells": PLAN,
@@ -206,6 +225,16 @@ class SheetsContract(unittest.TestCase):
             "updateNamedRange": plan(op("redefine", range="A2", name="合計", id="orig")),
             "deleteNamedRange": plan(op("unname", name="合計", id="orig")),
             "updateChartSpec": plan(op("chartUpdate", id=7, range="A1:B3", kind="LINE", title="推移")),
+            "updateChartSpec#pie": plan(op("chartUpdate", id=7, range="A1:B11", kind="PIE", title="円")),
+            "updateChartSpec#histogram": plan(op("chartUpdate", id=7, range="A1:A11", kind="HISTOGRAM", title="分布")),
+            "addChart#pie": plan(op("chart", range="A1:B10", kind="PIE", title="円", anchor="E1")),
+            "addChart#histogram": plan(op("chart", range="A1:B10", kind="HISTOGRAM", title="分布", anchor="E1")),
+            "addChart#column": plan(op("chart", range="A1:B10", kind="COLUMN", title="棒", anchor="E1")),
+            "addChart#bar": plan(op("chart", range="A1:B10", kind="BAR", title="横棒", anchor="E1")),
+            "addChart#area": plan(op("chart", range="A1:B10", kind="AREA", title="面", anchor="E1")),
+            "addChart#scatter": plan(op("chart", range="A1:B10", kind="SCATTER", title="散布", anchor="E1")),
+            "addChart#combo": plan(op("chart", range="A1:C10", kind="COMBO", title="複合", anchor="E1")),
+            "duplicateSheet updateSheetProperties": plan(op("duplicate", "部門別", source="明細")),
             "deleteEmbeddedObject": plan(op("chartDelete", id=7)),
             "updateEmbeddedObjectPosition": plan(op("chartPosition", id=7, anchor="E1", width=800)),
             "updateSpreadsheetProperties": plan(op("spreadsheetProperties", locale="en_US", timeZone="UTC")),
@@ -235,6 +264,7 @@ class SheetsContract(unittest.TestCase):
         }
         for kinds, proposal in cases.items():
             expected_kinds = [k.split("#", 1)[0] for k in kinds.split()]
+            actual_kinds.update(expected_kinds)
             with self.subTest(kinds=kinds):
                 meta = metadata(INCLUDED)
                 if kinds == "deleteSheet":
@@ -248,17 +278,28 @@ class SheetsContract(unittest.TestCase):
                         "booleanRule": {"condition": {"type": "CUSTOM_FORMULA", "values": [{"userEnteredValue": "=A1>0"}]},
                                         "format": {"textFormat": {"bold": True}}},
                     }]
-                if kinds in ("updateChartSpec", "deleteEmbeddedObject", "updateEmbeddedObjectPosition"):
-                    def chart_source(column):
+                if kinds.startswith("updateChartSpec") or kinds in ("deleteEmbeddedObject", "updateEmbeddedObjectPosition"):
+                    def chart_source(column, bottom=3):
                         return {"sourceRange": {"sources": [{
-                            "sheetId": 0, "startRowIndex": 0, "endRowIndex": 3,
+                            "sheetId": 0, "startRowIndex": 0, "endRowIndex": bottom,
                             "startColumnIndex": column, "endColumnIndex": column + 1}]}}
 
-                    meta["sheets"][0]["charts"] = [{"chartId": 7, "spec": {
-                        "title": "旧", "basicChart": {
-                            "chartType": "LINE", "headerCount": 1,
-                            "domains": [{"domain": chart_source(0)}],
-                            "series": [{"series": chart_source(1)}]}}}]
+                    if kinds == "updateChartSpec#pie":
+                        old_spec = {"title": "旧円", "pieChart": {
+                            "legendPosition": "RIGHT_LEGEND", "threeDimensional": True,
+                            "domain": chart_source(0, 11), "series": chart_source(1, 11)}}
+                    elif kinds == "updateChartSpec#histogram":
+                        old_spec = {"title": "旧分布", "histogramChart": {
+                            "legendPosition": "BOTTOM_LEGEND",
+                            "series": [{"data": chart_source(0, 11),
+                                        "barColorStyle": {"themeColor": "ACCENT2"}}]}}
+                    else:
+                        old_spec = {
+                            "title": "旧", "basicChart": {
+                                "chartType": "LINE", "headerCount": 1,
+                                "domains": [{"domain": chart_source(0)}],
+                                "series": [{"series": chart_source(1)}]}}
+                    meta["sheets"][0]["charts"] = [{"chartId": 7, "spec": old_spec}]
                 if kinds in ("updateBanding", "deleteBanding"):
                     meta["sheets"][0]["bandedRanges"] = [{
                         "bandedRangeId": 42,
@@ -321,6 +362,9 @@ class SheetsContract(unittest.TestCase):
                         if kind == "updateCells" and any(
                                 change["op"] == "textFormatRuns" for change in proposal.changes):
                             expected = ["textFormatRuns"]
+                        if kind == "updateSheetProperties" and any(
+                                change["op"] == "duplicate" for change in proposal.changes):
+                            expected = ["hidden"]
                         self.assertIn("fields", data)
                         self.assertCountEqual(data["fields"].split(","), expected)
                         for path in expected:
@@ -337,6 +381,7 @@ class SheetsContract(unittest.TestCase):
                 cli.apply_once(http, proposal, reviewed)
                 self.assertEqual(sum(c.args[0].method == "POST" for c in http.session.send.call_args_list), 1)
                 http.auth.refresh.assert_not_called()
+        self.assertEqual(actual_kinds, generated_kinds)
         self.assertEqual(visited, schemas.keys())
 
     def test_unconfirmed_batch_reply_is_not_success_or_retried(self):
