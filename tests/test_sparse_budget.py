@@ -72,6 +72,16 @@ class SparseBudgetTest(unittest.TestCase):
             with self.assertRaises(c.ReviewError):
                 c.check_batch_budget(batch)
 
+    def test_request_count_limit_is_independent_of_byte_limit(self):
+        request = {"deleteSheet": {"sheetId": 0}}
+        batch = c.Batch(requests=[request] * 2000)
+        body = c.check_batch_budget(batch)
+        self.assertLess(len(body), c.LIMIT)
+        batch.requests.append(request)
+        self.assertLess(len(body) + len(c.canonical(request)) + 1, c.LIMIT)
+        with self.assertRaisesRegex(c.ReviewError, "操作数"):
+            c.check_batch_budget(batch)
+
     def test_write_observation_checks_identity_and_extent(self):
         proposal = plan(op("write", range="A1", values=[[1]]))
         for props, data in [({"sheetId": None}, [{}]), ({"sheetId": False}, [{}]), ({"sheetId": 0}, [{"rowData": [{}, {}]}]),

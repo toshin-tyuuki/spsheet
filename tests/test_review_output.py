@@ -1,10 +1,12 @@
 import argparse
+import copy
 import io
 import json
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 from spsheet_get import compact, formula
 from spsheet_get import review_output as ro
@@ -105,7 +107,7 @@ class CollectTest(unittest.TestCase):
     def test_identical_literals_are_counted_and_located(self):
         entry = self.report.entries["literal"]["サンプル太郎"]
         self.assertEqual(entry.count, 2)  # two cells share one normalised pattern or appear in two patterns
-        self.assertTrue(entry.locations[0].startswith("名簿!"))
+        self.assertTrue(next(iter(entry.locations)).startswith("名簿!"))
 
     def test_personal_data_is_flagged(self):
         self.assertEqual(ro.flags_for("taro@example.com"), ["メール"])
@@ -210,6 +212,104 @@ class CollectTest(unittest.TestCase):
         for document in ([], {}, {"spreadsheets": "x"}):
             with self.subTest(document=document), self.assertRaises(ValueError):
                 ro.collect(document)
+
+
+class UnknownOnlyTest(unittest.TestCase):
+    """collect(unknown_only=True) keeps every unknown/format check, lists nothing, parses no formula."""
+
+    def unknowns(self, document, unknown_only):
+        return ro.collect(copy.deepcopy(document), unknown_only=unknown_only).unknown
+
+    def test_unknown_findings_match_the_full_collect_in_order(self):
+        def sheet(doc):
+            return doc["spreadsheets"][0]["sheets"][0]
+
+        def second_sheet(doc):
+            return doc["spreadsheets"][0]["sheets"][1]
+
+        cases = {
+            "top": lambda d: d.update(new_top=1),
+            "book": lambda d: d["spreadsheets"][0].update(new_book=1),
+            "sheet": lambda d: sheet(d).update(new_sheet=1),
+            "named": lambda d: d["spreadsheets"][0]["named_ranges"][0].update(extra=1),
+            "overview": lambda d: d["spreadsheets"][0]["overview"][0].update(extra=1),
+            "title_dict": lambda d: d["spreadsheets"][0].update(title={"a": 1}),
+            "id_int": lambda d: d["spreadsheets"][0].update(spreadsheet_id=5),
+            "sheet_name_int": lambda d: sheet(d).update(name=5),
+            "book_nondict": lambda d: d["spreadsheets"].append("x"),
+            "sheet_nondict": lambda d: d["spreadsheets"][0]["sheets"].append(7),
+            "named_nondict": lambda d: d["spreadsheets"][0].update(named_ranges=["x"]),
+            "overview_nondict": lambda d: d["spreadsheets"][0].update(overview=["x"]),
+            "refers_nonlist": lambda d: d["spreadsheets"][0]["overview"][0].update(refers_to=5),
+            "setting_deps_badtypes": lambda d: sheet(d).update(
+                setting_dependencies=[{"dependencies": {"sheets": 5, "imports": "x"}}]),
+            "pivot_unknown": lambda d: sheet(d).update(pivot_tables=[{"cell": "A1", "extra": 1}]),
+            "pivot_invalid": lambda d: sheet(d).update(pivot_tables=[{"bogus": True}]),
+            "pivot_nonlist": lambda d: sheet(d).update(pivot_tables=5),
+            "disclosure_bad": lambda d: d.update(disclosure="private-canary"),
+            "disclosure_limited": lambda d: d.update(disclosure="limited"),
+            "reviewed_nonlist": lambda d: d.update(reviewed_cells=5),
+            "unfollowed_nonlist": lambda d: d.update(unfollowed_import_ids="x"),
+            "failed_nonlist": lambda d: d.update(failed_imports=5),
+            "headers_nonlist": lambda d: d["spreadsheets"][0].update(headers=5),
+            "named_nonlist": lambda d: d["spreadsheets"][0].update(named_ranges=5),
+            "overview_nonlist": lambda d: d["spreadsheets"][0].update(overview="x"),
+            "sheets_nonlist": lambda d: d["spreadsheets"][0].update(sheets=5),
+            "formula_badtypes": lambda d: sheet(d).update(
+                formulas=[{"formula": 5, "ranges": ["A1"]}, "x", {"count": 1}]),
+        }
+        for section in ("formulas", "errors", "dependencies", "formula_analysis_issues",
+                        "setting_dependencies"):
+            cases[f"item_bogus_{section}"] = (
+                lambda d, s=section: second_sheet(d).update(**{s: [{"bogus_key": 1}]}))
+            cases[f"item_nonlist_{section}"] = (
+                lambda d, s=section: second_sheet(d).update(**{s: 5}))
+            cases[f"item_nondict_{section}"] = (
+                lambda d, s=section: second_sheet(d).update(**{s: ["x", 7]}))
+        for section in ro.LIST_SECTIONS:
+            cases[f"section_nonlist_{section}"] = (
+                lambda d, s=section: second_sheet(d).update(**{s: "x"}))
+        for name, mutate in cases.items():
+            with self.subTest(case=name):
+                document = real_structure_output()
+                mutate(document)
+                self.assertEqual(self.unknowns(document, True), self.unknowns(document, False))
+
+    def test_no_text_is_listed_and_no_formula_is_parsed(self):
+        document = real_structure_output()
+        document["reviewed_cells"] = [
+            {"sheet": "名簿", "cell": "A2", "source": "input", "value_type": "string", "value": "承認値"}]
+        with patch.object(formula, "authored_text", wraps=formula.authored_text) as parsed:
+            light = ro.collect(copy.deepcopy(document), unknown_only=True)
+            self.assertEqual(parsed.call_count, 0)
+            full = ro.collect(copy.deepcopy(document))
+            self.assertGreater(parsed.call_count, 0)
+        self.assertTrue(all(not entries for entries in light.entries.values()))
+        self.assertEqual(light.reviewed, [])
+        self.assertEqual(light.unknown, [])
+        self.assertEqual(light.formulas, full.formulas)
+        self.assertIn("サンプル太郎", full.entries["literal"])  # the default listing is untouched
+
+    def test_format_rejections_still_raise(self):
+        for document in ([], {}, {"spreadsheets": "x"},
+                         dict(real_structure_output(), format_version=99)):
+            with self.subTest(document=repr(document)[:40]), self.assertRaises(ValueError):
+                ro.collect(copy.deepcopy(document), unknown_only=True)
+
+    def test_locations_keep_first_seen_order_once(self):
+        document = {"format_version": 2, "spreadsheets": [{
+            "spreadsheet_id": SID, "title": "T",
+            "sheets": [{"name": "S", "formulas": [
+                {"formula": '=IF(A1="同じ","値","")', "count": 1, "ranges": ["A1"]},
+                {"formula": '=IF(A2="同じ","値","")', "count": 1, "ranges": ["A1"]},
+                {"formula": '=IF(A3="同じ","値","")', "count": 1, "ranges": ["A2"]},
+            ]}]}]}
+        entry = ro.collect(document).entries["literal"]["同じ"]
+        self.assertEqual(entry.count, 3)
+        self.assertEqual(list(entry.locations), ["S!A1", "S!A2"])
+        # Older list-shaped construction still works and is deduplicated.
+        self.assertEqual(list(ro.Entry(1, ["S!A1", "S!A1", "S!A2"]).locations), ["S!A1", "S!A2"])
+        self.assertEqual(list(ro.Entry(1, {"S!A1": None}).locations), ["S!A1"])
 
 
 class RenderTest(unittest.TestCase):

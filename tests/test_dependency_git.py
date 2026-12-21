@@ -1,5 +1,4 @@
 import io
-import os
 import shutil
 import subprocess
 import tempfile
@@ -8,20 +7,15 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
+if __package__:
+    from .git_support import git
+else:
+    from git_support import git
 from spsheet_get import dependencies as deps
 from spsheet_get.cli import read_main
 from spsheet_get.dependencies import read_python_repo
 
 BOOK = "syntheticBook1234567890"
-
-
-def git(repo, *args):
-    env = {**os.environ, "GIT_AUTHOR_NAME": "Synthetic",
-           "GIT_AUTHOR_EMAIL": "synthetic@example.invalid",
-           "GIT_COMMITTER_NAME": "Synthetic",
-           "GIT_COMMITTER_EMAIL": "synthetic@example.invalid"}
-    return subprocess.run(["git", "-C", str(repo), *args], check=True,
-                          capture_output=True, text=True, env=env).stdout.strip()
 
 
 @unittest.skipUnless(shutil.which("git"), "git がない環境では実行できません")

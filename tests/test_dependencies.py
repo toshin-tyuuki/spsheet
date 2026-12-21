@@ -1,7 +1,6 @@
 import hashlib
 import io
 import json
-import os
 import shutil
 import subprocess
 import tempfile
@@ -10,19 +9,14 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
+if __package__:
+    from .git_support import git
+else:
+    from git_support import git
 from spsheet_get.cli import read_main
 
 BOOK = "syntheticBook1234567890"
 OTHER_BOOK = "anotherBook12345678901"
-
-
-def git(repo, *args):
-    env = {**os.environ, "GIT_AUTHOR_NAME": "Synthetic",
-           "GIT_AUTHOR_EMAIL": "synthetic@example.invalid",
-           "GIT_COMMITTER_NAME": "Synthetic",
-           "GIT_COMMITTER_EMAIL": "synthetic@example.invalid"}
-    return subprocess.run(["git", "-C", str(repo), *args], check=True,
-                          capture_output=True, text=True, env=env).stdout.strip()
 
 
 @unittest.skipUnless(shutil.which("git"), "git がない環境では実行できません")
@@ -523,10 +517,10 @@ class DependenciesTests(unittest.TestCase):
                                 "resolution": "Resolved"}}]},
                        {"name": "シート_bbb", "sheet_id": 1}]},
                    {"spreadsheet_id": book_b, "sheets": [
-                       {"name": "シート1", "sheet_id": 10, "dependencies": [
-                           {"reference": "シート2", "ranges": ["A1"]},
-                           {"reference": "シート9", "ranges": ["B1"]}]},
-                       {"name": "シート2", "sheet_id": 11}]}],
+                       {"name": "シート_111111", "sheet_id": 10, "dependencies": [
+                           {"reference": "シート_222222", "ranges": ["A1"]},
+                           {"reference": "シート_999999", "ranges": ["B1"]}]},
+                       {"name": "シート_222222", "sheet_id": 11}]}],
                "unfollowed_import_ids": ["<spreadsheet-7777dddd>"],
                "failed_imports": [{"spreadsheet_id": "<spreadsheet-8888eeee>"}]}
         code, ledger, _out = self.run_custom(
@@ -552,8 +546,8 @@ class DependenciesTests(unittest.TestCase):
         missing = [p for p in proposals
                    if p["reason"].startswith("参照するタブが構造の入力にありません")]
         missing_evidence = " ".join("\\n".join(p["evidence"]) for p in missing)
-        self.assertIn("シート9", missing_evidence)
-        self.assertNotIn("-> シート2", missing_evidence)
+        self.assertIn("シート_999999", missing_evidence)
+        self.assertNotIn("-> シート_222222", missing_evidence)
         self.assertFalse(any(e.get("detail", {}).get("category") == "setting-issue"
                              for e in ledger["dependencies"]))
 
@@ -846,31 +840,16 @@ class DependenciesTests(unittest.TestCase):
         self.assertFalse(any(p["reason"].startswith("参照するタブが構造の入力にありません")
                              and "Code.gs:7" in " ".join(p["evidence"]) for p in proposals))
 
-    def test_numbered_pseudonyms_are_per_input_and_full_names_are_real(self):
-        def limited_doc(refs, extra_sheet):
-            return {"format_version": 2, "disclosure": "limited",
-                    "spreadsheets": [{"spreadsheet_id": "<spreadsheet-1>", "sheets": [
-                        {"name": "シート1", "sheet_id": 0, "dependencies": [
-                            {"reference": ref, "ranges": ["A1"]} for ref in refs]},
-                        {"name": extra_sheet, "sheet_id": 1}]}]}
-
-        first = self.write_json("numbered-a.json", limited_doc(["シート2", "シート9"], "シート2"))
-        second = self.write_json("numbered-b.json", limited_doc(["シート9"], "シート9"))
-        code, ledger, _out = self.run_custom(structures=[first, second])
-        self.assertEqual(code, 0)
-        self.assertEqual({e["source_id"] for e in ledger["dependencies"]},
-                         {"structure:1", "structure:2"})
-        missing = [p for p in ledger["proposals"]
-                   if p["reason"].startswith("参照するタブが構造の入力にありません")]
-        # Only the first input lacks シート9; the second input is a different
-        # book despite carrying the same numbered labels.
-        self.assertEqual(len(missing), 1)
-        self.assertEqual(missing[0]["evidence_count"], 1)
-
-        both = limited_doc([], "シート2")
-        both["spreadsheets"].append({"spreadsheet_id": "<spreadsheet-1>", "sheets": []})
+    def test_full_names_are_real_and_duplicate_book_rejected(self):
+        # Document-local numbered labels are no longer a supported form, so
+        # there is no per-input numbered matching to keep apart any more.
+        both = {"format_version": 2, "disclosure": "limited",
+                "spreadsheets": [
+                    {"spreadsheet_id": "<spreadsheet-aaaa1111>", "sheets": [
+                        {"name": "シート_111111", "sheet_id": 0}]},
+                    {"spreadsheet_id": "<spreadsheet-aaaa1111>", "sheets": []}]}
         code, _ledger, _out = self.run_custom(
-            structures=[self.write_json("numbered-dup.json", both)])
+            structures=[self.write_json("dup.json", both)])
         self.assertEqual(code, 2)
 
         full = {"format_version": 2, "disclosure": "full",
@@ -994,12 +973,43 @@ class DependenciesTests(unittest.TestCase):
         self.assertFalse(any(p["target"] == keyed
                              and "シート_aaa -> ?" in " ".join(p["evidence"])
                              for p in proposals))
-        # Numbered labels stay local to their input document: the Python
-        # reference cannot borrow the numbered structure input.
-        self.assertTrue(any(p["target"] == "<spreadsheet-1>" for p in proposals))
+        # Numbered (document-local) labels are unsupported: the numbered
+        # input is not borrowed across inputs and its tabs are not judged
+        # as pseudonyms, so the Python reference yields no proposal.
+        self.assertFalse(any(p["target"] == "<spreadsheet-1>" for p in proposals))
         # A real ID is never inferred from the pseudonym input.
         self.assertTrue(any(p["target"] == BOOK and "入力不足" in p["reason"]
                             and p["command"] is None for p in proposals))
+
+    def test_numbered_book_labels_from_two_documents_are_not_merged(self):
+        # Numbered labels restart in each document, so the same label in two
+        # inputs must not silently merge into one inventory: the ledger
+        # refuses the duplicate instead of borrowing across inputs.
+        def numbered(name, sheet):
+            doc = {"format_version": 2, "disclosure": "limited",
+                   "spreadsheets": [{"spreadsheet_id": "<spreadsheet-1>", "sheets": [
+                       {"name": sheet, "sheet_id": 0}]}]}
+            return self.write_json(name, doc)
+
+        code, _ledger, _out = self.run_custom(
+            structures=[numbered("one.json", "シート1"), numbered("two.json", "シート2")])
+        self.assertEqual(code, 2)
+
+    def test_digits_only_keyed_book_matches_across_inputs(self):
+        # Ten digits only is still a keyed (project-stable) label: hex digits
+        # include digits, so the structure input and the Python reference
+        # name the same book of the same project.
+        digits = "<spreadsheet-0123456789>"
+        sheet = "シート_" + "a" * 24
+        doc = {"format_version": 2, "disclosure": "limited",
+               "spreadsheets": [{"spreadsheet_id": digits, "sheets": [
+                   {"name": sheet, "sheet_id": 0}]}]}
+        repo = self.make_repo("digitsrepo", {"main.py":
+            f'gc.open_by_key("{digits}").worksheet("{sheet}").get("A1")\n'})
+        code, ledger, _out = self.run_custom(
+            structures=[self.write_json("digits.json", doc)], repos=[repo])
+        self.assertEqual(code, 0)
+        self.assertFalse(any(p["target"] == digits for p in ledger["proposals"]))
 
     def test_direct_structure_without_disclosure_judges_real_names(self):
         # A direct `structure` result has no disclosure field but real names;

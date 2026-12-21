@@ -94,26 +94,60 @@ def json_path(root, folder, name):
     return direct(root / folder / component(name))
 
 
+def write_synced(stream, data):
+    """Write all data, flush and fsync before the caller publishes the file."""
+    stream.write(data)
+    stream.flush()
+    os.fsync(stream.fileno())
+
+
+def publish_staged(staged, data, publish, *, mode=0o666, nofollow=False, quiet=False):
+    """Write data to a fresh staged file, fsync it, then let publish() expose it.
+
+    The staged file is removed afterwards; quiet suppresses cleanup errors so
+    they cannot mask a failed write or undo a successful publication."""
+
+    def opener(name, flags):
+        return os.open(name, flags | (getattr(os, "O_NOFOLLOW", 0) if nofollow else 0), mode)
+
+    created = False
+    try:
+        with open(staged, "xb", opener=opener) as stream:
+            created = True
+            write_synced(stream, data)
+        publish()
+    finally:
+        if created:
+            if quiet:
+                with suppress(OSError):
+                    staged.unlink(missing_ok=True)
+            else:
+                staged.unlink(missing_ok=True)
+
+
 def write_new(path, data, *, mode=0o666):
     """Publish a complete file in the same directory without replacing an existing name."""
     staged = path.parent / f".spsheet-save-{secrets.token_hex(16)}.tmp"
-    stream = open(staged, "xb", opener=lambda name, flags: os.open(name, flags, mode))
-    try:
-        with stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
+
+    def publish():
         # On Windows rename already refuses to overwrite the target.
         if os.name == "nt":
             staged.rename(path)
-            staged = None
         else:
             os.link(staged, path)
-    finally:
-        if staged is not None:
-            # A cleanup error cannot undo publication or explain a failed write.
-            with suppress(OSError):
-                staged.unlink(missing_ok=True)
+
+    publish_staged(staged, data, publish, mode=mode, quiet=True)
+
+
+def fresh_path(path, *, exists=os.path.lexists, before_suffix=True):
+    """path, or the first -2, -3, ... variant (before the suffix by default) that does not exist."""
+    stem = path.stem if before_suffix else path.name
+    suffix = path.suffix if before_suffix else ""
+    candidate, counter = path, 1
+    while exists(candidate):
+        counter += 1
+        candidate = path.with_name(f"{stem}-{counter}{suffix}")
+    return candidate
 
 
 def last_investigation(index):

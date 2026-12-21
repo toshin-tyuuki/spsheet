@@ -23,7 +23,7 @@ from __future__ import annotations
 import json
 import re
 
-from spsheet_core import column
+from spsheet_core import column, quote_sheet
 from collections import Counter
 
 FORMAT_VERSION = 2
@@ -104,7 +104,7 @@ def grid_range_a1(grid_range, titles: dict) -> str | None:
     title = titles.get(grid_range.get("sheetId", 0))
     if not isinstance(title, str):
         return None
-    name = "'" + title.replace("'", "''") + "'"
+    name = quote_sheet(title)
     text = _coordinates_text(coords)
     if text is None:
         # A whole sheet is written as its quoted name alone; any other range

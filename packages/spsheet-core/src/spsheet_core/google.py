@@ -85,6 +85,11 @@ def metadata_sheets(response, book_id):
     return normalized
 
 
+def retry_delay(attempt, cap, *, jitter=False):
+    """Seconds to wait before retry ``attempt``: 2**attempt (plus random jitter), capped."""
+    return min(2 ** attempt + (random.random() if jitter else 0), cap)
+
+
 class RetryingReader(HTTPClient):
     """Retry rate limits and transient server errors with capped exponential backoff."""
     sleep = staticmethod(time.sleep)
@@ -98,7 +103,7 @@ class RetryingReader(HTTPClient):
                 code = status if type(status) is int else exc.code
                 if code not in TRANSIENT or attempt == RETRIES:
                     raise
-            self.sleep(min(2 ** (attempt + 1) + random.random(), MAX_WAIT))
+            self.sleep(retry_delay(attempt + 1, MAX_WAIT, jitter=True))
 
 
 # Answers given before anything runs: a request that fails validation (400), authentication (401),

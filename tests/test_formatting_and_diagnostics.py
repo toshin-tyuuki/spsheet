@@ -194,7 +194,7 @@ class RemoteGasAndDiagnosticsTest(OfflineProject):
         (drop / "gas" / "Util.gs").write_text("function util() {\n  return 1;\n}\n", encoding="utf-8", newline="\n")
 
         def auto_share():
-            def review(project, sid, maximum, pseudonyms, full_books=None, **_):
+            def review(project, sid, pseudonyms, full_books=None, **_):
                 return share.prepare(project, sid, "limited", pseudonyms, full_books)
             with patch.object(share, "review", side_effect=review):
                 self.assertEqual(read_cli.main(["request", "gas", "--project", self.project.name, "--id", bound]), 0)

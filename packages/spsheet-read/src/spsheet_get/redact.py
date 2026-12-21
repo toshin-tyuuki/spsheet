@@ -11,6 +11,114 @@ import base64
 from . import formula, pivot, syntax
 from .grid_read import GRID_EXTRACTION_STATES
 
+# Pseudonym shapes, defined once where the labels are generated. Three
+# families share the spellings but not the meaning:
+#
+# - Keyed labels (``Pseudonyms``): a book label is 10 hex digits and a
+#   sheet/named-range label is 24 hex digits, keyed by the project, so the
+#   same label means the same book/tab/range in every document of the
+#   project. A ten-digit label is still keyed when every digit is numeric
+#   (``<spreadsheet-0123456789>``): hex digits include digits.
+# - Numbered labels: a per-document sequence (``<spreadsheet-1>``,
+#   ``シート1``) minted without a key. Numbering restarts in each document,
+#   so the same numbered label in two documents names different things and
+#   must never be merged across documents.
+# - Loose shapes: any hex suffix. Validating a recorded label from a past
+#   document accepts the loose shape; only the keyed widths prove that a
+#   label is project-stable.
+BOOK_LABEL_SIZE = 10
+SHEET_LABEL_SIZE = 24
+NAMED_RANGE_LABEL_SIZE = 24
+
+KEYED_BOOK_PSEUDONYM = re.compile(r"<spreadsheet-[0-9a-f]{10}>")
+NUMBERED_BOOK_PSEUDONYM = re.compile(r"<spreadsheet-(\d+)>")
+BOOK_PSEUDONYM = re.compile(r"<spreadsheet-[0-9a-f]+>")
+KEYED_SHEET_PSEUDONYM = re.compile(r"シート_[0-9a-f]{24}")
+NUMBERED_SHEET_PSEUDONYM = re.compile(r"シート\d+")
+SHEET_PSEUDONYM = re.compile(r"シート_.+")
+KEYED_NAMED_RANGE_PSEUDONYM = re.compile(r"名前付き範囲_[0-9a-f]{24}")
+NUMBERED_NAMED_RANGE_PSEUDONYM = re.compile(r"名前付き範囲\d+")
+NAMED_RANGE_PSEUDONYM = re.compile(r"名前付き範囲_.+")
+BOOK_FOLDER_NAME = re.compile(r"spreadsheet-[0-9a-f]{10}")
+
+
+def is_book_pseudonym(value) -> bool:
+    """Whether *value* carries the loose book-label shape (keyed or numbered)."""
+    return isinstance(value, str) and BOOK_PSEUDONYM.fullmatch(value) is not None
+
+
+def is_keyed_book_pseudonym(value) -> bool:
+    """Whether *value* is a project-stable keyed book label (10 hex digits)."""
+    return isinstance(value, str) and KEYED_BOOK_PSEUDONYM.fullmatch(value) is not None
+
+
+def is_numbered_book_pseudonym(value) -> bool:
+    """Whether *value* is a document-local numbered book label.
+
+    A label of exactly ten digits is a keyed label, not a counter: a
+    per-document counter cannot reach ten digits in a document that fits
+    the size bound, so it stays project-stable.
+    """
+    match = NUMBERED_BOOK_PSEUDONYM.fullmatch(value) if isinstance(value, str) else None
+    return match is not None and len(match.group(1)) != BOOK_LABEL_SIZE
+
+
+def is_sheet_pseudonym(value) -> bool:
+    """Whether *value* carries the loose sheet-label shape (``シート_…``)."""
+    return isinstance(value, str) and SHEET_PSEUDONYM.fullmatch(value) is not None
+
+
+def is_keyed_sheet_pseudonym(value) -> bool:
+    """Whether *value* is a project-stable keyed sheet label (24 hex digits)."""
+    return isinstance(value, str) and KEYED_SHEET_PSEUDONYM.fullmatch(value) is not None
+
+
+def is_numbered_sheet_pseudonym(value) -> bool:
+    """Whether *value* is a document-local numbered sheet label (``シート1``)."""
+    return isinstance(value, str) and NUMBERED_SHEET_PSEUDONYM.fullmatch(value) is not None
+
+
+def is_named_range_pseudonym(value) -> bool:
+    """Whether *value* carries the loose named-range shape (``名前付き範囲_…``)."""
+    return isinstance(value, str) and NAMED_RANGE_PSEUDONYM.fullmatch(value) is not None
+
+
+def is_keyed_named_range_pseudonym(value) -> bool:
+    """Whether *value* is a project-stable keyed named-range label (24 hex digits)."""
+    return isinstance(value, str) and KEYED_NAMED_RANGE_PSEUDONYM.fullmatch(value) is not None
+
+
+def is_numbered_named_range_pseudonym(value) -> bool:
+    """Whether *value* is a document-local numbered named-range label."""
+    return isinstance(value, str) and NUMBERED_NAMED_RANGE_PSEUDONYM.fullmatch(value) is not None
+
+
+def numbered_book_pseudonym(index: int) -> str:
+    """Document-local book label for *index* (1-based), minted without a key."""
+    return f"<spreadsheet-{index}>"
+
+
+def numbered_sheet_pseudonym(index: int) -> str:
+    """Document-local sheet label for *index* (1-based), minted without a key."""
+    return f"シート{index}"
+
+
+def numbered_named_range_pseudonym(index: int) -> str:
+    """Document-local named-range label for *index* (1-based), minted without a key."""
+    return f"名前付き範囲{index}"
+
+
+def book_label_folder_name(label: str) -> str:
+    """Shared folder name for a book label: the label without its brackets."""
+    if not is_book_pseudonym(label):
+        raise ValueError("ブック仮名ではありません．")
+    return label[1:-1]
+
+
+def is_book_folder_name(value) -> bool:
+    """Whether *value* is a shared folder name (a keyed label without brackets)."""
+    return isinstance(value, str) and BOOK_FOLDER_NAME.fullmatch(value) is not None
+
 
 class Pseudonyms:
     """Stable labels for one project: the same spreadsheet, tab or named range always gets the same label.
@@ -24,7 +132,7 @@ class Pseudonyms:
         self.index = {}
         self.updated = set()
 
-    def _digest(self, *parts: str, size: int = 10) -> str:
+    def _digest(self, *parts: str, size: int = BOOK_LABEL_SIZE) -> str:
         message = "\0".join(parts).encode("utf-8")
         return hmac.new(self.key, message, hashlib.sha256).hexdigest()[:size]
 
@@ -47,7 +155,8 @@ class Pseudonyms:
                 valid = (type(ident) is int and ident >= 0 if kind == "sheet"
                          else isinstance(ident, str) and bool(ident))
                 basis = ("id", str(ident)) if valid and ids[ident] == 1 else ("name", name)
-                label = prefix + "_" + self._digest(kind, book, *basis, size=24)
+                label_size = SHEET_LABEL_SIZE if kind == "sheet" else NAMED_RANGE_LABEL_SIZE
+                label = prefix + "_" + self._digest(kind, book, *basis, size=label_size)
                 for mode, value in (("exact", name), ("fold", formula.normalized_name(name))):
                     key = self._digest(kind, mode, value, size=32)
                     lookup[key] = label if key not in lookup else None
@@ -180,7 +289,7 @@ def _ranges(value, sheets):
 
 def _import_ref(ref):
     ident = ref.get("spreadsheet_id")
-    if not isinstance(ident, str) or not re.fullmatch(r"<spreadsheet-[0-9a-f]+>", ident):
+    if not is_book_pseudonym(ident):
         ident = None
     return {"spreadsheet_id": ident, "resolved": bool(ref.get("resolved") and ident)}
 
@@ -370,7 +479,7 @@ def limited(document: dict, dialects=(), pseudonyms: Pseudonyms | None = None) -
             sheet_names = ReferenceNames(pseudonyms, book, "sheet")
             named = ReferenceNames(pseudonyms, book, "named")
         else:
-            sheet_names = {s["name"]: f"シート{i}" for i, s in enumerate(sheets, 1)
+            sheet_names = {s["name"]: numbered_sheet_pseudonym(i) for i, s in enumerate(sheets, 1)
                            if isinstance(s, dict) and isinstance(s.get("name"), str)}
             named = {}
             collisions = set()
@@ -380,7 +489,7 @@ def limited(document: dict, dialects=(), pseudonyms: Pseudonyms | None = None) -
                     if key in named:
                         collisions.add(key)
                     else:
-                        named[key] = f"名前付き範囲{i}"
+                        named[key] = numbered_named_range_pseudonym(i)
             for key in collisions:
                 named.pop(key, None)
         range_labels = [named.get(n.get("name")) if keyed else None for n in ranges]
@@ -406,7 +515,7 @@ def limited(document: dict, dialects=(), pseudonyms: Pseudonyms | None = None) -
                     "sheet_id", "rows", "cols", "formula_groups", "formula_cells", "error_cells", "imports",
                     "dynamic_cells", "unparsed_cells", "unresolved_cells", "ambiguous_cells"
                 ) if k in item}
-                row["sheet"] = sheet_names.get(item.get("sheet")) or f"シート{i}"
+                row["sheet"] = sheet_names.get(item.get("sheet")) or numbered_sheet_pseudonym(i)
                 if isinstance(item.get("refers_to"), list):
                     row["refers_to"] = [sheet_names.get(x) or "sheet_ref" for x in item["refers_to"]]
                 overview.append(row)
@@ -414,7 +523,7 @@ def limited(document: dict, dialects=(), pseudonyms: Pseudonyms | None = None) -
         if isinstance(spreadsheet.get("named_ranges"), list):
             safe_named = []
             for i, (n, label) in enumerate(zip(ranges, range_labels), 1):
-                entry = {"name": label or f"名前付き範囲{i}", "range": _ranges(n.get("range"), sheet_names)}
+                entry = {"name": label or numbered_named_range_pseudonym(i), "range": _ranges(n.get("range"), sheet_names)}
                 if isinstance(n.get("namedRangeId"), str) and n["namedRangeId"]:
                     entry["namedRangeId"] = n["namedRangeId"]
                 safe_named.append(entry)
@@ -424,7 +533,7 @@ def limited(document: dict, dialects=(), pseudonyms: Pseudonyms | None = None) -
         for i, sheet in enumerate(sheets, 1):
             if not isinstance(sheet, dict):
                 continue
-            safe = {"name": sheet_names.get(sheet.get("name")) or f"シート{i}"}
+            safe = {"name": sheet_names.get(sheet.get("name")) or numbered_sheet_pseudonym(i)}
             if "pivot_tables" in sheet:
                 safe["pivot_tables"] = [pivot.record(item) for item in sheet["pivot_tables"]]
             if "format_ranges" in sheet:
@@ -571,7 +680,7 @@ def limited(document: dict, dialects=(), pseudonyms: Pseudonyms | None = None) -
             {"spreadsheet_id": item["spreadsheet_id"], "error": "unavailable"}
             for item in result["failed_imports"]
             if isinstance(item, dict) and isinstance(item.get("spreadsheet_id"), str)
-            and re.fullmatch(r"<spreadsheet-[0-9a-f]+>", item["spreadsheet_id"])
+            and is_book_pseudonym(item["spreadsheet_id"])
         ]
         if safe_failed:
             safe_result["failed_imports"] = safe_failed

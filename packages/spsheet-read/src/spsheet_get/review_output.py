@@ -23,6 +23,8 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from spsheet_core import utf8_stdio
+
 from . import compact, pivot
 from . import formula as formula_tools
 
@@ -84,7 +86,13 @@ FLAGS = (
 @dataclass
 class Entry:
     count: int = 0
-    locations: list[str] = field(default_factory=list)
+    # Insertion-ordered set of locations: membership stays O(1) however many
+    # locations one text collects, and iteration keeps first-seen order.
+    locations: dict[str, None] = field(default_factory=dict)
+
+    def __post_init__(self):
+        if not isinstance(self.locations, dict):
+            self.locations = dict.fromkeys(self.locations)
 
 
 @dataclass
@@ -96,14 +104,19 @@ class Report:
     sheets: int = 0
     formulas: int = 0
     extracted_at: str | None = None
+    # Set by collect(unknown_only=True): only unknown/format checks run and
+    # no display text is listed, so such a report never serves as disclosure.
+    unknown_only: bool = field(default=False, repr=False, compare=False)
 
     def add(self, category: str, text, where: str = "", count: int = 1) -> None:
+        if self.unknown_only:
+            return
         if not isinstance(text, str) or not text:
             return
         entry = self.entries[category].setdefault(text, Entry())
         entry.count += max(1, count)
-        if where and where not in entry.locations:
-            entry.locations.append(where)
+        if where:
+            entry.locations[where] = None
 
     def note_unknown(self, label: str) -> None:
         if label not in self.unknown:
@@ -155,6 +168,8 @@ FORMULA_ROLES = {"sheet": "sheet", "table": "formula_name", "variable": "formula
 
 def _add_formula(report: Report, text: str, where: str, count: int, literal: str, unparsed: str) -> None:
     """List the text a formula discloses as written: the whole formula when it cannot be parsed."""
+    if report.unknown_only:
+        return
     parts = formula_tools.authored_text(text)
     if parts is None:
         report.add(unparsed, text, where, count)
@@ -172,6 +187,8 @@ def _add_entered(report: Report, category: str, text: str, where: str) -> None:
 
 
 def _add_rule_text(report: Report, category: str, rule, where: str) -> None:
+    if report.unknown_only:
+        return
     for text, entered in _text_values(rule):
         if entered:
             _add_entered(report, category, text, where)
@@ -181,6 +198,8 @@ def _add_rule_text(report: Report, category: str, rule, where: str) -> None:
 
 def _add_setting_text(report: Report, category: str, item, where: str) -> None:
     """Text in a validation or conditional format (format v2, or the raw API shape)."""
+    if report.unknown_only:
+        return
     if not isinstance(item, dict):
         _add_rule_text(report, category, item, where)
         return
@@ -205,12 +224,20 @@ def _where(sheet_title: str, ranges) -> str:
     return f"{sheet_title}!{ranges[0]}{more}"
 
 
-def collect(document) -> Report:
+def collect(document, *, unknown_only: bool = False) -> Report:
+    """Collect the disclosure listing (default), or only unknown/format findings.
+
+    ``unknown_only=True`` runs every unknown-item and format check exactly as
+    the default does, but lists no sheet text and parses no formula
+    (``authored_text``). Callers that read only ``report.unknown`` use it;
+    the disclosure confirmation before sharing always uses the default.
+    """
     if not isinstance(document, dict) or not isinstance(document.get("spreadsheets"), list):
         raise ValueError("構造出力のJSONではない")
     if document.get("format_version") != compact.FORMAT_VERSION:
         raise ValueError("構造出力の形式に対応していません．format_version が 2 のファイルを指定してください．")
-    report = Report(extracted_at=document.get("extracted_at_utc") if isinstance(document.get("extracted_at_utc"), str) else None)
+    report = Report(extracted_at=document.get("extracted_at_utc") if isinstance(document.get("extracted_at_utc"), str) else None,
+                    unknown_only=unknown_only)
     for key in document:
         if key == "disclosure" and document[key] in ("limited", "full"):
             continue
@@ -279,6 +306,8 @@ def collect(document) -> Report:
                 if not isinstance(item, dict) or not isinstance(item.get("formula"), str):
                     continue
                 report.formulas += 1
+                if unknown_only:
+                    continue
                 where = _where(title, item.get("ranges"))
                 count = item.get("count") if isinstance(item.get("count"), int) else 1
                 _add_formula(report, item["formula"], where, count, "literal", "unparsed")
@@ -325,7 +354,7 @@ def collect(document) -> Report:
         if isinstance(item, dict):
             report.add("id", item.get("spreadsheet_id"), "取得に失敗した参照先")
     for item in _list(report, document, "reviewed_cells"):
-        if isinstance(item, dict):
+        if isinstance(item, dict) and not unknown_only:
             report.reviewed.append(item)
     return report
 
@@ -336,7 +365,7 @@ def _quote(text: str, limit: int | None = 70) -> str:
 
 
 def _locations(entry: Entry) -> str:
-    shown = "、".join(entry.locations[:2])
+    shown = "、".join(list(entry.locations)[:2])
     more = len(entry.locations) - 2
     return shown + (f" ほか{more}" if more > 0 else "")
 
@@ -436,8 +465,7 @@ def load(path: Path) -> dict:
 
 
 def main(argv=None, prog=None) -> int:
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8")
+    utf8_stdio(stderr=False)
     parser = argparse.ArgumentParser(
         prog=prog, description="構造JSONをAIに渡す前に，含まれるシート由来の文字列と承認済みセル値を一覧にします．")
     parser.add_argument("path", help="構造JSON（承認済みセルを含んでもよい）")

@@ -7,14 +7,12 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import re
 
-from spsheet_core import cell, column as column_label, column_number
+from spsheet_core import MAX_COLUMN, cell, column as column_label, column_number, parse_cell, quote_sheet, unquote_sheet
 
 MAX_CELLS = 200  # the largest range the AI may suggest
 TILE_ROWS, TILE_COLS = 20, 10  # cells are read in blocks of this size
 MAX_FETCH_CELLS = 4000  # one request never asks for more
 DEFAULT_ROWS, DEFAULT_COLS = 1000, 26  # when the sheet size is unknown
-MAX_COLUMN = 18_278
-CELL = re.compile(r"^\$?([A-Z]{1,3})\$?([1-9][0-9]*)$")
 COL_ONLY = re.compile(r"^\$?([A-Z]{1,3})$")
 ROW_ONLY = re.compile(r"^\$?([1-9][0-9]*)$")
 SHEET_ID_PREFIX = re.compile(r"^sheet_id:([0-9]+)$")
@@ -53,8 +51,7 @@ class CellRange:
     def a1(self) -> str:
         if self.sheet_id is not None and not self.sheet:
             return f"sheet_id:{self.sheet_id}!{self.cells_a1}"
-        quoted_sheet = self.sheet.replace("'", "''")
-        return f"'{quoted_sheet}'!{self.cells_a1}"
+        return f"{quote_sheet(self.sheet)}!{self.cells_a1}"
 
     @property
     def cells_a1(self) -> str:
@@ -72,6 +69,25 @@ def resolve_range(area: CellRange, sheets: Sequence[SheetInfo]) -> CellRange | N
     if sheet is None:
         return None
     return replace(area, sheet=sheet.title, sheet_id=sheet.id if sheet.id >= 0 else None)
+
+
+def ranges_union_size(areas: Sequence[CellRange]) -> int:
+    """Exact number of unique cell positions covered by one or more ranges."""
+    by_sheet: dict[str, list[CellRange]] = {}
+    for area in areas:
+        if area.first_row <= area.last_row and area.first_col <= area.last_col:
+            by_sheet.setdefault(area.sheet, []).append(area)
+    total = 0
+    for rects in by_sheet.values():
+        rows = sorted({edge for area in rects for edge in (area.first_row, area.last_row + 1)})
+        cols = sorted({edge for area in rects for edge in (area.first_col, area.last_col + 1)})
+        for r0, r1 in zip(rows, rows[1:]):
+            height = r1 - r0
+            for c0, c1 in zip(cols, cols[1:]):
+                if any(area.first_row <= r0 <= area.last_row and area.first_col <= c0 <= area.last_col
+                       for area in rects):
+                    total += height * (c1 - c0)
+    return total
 
 
 def proposal_keys(areas: tuple[CellRange, ...]) -> set[tuple[str, int, int]]:
@@ -118,10 +134,20 @@ class SheetInfo:
 
 
 def split_cell(a1: str) -> tuple[int, int]:
-    match = CELL.fullmatch(a1)
-    if match is None:
+    coords = parse_cell(a1, any_case=False)
+    if coords is None:
         raise ValueError("A1形式のセルではありません")
-    return int(match.group(2)), column_number(match.group(1))
+    return coords
+
+
+def _quoted_sheet_name(sheet_part: str) -> str | None:
+    """Title from a quoted sheet name; None when unquoted, ValueError when malformed."""
+    if not (sheet_part.startswith("'") and sheet_part.endswith("'")):
+        return None
+    inner = sheet_part[1:-1]
+    if not inner or "'" in inner.replace("''", ""):
+        raise ValueError("シート名の引用符が正しくありません")
+    return unquote_sheet(sheet_part)
 
 
 def parse_range(value: str, *, max_cells: int | None = MAX_CELLS) -> CellRange:
@@ -134,11 +160,8 @@ def parse_range(value: str, *, max_cells: int | None = MAX_CELLS) -> CellRange:
     if id_match is not None:
         gid = int(id_match.group(1))
         sheet = ""
-    elif sheet_part.startswith("'") and sheet_part.endswith("'"):
-        inner = sheet_part[1:-1]
-        if not inner or "'" in inner.replace("''", ""):
-            raise ValueError("シート名の引用符が正しくありません")
-        sheet = inner.replace("''", "'")
+    elif (sheet := _quoted_sheet_name(sheet_part)) is not None:
+        pass
     elif re.fullmatch(r"[A-Za-z0-9_.]+", sheet_part):
         sheet = sheet_part
     else:
@@ -147,12 +170,11 @@ def parse_range(value: str, *, max_cells: int | None = MAX_CELLS) -> CellRange:
     parts = cells_part.split(":")
     if len(parts) not in (1, 2):
         raise ValueError("範囲は，単一のセルか矩形の範囲で指定してください")
-    first = CELL.fullmatch(parts[0])
-    last = CELL.fullmatch(parts[-1])
+    first, last = parse_cell(parts[0], any_case=False), parse_cell(parts[-1], any_case=False)
     if first is None or last is None:
         raise ValueError("開始セルと終了セルをA1形式で指定してください")
-    first_col, first_row = column_number(first.group(1)), int(first.group(2))
-    last_col, last_row = column_number(last.group(1)), int(last.group(2))
+    first_row, first_col = first
+    last_row, last_col = last
     if max(first_col, last_col) > MAX_COLUMN:
         raise ValueError("列番号がGoogle Sheetsの上限を超えています")
     if last_row < first_row or last_col < first_col:
@@ -163,27 +185,34 @@ def parse_range(value: str, *, max_cells: int | None = MAX_CELLS) -> CellRange:
     return result
 
 
-def _split_user_range_tokens(text: str) -> list[str]:
-    """Split comma/Japanese-comma separated ranges while ignoring commas inside quoted sheet names."""
+def split_quoted_ranges(text: str, separators: str = ",") -> list[str]:
+    """Split on separator characters outside quoted sheet names ('' escapes a quote).
+
+    Pieces keep their spelling and empties are kept; callers strip or drop as needed."""
     tokens, buf, in_quote = [], [], False
     i = 0
     while i < len(text):
         ch = text[i]
         if ch == "'":
-            in_quote = not in_quote
             buf.append(ch)
-        elif not in_quote and ch in ",、，":
-            part = "".join(buf).strip()
-            if part:
-                tokens.append(part)
+            if in_quote and i + 1 < len(text) and text[i + 1] == "'":
+                buf.append(text[i + 1])
+                i += 2
+                continue
+            in_quote = not in_quote
+        elif not in_quote and ch in separators:
+            tokens.append("".join(buf))
             buf = []
         else:
             buf.append(ch)
         i += 1
-    tail = "".join(buf).strip()
-    if tail:
-        tokens.append(tail)
+    tokens.append("".join(buf))
     return tokens
+
+
+def _split_user_range_tokens(text: str) -> list[str]:
+    """Split comma/Japanese-comma separated ranges while ignoring commas inside quoted sheet names."""
+    return [part for part in (piece.strip() for piece in split_quoted_ranges(text, ",、，")) if part]
 
 
 def _parse_one_user_range(token: str, current_sheet: str,
@@ -197,11 +226,9 @@ def _parse_one_user_range(token: str, current_sheet: str,
     if "!" in raw:
         sheet_part, coord = raw.rsplit("!", 1)
         sheet_part = sheet_part.strip()
-        if sheet_part.startswith("'") and sheet_part.endswith("'") and len(sheet_part) >= 2:
-            inner = sheet_part[1:-1]
-            if not inner or "'" in inner.replace("''", ""):
-                raise ValueError("シート名の引用符が正しくありません")
-            sheet = inner.replace("''", "'")
+        quoted = _quoted_sheet_name(sheet_part) if len(sheet_part) >= 2 else None
+        if quoted is not None:
+            sheet = quoted
         elif sheet_part:
             sheet = sheet_part
         else:
@@ -218,27 +245,26 @@ def _parse_one_user_range(token: str, current_sheet: str,
         raise ValueError("A1形式でセルまたは範囲を入力してください（例: D25，A1:D20，B:D，1:5）")
 
     p1, p2 = parts[0], parts[-1]
-    c1_cell, c2_cell = CELL.fullmatch(p1), CELL.fullmatch(p2)
-    c1_col, c2_col = COL_ONLY.fullmatch(p1), COL_ONLY.fullmatch(p2)
-    c1_row, c2_row = ROW_ONLY.fullmatch(p1), ROW_ONLY.fullmatch(p2)
+    cell1, cell2 = parse_cell(p1), parse_cell(p2)
+    col1_match, col2_match = COL_ONLY.fullmatch(p1), COL_ONLY.fullmatch(p2)
+    row1_match, row2_match = ROW_ONLY.fullmatch(p1), ROW_ONLY.fullmatch(p2)
 
-    if c1_cell and c2_cell:
-        r1, col1 = int(c1_cell.group(2)), column_number(c1_cell.group(1))
-        r2, col2 = int(c2_cell.group(2)), column_number(c2_cell.group(1))
-    elif c1_col and c2_col:
+    if cell1 and cell2:
+        (r1, col1), (r2, col2) = cell1, cell2
+    elif col1_match and col2_match:
         r1, r2 = 1, max_rows
-        col1, col2 = column_number(c1_col.group(1)), column_number(c2_col.group(1))
-    elif c1_row and c2_row:
-        r1, r2 = int(c1_row.group(1)), int(c2_row.group(1))
+        col1, col2 = column_number(col1_match.group(1)), column_number(col2_match.group(1))
+    elif row1_match and row2_match:
+        r1, r2 = int(row1_match.group(1)), int(row2_match.group(1))
         col1, col2 = 1, max_cols
-    elif c1_cell and c2_col:
+    elif cell1 and col2_match:
         # Open-ended down: e.g. A2:D
-        r1, col1 = int(c1_cell.group(2)), column_number(c1_cell.group(1))
-        r2, col2 = max_rows, column_number(c2_col.group(1))
-    elif c1_cell and c2_row:
+        r1, col1 = cell1
+        r2, col2 = max_rows, column_number(col2_match.group(1))
+    elif cell1 and row2_match:
         # Open-ended right: e.g. B2:10
-        r1, col1 = int(c1_cell.group(2)), column_number(c1_cell.group(1))
-        r2, col2 = int(c2_row.group(1)), max_cols
+        r1, col1 = cell1
+        r2, col2 = int(row2_match.group(1)), max_cols
     else:
         raise ValueError("A1形式でセルまたは範囲を入力してください（例: D25，A1:D20，B:D，1:5）")
 
@@ -675,16 +701,25 @@ class SelectionStore:
     def proposed_mask_keys(self):
         return [key for key, mask in self._masked.items() if mask.proposed]
 
-    def mask_targets(self, areas):
-        """Explicit ranges include unselected cells. Global removal clears all groups."""
+    def mask_targets(self, areas, *, selected_only=False):
+        """Explicit ranges include unselected cells by default; selected_only keeps only added cells.
+
+        Global removal still clears all groups. Pre-existing settings outside the
+        selected cells are never touched when selected_only is requested.
+        """
         targets = {}
         for area, name in areas:
-            if name is None:
+            if selected_only:
+                keys = self._selected if area is None else (k for k in self._selected if area.contains(k))
+                if name is None:
+                    keys = (k for k in keys if k in self._masked)
+            elif name is None:
                 keys = (k for k in self._masked if area is None or area.contains(k))
             else:
                 keys = self._selected if area is None else self.selectable_keys_in(area)
             for key in keys:
-                if self._cells[key].value_type in ("number", "string"):
+                candidate = self._cells.get(key)
+                if candidate is not None and candidate.value_type in ("number", "string"):
                     targets[key] = name
         return targets
 
@@ -724,10 +759,6 @@ class SelectionStore:
 
     def counts_by_sheet(self) -> dict[str, int]:
         return dict(Counter(key[0] for key in self._selected))
-
-    @property
-    def sheet_count(self) -> int:
-        return len({key[0] for key in self._selected})
 
     def selected_keys(self) -> frozenset:
         return frozenset((key, self.group_for(key)) for key in self._selected)
@@ -795,6 +826,20 @@ class SelectionStore:
             (key for key in self._selected if area.contains(key)),
             key=lambda k: (k[1], k[2]),
         )
+
+    def selected_keys_in_areas(self, areas: Sequence[CellRange]) -> list[tuple[str, int, int]]:
+        """Return unique selected keys inside any area, in tab and row-major order."""
+        keys = set()
+        for area in areas:
+            keys.update(self.selected_keys_in(area))
+        return self._ordered(keys)
+
+    def known_keys_in_areas(self, areas: Sequence[CellRange]) -> list[tuple[str, int, int]]:
+        """Return loaded candidates inside any area, in tab and row-major order."""
+        areas = tuple(areas)
+        if not areas:
+            return []
+        return self._ordered(key for key in self._cells if any(area.contains(key) for area in areas))
 
     def masked_metadata(self) -> dict[tuple[str, int, int], tuple[str, str]]:
         """Non-reversible provenance of masked cells: (group_name, original_value_type)."""

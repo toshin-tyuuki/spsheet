@@ -7,7 +7,8 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from spsheet_core import projects
-from spsheet_get import review_cells, structure
+from spsheet_get import review_cells_logic, structure
+from spsheet_get.cell_args import build_parser, suggestion_from_args
 from spsheet_write import cli
 from test_changes import ADD, plan
 from test_cli import SID, run_cli
@@ -205,11 +206,11 @@ class ProjectTest(unittest.TestCase):
         run.assert_not_called()
 
     def test_review_destination_and_merged_output(self):
-        parser = review_cells.build_parser()
+        parser = build_parser()
         args = parser.parse_args(["--project", self.name, "--save-as", "selected.json"])
-        suggestion = review_cells.suggestion_from_args(parser, args)
+        suggestion = suggestion_from_args(parser, args)
         self.assertEqual(suggestion.save_as, self.root / "reviewed/selected.json")
-        self.assertEqual(review_cells.merged_path(suggestion.save_as.absolute()),
+        self.assertEqual(review_cells_logic.merged_path(suggestion.save_as.absolute()),
                          self.root.absolute() / "data/structure-selected.json")
 
     def test_offline_plan_accepts_only_local_names(self):

@@ -275,6 +275,31 @@ class FormulaBindingTest(unittest.TestCase):
         self.assertFalse(analysis.warnings)
         self.assertFalse(formula.dependencies(source, _analysis=analysis)["unparsed"])
 
+    def test_standalone_and_bound_normalization_agree_on_resolved_references(self):
+        cases = {
+            "=SUM(B2:C$3)": "=SUM(R[0]C[-1]:R3C[0])",
+            "=SUM(A:A,$A:$B,3:3,$3:$4)": "=SUM(C[-2]:C[-2],C1:C2,R[1]:R[1],R3:R4)",
+            "=SUM($B2,C$3,$D$4,D5)": "=SUM(R[0]C2,R3C[0],R4C4,R[3]C[1])",
+            "=LET(Tax,B2,SUM(A1:Tax))": "=LET(Tax,R[0]C[-1],SUM(R[-1]C[-2]:Tax))",
+            "=LAMBDA(x,x*2)(A1)": "=LAMBDA(x,x*2)(R[-1]C[-2])",
+        }
+        for source, expected in cases.items():
+            with self.subTest(source=source):
+                bound = formula.bind(source, 2, 3)
+                self.assertEqual(bound.resolution, formula.Resolution.RESOLVED)
+                self.assertEqual(bound.normal_form, expected)
+                self.assertEqual(formula.normalize_formula(source, 2, 3), expected)
+
+    def test_unparsed_and_unresolved_keep_distinct_normal_form_contracts(self):
+        invalid = formula.bind("=SUM(A1+)", 2, 3)
+        self.assertEqual(invalid.analysis.status, "invalid")
+        self.assertIsNone(invalid.normal_form)
+        self.assertEqual(formula.normalize_formula("=SUM(A1+)", 2, 3), "UNPARSED@R2C3:")
+        unresolved = formula.bind("=Unknown+A1", 2, 3)
+        self.assertEqual(unresolved.resolution, formula.Resolution.UNRESOLVED)
+        self.assertIsNone(unresolved.normal_form)
+        self.assertEqual(formula.normalize_formula("=Unknown+A1", 2, 3), "=Unknown+R[-1]C[-2]")
+
     def test_binding_uses_sheet_and_named_range_ids_and_relative_anchors(self):
         meta = {"sheets": [
             {"properties": {"sheetId": 3, "title": "Rates"}},
@@ -343,14 +368,15 @@ class FormulaBindingTest(unittest.TestCase):
 
     def test_extract_id_and_column_number_boundaries(self):
         from spsheet_core import column_number, extract_id
-        from spsheet_get import compact, review_cells
+        from spsheet_get import compact
+        from spsheet_get.cell_args import extract_spreadsheet_id
 
         sid = "abcdefghijklmnopqrstuv"
         # IMPORTRANGE must not treat whitespace-padded IDs as resolved, while UI input strips whitespace.
         self.assertIsNone(extract_id(f" {sid} "))
         dep = formula.dependencies(f'=IMPORTRANGE(" {sid} ", "Sheet1!A1")')
         self.assertEqual(dep["unresolved_importrange_count"], 1)
-        self.assertEqual(review_cells.extract_spreadsheet_id(f" {sid} "), sid)
+        self.assertEqual(extract_spreadsheet_id(f" {sid} "), sid)
         # column_number is 1-based, case-insensitive, and rejects non-ASCII-letter input.
         self.assertEqual((column_number("A"), column_number("z"), column_number("aa")), (1, 26, 27))
         for bad in ("", "1", "A1", "Ａ", "あ"):

@@ -1,7 +1,7 @@
 import unittest
 
 from spsheet_core import cell
-from spsheet_get.cell_search import match_candidates, search_batches
+from spsheet_get.cell_search import match_candidates, search_batches, value_matches
 from spsheet_get.cell_selection import MAX_FETCH_CELLS, Candidate, CellRange, SelectionStore
 
 
@@ -70,6 +70,14 @@ class CellSearchBatchTest(unittest.TestCase):
 
 
 class CellSearchMatchTest(unittest.TestCase):
+    def test_value_matches_shares_the_exact_and_partial_terms(self):
+        self.assertTrue(value_matches("N0123456", "N0123456", "完全一致"))
+        self.assertFalse(value_matches("担当：N0123456", "N0123456", "完全一致"))
+        self.assertTrue(value_matches("担当：N0123456", "N012", "部分一致"))
+        self.assertTrue(value_matches(12.5, "2.5", "部分一致"))
+        with self.assertRaises(ValueError):
+            value_matches("N0123456", "^N[0-9]{7}$", "正規表現")
+
     def test_modes_and_eligibility_match_review_search(self):
         candidates = [
             candidate("S", 1, 1, "team123456"),

@@ -32,6 +32,19 @@ def search_batches(area: CellRange) -> Iterator[CellRange]:
             )
 
 
+def value_matches(value, query: str, mode: str) -> bool:
+    """Exact/partial match of one value, in the same terms as match_candidates.
+
+    Regex proposals are matched in bulk by match_candidates (a timed
+    subprocess), so this per-value predicate refuses them instead of running
+    an unbounded pattern on the caller's thread.
+    """
+    if mode == "正規表現":
+        raise ValueError("正規表現の照合には match_candidates を使ってください")
+    text = str(value)
+    return text == query if mode == "完全一致" else query in text
+
+
 def match_candidates(candidates: Iterable[Candidate], query: str, mode: str) -> dict[tuple[str, int, int], Candidate]:
     """Match candidates in their given order using the same values and modes as the review search."""
     if not query:
@@ -48,6 +61,5 @@ def match_candidates(candidates: Iterable[Candidate], query: str, mode: str) -> 
         indices = match_indices(query, [str(item.value) for item in eligible.values()])
         found = [keys[index] for index in indices]
     else:
-        matches = query.__eq__ if mode == "完全一致" else lambda value: query in value
-        found = [key for key, item in eligible.items() if matches(str(item.value))]
+        found = [key for key, item in eligible.items() if value_matches(item.value, query, mode)]
     return {key: eligible[key] for key in found}

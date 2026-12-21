@@ -3,7 +3,7 @@ import argparse
 import json
 from unittest.mock import patch
 
-from spsheet_get import check, structure
+from spsheet_get import check, redact, structure
 from spsheet_get.redact import limited
 from spsheet_get.redact import Pseudonyms
 
@@ -19,6 +19,54 @@ class CellPseudonymTest(unittest.TestCase):
         self.assertNotEqual(alias, one.cell_value("student", "number", 123))
         self.assertNotEqual(alias, other_key.cell_value("student", "string", "123"))
         self.assertRegex(alias, r"^[A-Z2-7]{20}$")
+
+
+class PseudonymShapeTest(unittest.TestCase):
+    def test_keyed_labels_match_across_documents_of_one_project(self):
+        one = Pseudonyms(b"a" * 32)
+        same_project = Pseudonyms(b"a" * 32)
+        other_project = Pseudonyms(b"b" * 32)
+        label = one.spreadsheet("book-1")
+        self.assertEqual(label, same_project.spreadsheet("book-1"))
+        self.assertNotEqual(label, other_project.spreadsheet("book-1"))
+        self.assertTrue(redact.is_keyed_book_pseudonym(label))
+        self.assertTrue(redact.is_book_pseudonym(label))
+        self.assertFalse(redact.is_numbered_book_pseudonym(label))
+        one.remember("book-1", {"sheets": [{"name": "明細", "sheet_id": 0}],
+                                "named_ranges": [{"name": "Tax", "namedRangeId": "nr1"}]})
+        self.assertTrue(redact.is_keyed_sheet_pseudonym(one.sheet("book-1", "明細")))
+        self.assertTrue(redact.is_keyed_named_range_pseudonym(one.named_range("book-1", "Tax")))
+
+    def test_digits_only_ten_digit_label_is_keyed_not_numbered(self):
+        label = "<spreadsheet-0123456789>"
+        self.assertTrue(redact.is_keyed_book_pseudonym(label))
+        self.assertTrue(redact.is_book_pseudonym(label))
+        self.assertFalse(redact.is_numbered_book_pseudonym(label))
+
+    def test_numbered_labels_are_document_local_not_keyed(self):
+        # Numbering restarts in each document: the same numbered label from
+        # two documents is document-local in both, never project-stable.
+        for index in (1, 12, 123456789):
+            book = redact.numbered_book_pseudonym(index)
+            self.assertTrue(redact.is_numbered_book_pseudonym(book))
+            self.assertTrue(redact.is_book_pseudonym(book))
+            self.assertFalse(redact.is_keyed_book_pseudonym(book))
+        sheet = redact.numbered_sheet_pseudonym(2)
+        self.assertTrue(redact.is_numbered_sheet_pseudonym(sheet))
+        self.assertFalse(redact.is_keyed_sheet_pseudonym(sheet))
+        self.assertFalse(redact.is_sheet_pseudonym(sheet))
+        named = redact.numbered_named_range_pseudonym(3)
+        self.assertTrue(redact.is_numbered_named_range_pseudonym(named))
+        self.assertFalse(redact.is_keyed_named_range_pseudonym(named))
+
+    def test_folder_name_drops_only_the_brackets(self):
+        label = Pseudonyms(b"a" * 32).spreadsheet("book-1")
+        folder = redact.book_label_folder_name(label)
+        self.assertEqual(folder, label[1:-1])
+        self.assertTrue(redact.is_book_folder_name(folder))
+        self.assertFalse(redact.is_book_folder_name(label))
+        with self.assertRaises(ValueError):
+            redact.book_label_folder_name("シート1")
 
 
 class RedactStructureTest(unittest.TestCase):
@@ -138,7 +186,7 @@ class RedactStructureTest(unittest.TestCase):
         self.assertNotIn("秘密", str(result))
 
     def test_imports_whole_sheet_ranges_and_gradient_constants(self):
-        from benchmarks.structure_benchmark import ROOT_ID, CHILD_ID, SyntheticClient
+        from benchmarks.structure_fixture import ROOT_ID, CHILD_ID, SyntheticClient
         args = argparse.Namespace(spreadsheet_id=ROOT_ID, follow_id=[], header=[], chunk_rows=None,
                                   mask_ids=False, disclosure="limited", include_setting_values=False)
         with patch.object(structure, "Progress"):

@@ -21,9 +21,9 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from spsheet_core import ID, projects
+from spsheet_core import ID, projects, unquote_sheet, utf8_stdio
 
-from . import compact, python_refs, review_output, syntax
+from . import compact, python_refs, redact, review_output, syntax
 from . import gas as gas_mod
 
 FORMAT = "spsheet-dependencies-v1"
@@ -38,15 +38,10 @@ _CRED_NOUNS = {"secret", "secrets", "token", "tokens", "credential",
 _CRED_QUALIFIERS = {"api", "key", "private", "service", "account", "access",
                     "auth", "aws", "db", "database", "user", "gcp", "google",
                     "azure"}
-_PSEUDONYM_BOOK = re.compile(r"^<spreadsheet-[0-9a-f]+>$")
-_PSEUDONYM_SHEET = re.compile(r"^シート(?:_.+|\d+)$")
-_PSEUDONYM_NAMED = re.compile(r"^名前付き範囲(?:_.+|\d+)$")
-# The shapes the mask actually generates (redact.Pseudonyms): a 10-hex-digit
-# book label and 24-hex-digit sheet/named-range labels. A real tab that
-# merely starts with ``シート_`` (say ``シート_売上``) is not masked.
-_KEYED_BOOK = re.compile(r"^<spreadsheet-[0-9a-f]{10}>$")
-_KEYED_SHEET = re.compile(r"^シート_[0-9a-f]{24}$")
-_KEYED_NAMED = re.compile(r"^名前付き範囲_[0-9a-f]{24}$")
+# Pseudonym shapes and their judgements live in redact, next to the
+# generation: loose shapes for reading past documents, keyed widths
+# (10/24 hex digits) for labels the mask actually generates. A real tab
+# that merely starts with ``シート_`` (say ``シート_売上``) is not masked.
 _UNCONFIRMED_SHEETS = {"sheet_ref", "range_ref"}
 # Target kinds follow gas_redact.FIRST_ARGUMENT / structural(): the manifest
 # target is a sheet label for sheet/range APIs, a named-range label for
@@ -89,15 +84,15 @@ def _is_real_id(value) -> bool:
 
 
 def _is_pseudonym_book(value) -> bool:
-    return isinstance(value, str) and bool(_PSEUDONYM_BOOK.fullmatch(value))
+    return redact.is_book_pseudonym(value)
 
 
 def _is_pseudonym_sheet(value) -> bool:
-    return isinstance(value, str) and bool(_PSEUDONYM_SHEET.fullmatch(value))
+    return redact.is_sheet_pseudonym(value)
 
 
 def _is_pseudonym_named(value) -> bool:
-    return isinstance(value, str) and bool(_PSEUDONYM_NAMED.fullmatch(value))
+    return redact.is_named_range_pseudonym(value)
 
 
 def _is_unconfirmed_sheet(value) -> bool:
@@ -399,37 +394,7 @@ def read_python_repo(given, source_id=None):
 # refusing an absurd single JSON document before it is read.
 MAX_MANIFEST_BYTES = 200_000_000
 
-_NUMBERED_BOOK = re.compile(r"^<spreadsheet-(\d+)>$")
-_NUMBERED_SHEET = re.compile(r"^シート\d+$")
-_NUMBERED_NAMED = re.compile(r"^名前付き範囲\d+$")
-
-
-def _is_numbered_book(value) -> bool:
-    """Whether a book label is a document-local numbered pseudonym.
-
-    Labels restart numbering in each document, so the same label in two
-    inputs names different books. Keyed pseudonyms are ten hex digits; a
-    ten-digit label cannot be a per-document counter in a document that
-    fits the size bound, so it stays project-stable.
-    """
-    match = _NUMBERED_BOOK.fullmatch(value) if isinstance(value, str) else None
-    return match is not None and len(match.group(1)) != 10
-
-
-def _inventory_key(source_id, book_id):
-    """Inventory key keeping document-local numbered books apart per input."""
-    return (source_id, book_id) if _is_numbered_book(book_id) else book_id
-
-
-def _is_numbered_sheet(value) -> bool:
-    return isinstance(value, str) and bool(_NUMBERED_SHEET.fullmatch(value))
-
-
-def _is_numbered_named(value) -> bool:
-    return isinstance(value, str) and bool(_NUMBERED_NAMED.fullmatch(value))
-
-
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 
 from .cell_selection import split_cell
 
@@ -458,6 +423,11 @@ def _column_intervals(ranges):
         row_lo, row_hi = min(first_row, last_row), max(first_row, last_row)
         for column in range(min(first_col, last_col), max(first_col, last_col) + 1):
             by_column.setdefault(column, []).append((row_lo, row_hi))
+    return _merge_by_column(by_column)
+
+
+def _merge_by_column(by_column):
+    """Merged ``{column: (starts, ends)}`` from per-column row intervals."""
     indexed = {}
     for column, intervals in by_column.items():
         intervals.sort()
@@ -472,20 +442,38 @@ def _column_intervals(ranges):
     return indexed
 
 
-def _in_column_intervals(indexed, cell) -> bool:
-    """Whether one A1 cell lies in the indexed column intervals."""
+def _merge_coverages(coverages):
+    """Union of column indexes whose ranges were already parsed once."""
+    by_column = {}
+    for coverage in coverages:
+        for column, (starts, ends) in coverage.items():
+            by_column.setdefault(column, []).extend(zip(starts, ends))
+    return _merge_by_column(by_column)
+
+
+def _cell_coord(cell):
+    """``(row, column)`` of an A1 cell string, or ``None`` when it does not parse."""
     if not isinstance(cell, str):
-        return False
+        return None
     try:
-        row, column = split_cell(cell.rsplit("!", 1)[-1].strip().upper())
+        return split_cell(cell.rsplit("!", 1)[-1].strip().upper())
     except ValueError:
-        return False
+        return None
+
+
+def _coord_in_column_intervals(indexed, row, column) -> bool:
     starts_ends = indexed.get(column)
     if starts_ends is None:
         return False
     starts, ends = starts_ends
     pos = bisect_right(starts, row) - 1
     return pos >= 0 and row <= ends[pos]
+
+
+def _in_column_intervals(indexed, cell) -> bool:
+    """Whether one A1 cell lies in the indexed column intervals."""
+    coord = _cell_coord(cell)
+    return coord is not None and _coord_in_column_intervals(indexed, coord[0], coord[1])
 
 
 def _named_range_target(raw, sheet_ids):
@@ -511,8 +499,9 @@ def _named_range_target(raw, sheet_ids):
         parsed = syntax.parse_sheet_prefix(prefix + "!")
         sheet = parsed[0] if parsed else prefix.strip("'").replace("''", "'")
         return sheet or None, coord or None, True
-    if raw.startswith("'") and raw.endswith("'") and len(raw) >= 2:
-        return raw[1:-1].replace("''", "'") or None, None, True
+    name = unquote_sheet(raw)
+    if name is not None:
+        return name or None, None, True
     return raw, None, True
 
 
@@ -529,8 +518,8 @@ def _structure_sheet_entries(source_id, book_id, sheet, sheet_ids):
             if isinstance(sheet.get("formula_analysis_issues"), list) else []:
         if isinstance(issue, dict) and isinstance(issue.get("cell"), str):
             issues_by_cell.setdefault(issue["cell"], issue)
-    unresolved_import_ranges = []
     unresolved_import_entries = []
+    unresolved_import_coverages = []
 
     for dep in sheet.get("dependencies", []) if isinstance(sheet.get("dependencies"), list) else []:
         if not isinstance(dep, dict):
@@ -550,8 +539,10 @@ def _structure_sheet_entries(source_id, book_id, sheet, sheet_ids):
                                   f"構造 {name} のIMPORTRANGE参照", detail=detail, source_id=source_id)
             entries.append(import_entry)
             if not resolved:
-                unresolved_import_ranges.extend(detail["ranges"])
+                # Parse this import's ranges once; the combined coverage
+                # below merges these indexes instead of re-parsing them.
                 unresolved_import_entries.append(import_entry)
+                unresolved_import_coverages.append(_column_intervals(detail["ranges"]))
     # Generated dynamic_references are cell strings only (limited output drops
     # anything else), so no dictionary form is read here. A cell already
     # covered by an unresolved IMPORTRANGE row keeps only that row for the
@@ -559,7 +550,7 @@ def _structure_sheet_entries(source_id, book_id, sheet, sheet_ids):
     # INDIRECT combined with a concatenated IMPORTRANGE) keeps this row too,
     # with the issue's warnings attached so no cause is lost when the
     # formula-issue row below is deduplicated away.
-    import_coverage = _column_intervals(unresolved_import_ranges)
+    import_coverage = _merge_coverages(unresolved_import_coverages)
     emitted_dynamic = set()
     dropped_dynamic_warnings = {}
     for dynamic in sheet.get("dynamic_references", []) if isinstance(sheet.get("dynamic_references"), list) else []:
@@ -571,7 +562,9 @@ def _structure_sheet_entries(source_id, book_id, sheet, sheet_ids):
             warnings = _strings(dynamic_issue.get("warnings")) if dynamic_issue else []
             multiple = dynamic_issue is not None \
                 and any(warning != "IMPORTRANGE" for warning in warnings)
-            if _in_column_intervals(import_coverage, dynamic) and not multiple:
+            coord = _cell_coord(dynamic)
+            if coord is not None and _coord_in_column_intervals(
+                    import_coverage, coord[0], coord[1]) and not multiple:
                 # The import row below absorbs this cell; keep its
                 # IMPORTRANGE warning there instead of losing it with the row.
                 source_issue = dynamic_issue or (
@@ -580,7 +573,7 @@ def _structure_sheet_entries(source_id, book_id, sheet, sheet_ids):
                     _strings(source_issue.get("warnings")) if source_issue else [])
                     if warning == "IMPORTRANGE"]
                 if kept:
-                    dropped_dynamic_warnings[dynamic] = kept
+                    dropped_dynamic_warnings[dynamic] = (coord, kept)
                 continue
             detail = {"category": "dynamic", **origin}
             if dynamic_issue is not None:
@@ -592,14 +585,28 @@ def _structure_sheet_entries(source_id, book_id, sheet, sheet_ids):
             emitted_dynamic.add(dynamic)
     # Attach warnings absorbed from deduplicated dynamic cells to the import
     # row covering them, so the row keeps both the cell ranges and the cause.
-    for import_entry in unresolved_import_entries:
-        coverage = _column_intervals(import_entry["detail"]["ranges"])
-        attached = sorted({warning
-                           for cell, cell_warnings in dropped_dynamic_warnings.items()
-                           if _in_column_intervals(coverage, cell)
-                           for warning in cell_warnings})
+    # Absorbed cells are grouped by column once, reusing the coordinates
+    # parsed in the loop above; each import row then bisects only the
+    # columns it spans instead of rescanning and re-parsing every cell.
+    dropped_by_column = {}
+    for coord, cell_warnings in dropped_dynamic_warnings.values():
+        dropped_by_column.setdefault(coord[1], []).append((coord[0], cell_warnings))
+    for column, cells in dropped_by_column.items():
+        cells.sort(key=lambda cell: cell[0])
+        dropped_by_column[column] = ([row for row, _warnings in cells],
+                                     [warnings for _row, warnings in cells])
+    for import_entry, coverage in zip(unresolved_import_entries, unresolved_import_coverages):
+        attached = set()
+        for column, (starts, ends) in coverage.items():
+            grouped = dropped_by_column.get(column)
+            if grouped is None:
+                continue
+            rows, warnings_by_row = grouped
+            for start, end in zip(starts, ends):
+                for cell_warnings in warnings_by_row[bisect_left(rows, start):bisect_right(rows, end)]:
+                    attached.update(cell_warnings)
         if attached:
-            import_entry["detail"]["warnings"] = attached
+            import_entry["detail"]["warnings"] = sorted(attached)
     for issue in sheet.get("formula_analysis_issues", []) if isinstance(sheet.get("formula_analysis_issues"), list) else []:
         if not isinstance(issue, dict):
             continue
@@ -699,7 +706,9 @@ def load_structure(given, source_id=None):
     if gas_mod._is_link(path):
         raise ValueError("リンク先は指定できません．実ファイルを指定してください．")
     document = review_output.load(path)
-    report = review_output.collect(document)
+    # Only report.unknown is used below; listing sheet text and parsing
+    # every formula would dominate formulas-heavy inputs.
+    report = review_output.collect(document, unknown_only=True)
     entries, inventory, keys = [], {}, set()
     seen_books = set()
     for book in document.get("spreadsheets", []):
@@ -763,7 +772,7 @@ def load_structure(given, source_id=None):
             # some sheets, so it belongs to the inventory either way.
             names.update(overview_names)
             disclosure = document.get("disclosure")
-            inventory[_inventory_key(source_id, book_id)] = {
+            inventory[book_id] = {
                 "disclosure": disclosure, "book_id": book_id,
                 "real_names": disclosure == "full" or (
                     disclosure is None
@@ -880,11 +889,11 @@ def load_gas_manifest(given, source_id=None):
 
 
 def _labels_look_masked(book_id, sheets, named):
-    """Whether labels carry the mask's generated shapes (see ``_KEYED_*``)."""
-    if isinstance(book_id, str) and _KEYED_BOOK.fullmatch(book_id):
+    """Whether labels carry the mask's generated keyed shapes (see redact)."""
+    if redact.is_keyed_book_pseudonym(book_id):
         return True
-    return any(isinstance(name, str) and _KEYED_SHEET.fullmatch(name) for name in sheets) \
-        or any(isinstance(name, str) and _KEYED_NAMED.fullmatch(name) for name in named)
+    return any(redact.is_keyed_sheet_pseudonym(name) for name in sheets) \
+        or any(redact.is_keyed_named_range_pseudonym(name) for name in named)
 
 
 def _inventory_real_names(info):
@@ -916,20 +925,18 @@ def _sheet_missing(inventory, spreadsheet, sheet, source_id=None):
     Real-name inventories (full disclosure and direct results without a
     disclosure field) hold real names, so a real tab that happens to be
     shaped like ``シート1`` is compared as a name, never as a pseudonym.
-    Masked inventories hold pseudonym labels (``シート_…`` and the legacy
-    numbered ``シート1`` form, which is local to its input document) and
-    only those labels are compared; real names cannot be judged against
-    them. Unconfirmed labels (``sheet_ref``/unresolved) are never judged
-    missing.
+    Masked inventories hold pseudonym labels (``シート_…``) and only those
+    labels are compared; real names cannot be judged against them.
+    Unconfirmed labels (``sheet_ref``/unresolved) are never judged missing.
     """
     if not spreadsheet or not sheet or _is_unconfirmed_sheet(sheet):
         return False
-    info = inventory.get(_inventory_key(source_id, spreadsheet))
+    info = inventory.get(spreadsheet)
     if info is None:
         return False
     if _inventory_real_names(info):
         return sheet not in info["sheets"]
-    if _is_pseudonym_sheet(sheet) or _is_numbered_sheet(sheet):
+    if _is_pseudonym_sheet(sheet):
         return sheet not in info["sheets"]
     return False
 
@@ -937,13 +944,13 @@ def _sheet_missing(inventory, spreadsheet, sheet, source_id=None):
 def _named_missing(inventory, spreadsheet, name, source_id=None):
     if not spreadsheet or not name or _is_unconfirmed_sheet(name):
         return False
-    info = inventory.get(_inventory_key(source_id, spreadsheet))
+    info = inventory.get(spreadsheet)
     if info is None:
         return False
     known = info.get("named_ranges") or set()
     if _inventory_real_names(info):
         return name not in known
-    if _is_pseudonym_named(name) or _is_numbered_named(name):
+    if _is_pseudonym_named(name):
         return name not in known
     return False
 
@@ -979,14 +986,14 @@ class _Proposer:
         # duplicate acquisition for it: report insufficient input instead.
         self.limited_inputs = any(
             info.get("disclosure") == "limited"
-            or _is_pseudonym_book(key[1] if isinstance(key, tuple) else key)
+            or _is_pseudonym_book(key)
             for key, info in inventory.items())
 
     def command_for(self, target, detail_reason=None):
         text = (f"uv run --locked --no-sync spsheet-read request structure {target}"
                 f" --project \"{self.project or '案件名'}\"")
         if detail_reason:
-            text += f" --request-detail \"{detail_reason}\""
+            text += f" --request-detail --reason \"{detail_reason}\""
         return text + " --result-format=json"
 
     def propose(self, kind, target, reason, command, entry):
@@ -1029,14 +1036,12 @@ class _Proposer:
         self.propose("manual-check", entry["spreadsheet"], reason, None, entry)
 
     def pseudonym_info(self, entry):
-        """Inventory info for a pseudonym book, honouring the numbered boundary.
+        """Inventory info for a pseudonym book.
 
         Keyed pseudonyms are project-stable, so any input's inventory may
-        match; numbered labels are local to their document, so only the
-        entry's own source input matches (via ``_inventory_key``). A real
-        ID is never inferred from a pseudonym.
+        match. A real ID is never inferred from a pseudonym.
         """
-        return self.inventory.get(_inventory_key(entry.get("source_id"), entry["spreadsheet"]))
+        return self.inventory.get(entry["spreadsheet"])
 
     def run(self, entries):
         for entry in entries:
@@ -1215,13 +1220,13 @@ class _Proposer:
             if detail.get("unparsed"):
                 if _is_real_id(spreadsheet):
                     self.propose("request-structure-detail", spreadsheet,
-                            "解析できなかった数式があります．必要なら今回だけシート名や文字も渡すよう依頼し，依存関係の一覧を作り直してください．",
+                            "解析できなかった数式があります．必要なら今回だけシート名や文字も共有するよう依頼し，依存関係の一覧を作り直してください．",
                             self.command_for(spreadsheet, "依存関係の一覧で解析できなかった数式を確認するため"),
                             entry)
                 else:
                     self.propose("manual-check", spreadsheet,
                             "解析できなかった数式があります．対象範囲を特定できていないため，"
-                            "シート名や文字も渡すかどうかも含めて人と確認してください．", None, entry)
+                            "シート名や文字も共有するかどうかも含めて人と確認してください．", None, entry)
             elif detail.get("resolution") == "Ambiguous":
                 self.propose("manual-check", spreadsheet,
                         "参照先が複数候補で確定できないセルがあります．候補を同一視せず，"
@@ -1298,10 +1303,7 @@ def build_ledger(sources, entries, structure_keys, inventory, project):
 
 
 def main(argv=None, prog=None) -> int:
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8")
-    if hasattr(sys.stderr, "reconfigure"):
-        sys.stderr.reconfigure(encoding="utf-8")
+    utf8_stdio()
     parser = argparse.ArgumentParser(
         prog=prog,
         description="指定したPythonリポジトリ・構造JSON・GAS manifestから依存関係の一覧をまとめます．"

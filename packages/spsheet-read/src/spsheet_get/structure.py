@@ -13,7 +13,7 @@ from collections import defaultdict, deque
 from datetime import datetime, timezone
 from pathlib import Path
 
-from spsheet_core import google, projects, ID, cell, column, column_number
+from spsheet_core import MAX_COLUMN, google, projects, ID, cell, column, column_number, parse_cell, quote_sheet, utf8_stdio
 from spsheet_core.google import grid_error_status, is_grid_timeout, is_splittable_grid_error
 
 from . import compact
@@ -179,15 +179,13 @@ def grid_payloads(client, spec: GridReadSpec, chunk_rows: int | None):
     row_count = spec.box[2] - spec.box[0]
     if row_count < 1:
         return
-    escaped_title = spec.expected_title.replace("'", "''")
-
     def read(first: int, last: int):
         request = GridReadSpec(spec.book_id, spec.sheet_id, spec.expected_title,
                                (first - 1, spec.box[1], last, spec.box[3]), spec.projection, spec.epoch)
         fields = GRID_FIELDS if "userEnteredFormat" in spec.projection else GRID_FIELDS_NO_FORMAT
         if "inputMessage" in spec.projection:
             fields = fields.replace("dataValidation(", "dataValidation(inputMessage,")
-        payload = fetch(client, spec.book_id, fields, f"'{escaped_title}'!{first}:{last}")
+        payload = fetch(client, spec.book_id, fields, f"{quote_sheet(spec.expected_title)}!{first}:{last}")
         return validate_grid_response(request, payload)
 
     if chunk_rows is not None:
@@ -408,10 +406,10 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
                 for r0, c0, r1, c1 in format_targets.get(props["sheetId"], ())
             ]
         if scoped_formats and props["sheetId"] in format_targets:
-            escaped_title = title.replace("'", "''")
+            quoted_title = quote_sheet(title)
             seen_fmt_cells: set[tuple[int, int]] = set()
             for r0, c0, r1, c1 in format_targets[props["sheetId"]]:
-                a1 = f"'{escaped_title}'!{cell(r0, c0)}:{cell(r1, c1)}"
+                a1 = f"{quoted_title}!{cell(r0, c0)}:{cell(r1, c1)}"
                 fmt_spec = GridReadSpec(spreadsheet_id, props["sheetId"], title,
                                         (r0 - 1, c0 - 1, r1, c1), ("userEnteredFormat",), read_epoch)
                 fmt_payload = validate_grid_response(fmt_spec, fetch(client, spreadsheet_id, FORMAT_FIELDS, a1))
@@ -459,8 +457,7 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
                                 (area.first_row - 1, area.first_col - 1,
                                  area.last_row, area.last_col),
                                 ("userEnteredValue", "effectiveValue"), read_epoch)
-            escaped_title = title.replace("'", "''")
-            response = fetch(client, spreadsheet_id, HEADER_FIELDS, f"'{escaped_title}'!{area.cells_a1}")
+            response = fetch(client, spreadsheet_id, HEADER_FIELDS, f"{quote_sheet(title)}!{area.cells_a1}")
             response = validate_grid_response(spec, response)
             for y, x, data in grid_cells(response["sheets"][0]):
                 entered = data.get("userEnteredValue", {}).get("stringValue")
@@ -490,7 +487,7 @@ def mask_ids(result, label=None):
     found.update(item for item in (result.get("unfollowed_import_ids") or ()) if isinstance(item, str))
     found.update(item.get("spreadsheet_id") for item in (result.get("failed_imports") or ())
                  if isinstance(item, dict) and isinstance(item.get("spreadsheet_id"), str))
-    replacements = {value: label(value) if label else f"<spreadsheet-{i}>"
+    replacements = {value: label(value) if label else redact.numbered_book_pseudonym(i)
                     for i, value in enumerate(sorted(found), 1)}
     pattern = (re.compile("|".join(re.escape(value) for value in sorted(replacements, key=len, reverse=True)))
                if replacements else None)
@@ -563,8 +560,8 @@ def parse_reviewed_cells_document(data, spreadsheet_id) -> dict:
         sheet, address = item["sheet"], item["cell"]
         if not isinstance(sheet, str) or not sheet.strip() or not isinstance(address, str):
             raise ValueError("reviewed-cells record has an invalid sheet or cell")
-        match = re.fullmatch(r"([A-Z]{1,3})([1-9][0-9]*)", address)
-        if not match or column_number(match.group(1)) > 18278 or int(match.group(2)) > 10_000_000:
+        coords = parse_cell(address, any_case=False, absolute=False)
+        if coords is None or coords[1] > MAX_COLUMN or coords[0] > 10_000_000:
             raise ValueError("reviewed-cells record has an invalid A1 cell reference")
         key = (sheet, address)
         if key in seen:
@@ -648,8 +645,7 @@ def build_parser(prog=None, *, delegated=False):
 
 
 def main(argv=None, prog=None):
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8")
+    utf8_stdio(stderr=False)
     parser = build_parser(prog)
     args = parser.parse_args(argv)
     if any(not ID.fullmatch(i) for i in [args.spreadsheet_id, *args.follow_id]):

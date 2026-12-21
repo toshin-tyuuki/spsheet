@@ -16,6 +16,8 @@ import re
 import sys
 from pathlib import Path
 
+from spsheet_core import utf8_stdio
+
 from . import check, compact, review_output
 from .grid_read import GRID_EXTRACTION_STATES
 
@@ -321,8 +323,7 @@ def _safe_sheet(sheet: dict) -> dict:
 
 
 def main(argv=None, prog=None) -> int:
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8")
+    utf8_stdio(stderr=False)
     parser = argparse.ArgumentParser(
         prog=prog,
         description="共有セルの履歴を除く既定形式の構造を，概要またはシートごとに表示します．ファイルを読むだけで，Googleには接続しません．",
@@ -373,7 +374,7 @@ def main(argv=None, prog=None) -> int:
             print(compact.dumps(summary, depth=4), end="")
         else:
             if "disclosure" in document:
-                print("取得時のAIに渡す範囲　" + ("シート名や文字も渡す" if document["disclosure"] == "full" else "シート名や文字を伏せる"))
+                print("取得時のAIに渡す範囲　" + ("シート名や文字も共有する" if document["disclosure"] == "full" else "シート名や文字を伏せる"))
             print(render_overview(spreadsheet, document.get("extracted_at_utc"), document.get("unfollowed_import_ids", [])))
         return 0
     by_name = {sheet.get("name"): sheet for sheet in sheets if isinstance(sheet, dict)}

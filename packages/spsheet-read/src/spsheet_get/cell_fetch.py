@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import math
 
-from .cell_selection import MAX_COLUMN, MAX_FETCH_CELLS, Candidate, CellRange, SheetInfo, cell
-from .grid_read import GridReadSpec, grid_cells, metadata_sheets, sheet_id, validate_grid_response
+from spsheet_core.access_scopes import parse_tabs
+
+from .cell_selection import MAX_FETCH_CELLS, Candidate, CellRange, SheetInfo, cell
+from .grid_read import GridReadSpec, grid_cells, sheet_id, validate_grid_response
 
 FIELDS = (
     "spreadsheetId,sheets(properties(sheetId,title,sheetType),data(startRow,startColumn,rowData(values("
@@ -83,23 +85,9 @@ def fetch_candidates(client, spreadsheet_id: str, requested: CellRange, *, expec
 
 
 def _sheets_from_response(response: dict, spreadsheet_id: str) -> list[SheetInfo]:
-    sheets = []
-    for item in metadata_sheets(response, spreadsheet_id):
-        props = item["properties"]
-        title = props["title"]
-        grid = props.get("gridProperties") or {}
-        rows, cols = grid.get("rowCount", 0), grid.get("columnCount", 0)
-        if type(rows) is not int or type(cols) is not int or rows < 1 or not 1 <= cols <= MAX_COLUMN:
-            rows = cols = 0
-        sheets.append(SheetInfo(
-            title=title,
-            rows=rows,
-            cols=cols,
-            hidden=bool(props.get("hidden", False)),
-            has_grid=props.get("sheetType") == "GRID" and rows > 0,
-            id=sheet_id(props),
-        ))
-    return sheets
+    return [SheetInfo(title=tab["name"], rows=tab["rows"], cols=tab["columns"],
+                      hidden=tab["hidden"], has_grid=tab["has_grid"], id=tab["id"])
+            for tab in parse_tabs(response, spreadsheet_id)]
 
 
 def fetch_book_sheets(client, spreadsheet_id: str) -> tuple[str, list[SheetInfo]]:

@@ -4,6 +4,8 @@ import argparse
 import os
 import sys
 
+from spsheet_core import utf8_stdio
+
 COMMANDS = {
     "project": "案件の一覧表示，新規作成，メモの作成",
     "request": "許可設定に従って取得（AIはこちらを使う）",
@@ -30,16 +32,17 @@ def read_main(argv=None) -> int:
     return main(argv, name="spsheet-read")
 
 
+def _print_help(name, stream):
+    command_help(name, f"{name} <コマンド> [オプション]", COMMANDS,
+                 f"各コマンドの説明は {name} <コマンド> --help で確認できます．").print_help(stream)
+
+
 def main(argv=None, *, name="spsheet-get") -> int:
-    for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
-            stream.reconfigure(encoding="utf-8")
-    help_parser = command_help(name, f"{name} <コマンド> [オプション]", COMMANDS,
-                               f"各コマンドの説明は {name} <コマンド> --help で確認できます．")
+    utf8_stdio()
     argv = list(sys.argv[1:] if argv is None else argv)
     command, rest = (argv[0], argv[1:]) if argv else (None, [])
     if command in (None, "-h", "--help"):
-        help_parser.print_help(sys.stdout if command else sys.stderr)
+        _print_help(name, sys.stdout if command else sys.stderr)
         return 0 if command else 2
     prog = f"{name} {command}"
     if command == "project":
@@ -74,7 +77,7 @@ def main(argv=None, *, name="spsheet-get") -> int:
         from . import dependencies
         return dependencies.main(rest, prog)
     print(f"{name}: 不明なコマンド '{command}'\n", file=sys.stderr)
-    help_parser.print_help(sys.stderr)
+    _print_help(name, sys.stderr)
     return 2
 
 

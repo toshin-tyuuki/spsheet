@@ -105,6 +105,11 @@ def fake_client(http):
     return type("Client", (), {"http_client": http})()
 
 
+def inspect_book(http, **options):
+    args = argparse.Namespace(**{"header": [], "chunk_rows": None, "include_setting_values": False, **options})
+    return s.inspect_one(fake_client(http), "abcdefghijklmnopqrstuv", args)
+
+
 class StructureTest(unittest.TestCase):
     def test_disclosure_in_saved_structure_is_the_actual_choice(self):
         from spsheet_get import check
@@ -120,8 +125,7 @@ class StructureTest(unittest.TestCase):
 
     def test_pivot_coverage_old_empty_and_unavailable(self):
         from spsheet_get import compact, redact, show, check
-        args = argparse.Namespace(header=[], chunk_rows=None, include_setting_values=False)
-        book, _ = s.inspect_one(fake_client(FakeHTTP()), "abcdefghijklmnopqrstuv", args)
+        book, _ = inspect_book(FakeHTTP())
         book.pop("_decimal_comma", None)
         doc = compact.to_v2({"spreadsheets": [book]})
         for output in (doc, redact.limited(doc)):
@@ -156,8 +160,7 @@ class StructureTest(unittest.TestCase):
                         "values": [{"summarizeFunction": "private"}]}})
                 return data
 
-        args = argparse.Namespace(header=[], chunk_rows=2, include_setting_values=False, no_formats=True)
-        book, _ = s.inspect_one(fake_client(ChunkHTTP(4)), "abcdefghijklmnopqrstuv", args)
+        book, _ = inspect_book(ChunkHTTP(4), chunk_rows=2, no_formats=True)
         book.pop("_decimal_comma", None)
         doc = compact.to_v2({"spreadsheets": [book]})
         for output in (doc, redact.limited(doc)):
@@ -188,8 +191,7 @@ class StructureTest(unittest.TestCase):
                         "values": [{"summarizeFunction": "SUM", "name": "private-canary"}]}})
                 return data
 
-        args = argparse.Namespace(header=[], chunk_rows=None, include_setting_values=False)
-        book, _ = s.inspect_one(fake_client(BadPivotHTTP()), "abcdefghijklmnopqrstuv", args)
+        book, _ = inspect_book(BadPivotHTTP())
         book.pop("_decimal_comma", None)
         doc = compact.to_v2({"spreadsheets": [book]})
         for output in (doc, redact.limited(doc)):
@@ -211,8 +213,7 @@ class StructureTest(unittest.TestCase):
                         "filterSpecs": [{"columnOffsetIndex": 2, "filterCriteria": {"visibleValues": ["private-canary"]}}]}})
                 return data
 
-        args = argparse.Namespace(header=[], chunk_rows=None, include_setting_values=False)
-        book, _ = s.inspect_one(fake_client(PivotHTTP()), "abcdefghijklmnopqrstuv", args)
+        book, _ = inspect_book(PivotHTTP())
         book.pop("_decimal_comma", None)  # extract removes the internal locale marker
         doc = compact.to_v2({"spreadsheets": [book]})
         self.assertNotIn("private-canary", str(doc))
@@ -243,8 +244,7 @@ class StructureTest(unittest.TestCase):
         self.assertIn("userEnteredFormat", s.GRID_FIELDS)
         self.assertNotIn("effectiveFormat", s.GRID_FIELDS)
         self.assertNotIn("link", s.GRID_FIELDS)
-        args = argparse.Namespace(header=[], chunk_rows=None, include_setting_values=False)
-        book, _ = s.inspect_one(fake_client(Styled()), "abcdefghijklmnopqrstuv", args)
+        book, _ = inspect_book(Styled())
         doc = compact.to_v2({"spreadsheets": [book]})
         self.assertEqual(doc["spreadsheets"][0]["sheets"][0]["cell_formats"], [{"format": fmt, "ranges": ["C1:C2"]}])
         safe = redact.limited(doc)
@@ -277,8 +277,7 @@ class StructureTest(unittest.TestCase):
 
         for mode, flag in (("limited", True), ("full", True), ("full", False)):
             http = HelpHTTP()
-            args = argparse.Namespace(header=[], chunk_rows=None, disclosure=mode, include_setting_values=flag)
-            book, _ = s.inspect_one(fake_client(http), "abcdefghijklmnopqrstuv", args)
+            book, _ = inspect_book(http, disclosure=mode, include_setting_values=flag)
             expected = mode == "full" and flag
             self.assertEqual("inputMessage" in http.fields, expected)
             self.assertEqual("private-canary" in str(book), expected)
@@ -327,17 +326,15 @@ class StructureTest(unittest.TestCase):
                         props["sheetType"] = sheet_type
                     return {"spreadsheetId": spreadsheet_id, "sheets": [{"properties": props}]}
 
-            args = argparse.Namespace(chunk_rows=None, include_setting_values=False, header=[])
-            result, _ = s.inspect_one(fake_client(MetadataHTTP()), "abcdefghijklmnopqrstuv", args)
+            result, _ = inspect_book(MetadataHTTP())
             self.assertEqual(result["sheets"][0]["grid_extraction"], expected)
             self.assertNotIn("pivot_tables", result["sheets"][0])
 
     def test_grid_response_with_different_sheet_id_is_rejected(self):
         http = GridHTTP(2)
         http.response_sheet_id = 2
-        args = argparse.Namespace(chunk_rows=None, include_setting_values=False, header=[])
         with self.assertRaisesRegex(ValueError, "identity does not match"):
-            s.inspect_one(fake_client(http), "abcdefghijklmnopqrstuv", args)
+            inspect_book(http)
 
     def test_failure_summary_reports_only_numeric_http_status(self):
         error = GridResponseError(403)
@@ -356,9 +353,7 @@ class StructureTest(unittest.TestCase):
 
     def test_formula_only_fields_and_grouping(self):
         http = FakeHTTP()
-        client = type("Client", (), {"http_client": http})()
-        args = argparse.Namespace(chunk_rows=500, include_setting_values=False, header=[])
-        result, _ = s.inspect_one(client, "abcdefghijklmnopqrstuv", args)
+        result, _ = inspect_book(http, chunk_rows=500)
         group = result["sheets"][0]["formulas"][0]
         self.assertEqual(group["count"], 2)
         self.assertEqual(group["ranges"], ["A1:A2"])
@@ -385,24 +380,19 @@ class StructureTest(unittest.TestCase):
 
     def test_explicit_formula_header(self):
         http = FakeHTTP()
-        client = type("Client", (), {"http_client": http})()
-        args = argparse.Namespace(chunk_rows=500, include_setting_values=False, header=["'明細'!A2:A2"])
-        result, _ = s.inspect_one(client, "abcdefghijklmnopqrstuv", args)
+        result, _ = inspect_book(http, chunk_rows=500, header=["'明細'!A2:A2"])
         self.assertEqual(result["headers"], [{"sheet": "明細", "cell": "A2", "value": "見出し"}])
         self.assertIn("effectiveValue(stringValue)", http.calls[-1]["fields"])
         self.assertTrue(all("effectiveValue(stringValue)" not in call["fields"] for call in http.calls[:-1]))
 
     def test_explicit_header_accepts_sheet_id_and_quotes_the_canonical_title(self):
         http = FakeHTTP()
-        client = type("Client", (), {"http_client": http})()
-        args = argparse.Namespace(chunk_rows=500, include_setting_values=False, header=["sheet_id:1!A2:A2"])
-        result, _ = s.inspect_one(client, "abcdefghijklmnopqrstuv", args)
+        result, _ = inspect_book(http, chunk_rows=500, header=["sheet_id:1!A2:A2"])
         self.assertEqual(result["headers"], [{"sheet": "明細", "cell": "A2", "value": "見出し"}])
         self.assertEqual(http.calls[-1]["ranges"], "'明細'!A2:A2")
         # An unknown sheet_id is reported the same way as an unknown title.
-        args = argparse.Namespace(chunk_rows=500, include_setting_values=False, header=["sheet_id:99!A2:A2"])
         with self.assertRaises(ValueError):
-            s.inspect_one(client, "abcdefghijklmnopqrstuv", args)
+            inspect_book(http, chunk_rows=500, header=["sheet_id:99!A2:A2"])
 
     def test_explicit_header_rejects_replaced_tab_or_shifted_range(self):
         for changes in (
@@ -421,11 +411,8 @@ class StructureTest(unittest.TestCase):
             if changes.get("shift"):
                 base["sheets"][0]["data"][0]["startRow"] = 2
             http.header_response = base
-            client = type("Client", (), {"http_client": http})()
-            args = argparse.Namespace(chunk_rows=500, include_setting_values=False,
-                                      header=["'明細'!A2:A2"])
             with self.subTest(changes=changes), self.assertRaises(ValueError):
-                s.inspect_one(client, "abcdefghijklmnopqrstuv", args)
+                inspect_book(http, chunk_rows=500, header=["'明細'!A2:A2"])
 
     def test_broken_reference_not_sheet(self):
         self.assertEqual(formula.dependencies('=IFERROR(Sheet1!A1,#REF!)')["sheets"], ["Sheet1"])
@@ -434,7 +421,7 @@ class StructureTest(unittest.TestCase):
     def test_main_writes_utf8_when_console_is_cp932(self):
         raw = io.BytesIO()
         output = io.TextIOWrapper(raw, encoding="cp932", write_through=True)
-        client = type("Client", (), {"http_client": FakeHTTP()})()
+        client = fake_client(FakeHTTP())
         with mock.patch.object(sys, "stdout", output), mock.patch.object(sys, "argv", ["structure", "abcdefghijklmnopqrstuv"]), mock.patch.object(s.google, "reader", return_value=client):
             s.main()
         self.assertEqual(json.loads(raw.getvalue().decode("utf-8"))["spreadsheets"][0]["title"], "対象")
@@ -499,9 +486,7 @@ class StructureTest(unittest.TestCase):
                     {"dataValidation": {"condition": {"values": [{"userEnteredValue": "別の値"}]}}})
             return result
         http.fetch_sheet_metadata = fetch
-        client = type("Client", (), {"http_client": http})()
-        args = argparse.Namespace(chunk_rows=500, include_setting_values=False, header=[])
-        result, _ = s.inspect_one(client, "abcdefghijklmnopqrstuv", args)
+        result, _ = inspect_book(http, chunk_rows=500)
         self.assertEqual(len(result["sheets"][0]["data_validations"]), 2)
         self.assertIn("別の値", str(result))
 
@@ -522,9 +507,7 @@ class StructureTest(unittest.TestCase):
             return result
 
         http.fetch_sheet_metadata = fetch
-        client = type("Client", (), {"http_client": http})()
-        args = argparse.Namespace(chunk_rows=500, include_setting_values=False, header=[])
-        result, _ = s.inspect_one(client, "abcdefghijklmnopqrstuv", args)
+        result, _ = inspect_book(http, chunk_rows=500)
         self.assertEqual(
             result["sheets"][0]["conditional_formats"][0]["booleanRule"]["condition"]["values"][0]["userEnteredValue"],
             "機密ではない条件値",
@@ -543,12 +526,9 @@ class StructureTest(unittest.TestCase):
 
 
 class AdaptiveGridReadTest(unittest.TestCase):
-    def args(self, chunk_rows=None):
-        return argparse.Namespace(chunk_rows=chunk_rows, include_setting_values=False, header=[])
-
     def test_default_success_reads_each_sheet_in_one_grid_call_without_missing_cells(self):
         http = GridHTTP(1201)
-        result, _ = s.inspect_one(fake_client(http), "abcdefghijklmnopqrstuv", self.args())
+        result, _ = inspect_book(http)
         grid_calls = [call for call in http.calls if call["fields"] == s.GRID_FIELDS]
         self.assertEqual([call["ranges"] for call in grid_calls], ["'明細'!1:1201"])
         formulas = result["sheets"][0]["formulas"][0]
@@ -558,13 +538,13 @@ class AdaptiveGridReadTest(unittest.TestCase):
 
     def test_sheet_title_with_apostrophe_is_escaped_once(self):
         http = GridHTTP(2, title="O'Brien")
-        s.inspect_one(fake_client(http), "abcdefghijklmnopqrstuv", self.args())
+        inspect_book(http)
         ranges = [call["ranges"] for call in http.calls if call["fields"] == s.GRID_FIELDS]
         self.assertEqual(ranges, ["'O''Brien'!1:2"])
 
     def test_503_retries_once_then_falls_back_and_keeps_all_rows(self):
         http = GridHTTP(1201, fail_large_status=503)
-        result, _ = s.inspect_one(fake_client(http), "abcdefghijklmnopqrstuv", self.args())
+        result, _ = inspect_book(http)
         ranges = [call["ranges"] for call in http.calls if call["fields"] == s.GRID_FIELDS]
         self.assertEqual(ranges, ["'明細'!1:1201", "'明細'!1:1201", "'明細'!1:500", "'明細'!501:1000", "'明細'!1001:1201"])
         self.assertEqual(result["sheets"][0]["formulas"][0]["count"], 1201)
@@ -579,14 +559,14 @@ class AdaptiveGridReadTest(unittest.TestCase):
                 return super().fetch_sheet_metadata(spreadsheet_id, params)
 
         http = TimeoutHTTP(1201)
-        result, _ = s.inspect_one(fake_client(http), "abcdefghijklmnopqrstuv", self.args())
+        result, _ = inspect_book(http)
         ranges = [call["ranges"] for call in http.calls if call["fields"] == s.GRID_FIELDS]
         self.assertEqual(ranges, ["'明細'!1:1201", "'明細'!1:500", "'明細'!501:1000", "'明細'!1001:1201"])
         self.assertEqual(result["sheets"][0]["formulas"][0]["count"], 1201)
 
     def test_504_falls_back_without_repeating_the_timed_out_request(self):
         http = GridHTTP(1201, fail_large_status=504)
-        result, _ = s.inspect_one(fake_client(http), "abcdefghijklmnopqrstuv", self.args())
+        result, _ = inspect_book(http)
         ranges = [call["ranges"] for call in http.calls if call["fields"] == s.GRID_FIELDS]
         self.assertEqual(ranges, ["'明細'!1:1201", "'明細'!1:500", "'明細'!501:1000", "'明細'!1001:1201"])
         self.assertEqual(result["sheets"][0]["formulas"][0]["count"], 1201)
@@ -594,7 +574,7 @@ class AdaptiveGridReadTest(unittest.TestCase):
     def test_fallback_failure_is_not_hidden(self):
         http = GridHTTP(1201, fail_large_status=503, fail_chunk=(501, 1000))
         with self.assertRaises(GridResponseError) as raised:
-            s.inspect_one(fake_client(http), "abcdefghijklmnopqrstuv", self.args())
+            inspect_book(http)
         self.assertEqual(raised.exception.response.status_code, 503)
         self.assertEqual(
             [call["ranges"] for call in http.calls if call["fields"] == s.GRID_FIELDS][-2:],
@@ -606,14 +586,14 @@ class AdaptiveGridReadTest(unittest.TestCase):
             with self.subTest(status=status):
                 http = GridHTTP(1201, fail_large_status=status)
                 with self.assertRaises(GridResponseError):
-                    s.inspect_one(fake_client(http), "abcdefghijklmnopqrstuv", self.args())
+                    inspect_book(http)
                 self.assertEqual(
                     len([call for call in http.calls if call["fields"] == s.GRID_FIELDS]), 1
                 )
 
     def test_explicit_chunk_rows_are_used_from_the_first_request(self):
         http = GridHTTP(1201)
-        result, _ = s.inspect_one(fake_client(http), "abcdefghijklmnopqrstuv", self.args(400))
+        result, _ = inspect_book(http, chunk_rows=400)
         ranges = [call["ranges"] for call in http.calls if call["fields"] == s.GRID_FIELDS]
         self.assertEqual(ranges, ["'明細'!1:400", "'明細'!401:800", "'明細'!801:1200", "'明細'!1201:1201"])
         self.assertEqual(result["sheets"][0]["formulas"][0]["count"], 1201)

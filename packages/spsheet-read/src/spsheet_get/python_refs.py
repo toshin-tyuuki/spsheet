@@ -36,7 +36,9 @@ from __future__ import annotations
 import ast
 import re
 
-from .cell_selection import parse_range
+from spsheet_core import unquote_sheet
+
+from .cell_selection import parse_range, split_quoted_ranges
 
 _SENSITIVE = re.compile(
     r"(?i)token|secret|passw|pwd|credential|api[-_]?key|apikey|private[-_]?key"
@@ -72,31 +74,6 @@ def _inorder(node):
         current = stack.pop()
         yield current
         stack.extend(reversed(list(ast.iter_child_nodes(current))))
-
-
-def _split_range_text(text):
-    """Split comma-separated ranges, ignoring commas inside quoted sheet names."""
-    parts = []
-    buf = []
-    in_quote = False
-    index = 0
-    while index < len(text):
-        char = text[index]
-        if char == "'":
-            buf.append(char)
-            if in_quote and index + 1 < len(text) and text[index + 1] == "'":
-                buf.append(text[index + 1])
-                index += 2
-                continue
-            in_quote = not in_quote
-        elif char == "," and not in_quote:
-            parts.append("".join(buf))
-            buf = []
-        else:
-            buf.append(char)
-        index += 1
-    parts.append("".join(buf))
-    return parts
 
 
 class _Analyzer:
@@ -369,7 +346,7 @@ class _Analyzer:
                 expanded.append(None)
             else:
                 expanded.extend(piece.strip() or None
-                                  for piece in _split_range_text(item))
+                                  for piece in split_quoted_ranges(item))
         return expanded
 
     def chain(self, node, depth=0):
@@ -754,14 +731,13 @@ class _Analyzer:
             pass
         # Fallback for a comma-separated batch text: the tab is taken from
         # the first range, ignoring commas inside quoted sheet names.
-        first = _split_range_text(value)[0].strip()
+        first = split_quoted_ranges(value)[0].strip()
         try:
             return parse_range(first, max_cells=None).sheet or None
         except ValueError:
             prefix = first.rsplit("!", 1)[0].strip() if "!" in first else ""
-            if len(prefix) >= 2 and prefix.startswith("'") and prefix.endswith("'"):
-                prefix = prefix[1:-1].replace("''", "'")
-            return prefix or None
+            unquoted = unquote_sheet(prefix)
+            return (unquoted if unquoted is not None else prefix) or None
 
     def scan(self):
         results = []

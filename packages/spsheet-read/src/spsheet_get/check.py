@@ -13,6 +13,8 @@ import argparse
 import sys
 from pathlib import Path
 
+from spsheet_core import utf8_stdio
+
 from . import review_output
 
 
@@ -36,7 +38,10 @@ def _has_setting_values(document) -> bool:
 
 def reasons_not_default(document) -> list[str]:
     """Why the document is not a default structure output (empty list: it is one)."""
-    report = review_output.collect(document)  # ValueError if it is not a structure output
+    # Only the unknown findings are read here, so no sheet text is listed
+    # and no formula is parsed; every unknown/format check still runs.
+    # ValueError if it is not a structure output.
+    report = review_output.collect(document, unknown_only=True)
     reasons = []
     if len(document["spreadsheets"]) != 1 or "failed_imports" in document:
         reasons.append("複数の文書を含む（参照先をたどった出力）")
@@ -52,8 +57,7 @@ def reasons_not_default(document) -> list[str]:
 
 
 def main(argv=None, prog=None) -> int:
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8")
+    utf8_stdio(stderr=False)
     parser = argparse.ArgumentParser(
         prog=prog,
         description="JSONが構造の既定出力かどうかを1行で表示します．ファイルの内容は表示しません．",

@@ -10,11 +10,10 @@ import unicodedata
 from collections.abc import Mapping
 from types import MappingProxyType
 
-from spsheet_core import column_number, extract_id
+from spsheet_core import CELL_RE as _CELL_RE, column_number, extract_id, json_bytes
 from .syntax import Analysis, indirect_sheet, parse, sheet_title
 
 MAX_FORMULA_CHARS = 10_000
-_CELL_RE = re.compile(r"(?P<col_abs>\$?)(?P<col>[A-Za-z]{1,3})(?P<row_abs>\$?)(?P<row>[1-9][0-9]*)")
 
 # Google's own function names: shown as is when disclosure is limited, and resolved by dependency analysis.
 BUILTINS = frozenset(
@@ -120,8 +119,8 @@ def workbook_catalog(meta) -> WorkbookCatalog:
         if isinstance(range_id, str) and range_id and (sid is None or type(sid) is int):
             named_ranges.append((item["name"], range_id, sid))
     sheets, named_ranges, tables = tuple(sheets), tuple(named_ranges), tuple(tables)
-    version = hashlib.sha256(json.dumps([sheets, named_ranges, tables], ensure_ascii=False,
-                                        separators=(",", ":")).encode("utf-8")).hexdigest()
+    version = hashlib.sha256(json_bytes([sheets, named_ranges, tables],
+                                        separators=(",", ":"))).hexdigest()
     return WorkbookCatalog(sheets, named_ranges, tables, version)
 
 
@@ -217,6 +216,23 @@ def _normalize_cell(match: re.Match[str], row: int, col: int) -> str:
     return row_part + col_part
 
 
+def _normalize_token(token, row, col, bound, *, _match=None):
+    """Return the coordinate-relative spelling of one token, or None if unchanged."""
+    if token.type == "CELL":
+        match = _match if _match is not None else _CELL_RE.fullmatch(token)
+        if match is None:
+            raise ValueError("unrecognized cell reference")
+        return _normalize_cell(match, row, col)
+    if token.type in {"COL", "COL_START", "ROW", "ROW_START"} and token.start_pos not in bound:
+        label = token.lstrip("$")
+        if token.type.startswith("COL"):
+            axis, value, origin = "C", column_number(label), col
+        else:
+            axis, value, origin = "R", int(label), row
+        return f"{axis}{value}" if token.startswith("$") else f"{axis}[{value-origin}]"
+    return None
+
+
 def _normalize_analysis(formula, analysis, row, col):
     if row < 1 or col < 1:
         raise ValueError("row and col must be positive 1-based coordinates")
@@ -226,16 +242,8 @@ def _normalize_analysis(formula, analysis, row, col):
     out = []
     cursor = 0
     for token in analysis.tokens:
-        if token.type == "CELL":
-            replacement = _normalize_cell(_CELL_RE.fullmatch(token), row, col)
-        elif token.type in {"COL", "COL_START", "ROW", "ROW_START"} and token.start_pos not in bound:
-            label = token.lstrip("$")
-            if token.type.startswith("COL"):
-                axis, value, origin = "C", column_number(label), col
-            else:
-                axis, value, origin = "R", int(label), row
-            replacement = f"{axis}{value}" if token.startswith("$") else f"{axis}[{value-origin}]"
-        else:
+        replacement = _normalize_token(token, row, col, bound)
+        if replacement is None:
             continue
         out.extend((formula[cursor:token.start_pos], replacement))
         cursor = token.end_pos
@@ -369,9 +377,9 @@ def bind(source, row=1, col=1, *, sheet_id=None, names=None,
     prior_reference_identity = None
     call_resolutions = {}
     calls = {token.start_pos: (token, args) for token, args in analysis.calls}
-    # Assemble the normalized form during this same token walk (the rules are
-    # exactly _normalize_analysis's); a second walk would only repeat the
-    # CELL matches and column computations already done here.
+    # Assemble the normalized form during this same token walk using the
+    # standalone normalizer's single-token replacement rule; a second walk
+    # would only repeat the CELL matches and column computations already done here.
     bound = dict(analysis.bindings)
     normalized_parts = []
     normalized_cursor = 0
@@ -390,20 +398,11 @@ def bind(source, row=1, col=1, *, sheet_id=None, names=None,
         start, end = token.start_pos, token.end_pos
         cell_match = _CELL_RE.fullmatch(token) if token.type == "CELL" else None
         replacement = None
-        if normalized_dead:
-            pass
-        elif token.type == "CELL":
-            if cell_match is None:
+        if not normalized_dead:
+            if token.type == "CELL" and cell_match is None:
                 normalized_failed = True
             else:
-                replacement = _normalize_cell(cell_match, row, col)
-        elif token.type in {"COL", "COL_START", "ROW", "ROW_START"} and start not in bound:
-            label = token.lstrip("$")
-            if token.type.startswith("COL"):
-                axis, value, origin = "C", column_number(label), col
-            else:
-                axis, value, origin = "R", int(label), row
-            replacement = f"{axis}{value}" if token.startswith("$") else f"{axis}[{value-origin}]"
+                replacement = _normalize_token(token, row, col, bound, _match=cell_match)
         if replacement is not None:
             normalized_parts.append(source[normalized_cursor:start])
             normalized_parts.append(replacement)

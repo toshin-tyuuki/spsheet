@@ -6,6 +6,8 @@ import re
 
 from lark import Lark, Token, Tree, UnexpectedInput
 
+from spsheet_core import quote_sheet, unquote_sheet
+
 
 @lru_cache(maxsize=2)
 def parser(decimal_comma=False):
@@ -52,7 +54,8 @@ SHEET_PREFIX = re.compile(r"(?:'(?:[^']|''){1,100}'|[\w.]{1,100})!")
 
 def sheet_title(token):
     title = token[:-1]
-    return title[1:-1].replace("''", "'") if title.startswith("'") else title
+    unquoted = unquote_sheet(title)
+    return unquoted if unquoted is not None else title
 
 
 def parse_sheet_prefix(token):
@@ -64,7 +67,7 @@ def parse_sheet_prefix(token):
 
 def format_sheet_prefix(title, quoted=False):
     """Format a sheet title as '<sheet>!', preserving single quotes when requested."""
-    return f"'{title.replace(chr(39), chr(39) * 2)}'!" if quoted else f"{title}!"
+    return f"{quote_sheet(title)}!" if quoted else f"{title}!"
 
 
 def _inspect(root):
