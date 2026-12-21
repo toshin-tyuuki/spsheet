@@ -281,6 +281,34 @@
       "range": "DimensionRange",
       "depth": "integer",
       "collapsed": "boolean"
+    },
+    "DimensionRange": {
+      "sheetId": "integer",
+      "dimension": "string",
+      "startIndex": "integer",
+      "endIndex": "integer"
+    },
+    "BandedRange": {
+      "bandedRangeId": "integer",
+      "range": "GridRange",
+      "rowProperties": "BandingProperties",
+      "columnProperties": "BandingProperties"
+    },
+    "BandingProperties": {
+      "headerColorStyle": "ColorStyle",
+      "firstBandColorStyle": "ColorStyle",
+      "secondBandColorStyle": "ColorStyle",
+      "footerColorStyle": "ColorStyle"
+    },
+    "ColorStyle": {
+      "rgbColor": "Color",
+      "themeColor": "string"
+    },
+    "Color": {
+      "red": "number",
+      "green": "number",
+      "blue": "number",
+      "alpha": "number"
     }
   }
 }

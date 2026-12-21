@@ -171,7 +171,7 @@ class ChartsAndBandingTest(unittest.TestCase):
                                "series": [{"series": data(1)}]}},
                 "position": {"overlayPosition": {"anchorCell": {"sheetId": 0, "rowIndex": 0,
                                                                  "columnIndex": 3}}}}],
-            "banded_ranges": [{"bandedRangeId": "b1",
+            "banded_ranges": [{"bandedRangeId": 42,
                               "range": {"sheetId": 0, "startRowIndex": 0, "endRowIndex": 20,
                                         "startColumnIndex": 0, "endColumnIndex": 6},
                               "rowProperties": {"firstBandColorStyle": {"rgbColor": {"red": 1}},
@@ -184,7 +184,7 @@ class ChartsAndBandingTest(unittest.TestCase):
             "chart_id": 7, "title": "売上推移", "subtitle": "月次", "kind": "COLUMN",
             "domain_axis_titles": ["月"],
             "sources": ["'名簿'!A1:A11", "'名簿'!B1:B11"], "anchor": "'名簿'!D1"}])
-        self.assertEqual(sheet["banded_ranges"][0]["banded_range_id"], "b1")
+        self.assertEqual(sheet["banded_ranges"][0]["banded_range_id"], 42)
         self.assertEqual(sheet["banded_ranges"][0]["range"], "'名簿'!A1:F20")
         self.assertEqual(sheet["banded_ranges"][0]["row_properties"]
                          ["secondBandColorStyle"], {"themeColor": "ACCENT1"})

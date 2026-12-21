@@ -215,7 +215,7 @@ class RedactStructureTest(unittest.TestCase):
                                     "domain_axis_titles": ["秘密軸"],
                                     "sources": ["'秘密シート'!A1:A11"],
                                     "anchor": "'秘密シート'!D1"}],
-                        "banded_ranges": [{"banded_range_id": "b1",
+                        "banded_ranges": [{"banded_range_id": 42,
                                            "range": "'秘密シート'!A1:F20",
                                            "row_properties": {
                                                "firstBandColorStyle": {"rgbColor": {"red": 1}},

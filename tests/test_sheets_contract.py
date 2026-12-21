@@ -67,12 +67,17 @@ def ack(request):
     if "addChart" in request:
         return {"addChart": {"chart": dict(request["addChart"]["chart"], chartId=7)}}
     if "addBanding" in request:
+        # bandedRangeId is an integer; 0 is a valid ID.
         return {"addBanding": {"bandedRange": dict(request["addBanding"]["bandedRange"],
-                                                   bandedRangeId="b1")}}
-    if "updateBanding" in request:
-        return {"updateBanding": {"bandedRange": request["updateBanding"]["bandedRange"]}}
-    if "deleteBanding" in request:
-        return {"deleteBanding": {"bandedRangeId": request["deleteBanding"]["bandedRangeId"]}}
+                                                   bandedRangeId=0)}}
+    if "addDimensionGroup" in request:
+        return {"addDimensionGroup": {"dimensionGroups": [
+            {"range": request["addDimensionGroup"]["range"], "depth": 1}]}}
+    if "deleteDimensionGroup" in request:
+        # Deleting the last group omits the now-empty dimensionGroups field.
+        return {"deleteDimensionGroup": {}}
+    # updateBanding, deleteBanding, updateDimensionGroup and the other
+    # empty-response operations reply with {} (handled by the fallthrough).
     if "deleteConditionalFormatRule" in request:
         return {"deleteConditionalFormatRule": {"rule": {
             "ranges": [{"sheetId": 0}],
@@ -167,6 +172,8 @@ class SheetsContract(unittest.TestCase):
                                               "userEnteredFormat.borders.bottom"]),
                  "updateSheetProperties": ("SheetProperties", ["title"]),
                  "updateNamedRange": ("NamedRange", ["range"]),
+                 "updateDimensionProperties": ("DimensionProperties", ["pixelSize"]),
+                 "updateDimensionGroup": ("DimensionGroup", ["collapsed"]),
                  # Rooted at OverlayPosition (the newPosition value): only
                  # the specified parts are updated.
                  "updateEmbeddedObjectPosition": ("OverlayPosition",
@@ -204,11 +211,15 @@ class SheetsContract(unittest.TestCase):
             "updateSpreadsheetProperties": plan(op("spreadsheetProperties", locale="en_US", timeZone="UTC")),
             "updateCells#textFormatRuns": plan(op("textFormatRuns", range="A1", runs=[
                 {"startIndex": 0, "style": {"bold": True}}])),
+            "updateDimensionProperties": plan(op("dimension", axis="COLUMNS", start=2, count=1, size=120)),
+            "autoResizeDimensions": plan(op("dimension", axis="ROWS", start=2, count=2)),
+            "mergeCells": plan(op("merge", range="A1:B2", mode="MERGE_ALL")),
+            "unmergeCells": plan(op("unmerge", range="A1:B2")),
             "addBanding": plan(op("bandingAdd", range="A1:B3", firstBandColor="#ffffff",
                                   secondBandColor="#eeeeee")),
-            "updateBanding": plan(op("bandingUpdate", id="b1", range="A1:B3",
+            "updateBanding": plan(op("bandingUpdate", id=42, range="A1:B3",
                                      firstBandColor="#ffffff", secondBandColor="#eeeeee")),
-            "deleteBanding": plan(op("bandingDelete", id="b1")),
+            "deleteBanding": plan(op("bandingDelete", id=42)),
             "addDimensionGroup": plan(op("groupAdd", axis="ROWS", start=2, count=2)),
             "updateDimensionGroup": plan(op("groupUpdate", axis="ROWS", start=2, count=2,
                                             collapsed=True)),
@@ -250,19 +261,33 @@ class SheetsContract(unittest.TestCase):
                             "series": [{"series": chart_source(1)}]}}}]
                 if kinds in ("updateBanding", "deleteBanding"):
                     meta["sheets"][0]["bandedRanges"] = [{
-                        "bandedRangeId": "b1",
+                        "bandedRangeId": 42,
                         "range": {"sheetId": 0, "startRowIndex": 0, "endRowIndex": 3,
                                   "startColumnIndex": 0, "endColumnIndex": 2}}]
+                if kinds == "unmergeCells":
+                    meta["sheets"][0]["merges"] = [{
+                        "sheetId": 0, "startRowIndex": 0, "endRowIndex": 2,
+                        "startColumnIndex": 0, "endColumnIndex": 2}]
                 if kinds in ("updateDimensionGroup", "deleteDimensionGroup"):
                     meta["sheets"][0]["rowGroups"] = [{
                         "range": {"sheetId": 0, "dimension": "ROWS", "startIndex": 1, "endIndex": 3},
-                        "collapsed": False}]
+                        "depth": 1, "collapsed": False}]
                 pivot_ranged = None
                 if kinds == "updateCells#textFormatRuns":
                     pivot_ranged = {"spreadsheetId": SID, "sheets": [{
                         "properties": {"sheetId": 0, "title": "明細", "sheetType": "GRID"},
                         "data": [{"rowData": [{"values": [
                             {"userEnteredValue": {"stringValue": "合成"}}]}]}]}]}
+                if kinds == "updateDimensionProperties":
+                    pivot_ranged = {"spreadsheetId": SID, "sheets": [{
+                        "properties": {"sheetId": 0, "title": "明細", "sheetType": "GRID"},
+                        "data": [{"startRow": 0, "startColumn": 1,
+                                  "columnMetadata": [{"pixelSize": 100}]}]}]}
+                if kinds == "autoResizeDimensions":
+                    pivot_ranged = {"spreadsheetId": SID, "sheets": [{
+                        "properties": {"sheetId": 0, "title": "明細", "sheetType": "GRID"},
+                        "data": [{"startRow": 1, "startColumn": 0,
+                                  "rowMetadata": [{"pixelSize": 21}, {"pixelSize": 21}]}]}]}
                 if kinds == "updateCells#pivotUpdate":
                     meta["sheets"].append({"properties": {"sheetId": 1, "title": "集計",
                                                           "sheetType": "GRID",
@@ -345,16 +370,91 @@ class SheetsContract(unittest.TestCase):
         self.assertIsInstance(google.NO_RESPONSE, frozenset)
         # updateEmbeddedObjectPosition replies with a position, not nothing.
         self.assertNotIn("updateEmbeddedObjectPosition", google.NO_RESPONSE)
+        # add/deleteDimensionGroup reply with dimensionGroups, not nothing.
+        self.assertNotIn("addDimensionGroup", google.NO_RESPONSE)
+        self.assertNotIn("deleteDimensionGroup", google.NO_RESPONSE)
         for request_type in ("updateBorders", "deleteSheet", "updateSheetProperties", "appendDimension",
                              "insertDimension", "deleteDimension", "moveDimension", "sortRange",
                              "appendCells", "updateCells", "repeatCell", "addConditionalFormatRule",
                              "setDataValidation", "updateNamedRange", "deleteNamedRange",
-                             "updateChartSpec", "deleteEmbeddedObject", "addDimensionGroup",
-                             "deleteDimensionGroup", "updateDimensionGroup",
+                             "updateChartSpec", "deleteEmbeddedObject",
+                             "updateDimensionProperties", "autoResizeDimensions", "mergeCells",
+                             "unmergeCells", "updateBanding", "deleteBanding", "updateDimensionGroup",
                              "updateSpreadsheetProperties"):
             self.assertIn(request_type, google.NO_RESPONSE)
             self.assertTrue(google._matches_batch_reply({request_type: {}}, {}))
         self.assertFalse(google._matches_batch_reply({"unknown": {}}, {}))
+
+    def test_banding_and_dimension_group_ack_shapes(self):
+        matches = google._matches_batch_reply
+        dim = {"sheetId": 0, "dimension": "ROWS", "startIndex": 1, "endIndex": 3}
+        group = {"range": dim, "depth": 1}
+        add_group = {"addDimensionGroup": {"range": dim}}
+        delete_group = {"deleteDimensionGroup": {"range": dim}}
+        # Zero-valued range fields may be omitted, as may collapsed=false.
+        defaulted = {"range": {"dimension": "ROWS", "endIndex": 3}, "depth": 1}
+        for reply in ({"addDimensionGroup": {"dimensionGroups": [group]}},
+                      {"addDimensionGroup": {"dimensionGroups": [group, group]}},
+                      {"addDimensionGroup": {"dimensionGroups": [defaulted]}},
+                      {"addDimensionGroup": {"dimensionGroups": [
+                          dict(group, range=dict(dim, sheetId=0, startIndex=0),
+                               collapsed=True)]}}):
+            self.assertTrue(matches(add_group, reply), reply)
+        bad_groups = [
+            {"junk": 1}, {}, 1, {"depth": 1}, {"range": dim},
+            dict(group, depth=0), dict(group, depth=True), dict(group, depth="1"),
+            dict(group, collapsed=1), dict(group, extra={}),
+            {"range": dict(dim, dimension="DIMENSION_UNSPECIFIED"), "depth": 1},
+            {"range": dict(dim, sheetId=True), "depth": 1},
+            {"range": dict(dim, startIndex=-1), "depth": 1},
+            {"range": {"sheetId": 0, "dimension": "ROWS", "startIndex": 1}, "depth": 1},
+            {"range": dict(dim, endIndex=1), "depth": 1},
+            {"range": dict(dim, extra=1), "depth": 1},
+        ]
+        for reply in ({}, {"addDimensionGroup": {}}, {"dimensionGroups": [group]},
+                      {"addDimensionGroup": {"dimensionGroups": None}},
+                      {"addDimensionGroup": {"dimensionGroups": []}},
+                      {"addDimensionGroup": {"dimensionGroups": [group], "extra": {}}},
+                      {"addDimensionGroup": {"dimensionGroups": [group]},
+                       "deleteDimensionGroup": {"dimensionGroups": [group]}},
+                      *({"addDimensionGroup": {"dimensionGroups": [bad]}}
+                        for bad in bad_groups)):
+            self.assertFalse(matches(add_group, reply), reply)
+        # Deleting the last group may omit the empty dimensionGroups field,
+        # and deleting one of several returns the remaining groups. An
+        # explicit null is not that omission.
+        for reply in ({"deleteDimensionGroup": {}},
+                      {"deleteDimensionGroup": {"dimensionGroups": []}},
+                      {"deleteDimensionGroup": {"dimensionGroups": [group]}},
+                      {"deleteDimensionGroup": {"dimensionGroups": [defaulted]}}):
+            self.assertTrue(matches(delete_group, reply), reply)
+        for reply in ({}, {"dimensionGroups": []},
+                      {"deleteDimensionGroup": {"dimensionGroups": None}},
+                      {"deleteDimensionGroup": {"dimensionGroups": "none"}},
+                      {"deleteDimensionGroup": {"dimensionGroups": [{}]}},
+                      {"deleteDimensionGroup": {"dimensionGroups": [{"junk": 1}]}},
+                      {"deleteDimensionGroup": {"bogus": []}}):
+            self.assertFalse(matches(delete_group, reply), reply)
+
+        add_banding = {"addBanding": {"bandedRange": {"range": {"sheetId": 0}}}}
+        for banded_id in (0, 42):
+            self.assertTrue(matches(add_banding, {"addBanding": {"bandedRange": {
+                "bandedRangeId": banded_id, "range": {"sheetId": 0}}}}), banded_id)
+        for reply in ({}, {"addBanding": {}}, {"addBanding": {"bandedRange": {}}},
+                      {"addBanding": {"bandedRange": {"bandedRangeId": True}}},
+                      {"addBanding": {"bandedRange": {"bandedRangeId": "42"}}},
+                      {"addBanding": {"bandedRange": {"bandedRangeId": 42}, "extra": {}}},
+                      {"bandedRange": {"bandedRangeId": 42}}):
+            self.assertFalse(matches(add_banding, reply), reply)
+
+        # These operations reply with an empty object only.
+        for request_type in ("updateDimensionProperties", "autoResizeDimensions", "mergeCells",
+                             "unmergeCells", "updateBanding", "deleteBanding", "updateDimensionGroup"):
+            request = {request_type: {}}
+            self.assertTrue(matches(request, {}), request_type)
+            for reply in ({request_type: {}}, {request_type: {"bandedRangeId": 42}},
+                          {"addChart": {"chart": {"chartId": 7}}}):
+                self.assertFalse(matches(request, reply), (request_type, reply))
 
     def test_duplicate_sheet_ack_must_match_requested_identity(self):
         request = {"duplicateSheet": {"sourceSheetId": 4, "newSheetId": 98,

@@ -143,7 +143,7 @@ class MergedPivotReauditTest(unittest.TestCase):
                 self.assertEqual(merged["rows"][0]["showTotals"], True)
                 self.assertNotIn("消える分類の設定は保持されません", notes)
 
-    def test_missing_value_offset_stops_except_formula_values(self):
+    def test_missing_value_offset_and_unpreserved_formula_values_stop(self):
         for value in ({"summarizeFunction": "SUM", "name": "合計",
                        "calculatedDisplayType": "PERCENT_OF_ROW_TOTAL"},
                       {"sourceColumnOffset": "2", "summarizeFunction": "SUM",
@@ -154,17 +154,23 @@ class MergedPivotReauditTest(unittest.TestCase):
                 self.assertManualReview(old_pivot(values=[value]), new_pivot())
 
         # A calculated (formula) value has no column to remap and the
-        # proposal cannot express it: it is dropped with a note, not a stop.
-        formula_old = old_pivot(values=[{
-            "summarizeFunction": "CUSTOM", "name": "計算", "formula": "=C2*2",
-            "calculatedDisplayType": "PERCENT_OF_ROW_TOTAL"}])
-        merged, notes = _merged_pivot_table(formula_old, new_pivot())
-        self.assertNotIn("calculatedDisplayType", merged["values"][0])
-        self.assertIn("消える集計の設定は保持されません", notes)
-        plain_formula = old_pivot(values=[{
-            "summarizeFunction": "CUSTOM", "name": "計算", "formula": "=C2*2"}])
-        _merged, notes = _merged_pivot_table(plain_formula, new_pivot())
-        self.assertNotIn("消える集計の設定は保持されません", notes)
+        # proposal cannot express it: dropping it must stop for manual
+        # review instead of vanishing silently (plain) or behind a note
+        # about display settings (with calculatedDisplayType).
+        for value in ({"summarizeFunction": "CUSTOM", "name": "計算", "formula": "=C2*2",
+                       "calculatedDisplayType": "PERCENT_OF_ROW_TOTAL"},
+                      {"summarizeFunction": "CUSTOM", "name": "計算", "formula": "=C2*2"}):
+            with self.subTest(formula_value=value):
+                self.assertManualReview(old_pivot(values=[value]), new_pivot())
+        # A formula value a new definition does carry over is preserved.
+        kept_old = old_pivot(values=[{
+            "sourceColumnOffset": 2, "summarizeFunction": "CUSTOM", "name": "計算",
+            "formula": "=C2*2"}])
+        kept_new = new_pivot(values=[{
+            "sourceColumnOffset": 2, "summarizeFunction": "CUSTOM", "name": "計算",
+            "formula": "=C2*2"}])
+        merged, _notes = _merged_pivot_table(kept_old, kept_new)
+        self.assertEqual(merged["values"][0]["formula"], "=C2*2")
 
     def test_criteria_type_abnormalities_are_rejected(self):
         for criteria in (["x"], "x", 1, True,

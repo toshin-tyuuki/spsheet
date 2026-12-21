@@ -985,6 +985,34 @@ class Stage1OperationsTest(unittest.TestCase):
             plan(ADD, op("merge", "入力", range="A1:C1", mode="MERGE_ROWS"),
                  op("write", "入力", range="B1", values=[[1]]))
 
+    def test_new_tab_merge_protects_each_anchor_in_both_orders(self):
+        for mode, anchor, lost in (("MERGE_ROWS", "A2", "B2"),
+                                   ("MERGE_COLUMNS", "B1", "B2"),
+                                   ("MERGE_ALL", "A1", "A2")):
+            merge = op("merge", "入力", range="A1:B2", mode=mode)
+            for kind, args in (("write", dict(values=[[1]])), ("note", dict(text="記録"))):
+                safe = op(kind, "入力", range=anchor, **args)
+                unsafe = op(kind, "入力", range=lost, **args)
+                with self.subTest(mode=mode, kind=kind):
+                    compile_changes(plan(ADD, merge, safe))
+                    compile_changes(plan(ADD, safe, merge))
+                    for pair in ((merge, unsafe), (unsafe, merge)):
+                        with self.assertRaises(ReviewError):
+                            compile_changes(plan(ADD, *pair))
+
+    def test_directional_merge_keeps_each_row_or_column_anchor(self):
+        for mode, kept, lost in (("MERGE_ROWS", (1, 0), (0, 1)),
+                                 ("MERGE_COLUMNS", (0, 1), (1, 0))):
+            proposal = plan(op("merge", range="A1:B2", mode=mode))
+            for (row, col), expected in ((kept, False), (lost, True)):
+                data = self.ranged([{}, {}])
+                rows = [{"values": [{}, {}]} for _ in range(2)]
+                rows[row]["values"][col] = {"note": "確認"}
+                data["sheets"][0]["data"][0]["rowData"] = rows
+                http = Mock()
+                http.fetch_sheet_metadata.side_effect = [metadata(), data]
+                self.assertEqual(bool(cli.target(http, proposal).batch.merge_losses), expected)
+
     def test_merge_loss_is_a_deletion_only_when_a_value_is_lost(self):
         proposal = plan(op("merge", range="A1:C1", mode="MERGE_ROWS"))
 
@@ -1018,15 +1046,15 @@ class Stage1OperationsTest(unittest.TestCase):
         meta = metadata()
         size = plan(op("dimension", axis="COLUMNS", start=3, count=1, size=180))
         request = compile_changes(size, meta).requests[0]["updateDimensionProperties"]
-        self.assertEqual(request["dimensionProperties"], {"pixelSize": 180})
+        self.assertEqual(request["properties"], {"pixelSize": 180})
         self.assertEqual(request["fields"], "pixelSize")
         self.assertEqual(request["range"], dict(sheetId=0, dimension="COLUMNS", startIndex=2, endIndex=3))
         hidden = plan(op("dimension", axis="ROWS", start=5, count=4, hidden=True))
         request = compile_changes(hidden, meta).requests[0]["updateDimensionProperties"]
-        self.assertEqual(request["dimensionProperties"], {"hiddenByUser": True})
+        self.assertEqual(request["properties"], {"hiddenByUser": True})
         auto = plan(op("dimension", axis="COLUMNS", start=2, count=2))
         self.assertEqual(compile_changes(auto, meta).requests[0]["autoResizeDimensions"]["dimensions"],
-                         [dict(sheetId=0, dimension="COLUMNS", startIndex=1, endIndex=3)])
+                         dict(sheetId=0, dimension="COLUMNS", startIndex=1, endIndex=3))
         self.assertIn("列 C の幅 180 px", compile_changes(size, meta).lines[0])
         self.assertIn("行 5〜8 を非表示にする", compile_changes(hidden, meta).lines[0])
         self.assertEqual(engine.classify(size, set()), ({"edit"}, True))
@@ -1132,7 +1160,7 @@ class Stage2ObjectsTest(unittest.TestCase):
             "position": {"overlayPosition": {"anchorCell": {"sheetId": 0, "rowIndex": 0, "columnIndex": 3},
                                              "offsetXPixels": 12, "offsetYPixels": 34,
                                              "widthPixels": 600, "heightPixels": 400}}}]
-        sheet["bandedRanges"] = [{"bandedRangeId": "b1",
+        sheet["bandedRanges"] = [{"bandedRangeId": 42,
                                   "range": {"sheetId": 0, "startRowIndex": 0, "endRowIndex": 20,
                                             "startColumnIndex": 0, "endColumnIndex": 6},
                                   "rowProperties": {
@@ -1804,11 +1832,11 @@ class Stage2ObjectsTest(unittest.TestCase):
         self.assertIn("交互の背景色を追加", batch.lines[0])
         self.assertEqual(engine.classify(add, set()), ({"edit"}, True))
 
-        update = plan(op("bandingUpdate", id="b1", range="A1:F10",
+        update = plan(op("bandingUpdate", id=42, range="A1:F10",
                          firstBandColor="#ffffff", secondBandColor="#eeeeee"))
         batch = compile_changes(update, meta)
         request = batch.requests[0]["updateBanding"]
-        self.assertEqual(request["bandedRange"]["bandedRangeId"], "b1")
+        self.assertEqual(request["bandedRange"]["bandedRangeId"], 42)
         self.assertEqual(request["fields"],
                          "range,rowProperties.firstBandColorStyle,rowProperties.secondBandColorStyle")
         text = "\n".join(batch.lines)
@@ -1816,9 +1844,9 @@ class Stage2ObjectsTest(unittest.TestCase):
         self.assertIn("最初の帯の色 #ff0000 → #ffffff", text)
         self.assertEqual(engine.classify(update, set()), ({"edit"}, True))
 
-        delete = plan(op("bandingDelete", id="b1"))
+        delete = plan(op("bandingDelete", id=42))
         batch = compile_changes(delete, meta)
-        self.assertEqual(batch.requests[0], {"deleteBanding": {"bandedRangeId": "b1"}})
+        self.assertEqual(batch.requests[0], {"deleteBanding": {"bandedRangeId": 42}})
         self.assertIn("交互の背景色 A1:F20 を削除します", batch.lines[0])
         self.assertEqual(engine.classify(delete, set()), ({"delete"}, True))
 
@@ -1834,7 +1862,7 @@ class Stage2ObjectsTest(unittest.TestCase):
     def test_banding_change_stops_before_send(self):
         import copy
         meta = self.meta_with_objects()
-        proposal = plan(op("bandingDelete", id="b1"))
+        proposal = plan(op("bandingDelete", id=42))
         http = Mock()
         http.fetch_sheet_metadata.side_effect = [copy.deepcopy(meta)]
         reviewed = cli.target(http, proposal)
@@ -1858,7 +1886,11 @@ class Stage2ObjectsTest(unittest.TestCase):
 
         update = plan(op("groupUpdate", axis="ROWS", start=5, count=5, collapsed=False))
         batch = compile_changes(update, meta)
-        self.assertEqual(batch.requests[0]["updateDimensionGroup"]["collapsed"], False)
+        self.assertEqual(batch.requests[0], {"updateDimensionGroup": {
+            "dimensionGroup": {"range": {"sheetId": 0, "dimension": "ROWS",
+                                         "startIndex": 4, "endIndex": 9},
+                               "depth": 1, "collapsed": False},
+            "fields": "collapsed"}})
         self.assertIn("行 5～9のグループ　折りたたみ中 → 展開する", batch.lines[0])
         self.assertEqual(engine.classify(update, set()), ({"edit"}, True))
 
@@ -1886,6 +1918,66 @@ class Stage2ObjectsTest(unittest.TestCase):
         reviewed = cli.target(http, proposal)
         changed = copy.deepcopy(meta)
         changed["sheets"][0]["rowGroups"][0]["collapsed"] = False
+        http.fetch_sheet_metadata.side_effect = [changed]
+        with self.assertRaises(ReviewError) as stopped:
+            cli.apply_once(http, proposal, reviewed)
+        self.assertEqual(stopped.exception.reason, "observation_changed")
+        http.batch_update.assert_not_called()
+
+    def test_banding_id_must_be_an_integer(self):
+        import copy
+        meta = self.meta_with_objects()
+        # 0 is a valid bandedRangeId; strings, bools and negatives are not.
+        zero_meta = copy.deepcopy(meta)
+        zero_meta["sheets"][0]["bandedRanges"][0]["bandedRangeId"] = 0
+        batch = compile_changes(plan(op("bandingDelete", id=0)), zero_meta)
+        self.assertEqual(batch.requests[0], {"deleteBanding": {"bandedRangeId": 0}})
+        for bad_id in ("42", True, -1, 42.0, None):
+            with self.subTest(bad_id=bad_id), self.assertRaises(ReviewError):
+                compile_changes(plan(op("bandingDelete", id=bad_id)), meta)
+        # A bool in the fetched state must not match the integer 1.
+        bool_meta = copy.deepcopy(meta)
+        bool_meta["sheets"][0]["bandedRanges"][0]["bandedRangeId"] = True
+        with self.assertRaises(ReviewError):
+            compile_changes(plan(op("bandingDelete", id=1)), bool_meta)
+
+    def test_dimension_group_depth_is_strict(self):
+        import copy
+        meta = self.meta_with_objects()
+        update = op("groupUpdate", axis="ROWS", start=5, count=5, collapsed=False)
+        # Without a fetched state the draft names no depth; the payload path
+        # (snapshot at review and again before sending) always carries it.
+        draft = compile_changes(plan(update)).requests[0]["updateDimensionGroup"]
+        self.assertEqual(draft["fields"], "collapsed")
+        self.assertNotIn("depth", draft["dimensionGroup"])
+        # Two groups sharing one range at different depths cannot be named.
+        ambiguous = copy.deepcopy(meta)
+        ambiguous["sheets"][0]["rowGroups"].append(
+            {"range": {"sheetId": 0, "dimension": "ROWS", "startIndex": 4, "endIndex": 9},
+             "depth": 2, "collapsed": False})
+        for change in (update, op("groupDelete", axis="ROWS", start=5, count=5)):
+            with self.subTest(change=change), self.assertRaises(ReviewError) as caught:
+                compile_changes(plan(change), ambiguous)
+            self.assertEqual(caught.exception.reason, "manual_review_required")
+        # A missing or non-integer existing depth stops the update.
+        for broken in ({}, {"depth": True}, {"depth": "1"}):
+            broken_meta = copy.deepcopy(meta)
+            broken_meta["sheets"][0]["rowGroups"] = [
+                {"range": {"sheetId": 0, "dimension": "ROWS", "startIndex": 4, "endIndex": 9},
+                 "collapsed": True, **broken}]
+            with self.subTest(broken=broken), self.assertRaises(ReviewError) as caught:
+                compile_changes(plan(update), broken_meta)
+            self.assertEqual(caught.exception.reason, "manual_review_required")
+
+    def test_group_depth_change_stops_before_send(self):
+        import copy
+        meta = self.meta_with_objects()
+        proposal = plan(op("groupUpdate", axis="ROWS", start=5, count=5, collapsed=False))
+        http = Mock()
+        http.fetch_sheet_metadata.side_effect = [copy.deepcopy(meta)]
+        reviewed = cli.target(http, proposal)
+        changed = copy.deepcopy(meta)
+        changed["sheets"][0]["rowGroups"][0]["depth"] = 2
         http.fetch_sheet_metadata.side_effect = [changed]
         with self.assertRaises(ReviewError) as stopped:
             cli.apply_once(http, proposal, reviewed)
@@ -1941,6 +2033,39 @@ class Stage2ObjectsTest(unittest.TestCase):
                    groups=["A"], metrics=[["SUM", "C", "合計"]])):
             with self.subTest(bad=bad), self.assertRaises(ReviewError):
                 compile_changes(self.pivot_plan(bad))
+
+    def test_pivot_update_groups_metrics_type_validation_matches_creation(self):
+        # pivotUpdate must apply the same list-typed groups/metrics check as
+        # pivot creation: a string such as "AB" or tuples must not be read
+        # as column letters / metric triples by Pivot itself.
+        bad_shapes = [
+            ("AB", [["SUM", "C", "合計"]]),
+            ("A", [["SUM", "C", "合計"]]),
+            (("A", "B"), [["SUM", "C", "合計"]]),
+            (None, [["SUM", "C", "合計"]]),
+            (["A"], (["SUM", "C", "合計"],)),
+            (["A"], [("SUM", "C", "合計")]),
+            (["A"], "SUM"),
+            (["A"], ["SUM"]),
+            (["A"], None),
+        ]
+        for groups, metrics in bad_shapes:
+            with self.subTest(groups=groups, metrics=metrics):
+                update = op("pivotUpdate", "集計", range="B2", source="明細", area="A1:C50",
+                            groups=groups, metrics=metrics)
+                with self.assertRaises(ReviewError):
+                    compile_changes(self.pivot_plan(update))
+                # The creation path rejects the same shapes.
+                with self.assertRaises(ReviewError):
+                    compile_changes(ChangePlan(SID, "ピボット作成", {"明細": 0}, [
+                        op("add", "集計", rows=10, cols=5),
+                        op("pivot", "集計", source="明細", area="A1:C50",
+                           groups=groups, metrics=metrics)]))
+        # The list-typed form still compiles.
+        batch = compile_changes(self.pivot_plan(op(
+            "pivotUpdate", "集計", range="B2", source="明細", area="A1:C50",
+            groups=["A"], metrics=[["SUM", "C", "合計"]])))
+        self.assertEqual(batch.requests[0]["updateCells"]["fields"], "pivotTable")
 
     def test_pivot_snapshot_review_and_race(self):
         current = {"pivot": self.old_pivot()}

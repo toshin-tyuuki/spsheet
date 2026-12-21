@@ -24,7 +24,8 @@ NO_RESPONSE = frozenset({
     "repeatCell", "addConditionalFormatRule", "setDataValidation", "updateNamedRange",
     "deleteNamedRange", "updateChartSpec", "deleteEmbeddedObject",
     "updateSpreadsheetProperties",
-    "addDimensionGroup", "deleteDimensionGroup", "updateDimensionGroup",
+    "updateDimensionProperties", "autoResizeDimensions", "mergeCells", "unmergeCells",
+    "updateBanding", "deleteBanding", "updateDimensionGroup",
 })
 
 
@@ -183,19 +184,47 @@ def _matches_batch_reply(request, reply):
         chart = response.get("chart") if isinstance(response, dict) else None
         return (set(reply) == {"addChart"} and isinstance(chart, dict)
                 and type(chart.get("chartId")) is int)
-    if request_type in ("addBanding", "updateBanding", "deleteBanding"):
+    if request_type == "addBanding":
+        # bandedRangeId is an integer in the response BandedRange (a bool is
+        # not an integer here, and 0 is a valid ID). updateBanding and
+        # deleteBanding reply with an empty object (see NO_RESPONSE).
         response = reply.get(request_type)
-        if set(reply) != {request_type} or not isinstance(response, dict):
+        banded = response.get("bandedRange") if isinstance(response, dict) else None
+        return (set(reply) == {"addBanding"} and isinstance(response, dict)
+                and set(response) == {"bandedRange"} and isinstance(banded, dict)
+                and type(banded.get("bandedRangeId")) is int)
+    if request_type in ("addDimensionGroup", "deleteDimensionGroup"):
+        response = reply.get(request_type)
+        if (set(reply) != {request_type} or not isinstance(response, dict)
+                or not set(response) <= {"dimensionGroups"}):
             return False
-        if request_type == "deleteBanding":
-            return response.get("bandedRangeId") == body.get("bandedRangeId")
-        banded = response.get("bandedRange")
-        if not isinstance(banded, dict) or not banded.get("bandedRangeId"):
+        # An omitted dimensionGroups differs from an explicit null: deleting
+        # the last group may omit the now-empty repeated field, but a null
+        # is not a valid repeated field.
+        if "dimensionGroups" not in response:
+            return request_type == "deleteDimensionGroup"
+        groups = response["dimensionGroups"]
+        if not isinstance(groups, list) or (request_type == "addDimensionGroup" and not groups):
             return False
-        if request_type == "addBanding":
+
+        def valid_group(group):
+            if not isinstance(group, dict) or not set(group) <= {"range", "depth", "collapsed"}:
+                return False
+            span = group.get("range")
+            # sheetId and startIndex may be omitted at their zero defaults.
+            if (not isinstance(span, dict)
+                    or not set(span) <= {"sheetId", "dimension", "startIndex", "endIndex"}
+                    or span.get("dimension") not in ("ROWS", "COLUMNS")
+                    or type(span.get("sheetId", 0)) is not int or span.get("sheetId", 0) < 0
+                    or type(span.get("startIndex", 0)) is not int or span.get("startIndex", 0) < 0
+                    or type(span.get("endIndex")) is not int
+                    or span["endIndex"] <= span.get("startIndex", 0)
+                    or type(group.get("depth")) is not int or group["depth"] < 1
+                    or ("collapsed" in group and type(group["collapsed"]) is not bool)):
+                return False
             return True
-        return banded.get("bandedRangeId") == body.get("bandedRange", {}).get("bandedRangeId") \
-            if isinstance(body.get("bandedRange"), dict) else False
+
+        return all(valid_group(group) for group in groups)
     if request_type in ("updateConditionalFormatRule", "deleteConditionalFormatRule"):
         result = reply.get(request_type)
         if set(reply) != {request_type} or not isinstance(result, dict):

@@ -477,7 +477,7 @@ def _safe_banded_ranges(values, sheet_names):
             continue
         safe = {}
         banding_id = item.get("banded_range_id", item.get("bandedRangeId"))
-        if isinstance(banding_id, (str, int)) and not isinstance(banding_id, bool) and banding_id != "":
+        if type(banding_id) is int:
             safe["banded_range_id"] = banding_id
         if "range" in item:
             safe["range"] = _ranges(item["range"], sheet_names)

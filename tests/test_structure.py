@@ -133,17 +133,17 @@ class StructureTest(unittest.TestCase):
                                                        "gridProperties": {"rowCount": 2, "columnCount": 3}},
                                         "conditionalFormats": [],
                                         "charts": [{"chartId": 7, "spec": {"title": "推移"}}],
-                                        "bandedRanges": [{"bandedRangeId": "b1", "range": {"sheetId": 1}}]}]}
+                                        "bandedRanges": [{"bandedRangeId": 42, "range": {"sheetId": 1}}]}]}
                 return super().fetch_sheet_metadata(spreadsheet_id, params)
 
         book, _ = inspect_book(HTTP())
         sheet = book["sheets"][0]
         self.assertEqual(sheet["charts"][0]["chartId"], 7)
-        self.assertEqual(sheet["banded_ranges"][0]["bandedRangeId"], "b1")
+        self.assertEqual(sheet["banded_ranges"][0]["bandedRangeId"], 42)
         compacted = compact.to_v2({"spreadsheets": [book]})["spreadsheets"][0]["sheets"][0]
         self.assertEqual(compacted["charts"][0]["chart_id"], 7)
         self.assertEqual(compacted["charts"][0]["title"], "推移")
-        self.assertEqual(compacted["banded_ranges"][0]["banded_range_id"], "b1")
+        self.assertEqual(compacted["banded_ranges"][0]["banded_range_id"], 42)
 
     def test_pivot_coverage_old_empty_and_unavailable(self):
         from spsheet_get import compact, redact, show, check

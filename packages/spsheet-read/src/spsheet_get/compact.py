@@ -448,7 +448,7 @@ def _banded_range(item, titles: dict):
         return item
     out = {}
     banding_id = item.get("bandedRangeId")
-    if isinstance(banding_id, (str, int)) and not isinstance(banding_id, bool) and banding_id != "":
+    if type(banding_id) is int:
         out["banded_range_id"] = banding_id
     if "range" in item:
         out["range"] = grid_range_a1(item["range"], titles) or item["range"]

@@ -20,6 +20,12 @@
     "AddDimensionGroupRequest": {
       "range": "DimensionRange"
     },
+    "AddDimensionGroupResponse": {
+      "dimensionGroups": "DimensionGroup[]"
+    },
+    "AutoResizeDimensionsRequest": {
+      "dimensions": "DimensionRange"
+    },
     "AddConditionalFormatRuleRequest": {
       "index": "integer",
       "rule": "ConditionalFormatRule"
@@ -52,7 +58,7 @@
       "sheetId": "integer"
     },
     "BandedRange": {
-      "bandedRangeId": "string",
+      "bandedRangeId": "integer",
       "columnProperties": "BandingProperties",
       "range": "GridRange",
       "rowProperties": "BandingProperties"
@@ -341,13 +347,22 @@
       "rule": "ConditionalFormatRule"
     },
     "DeleteBandingRequest": {
-      "bandedRangeId": "string"
-    },
-    "DeleteBandingResponse": {
-      "bandedRangeId": "string"
+      "bandedRangeId": "integer"
     },
     "DeleteDimensionGroupRequest": {
       "range": "DimensionRange"
+    },
+    "DeleteDimensionGroupResponse": {
+      "dimensionGroups": "DimensionGroup[]"
+    },
+    "DimensionGroup": {
+      "range": "DimensionRange",
+      "depth": "integer",
+      "collapsed": "boolean"
+    },
+    "DimensionProperties": {
+      "pixelSize": "integer",
+      "hiddenByUser": "boolean"
     },
     "DeleteDimensionRequest": {
       "range": "DimensionRange"
@@ -416,6 +431,18 @@
     "InsertDimensionRequest": {
       "inheritFromBefore": "boolean",
       "range": "DimensionRange"
+    },
+    "MergeCellsRequest": {
+      "range": "GridRange",
+      "mergeType": [
+        "MERGE_TYPE_UNSPECIFIED",
+        "MERGE_ALL",
+        "MERGE_COLUMNS",
+        "MERGE_ROWS"
+      ]
+    },
+    "UnmergeCellsRequest": {
+      "range": "GridRange"
     },
     "InterpolationPoint": {
       "color": "ColorStyle",
@@ -522,6 +549,7 @@
       "addSheet": "AddSheetRequest",
       "appendCells": "AppendCellsRequest",
       "appendDimension": "AppendDimensionRequest",
+      "autoResizeDimensions": "AutoResizeDimensionsRequest",
       "deleteBanding": "DeleteBandingRequest",
       "deleteConditionalFormatRule": "DeleteConditionalFormatRuleRequest",
       "deleteDimension": "DeleteDimensionRequest",
@@ -530,16 +558,19 @@
       "deleteNamedRange": "DeleteNamedRangeRequest",
       "deleteSheet": "DeleteSheetRequest",
       "insertDimension": "InsertDimensionRequest",
+      "mergeCells": "MergeCellsRequest",
       "moveDimension": "MoveDimensionRequest",
       "repeatCell": "RepeatCellRequest",
       "setDataValidation": "SetDataValidationRequest",
       "sortRange": "SortRangeRequest",
+      "unmergeCells": "UnmergeCellsRequest",
       "updateBanding": "UpdateBandingRequest",
       "updateBorders": "UpdateBordersRequest",
       "updateCells": "UpdateCellsRequest",
       "updateChartSpec": "UpdateChartSpecRequest",
       "updateConditionalFormatRule": "UpdateConditionalFormatRuleRequest",
       "updateDimensionGroup": "UpdateDimensionGroupRequest",
+      "updateDimensionProperties": "UpdateDimensionPropertiesRequest",
       "updateNamedRange": "UpdateNamedRangeRequest",
       "updateSheetProperties": "UpdateSheetPropertiesRequest",
       "updateEmbeddedObjectPosition": "UpdateEmbeddedObjectPositionRequest",
@@ -548,11 +579,11 @@
     "Response": {
       "addBanding": "AddBandingResponse",
       "addChart": "AddChartResponse",
+      "addDimensionGroup": "AddDimensionGroupResponse",
       "addNamedRange": "AddNamedRangeResponse",
       "addSheet": "AddSheetResponse",
-      "deleteBanding": "DeleteBandingResponse",
       "deleteConditionalFormatRule": "DeleteConditionalFormatRuleResponse",
-      "updateBanding": "UpdateBandingResponse",
+      "deleteDimensionGroup": "DeleteDimensionGroupResponse",
       "updateConditionalFormatRule": "UpdateConditionalFormatRuleResponse",
       "updateEmbeddedObjectPosition": "UpdateEmbeddedObjectPositionResponse"
     },
@@ -610,9 +641,6 @@
       "bandedRange": "BandedRange",
       "fields": "string"
     },
-    "UpdateBandingResponse": {
-      "bandedRange": "BandedRange"
-    },
     "UpdateBordersRequest": {
       "bottom": "Border",
       "innerHorizontal": "Border",
@@ -646,8 +674,13 @@
       "oldRule": "ConditionalFormatRule"
     },
     "UpdateDimensionGroupRequest": {
-      "collapsed": "boolean",
-      "range": "DimensionRange"
+      "dimensionGroup": "DimensionGroup",
+      "fields": "string"
+    },
+    "UpdateDimensionPropertiesRequest": {
+      "range": "DimensionRange",
+      "properties": "DimensionProperties",
+      "fields": "string"
     },
     "UpdateNamedRangeRequest": {
       "fields": "string",

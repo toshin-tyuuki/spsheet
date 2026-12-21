@@ -365,6 +365,14 @@ def _merge_rect(area_range):
             left, area_range.get("endColumnIndex", left + 1))
 
 
+def _merge_discards(grid, mode, row, col):
+    """Each row or column of a directional merge has its own anchor."""
+    top, left = grid["startRowIndex"], grid["startColumnIndex"]
+    return (top <= row < grid["endRowIndex"] and left <= col < grid["endColumnIndex"]
+            and ((mode != "MERGE_ROWS" and row != top)
+                 or (mode != "MERGE_COLUMNS" and col != left)))
+
+
 def _sheet_merges(meta, gid):
     if not meta:
         return []
@@ -502,7 +510,7 @@ class _CompileState:
         self.chart_positions, self.text_runs, self.text_formatted = {}, set(), set()
         self.chart_updates, self.chart_deletes, self.chart_position_fields = set(), set(), {}
         self.book_properties = set()
-        self.plan_merges, self.noted = {}, set()  # gid -> [grid ranges merged by this plan]; noted cells
+        self.plan_merges, self.noted = {}, set()  # gid -> [(grid, mode)]; noted cells
         self.append_only, self.cond_state = {}, {}
         self.allocated = {s.get("sheetId", 0) for s in live.values()} | set(ids.values())
         self.visible = {s.get("sheetId", 0) for s in live.values() if not s.get("hidden", False)}
@@ -907,24 +915,36 @@ def _find_banding(meta, gid, banding_id):
     entries = sheet.get("bandedRanges", []) if sheet else []
     if not isinstance(entries, list):
         return None
+    # bandedRangeId is an integer (bandedRangeReference is a different type).
     return next((e for e in entries if isinstance(e, dict)
+                 and type(e.get("bandedRangeId")) is int
                  and e.get("bandedRangeId") == banding_id), None)
 
 
-def _find_group(meta, gid, axis, start, count):
+def _find_groups(meta, gid, axis, start, count):
     sheet = _meta_sheet(meta, gid)
     key = "rowGroups" if axis == "ROWS" else "columnGroups"
     entries = sheet.get(key, []) if sheet else []
     if not isinstance(entries, list):
-        return None
-    for entry in entries:
-        span = entry.get("range", {}) if isinstance(entry, dict) else {}
-        if (isinstance(span, dict) and span.get("dimension") == axis
-                and span.get("sheetId", gid) == gid
-                and span.get("startIndex", 0) == start - 1
-                and span.get("endIndex") == start - 1 + count):
-            return entry
-    return None
+        return []
+    return [entry for entry in entries
+            if isinstance(entry, dict)
+            and isinstance(entry.get("range"), dict)
+            and entry["range"].get("dimension") == axis
+            and entry["range"].get("sheetId", gid) == gid
+            and entry["range"].get("startIndex", 0) == start - 1
+            and entry["range"].get("endIndex") == start - 1 + count
+            and type(entry["range"].get("startIndex", 0)) is int
+            and type(entry["range"].get("endIndex")) is int]
+
+
+def _find_group(meta, gid, axis, start, count):
+    groups = _find_groups(meta, gid, axis, start, count)
+    # Several groups can share one range at different depths. Naming just the
+    # range would pick one arbitrarily, so callers must stop instead.
+    check(len(groups) <= 1, "対象の行・列グループを特定できません．手動で確認してください．",
+          "manual_review_required")
+    return groups[0] if groups else None
 
 
 def _compile_request(state, index, op, name, item, gid, grid, ctx):
@@ -1008,10 +1028,8 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
                 check((gid, r, c) not in state.written, "同じセルへの入力が重複しています．")
                 check((gid, r, c) not in state.text_runs,
                       "部分書式を指定したセルへは同じ変更案で値を入力できません．")
-                for merged in state.plan_merges.get(gid, []):
-                    check(not (merged["startRowIndex"] <= r < merged["endRowIndex"]
-                                and merged["startColumnIndex"] <= c < merged["endColumnIndex"]
-                                and (r, c) != (merged["startRowIndex"], merged["startColumnIndex"])),
+                for merged, mode in state.plan_merges.get(gid, []):
+                    check(not _merge_discards(merged, mode, r, c),
                           "結合範囲の左上以外のセルへは入力できません．")
                 state.written.add((gid, r, c))
                 v = entered(value)
@@ -1076,12 +1094,12 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
         if "size" in item:
             check(integer(item["size"], 1, 100000), "size は 1〜100000 の整数（px）で指定してください．")
             return {"updateDimensionProperties": {"range": dim,
-                    "dimensionProperties": {"pixelSize": item["size"]}, "fields": "pixelSize"}}
+                    "properties": {"pixelSize": item["size"]}, "fields": "pixelSize"}}
         if "hidden" in item:
             check(type(item["hidden"]) is bool, "hidden は true または false で指定してください．")
             return {"updateDimensionProperties": {"range": dim,
-                    "dimensionProperties": {"hiddenByUser": item["hidden"]}, "fields": "hiddenByUser"}}
-        return {"autoResizeDimensions": {"dimensions": [dim]}}
+                    "properties": {"hiddenByUser": item["hidden"]}, "fields": "hiddenByUser"}}
+        return {"autoResizeDimensions": {"dimensions": dim}}
     if op in ("merge", "unmerge"):
         rect = _merge_rect(grid)
 
@@ -1098,15 +1116,19 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
                   or (mode == "MERGE_COLUMNS" and span_rows >= 2)
                   or (mode == "MERGE_ROWS" and span_cols >= 2),
                   "結合する範囲が mode に対して小さすぎます．")
-            check(all(not overlaps(other) for other in state.plan_merges.get(gid, [])),
+            check(all(not overlaps(other) for other, _ in state.plan_merges.get(gid, [])),
                   "結合範囲が重複しています．")
             if meta:
                 check(all(not overlaps(other) for other in _sheet_merges(meta, gid)),
                       "既に結合されている範囲と重なります．", "target_changed")
-            state.plan_merges.setdefault(gid, []).append(grid)
+            check(not any(sheet == gid and _merge_discards(grid, mode, row, col)
+                          for cells in (state.written, state.noted)
+                          for sheet, row, col in cells),
+                  "結合で同じ変更案の値またはメモが失われます．")
+            state.plan_merges.setdefault(gid, []).append((grid, mode))
             return {"mergeCells": {"range": grid, "mergeType": mode}}
         planned = state.plan_merges.get(gid, [])
-        match = next((m for m in planned if _merge_rect(m) == rect), None)
+        match = next((m for m in planned if _merge_rect(m[0]) == rect), None)
         if match is not None:
             planned.remove(match)
             return {"unmergeCells": {"range": grid}}
@@ -1124,10 +1146,8 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
         for y in range(grid["startRowIndex"], grid["endRowIndex"]):
             for x in range(grid["startColumnIndex"], grid["endColumnIndex"]):
                 check((gid, y, x) not in state.noted, "同じセルへのメモ指定が重複しています．")
-                for merged in state.plan_merges.get(gid, []):
-                    check(not (merged["startRowIndex"] <= y < merged["endRowIndex"]
-                                and merged["startColumnIndex"] <= x < merged["endColumnIndex"]
-                                and (y, x) != (merged["startRowIndex"], merged["startColumnIndex"])),
+                for merged, mode in state.plan_merges.get(gid, []):
+                    check(not _merge_discards(merged, mode, y, x),
                           "結合範囲の左上以外のセルへはメモを設定できません．")
                 state.noted.add((gid, y, x))
         return {"repeatCell": {"range": grid, "cell": {"note": text} if text else {}, "fields": "note"}}
@@ -1303,10 +1323,8 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
         check(not any(pos in state.text_formatted for pos in cells),
               "文字書式を設定したセルへは同じ変更案で部分書式を設定できません．")
         for y, x in ((pos[1], pos[2]) for pos in cells):
-            for merged in state.plan_merges.get(gid, []):
-                check(not (merged["startRowIndex"] <= y < merged["endRowIndex"]
-                           and merged["startColumnIndex"] <= x < merged["endColumnIndex"]
-                           and (y, x) != (merged["startRowIndex"], merged["startColumnIndex"])),
+            for merged, mode in state.plan_merges.get(gid, []):
+                check(not _merge_discards(merged, mode, y, x),
                       "結合範囲の左上以外のセルへは部分書式を設定できません．")
         state.text_runs.update(cells)
         rows = [{"values": [{"textFormatRuns": copy.deepcopy(api_runs)} for _ in range(
@@ -1329,6 +1347,8 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
               "ピボットの元データには既存のタブを指定してください．")
         state.touched.add(source)
         check(not state.append_only.setdefault(source, False), "追記は同じタブを参照する操作と分けてください．")
+        check(isinstance(item["groups"], list) and isinstance(item["metrics"], list)
+              and all(isinstance(m, list) for m in item["metrics"]))
         pivot = Pivot(ids[source], item["area"], item["groups"], item["metrics"])
         _, top, right, bottom = pivot.bounds
         check((bottom or top + 1) <= sizes[source][0] and right <= sizes[source][1])
@@ -1351,7 +1371,7 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
             return {"addBanding": {"bandedRange": {"range": grid, "rowProperties": props}}}
         check(name in tabs, "既存の交互の背景色だけを更新・削除できます．")
         banding_id = item["id"]
-        check(label(banding_id, 256), "交互の背景色のIDを確認してください．")
+        check(integer(banding_id, 0, 2**31 - 1), "交互の背景色のIDを確認してください．")
         found = _find_banding(meta, gid, banding_id) if meta else None
         check(not meta or found is not None, "対象の交互の背景色がありません．", "target_changed")
         if op == "bandingDelete":
@@ -1394,7 +1414,18 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
         check(type(collapsed) is bool, "collapsed は true または false で指定してください．")
         before = "折りたたみ中" if found is not None and found.get("collapsed") else "展開中"
         batch.lines[-1] += f"\n    {span}のグループ　{before} → {'折りたたむ' if collapsed else '展開する'}"
-        return {"updateDimensionGroup": {"range": dim, "collapsed": collapsed}}
+        group = {"range": dim, "collapsed": collapsed}
+        if meta:
+            # The group is identified by range plus its existing depth. Never
+            # guess the depth: snapshot() recompiles with a fresh read both at
+            # review time and immediately before sending, so a depth that
+            # changed in between also stops the send (payload mismatch).
+            depth = found.get("depth") if found is not None else None
+            check(type(depth) is int and depth >= 0,
+                  "対象の行・列グループの深さを確認できません．手動で確認してください．",
+                  "manual_review_required")
+            group = {"range": dim, "depth": depth, "collapsed": collapsed}
+        return {"updateDimensionGroup": {"dimensionGroup": group, "fields": "collapsed"}}
     check(label(item["name"], 250))
     if op == "name":
         check(valid_range_name(item["name"]), "名前付き範囲の名前を確認してください．")
@@ -2276,6 +2307,12 @@ def _merged_pivot_table(old, new):
                 new_value[key] = copy.deepcopy(value)
     lost_value = False
     for position, old_value in enumerate(old_values):
+        # A calculated (formula) value cannot be expressed by a proposal, so
+        # one that no new value carries over must stop the update instead of
+        # being dropped without a word.
+        check(not ("formula" in old_value and value_map.get(position) is None),
+              "既存ピボットに計算式の集計項目があり，変更案で表せません．手動で確認してください．",
+              "manual_review_required")
         extras = set(old_value) - {"sourceColumnOffset", "summarizeFunction", "name", "formula"}
         if position in ambiguous_values:
             check(not extras,
@@ -2414,7 +2451,7 @@ def observed_rows(plan, batch, previous):
         gid = grid["sheetId"]
         caption = {"format": "変更前の直接書式", "validation": "変更前の入力規則",
                    "sort": "並べ替え前", "note": "メモの変更（変更前 → 変更後）",
-                   "merge": "結合前の値（左上以外で値があるセルは失われます）",
+                   "merge": "結合前の値（各結合の左上以外の値とメモは失われます）",
                    "textFormatRuns": "部分書式の変更（変更前 → 変更後）",
                    "pivotUpdate": "変更前のピボットテーブル",
                    "pivotDelete": "変更前のピボットテーブル", None: "照合のみ"}[op]
@@ -3004,7 +3041,7 @@ def snapshot(http, plan, *, allocations=None):
         losses = []
         for y in range(grid["startRowIndex"], grid["endRowIndex"]):
             for x in range(grid["startColumnIndex"], grid["endColumnIndex"]):
-                if (y, x) == (grid["startRowIndex"], grid["startColumnIndex"]):
+                if not _merge_discards(grid, item["mode"], y, x):
                     continue
                 data = previous.get((gid, y, x), {})
                 if data.get("userEnteredValue") or "note" in data:
@@ -3367,9 +3404,41 @@ def approval_groups(plan, *, _analysis_cache=None):
     return list(groups.values())
 
 
-def default_choices(plan, groups):
-    """A group with a deletion or clear starts unselected: the person opts in, and it is not read before."""
-    return [not any(destructive(plan.changes[i], plan.tabs) for i in group) for group in groups]
+def merge_loss_indices(plan, merge_losses, op_ids=None):
+    """Original change indices whose merge on an existing tab discards values or notes.
+
+    ``merge_losses`` is a ``Batch.merge_losses`` mapping: keys are 1-based
+    operation numbers within the compiled plan and values are the loss lines.
+    ``op_ids`` maps that compiled plan's positions to original change indices
+    (for a selected sub-plan); it defaults to the identity for the full plan.
+    Merges on tabs created by the same plan have no existing values to lose.
+    """
+    if not merge_losses:
+        return ()
+    ids = tuple(range(len(plan.changes))) if op_ids is None else tuple(op_ids)
+    lost = set()
+    for number, lines in merge_losses.items():
+        if not lines or type(number) is not int or not 1 <= number <= len(ids):
+            continue
+        index = ids[number - 1]
+        if not type(index) is int or not 0 <= index < len(plan.changes):
+            continue
+        item = plan.changes[index]
+        if item["op"] == "merge" and item["sheet"] in plan.tabs:
+            lost.add(index)
+    return tuple(sorted(lost))
+
+
+def default_choices(plan, groups, merge_losses=None):
+    """A group with a deletion or clear starts unselected: the person opts in, and it is not read before.
+
+    A merge on an existing tab that a read has shown would discard values or
+    notes outside the top-left cell starts unselected too; a merge with no
+    such loss keeps the usual selected default.
+    """
+    lost = set(merge_loss_indices(plan, merge_losses))
+    return [not any(destructive(plan.changes[i], plan.tabs) or i in lost
+                    for i in group) for group in groups]
 
 
 def selected_plan(plan, groups, selected, *, _analysis_cache=None):
