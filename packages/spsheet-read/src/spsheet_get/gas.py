@@ -785,6 +785,66 @@ class VerifyFailed(ValueError):
         self.reason = reason
 
 
+def _settle_gas_history_intent(db, project_name, identity, locator, digest):
+    """Confirm the sole pending GAS intent an already-matched release proves.
+
+    Callers must first match the generation, receipt digest and shared tree.
+    Settlement only completes the ledger transaction the interrupted share
+    recorded: that intent row, still PENDING under an attempt still
+    unresolved, and the only intent row for this project, scope and locator.
+    Anything else settles nothing, so no share evidence is inferred or created.
+    """
+    if db.in_transaction:
+        return False
+    try:
+        outcome.validate_public_artifact_ref(
+            dict(project=project_name, scope="gas", locator=locator, sha256=digest))
+    except ValueError:
+        return False
+    try:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute(
+                "SELECT attempt_id,digest,state FROM publication_intents "
+                "WHERE project_id=? AND scope='gas' AND locator=?",
+                (identity, locator)).fetchall()
+            if len(rows) != 1 or rows[0][1:] != (digest, "PENDING"):
+                return False
+            attempt_id = rows[0][0]
+            current = db.execute(
+                "SELECT state,effect FROM attempts WHERE attempt_id=?", (attempt_id,)).fetchone()
+            if current != ("HISTORY_PENDING", "published") and not (
+                    current is not None and current[0] == "VISIBLE_UNCONFIRMED"):
+                return False
+            if db.execute(
+                    "UPDATE attempts SET state='PUBLISHED',effect='published' "
+                    "WHERE attempt_id=? AND state IN ('VISIBLE_UNCONFIRMED','HISTORY_PENDING')",
+                    (attempt_id,)).rowcount != 1:
+                raise sqlite3.OperationalError("stale publication attempt")
+            if db.execute(
+                    "UPDATE publication_intents SET state='CONFIRMED' WHERE attempt_id=? "
+                    "AND project_id=? AND scope='gas' AND locator=? AND digest=? AND state='PENDING'",
+                    (attempt_id, identity, locator, digest)).rowcount != 1:
+                raise sqlite3.OperationalError("missing publication intent")
+    except sqlite3.Error:
+        return False
+    return True
+
+
+def _settle_gas_history(store, project, label, release_id, digest):
+    """Best-effort completion of the history intent for one matched generation."""
+    db = getattr(store, "db", None)
+    if db is None:
+        return
+    try:
+        identity = gas_records.gas_project_id(project, create=False)
+    except ValueError:
+        return
+    locator = (Path("sources") / projects.component(label) / "releases"
+               / projects.component(release_id)).as_posix()
+    _settle_gas_history_intent(db, project.name, identity, locator, digest)
+
+
 def verified_contents(project, sid, pseudonyms, *, store=None, standalone=STANDALONE):
     label = redact.book_label_folder_name(pseudonyms.spreadsheet(sid)) if sid else standalone
     active = gas_records.active_gas_release(project, label)
@@ -801,22 +861,33 @@ def verified_contents(project, sid, pseudonyms, *, store=None, standalone=STANDA
         raise VerifyFailed("共有記録がありません．", "gas_receipt_missing")
     if digest != expected_digest:
         raise VerifyFailed("共有したGASと共有記録が一致しません．", "gas_release_mismatch")
-    # Registry activation can precede the main ledger commit. Offline planning
-    # must not initialize or migrate the ledger when checking that commit.
-    locator = folder.absolute().relative_to(project.absolute()).as_posix()
-    try:
-        with access.read_history(store) as db:
-            receipts = db.execute(
-                "SELECT digest,state FROM publication_intents WHERE project_id=? AND scope='gas' AND locator=?",
-                (gas_records.gas_project_id(project, create=False), locator)).fetchall()
-    except sqlite3.Error:
-        raise VerifyFailed("GASの共有履歴を照合できません．", "history_db") from None
-    if receipts != [(digest, "CONFIRMED")]:
-        raise VerifyFailed("GASの共有履歴が確定していません．再共有せず管理者に照合を依頼してください．",
-                           "gas_history_unconfirmed")
     raw, files = _verify_tree(folder, digest)
     if json.loads(raw).get("release_id") != folder.name:
         raise VerifyFailed("共有した版と共有記録が一致しません．", "gas_release_mismatch")
+    # Registry activation can precede the main ledger commit. Offline planning
+    # must not initialize or migrate the ledger when checking that commit.
+    locator = folder.absolute().relative_to(project.absolute()).as_posix()
+    identity = gas_records.gas_project_id(project, create=False)
+
+    def receipts(db):
+        return [(row_digest, state) for _attempt, row_digest, state in db.execute(
+            "SELECT attempt_id,digest,state FROM publication_intents "
+            "WHERE project_id=? AND scope='gas' AND locator=?", (identity, locator)).fetchall()]
+
+    try:
+        with access.read_history(store) as db:
+            confirmed = receipts(db)
+            if store is not None and confirmed != [(digest, "CONFIRMED")]:
+                # A writable caller settles the one pending intent this
+                # release's generation, hashes and tree already prove. The
+                # read-only path writes nothing and stays refused below.
+                if _settle_gas_history_intent(db, project.name, identity, locator, digest):
+                    confirmed = receipts(db)
+    except sqlite3.Error:
+        raise VerifyFailed("GASの共有履歴を照合できません．", "history_db") from None
+    if confirmed != [(digest, "CONFIRMED")]:
+        raise VerifyFailed("GASの共有履歴が確定していません．再共有せず管理者に照合を依頼してください．",
+                           "gas_history_unconfirmed")
     return folder, raw, files
 
 
@@ -836,7 +907,7 @@ class PublicationUncertain(OSError):
     """A generation became visible, but the active release was not confirmed."""
 
 
-def _reconcile_unresolved_generations(project, label, parent, releases, archive):
+def _reconcile_unresolved_generations(project, label, parent, releases, archive, store=None):
     """Settle generations a failed or crashed publish left behind.
 
     A generation whose final folder is gone became nothing visible now:
@@ -876,6 +947,32 @@ def _reconcile_unresolved_generations(project, label, parent, releases, archive)
             raise PublicationRejected(
                 f"前回の共有の結果が不明な版（{release_id}）があります．共有フォルダは削除していません．"
                 "共有記録を管理者が照合してください．", "gas_receipt_missing") from None
+        # The generation is confirmed in the registry; complete the history
+        # intent the same share recorded, when a writable store was given.
+        _settle_gas_history(store, project, label, release_id, digest)
+    if store is not None:
+        # An already-active generation whose history completion never landed
+        # settles only when verified_contents would prove it: the recorded
+        # placement, the ACL including sources, the receipt digest, the tree
+        # and the manifest release id must all still match. This scan never
+        # blocks the share being started; anything missing or contradictory
+        # stays for the writable verification path in verified_contents.
+        try:
+            active = gas_records.active_gas_release(project, label)
+            if active is not None:
+                folder, active_digest = active
+                expected = (projects.project(project.name).absolute() / "sources"
+                            / projects.component(label) / "releases")
+                if folder.absolute().parent == expected and folder.is_dir():
+                    receipt = gas_records.gas_receipt(folder)
+                    if (receipt and receipt == active_digest
+                            and verify_release_acl((expected.parent.parent, expected.parent,
+                                                    expected, folder, *folder.rglob("*")))):
+                        raw, _files = _verify_tree(folder, active_digest)
+                        if json.loads(raw).get("release_id") == folder.name:
+                            _settle_gas_history(store, project, label, folder.name, active_digest)
+        except (AttributeError, KeyError, OSError, TypeError, ValueError, sqlite3.Error):
+            pass
 
 
 def publish(project, bundle, pseudonyms, *, publisher) -> Path:
@@ -912,7 +1009,8 @@ def publish(project, bundle, pseudonyms, *, publisher) -> Path:
     archive.mkdir(mode=0o700, exist_ok=True)
     if not verify_release_acl((archive,)):
         raise PublicationRejected("共有前のGASを保管する非公開フォルダを確認してください．", "gas_release_acl")
-    _reconcile_unresolved_generations(project, bundle.label, parent, releases, archive)
+    _reconcile_unresolved_generations(project, bundle.label, parent, releases, archive,
+                                      store=getattr(publisher, "store", None))
     may_be_visible = False
     # Only directories this attempt itself created may be cleaned up on failure;
     # a failed mkdir (e.g. a collision) must never delete a pre-existing folder.

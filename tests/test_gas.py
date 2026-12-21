@@ -966,6 +966,145 @@ class FolderTest(OfflineProject):
         self.assertEqual((exposed / "Code.gs").read_bytes(), b"tampered synthetic\n")
         self.assertEqual([path.name for path in releases.iterdir()], [exposed.name])
 
+    def _history_pending_after_releases_published(self):
+        """A published generation whose history completion never landed.
+
+        Models the crash window after the releases registry activated the
+        generation but before the history ledger committed: the intent the
+        share recorded is still PENDING under a VISIBLE_UNCONFIRMED attempt,
+        while the generation, receipt and tree all match.
+        """
+        folder = gas.ensure_folder(self.project, BOUND, "合成")
+        self.place(folder, {"Code.gs": "function f() { return 1; }\n"})
+        code, store = self.request("--id", BOUND, review=self.confirm())
+        self.assertEqual(code, 0, self.err.getvalue())
+        pseudonyms = cell_exports.project_pseudonyms(self.project)
+        active = gas.verify(self.project, BOUND, pseudonyms)
+        attempt, = store.db.execute(
+            "SELECT attempt_id FROM publication_intents WHERE scope='gas'").fetchone()
+        with store.db:
+            store.db.execute(
+                "UPDATE attempts SET state='VISIBLE_UNCONFIRMED',effect='possibly_visible' "
+                "WHERE attempt_id=?", (attempt,))
+            store.db.execute(
+                "UPDATE publication_intents SET state='PENDING' WHERE attempt_id=?", (attempt,))
+        return store, pseudonyms, active, attempt
+
+    def test_writable_verify_settles_history_pending_for_published_generation(self):
+        store, pseudonyms, active, attempt = self._history_pending_after_releases_published()
+        # The read-only path discloses nothing and writes nothing.
+        with self.assertRaises(gas.VerifyFailed) as failure:
+            gas.verified_contents(self.project, BOUND, pseudonyms)
+        self.assertEqual(failure.exception.reason, "gas_history_unconfirmed")
+        self.assertEqual(store.publication_receipt(attempt)[-1], "PENDING")
+        self.assertEqual(store.attempt(attempt)[6], "VISIBLE_UNCONFIRMED")
+        # The writable path settles only this recorded intent and then verifies.
+        verified, raw, _files = gas.verified_contents(self.project, BOUND, pseudonyms, store=store)
+        self.assertEqual(verified, active)
+        self.assertEqual(json.loads(raw)["release_id"], active.name)
+        self.assertEqual(store.publication_receipt(attempt)[-1], "CONFIRMED")
+        self.assertEqual(store.attempt(attempt)[6], "PUBLISHED")
+        self.assertEqual(store.attempt(attempt)[9], "published")
+
+    def test_writable_verify_does_not_settle_history_when_tree_mismatches(self):
+        store, pseudonyms, active, attempt = self._history_pending_after_releases_published()
+        (active / "Code.gs").write_bytes(b"tampered synthetic\n")
+        with self.assertRaises(ValueError):
+            gas.verified_contents(self.project, BOUND, pseudonyms, store=store)
+        self.assertEqual(store.publication_receipt(attempt)[-1], "PENDING")
+        self.assertEqual(store.attempt(attempt)[6], "VISIBLE_UNCONFIRMED")
+
+    def _publish_again_with_store(self, store):
+        bundle, pseudonyms = self._publish_bundle()
+
+        def publisher(_path, _digest, expose):
+            expose()
+
+        publisher.store = store
+        return gas.publish(self.project, bundle, pseudonyms, publisher=publisher)
+
+    def test_second_publish_settles_history_of_active_generation(self):
+        store, pseudonyms, active, attempt = self._history_pending_after_releases_published()
+        current = self._publish_again_with_store(store)
+        self.assertNotEqual(current.name, active.name)
+        self.assertEqual(store.publication_receipt(attempt)[-1], "CONFIRMED")
+        self.assertEqual(store.attempt(attempt)[6], "PUBLISHED")
+        self.assertEqual(store.attempt(attempt)[9], "published")
+
+    def test_second_publish_does_not_settle_active_history_when_receipt_mismatches(self):
+        store, pseudonyms, active, attempt = self._history_pending_after_releases_published()
+        with gas_records._registry() as db, db:
+            changed = db.execute(
+                "UPDATE gas_releases SET digest=? WHERE path=?",
+                ("0" * 64, active.name)).rowcount
+        self.assertEqual(changed, 1)
+        # A receipt contradiction leaves the old intent unsettled, but the
+        # share being started is not blocked by this best-effort scan.
+        current = self._publish_again_with_store(store)
+        self.assertNotEqual(current.name, active.name)
+        self.assertEqual(store.publication_receipt(attempt)[-1], "PENDING")
+        self.assertEqual(store.attempt(attempt)[6], "VISIBLE_UNCONFIRMED")
+
+    def test_second_publish_does_not_settle_active_history_with_duplicate_rows(self):
+        store, pseudonyms, active, attempt = self._history_pending_after_releases_published()
+        duplicate_attempt = store.create_attempt(BOUND, "read")
+        row = store.db.execute(
+            "SELECT project_id,project,scope,locator,digest,basis,state "
+            "FROM publication_intents WHERE attempt_id=?", (attempt,)).fetchone()
+        with store.db:
+            store.db.execute(
+                "INSERT INTO publication_intents VALUES (?,?,?,?,?,?,?,?)",
+                (duplicate_attempt, *row[:6], "CONFIRMED"))
+            store.db.execute(
+                "UPDATE attempts SET state='PUBLISHED',effect='published' WHERE attempt_id=?",
+                (duplicate_attempt,))
+        current = self._publish_again_with_store(store)
+        self.assertNotEqual(current.name, active.name)
+        self.assertEqual(store.publication_receipt(attempt)[-1], "PENDING")
+        self.assertEqual(store.publication_receipt(duplicate_attempt)[-1], "CONFIRMED")
+        self.assertEqual(store.attempt(attempt)[6], "VISIBLE_UNCONFIRMED")
+
+    def test_second_publish_settles_history_of_recovered_generation(self):
+        from spsheet_get.publication import Publication
+
+        bundle, pseudonyms = self._publish_bundle()
+        store = self.history()
+        first_attempt = store.create_attempt(BOUND, "read")
+        first_gate = Publication(store, first_attempt, self.project, "gas")
+        first_gate.check = lambda: None
+
+        def expose_then_fail(path, digest, expose):
+            first_gate(path, digest, expose)
+            raise RuntimeError("synthetic failure after exposure")
+
+        with self.assertRaises(gas.PublicationUncertain):
+            gas.publish(self.project, bundle, pseudonyms, publisher=expose_then_fail)
+        # The first share recorded its intent and exposed the folder, but the
+        # generation stayed READY and the history intent stayed PENDING.
+        self.assertEqual(store.publication_receipt(first_attempt)[-1], "PENDING")
+        self.assertEqual(store.attempt(first_attempt)[6], "VISIBLE_UNCONFIRMED")
+        label = pseudonyms.spreadsheet(BOUND)[1:-1]
+        [(first_id, _path, _digest, first_state)] = gas_records.unresolved_gas_generations(
+            self.project, label)
+        self.assertEqual(first_state, "READY")
+
+        second_attempt = store.create_attempt(BOUND, "read")
+        second_gate = Publication(store, second_attempt, self.project, "gas")
+        second_gate.check = lambda: None
+        current = gas.publish(self.project, bundle, pseudonyms, publisher=second_gate)
+        self.assertNotEqual(current.name, first_id)
+        # Recovering the first generation in the registry also completed its
+        # recorded history intent; the second share's own intent is untouched
+        # because its completion recording never ran in this direct publish.
+        self.assertEqual(store.publication_receipt(first_attempt)[-1], "CONFIRMED")
+        self.assertEqual(store.attempt(first_attempt)[6], "PUBLISHED")
+        self.assertEqual(store.publication_receipt(second_attempt)[-1], "PENDING")
+        with gas_records._registry() as db:
+            states = dict(db.execute(
+                "SELECT release_id,state FROM gas_release_generations").fetchall())
+        self.assertEqual(states, {first_id: "PUBLISHED", current.name: "PUBLISHED"})
+        self.assertEqual(gas_records.active_gas_release(self.project, label)[0].name, current.name)
+
     def test_publish_staging_collision_keeps_the_existing_folder(self):
         bundle, pseudonyms = self._publish_bundle()
         real_mkdir = Path.mkdir
