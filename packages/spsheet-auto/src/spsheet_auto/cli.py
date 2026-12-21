@@ -919,6 +919,9 @@ def dashboard(store, *, auto_fetch=True):
         row = store.attempt(attempt_id) if attempt_id else None
         if not row or is_undo_attempt(attempt_id):
             return
+        # A veto-filtered subset trial records the subset fingerprint; the
+        # file and the retry guard both identify the original proposal.
+        file_ref = dashboard_data.file_proposal_ref(store, attempt_id, row[2])
 
         def located(path, error):
             state["finding_proposal"] = False
@@ -936,7 +939,7 @@ def dashboard(store, *, auto_fetch=True):
                 from spsheet_write.cli import main as write_main
                 if not row[2]:
                     raise ValueError("元の変更案を特定できません．")
-                result = write_main(["retry", str(path)], expected_ref=row[2])
+                result = write_main(["retry", str(path)], expected_ref=file_ref)
             except SystemExit as exc:  # argparse refuses an unreadable or invalid file this way.
                 result = exc.code if type(exc.code) is int else 1
             except Exception as exc:
@@ -956,7 +959,8 @@ def dashboard(store, *, auto_fetch=True):
         state["finding_proposal"] = True
         review_again.configure(state="disabled")
         footer_status.set("変更案を探しています…")
-        proposal_worker.submit(lambda: dashboard_data.find_proposal(row[2], location), located)
+        proposal_worker.submit(
+            lambda: dashboard_data.find_proposal(row[2], location, original_ref=file_ref), located)
 
     def compare_selected_proposal():
         if state["comparing"] or state["finding_proposal"]:
@@ -1053,11 +1057,14 @@ def dashboard(store, *, auto_fetch=True):
 
         # Reading and fingerprinting a large proposal stays off the UI thread.
         location = store.attempt_proposal(attempt_id)
+        file_ref = dashboard_data.file_proposal_ref(
+            store, attempt_id, attempt[2] if attempt else None)
         state["finding_proposal"] = True
         compare_result.configure(state="disabled")
         footer_status.set("変更案を探しています…")
         proposal_worker.submit(
-            lambda: dashboard_data.find_proposal(attempt[2] if attempt else None, location), located)
+            lambda: dashboard_data.find_proposal(
+                attempt[2] if attempt else None, location, original_ref=file_ref), located)
 
     def manage_vetoes():
         attempt_id, _ = selected_history()

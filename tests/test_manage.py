@@ -271,6 +271,106 @@ class ManageTest(unittest.TestCase):
             send.assert_called_once()
             self.assertTrue(send.call_args.kwargs["retry"])
 
+    def test_partial_veto_trial_finds_file_and_retries_full_after_release(self):
+        # A trial claimed only for the unvetoed subset records the subset
+        # fingerprint on the attempt/job, while its reservation keeps the
+        # original proposal fingerprint. After the veto is released, the
+        # file lookup and retry guard must resolve through that reservation.
+        from spsheet_write import cli as write_cli
+        plan = ChangePlan(SID, "合成", {"明細": 0}, [
+            {"op": "write", "sheet": "明細", "range": "A1", "values": [[1]], "group": "one"},
+            {"op": "write", "sheet": "明細", "range": "C3", "values": [[2]], "group": "two"}])
+        full_ref = fingerprint(plan)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "demo" / "changes").mkdir(parents=True)
+            path = root / "demo" / "changes" / "change.plan.json"
+            plan.save(path)
+            self.store.reject_groups(plan, [1])
+            subset, denied = self.store.without_vetoed_groups(plan)
+            self.assertEqual(denied, [1])
+            subset_ref = self.store.claim(subset)
+            self.assertIsNotNone(subset_ref)
+            self.assertNotEqual(subset_ref, full_ref)
+            attempt_id = self.store.attempt_for(subset_ref)
+            self.assertEqual(self.store.attempt(attempt_id)[2], subset_ref)
+            self.assertEqual(
+                self.store.db.execute(
+                    "SELECT proposal_ref,selected_op_ids FROM reservation_owners WHERE digest=?",
+                    (subset_ref,)).fetchone(),
+                (full_ref, '["1"]'))
+            self.store.transition_attempt(attempt_id, "PREPARED", "REVIEW")
+            self.assertTrue(self.store.close_attempt(subset_ref, attempt_id, "一部却下", "DECLINED"))
+            # While the veto stands, the whole proposal stays shut.
+            self.assertIsNone(self.store.claim_retry(plan))
+            self.assertEqual(self.store.duplicate(plan, retry=True).reason, "vetoed")
+            for veto_digest, _ in self.store.list_vetoes(SID):
+                self.assertTrue(self.store.restore_veto(SID, veto_digest))
+            self.assertEqual(self.store.blocked_groups(plan), [])
+            # The recorded location resolves to the original proposal file.
+            file_ref = dashboard_data.file_proposal_ref(self.store, attempt_id, subset_ref)
+            self.assertEqual(file_ref, full_ref)
+            self.assertEqual(
+                dashboard_data.find_proposal(
+                    subset_ref, ("demo", "change.plan.json"), root, original_ref=file_ref),
+                path)
+            self.assertIsNone(dashboard_data.find_proposal(
+                subset_ref, ("demo", "change.plan.json"), root))
+            self.assertIsNone(dashboard_data.find_proposal(
+                subset_ref, ("demo", "change.plan.json"), root, original_ref="0" * 64))
+            edited = ChangePlan(SID, plan.purpose, plan.tabs,
+                                [plan.changes[0],
+                                 {**plan.changes[1], "values": [[99]]}])
+            edited.save(root / "demo" / "changes" / "edited.plan.json")
+            self.assertIsNone(dashboard_data.find_proposal(
+                subset_ref, ("demo", "edited.plan.json"), root, original_ref=full_ref))
+            # The retry guard accepts the bridged original reference only.
+            with patch.object(write_cli, "send") as send:
+                write_cli.main(["retry", str(path)], expected_ref=file_ref)
+                send.assert_called_once()
+                self.assertTrue(send.call_args.kwargs["retry"])
+                with self.assertRaises(SystemExit):
+                    write_cli.main(["retry", str(path)], expected_ref=subset_ref)
+                send.assert_called_once()
+            # No fresh claim of the whole, but the human retry reopens it.
+            self.assertIsNone(self.store.claim(plan))
+            self.assertTrue(self.store._only_declined(plan))
+            self.assertEqual(self.store.duplicate(plan).reason, "retry_available")
+            retry_digest = self.store.claim_retry(plan)
+            self.assertIsNotNone(retry_digest)
+            self.assertEqual(self.store.attempt(self.store.attempt_for(retry_digest))[2], full_ref)
+
+    def test_partial_veto_trial_stays_shut_when_applied_or_unknown(self):
+        # The linked subset identity must keep the whole proposal shut for
+        # every linked digest when the subset trial was applied or its
+        # result is unknown; comparison still identifies the selected ops.
+        for end in ("APPLIED", "UNKNOWN"):
+            with self.subTest(end=end):
+                store = WriteStore(":memory:")
+                self.addCleanup(store.db.close)
+                plan = ChangePlan(SID, "合成", {"明細": 0}, [
+                    {"op": "write", "sheet": "明細", "range": "A1", "values": [[1]], "group": "one"},
+                    {"op": "write", "sheet": "明細", "range": "C3", "values": [[2]], "group": "two"}])
+                store.reject_groups(plan, [1])
+                subset, _denied = store.without_vetoed_groups(plan)
+                digest = store.claim(subset)
+                attempt_id = store.attempt_for(digest)
+                store.transition_attempt(attempt_id, "PREPARED", "REVIEW")
+                store.start_send(digest, subset, attempt_id=attempt_id)
+                self.assertTrue(store.close_attempt(digest, attempt_id, "結果未確認", "UNKNOWN"))
+                if end == "APPLIED":
+                    self.assertTrue(store.resolve_write(attempt_id, "UNKNOWN", applied=True))
+                for veto_digest, _ in store.list_vetoes(SID):
+                    self.assertTrue(store.restore_veto(SID, veto_digest))
+                self.assertIsNone(store.claim_retry(plan))
+                self.assertIsNone(store.claim(plan))
+                self.assertFalse(store._only_declined(plan))
+                self.assertEqual(store.duplicate(plan, retry=True).reason, "already_submitted")
+                self.assertEqual(store.duplicate(plan).reason, "already_submitted")
+                if end == "UNKNOWN":
+                    self.assertEqual(
+                        dashboard_data.prepare_unresolved_write(store, attempt_id, plan), (1,))
+
     def test_recorded_resolution_never_sends_and_sets_retry_or_dedup(self):
         folder = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.object(access, "home", return_value=Path(folder)))

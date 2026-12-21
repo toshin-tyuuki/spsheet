@@ -405,6 +405,17 @@ class Store(access.Store):
         with self.db:
             if not self.db.in_transaction:
                 self.db.execute("BEGIN IMMEDIATE")
+            # A veto-filtered subset trial reserves only its subset digest, so
+            # reserving the whole digest alone would miss that claim entirely
+            # once the veto is released. Any reservation recorded against the
+            # original proposal blocks a fresh claim of the whole or a subset;
+            # reopening it goes through claim_retry's linked-history check.
+            original = fingerprint(getattr(plan, "_source_proposal", plan)) \
+                if isinstance(plan, ChangePlan) else digest
+            if self.db.execute(
+                    "SELECT 1 FROM reservation_owners WHERE proposal_ref=? AND digest<>?",
+                    (original, digest)).fetchone():
+                return None
             if self._reserve_job(plan, book or plan.spreadsheet_id, digest, digest, "確認中"):
                 return digest
         return None
@@ -413,6 +424,34 @@ class Store(access.Store):
         if isinstance(plan, ChangePlan):
             return bool(self.blocked_groups(plan, _prepared=_prepared))
         return not book or bool(self.gas_vetoes(book, plan.edits))
+
+    def _linked_digests(self, digest, plan=None):
+        """Reservation digests sharing one original proposal with ``digest``.
+
+        A veto-filtered trial claims only the unvetoed subset: its attempt
+        and job carry the subset fingerprint, while its reservation keeps
+        the original proposal fingerprint and the selected operation IDs
+        (the same link ``prepare_unresolved_write`` uses for read-back
+        comparison). Whole-plan and subset attempts of one proposal form a
+        single identity for retry and duplicate purposes, so every linked
+        attempt must be pre-send safe before any linked digest reopens, and
+        an applied or unknown linked attempt keeps all of them shut.
+        """
+        refs = {digest}
+        originals = set()
+        row = self.db.execute(
+            "SELECT proposal_ref FROM reservation_owners WHERE digest=?", (digest,)).fetchone()
+        if row:
+            originals.add(row[0])
+        if isinstance(plan, ChangePlan):
+            originals.add(fingerprint(getattr(plan, "_source_proposal", plan)))
+        elif plan is not None:
+            originals.add(fingerprint(plan))
+        for original in originals:
+            refs.add(original)
+            refs.update(found[0] for found in self.db.execute(
+                "SELECT digest FROM reservation_owners WHERE proposal_ref=?", (original,)))
+        return refs
 
     def _retry_history_detail(self, digest, plan=None, book=None):
         """(retryable, reason) for duplicate guidance and the locked human retry.
@@ -428,8 +467,11 @@ class Store(access.Store):
         ).fetchone()
         if not owner and self.db.execute("SELECT 1 FROM reservations WHERE digest=?", (digest,)).fetchone():
             return False, "already_submitted"
+        linked = self._linked_digests(digest, plan)
+        slots = ",".join("?" for _ in linked)
         attempts = self.db.execute(
-            "SELECT attempt_id,state,effect FROM attempts WHERE proposal_ref=?", (digest,),
+            f"SELECT attempt_id,state,effect FROM attempts WHERE proposal_ref IN ({slots})",
+            tuple(linked),
         ).fetchall()
         if not attempts or (owner and not any(identifier == owner[0] for identifier, _, _ in attempts)):
             return False, "already_submitted"
@@ -437,10 +479,10 @@ class Store(access.Store):
                for _, state, effect in attempts):
             return False, "already_submitted"
         statuses = self.db.execute(
-            """SELECT status FROM jobs
-               WHERE digest=? OR digest IN
-                 (SELECT digest FROM retry_attempts WHERE proposal_digest=?)""",
-            (digest, digest)
+            f"""SELECT status FROM jobs
+                 WHERE digest IN ({slots}) OR digest IN
+                   (SELECT digest FROM retry_attempts WHERE proposal_digest IN ({slots}))""",
+            (*linked, *linked)
         ).fetchall()
         retryable = {"見送り", "禁止", "適用前に停止", "送信拒否", "候補出力前に拒否", "候補出力前に停止",
                      "確認中", "再確認中", "変更なし", "未適用を確認"}
@@ -458,8 +500,10 @@ class Store(access.Store):
 
     def _only_declined(self, plan):
         digest = _prepare(plan).fingerprint if isinstance(plan, ChangePlan) else fingerprint(plan)
+        linked = self._linked_digests(digest, plan)
+        slots = ",".join("?" for _ in linked)
         attempts = self.db.execute(
-            "SELECT state,effect FROM attempts WHERE proposal_ref=?", (digest,)
+            f"SELECT state,effect FROM attempts WHERE proposal_ref IN ({slots})", tuple(linked)
         ).fetchall()
         return bool(attempts) and all((state, effect) == ("DECLINED", "none") for state, effect in attempts)
 
@@ -790,9 +834,87 @@ class Store(access.Store):
         elif delete_own:
             self.delete_undo_snapshot(attempt_id)
 
+    def _undo_link_prior(self, attempt_id):
+        if not attempt_id or not self.db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='write_undo_links'").fetchone():
+            return None
+        row = self.db.execute(
+            "SELECT prior_attempt_id FROM write_undo_links WHERE undo_attempt_id=?",
+            (attempt_id,)).fetchone()
+        return row[0] if row else None
+
+    def _already_sent_overlap(self, plan, prepared, attempt_id, authorized_prior):
+        """True when an earlier sent trial already covers part of this selection.
+
+        Two identities are rechecked under the send lock, neither of which a
+        random retry/duplicate-review digest can hide: reservation owners
+        recorded against the same original proposal (compared per selected
+        operation), and attempts or reservations recorded under the exact
+        selected fingerprint (a veto-filtered retry trial reserves only a
+        random digest, so its canonical subset fingerprint otherwise looks
+        free to a fresh proposal). Outcomes that stopped before sending,
+        undo attempts belonging to a different prior trial, and an
+        authorized append re-entry covering appends only stay allowed.
+        """
+        if not isinstance(plan, ChangePlan) or not plan.changes:
+            return False
+        current_undo = self._undo_link_prior(attempt_id)
+
+        def other_prior(candidate):
+            return (current_undo is not None
+                    and (linked := self._undo_link_prior(candidate)) is not None
+                    and linked != current_undo)
+
+        # Admission may reserve every operation, while dispatch reserves only
+        # the selection. As in dashboard_data, trust only the dispatch count.
+        original = getattr(plan, "_source_proposal", plan)
+        original_ids = set(selected_op_ids(original))
+        selections = {}
+        for candidate, encoded, state, effect, count in self.db.execute(
+                "SELECT o.owner_attempt,o.selected_op_ids,a.state,a.effect,a.selected_count "
+                "FROM reservation_owners o LEFT JOIN attempts a ON a.attempt_id=o.owner_attempt "
+                "WHERE o.proposal_ref=? AND o.owner_attempt<>?", (fingerprint(original), attempt_id)):
+            if state in _PRE_SEND_SAFE and effect in ("", "none"):
+                continue
+            if other_prior(candidate):
+                continue
+            choices = selections.setdefault(candidate, set())
+            try:
+                ids = json.loads(encoded)
+            except (TypeError, ValueError):
+                return True
+            if not isinstance(ids, list) or any(type(i) is not str or i not in original_ids for i in ids):
+                return True
+            if ids and len(ids) == count == len(set(ids)):
+                choices.add(frozenset(ids))
+
+        # The append history and one-time authorization were checked above.
+        # Earlier successful repeats of those appends do not veto a new permit.
+        protected = {i for i, item in zip(selected_op_ids(plan), plan.changes, strict=True)
+                     if not authorized_prior or item["op"] != "append"}
+        for choices in selections.values():
+            if len(choices) != 1 or protected.intersection(next(iter(choices))):
+                return True
+        if not protected:
+            return False
+
+        # A retry may reserve a random key but still records the canonical
+        # subset fingerprint in attempts. Also check partial-send reservations.
+        selected = prepared.fingerprint
+        for candidate, state, effect in self.db.execute(
+                "SELECT attempt_id,state,effect FROM attempts WHERE proposal_ref=? AND book=? "
+                "UNION ALL SELECT o.owner_attempt,a.state,a.effect FROM reservation_owners o "
+                "LEFT JOIN attempts a ON a.attempt_id=o.owner_attempt WHERE o.digest=?",
+                (selected, plan.spreadsheet_id, selected)):
+            if candidate == attempt_id or candidate in selections or other_prior(candidate):
+                continue
+            if state not in _PRE_SEND_SAFE or effect not in ("", "none"):
+                return True
+        return False
+
     def start_send(self, digest, plan, *, attempt_id, automatic=False, retry_of=None,
                    total_count=None, policy_snapshot=None, authorized_prior=None, backup=False,
-                   pre_send_values=None, undo_snapshot=None):
+                   pre_send_values=None, undo_snapshot=None, merge_loss=False):
         # Plan-closed work (formula analysis, groups, append keys) runs here,
         # before the transaction. Inside BEGIN IMMEDIATE only SQL rechecks run:
         # policy revisions, veto rows and reservation ownership are re-read
@@ -817,6 +939,9 @@ class Store(access.Store):
             ):
                 raise ReviewError("確認中に許可設定が更新されました．自動適用を中止しました．", reason="policy_changed")
             verdict = self.decide(plan)
+            # Merge losses are known only after reading the selected ranges.
+            if merge_loss and (automatic or self.mode(plan.spreadsheet_id, "delete") == "禁止"):
+                raise ReviewError("結合で値やメモが失われるため，適用を中止しました．", reason="forbidden")
             if backup and (automatic or self.mode(plan.spreadsheet_id, "create") == "禁止"):
                 raise ReviewError("タブの作成が禁止されているため，バックアップを追加できません．", reason="forbidden")
             if verdict == "禁止" or (automatic and verdict != "許可"):
@@ -842,6 +967,9 @@ class Store(access.Store):
                     raise ReviewError("同一の追記または処理中の予約があります．履歴を照合してください．", reason="already_submitted")
             elif authorized_prior is not None:
                 raise ReviewError("承認対象に追記がありません．", reason="approval_mismatch")
+            if self._already_sent_overlap(plan, prepared, attempt_id, authorized_prior):
+                raise ReviewError("選択した変更は受付済みです．履歴とシートを確認してください．",
+                                  reason="already_submitted")
             reservation_digest = (digest if authorized_prior is not None
                                   or (retry_of and selected == retry_of) else selected)
             if not self.reserve_owned(reservation_digest, attempt_id, proposal_ref, op_ids,
@@ -1146,6 +1274,8 @@ class Session:
             raise ReviewError(outcome.REASONS["selection_changed"], reason="selection_changed")
         self.store.start_send(self.digest, plan, automatic=self.automatic,
                               backup=bool(reviewed.ticket.backups),
+                              merge_loss=any(item["op"] == "merge" for item in plan.changes)
+                              and bool(reviewed.batch.merge_losses),
                               retry_of=self.retry_of, attempt_id=self.attempt_id,
                               total_count=self.total, policy_snapshot=self.policy_snapshot,
                               authorized_prior=self.authorized_prior,

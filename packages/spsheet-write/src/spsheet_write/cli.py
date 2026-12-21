@@ -13,7 +13,8 @@ from spsheet_core import access, google, outcome as results, projects
 from . import gas, undo_flow
 from .approval import backup_sources
 from .gas import GasPlan
-from .changes import ChangePlan, ReviewError, ReviewRow, approval_groups, default_choices, destructive, load_plan
+from .changes import (ChangePlan, ReviewError, ReviewRow, approval_groups, default_choices,
+                      destructive, load_plan, merge_loss_indices)
 from .sheet_review import ReviewSelection, apply_once, settle_review, target
 
 
@@ -212,7 +213,7 @@ def reject_confirmation_text(captions, *, discards_input=False):
             "同じ変更案を再送しても適用されません．"
             "解除は管理画面「このファイルの却下」から行います．")
     if discards_input:
-        text += ("\n画面を閉じるため，次回以降の設定は保存されずに失われます．"
+        text += ("\n画面を閉じるため，選択や設定は保存されずに失われます．"
                  "AIへのメッセージは記録されます．")
     return text
 
@@ -241,23 +242,40 @@ def permission_toggle_text(visible, summary, notice=""):
     return label + (f"　{detail}" if detail else "")
 
 
+def close_unsaved_items(permission_summary="", feedback_texts=(), *, feedback_sent=False,
+                        selection_changed=False, backup_changed=False, permit_changed=False):
+    """Labels of input/selections that closing by this path would discard.
+
+    The decline button (and a closing rejection) sends the AI message instead
+    of discarding it (``feedback_sent``), so the message is excluded there;
+    Esc/× discards both entered choices and messages. The backup choice, a
+    duplicate-append permit and a future-permission choice count on every
+    closing path.
+    """
+    from spsheet_core import task_shell
+
+    return task_shell.unsaved_items(
+        selection_changed=selection_changed,
+        future_permission=bool(permission_summary and str(permission_summary).strip()),
+        feedback_texts=feedback_texts,
+        feedback_sent=feedback_sent,
+        extras=tuple(item for item, on in (("バックアップの選択", backup_changed),
+                                          ("同じ内容の追記の許可", permit_changed)) if on),
+    )
+
+
 def has_unsaved_close_input(permission_summary, feedback_texts=(), *, feedback_sent=False,
-                            selection_changed=False, backup_changed=False):
+                            selection_changed=False, backup_changed=False, permit_changed=False):
     """Whether closing by this path would discard entered input or selections.
 
     The decline button sends the AI message instead of discarding it
     (``feedback_sent``), so the message is excluded there; Esc/× discards
     both entered choices and messages.
     """
-    from spsheet_core import task_shell
-
-    return bool(task_shell.unsaved_items(
-        selection_changed=selection_changed,
-        future_permission=bool(permission_summary and str(permission_summary).strip()),
-        feedback_texts=feedback_texts,
-        feedback_sent=feedback_sent,
-        extras=("バックアップの選択",) if backup_changed else (),
-    ))
+    return bool(close_unsaved_items(
+        permission_summary, feedback_texts, feedback_sent=feedback_sent,
+        selection_changed=selection_changed, backup_changed=backup_changed,
+        permit_changed=permit_changed))
 
 
 def detail_line(row):
@@ -357,6 +375,64 @@ def duplicate_append_groups(plan, groups):
     """Approval-group indices that contain an append operation."""
     return tuple(index for index, group in enumerate(groups)
                  if any(plan.changes[i]["op"] == "append" for i in group))
+
+
+def _compiled_positions(plan, op_ids):
+    """Compiled-plan positions mapped to indices into ``plan.changes``.
+
+    ``op_ids`` is the compiled plan's ``_op_ids`` (compiled position ->
+    original change index). ``plan`` may be the original proposal (its own
+    ids are the identity, so the mapping is ``op_ids`` itself) or the
+    selected sub-plan itself, whose ``_op_ids`` maps its positions to
+    original indices. In the latter case the original ids must be translated
+    back through the sub-plan's own ids: passing them through unchanged would
+    read them as positions in the sub-plan and name the group numbered by the
+    original id instead of the first retained on-screen group.
+    """
+    if op_ids is None:
+        return tuple(range(len(plan.changes)))
+    plan_ids = tuple(getattr(plan, "_op_ids", range(len(plan.changes))))
+    by_original = {}
+    for position, original in enumerate(plan_ids):
+        by_original.setdefault(original, position)
+    mapped = []
+    for original in op_ids:
+        # An original id that is not one of ``plan``'s own operations cannot
+        # be placed in ``plan``; never guess a position for it.
+        mapped.append(by_original.get(original, -1))
+    return tuple(mapped)
+
+
+def merge_loss_groups(plan, groups, merge_losses, op_ids=None):
+    """Group indices whose merge on an existing tab discards values or notes.
+
+    ``merge_losses`` keys are 1-based numbers within the compiled (selected)
+    plan; ``op_ids`` is that plan's ``_op_ids``. ``groups`` may be the
+    original proposal's groups or the selected sub-plan's own groups (after
+    a partial rejection the screen may be working from the sub-plan), and
+    the returned indices are positions in the ``groups`` list as passed.
+    """
+    lost = set(merge_loss_indices(plan, merge_losses, _compiled_positions(plan, op_ids)))
+    return tuple(index for index, group in enumerate(groups)
+                 if any(i in lost for i in group))
+
+
+def merge_loss_deselect(selected, loss_groups, explicit_groups=()):
+    """Selection after a read first shows merge losses, as ``(picks, turned_off)``.
+
+    A group whose merge would discard values or notes is turned off unless
+    the person explicitly selected it (a manual toggle, a すべて bulk
+    choice, or the duplicate-append permit). This only ever turns groups
+    off: a group already off, a manual selection and every other group are
+    left exactly as they were, so a different group is never deselected.
+    """
+    explicit = set(explicit_groups or ())
+    turned_off = tuple(index for index in loss_groups or ()
+                       if 0 <= index < len(selected) and selected[index]
+                       and index not in explicit)
+    off = set(turned_off)
+    picks = tuple(bool(on) and index not in off for index, on in enumerate(selected))
+    return picks, turned_off
 
 
 def gated_picks(selected, append_groups, allow_append):
@@ -548,29 +624,88 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         # its picker row is disabled) until the person ticks the permit box.
         defaults = list(gated_picks(defaults, append_groups, False))
     picks = [tk.BooleanVar(root, value=on) for on in defaults]
+    # Groups the person has themselves turned on (row toggle, すべて bulk
+    # choice, duplicate-append permit). A merge loss first shown by a later
+    # read only turns a group off when it is not in here; a default-on group
+    # the person never touched is not an explicit selection.
+    explicit_groups = set()
     current = ReviewSelection(plan, groups, defaults, analyses)
 
     def selection():
         return tuple(var.get() for var in picks)
 
+    def deselect_first_merge_losses(reviewed, chosen_plan):
+        """Turn off groups this read first shows would lose values to a merge.
+
+        Only groups that are on, not rejected and not explicitly selected by
+        the person are turned off, and they become dangers with the off
+        choice as the new default (so closing does not report it as the
+        person's own unsaved change). Returns the turned-off groups; the
+        caller re-reads the new selection. A manual selection made after a
+        loss was shown stays on, as does every other group.
+        """
+        nonlocal defaults
+        if reviewed is None or chosen_plan is None or not groups:
+            return ()
+        loss_groups = merge_loss_groups(
+            plan, groups, getattr(getattr(reviewed, "batch", None), "merge_losses", None),
+            getattr(chosen_plan, "_op_ids", None))
+        # Rejected groups are already off in ``picks``, so they cannot be
+        # turned off here.
+        for index in loss_groups:
+            dangers[index] = True
+        _picks, turned_off = merge_loss_deselect(
+            selection(), loss_groups, explicit_groups)
+        if not turned_off:
+            return ()
+        defaults = list(defaults)
+        for index in turned_off:
+            defaults[index] = False
+            picks[index].set(False)
+            explicit_groups.discard(index)
+        current.select(selection())
+        return turned_off
+
     if http is not None and current.chosen is not None:
-        chosen = current.chosen
         if session:
             session.stage = "prepare"
-        try:
-            if session and session.reviewed is not None and session.reviewed_plan is chosen:
-                initial = session.reviewed  # the observation that made auto-approval ineligible
-            else:
-                initial = target(http, chosen)
+
+        def read_initial(chosen_plan, *, reuse=False):
+            reviewed = session.reviewed if reuse else target(http, chosen_plan)
             if session is not None and getattr(session, "undo_prior", None):
-                session.undo_check(initial)
-            current.observed(0, initial)
+                session.undo_check(reviewed)
+            return reviewed
+
+        try:
+            chosen = current.chosen
+            reuse = bool(session and session.reviewed is not None
+                         and session.reviewed_plan is chosen)
+            initial = read_initial(chosen, reuse=reuse)
+            current.observed(current.generation, initial)
+            # A merge on an existing tab that this first read shows would
+            # discard values/notes starts unselected, like other deletions.
+            # This runs only before the person has chosen anything: a group
+            # selected by hand afterwards is respected on later reads, a
+            # loss-free merge stays selected, and groups already off (a
+            # duplicate-append gate or a static deletion) stay off.
+            # Each fresh read is a new first look at the remaining groups:
+            # keep applying the rule (and re-reading the reduced selection)
+            # until a read shows no newly discovered loss.
+            reviewed_now, chosen_now = initial, chosen
+            while deselect_first_merge_losses(reviewed_now, chosen_now):
+                choosable = len(groups) > 1 or any(dangers)
+                if current.chosen is None:
+                    break
+                fresh = read_initial(current.chosen)
+                chosen_now = current.chosen
+                current.observed(current.generation, fresh)
+                reviewed_now = fresh
         except Exception as exc:
             if not choosable:
                 raise  # nothing to deselect: stop as before, with the engine's reason
             if not isinstance(exc, ReviewError):
                 access.record_error(exc)
-            current.observed(0, error=exc)  # the person can deselect what failed
+            current.observed(current.generation, error=exc)  # the person can deselect what failed
         if session:
             session.stage = "review"
 
@@ -764,6 +899,9 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         if permit_var.get():
             for index in append_groups:
                 picks[index].set(True)
+                explicit_groups.add(index)
+        else:
+            explicit_groups.difference_update(append_groups)
         enforce_permit_gate()
         changed()
 
@@ -982,8 +1120,21 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         details.see(line)
 
     def set_all(mode):
-        for var, on in zip(picks, bulk_picks(mode, dangers, rejected_groups)):
+        bulk = bulk_picks(mode, dangers, rejected_groups)
+        for var, on in zip(picks, bulk):
             var.set(on)
+        if mode == "all":
+            # すべて is an explicit choice of every (non-rejected) group,
+            # dangers included.
+            explicit_groups.update(index for index, on in enumerate(bulk) if on)
+        elif mode == "none":
+            explicit_groups.clear()
+        else:
+            # 削除・消去を除く keeps only groups that are not dangers: groups
+            # it turns on are not marked explicit, so a loss first shown by
+            # the read it triggers still turns its group off.
+            explicit_groups.intersection_update(
+                index for index, on in enumerate(bulk) if on)
         changed()
 
     def show():
@@ -1016,6 +1167,16 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         perm_summary = ""
         refresh_permission_caption()
         enforce_permit_gate()
+        if duplicate_state and not (duplicate_state == "applied" and permit_var.get()):
+            explicit_groups.difference_update(append_groups)
+        if index is not None:
+            # The row the person toggled: turning it on by hand is an
+            # explicit selection (respected even if the read it triggers
+            # first shows a merge loss); turning it off clears that.
+            if picks[index].get():
+                explicit_groups.add(index)
+            else:
+                explicit_groups.discard(index)
         # Resolve the row after the selected group's fresh diff arrives.
         focus_group = index
         current.select(selection())
@@ -1065,6 +1226,16 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
                 reviewed, error = None, exc
         if not current.observed(generation, reviewed, error) and current.waiting():
             read_latest()
+        elif error is None:
+            # A reload (after a failed first read, another group's toggle,
+            # the backup box or a partial rejection) may be the first read
+            # to show a merge loss. Turn such a group off unless the person
+            # explicitly selected it, then read the reduced selection; the
+            # lossy observation is never left approvable.
+            chosen_now = current.chosen
+            if deselect_first_merge_losses(reviewed, chosen_now) \
+                    and current.chosen is not None:
+                read_latest()
         show()
 
     issues_check = ttk.Checkbutton(pager, text="注意だけ表示", variable=issues_only, command=schedule_render)
@@ -1097,13 +1268,6 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
     previous.pack(side="right", padx=(0, 6))
     page_label.pack(side="left", expand=True, anchor="w", padx=(14, 0))
 
-    def confirm_permission_discard(*, veto_recorded=False):
-        # Rejecting the last group(s) closes the screen too; *veto_recorded*
-        # changes the wording to state that consequence up front.
-        return not has_unsaved_close_input(perm_summary) or messagebox.askokcancel(
-            "次回設定を破棄", perm_discard_text(veto_recorded=veto_recorded),
-            parent=root, default="cancel")
-
     def collect_unsaved_items(*, feedback_sent=False):
         from spsheet_core import task_shell
 
@@ -1111,14 +1275,10 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
             defaults, current.selected, ignored=rejected_groups)
         backup_changed = backup_box is not None and bool(backup.get())
         feedback_texts = feedback.pending_texts() if feedback is not None else ()
-        return task_shell.unsaved_items(
-            selection_changed=selection_changed,
-            future_permission=bool(perm_summary and str(perm_summary).strip()),
-            feedback_texts=feedback_texts,
-            feedback_sent=feedback_sent,
-            extras=tuple(item for item, on in (("バックアップの選択", backup_changed),
-                                              ("同じ内容の追記の許可", bool(permit_var.get()))) if on),
-        ), feedback_texts
+        return close_unsaved_items(
+            perm_summary, feedback_texts, feedback_sent=feedback_sent,
+            selection_changed=selection_changed, backup_changed=backup_changed,
+            permit_changed=bool(permit_var.get())), feedback_texts
 
     def confirm_close(*, feedback_sent=False):
         # Single discard confirmation for Esc, × and the decline button.
@@ -1165,18 +1325,27 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         # Rejecting the last group(s) closes the screen without going
         # through close_review, so apply the decline button's judgement
         # here: the message is sent by the commit below (feedback_sent),
-        # and only an unsaved future-permission choice needs a discard ask.
+        # while a changed selection, the backup choice, a duplicate-append
+        # permit and an unsaved future-permission choice would be lost.
         # Both asks run before anything is recorded; cancelling either
         # leaves the veto unrecorded and every input intact.
         closing = reject_closes_screen(len(groups), rejected_groups, targets)
-        discards_input = closing and has_unsaved_close_input(
-            perm_summary, feedback_sent=True)
+        closing_items, closing_feedback = (
+            collect_unsaved_items(feedback_sent=True) if closing else ((), ()))
+        discards_input = bool(closing_items)
         if not messagebox.askyesno("変更案を却下",
                                    reject_confirmation_text(captions, discards_input=discards_input),
                                    parent=root, default="no"):
             return
-        if discards_input and not confirm_permission_discard(veto_recorded=True):
-            return
+        if discards_input:
+            from spsheet_core import task_shell
+
+            consequence = "破棄すると却下は記録されます．" + (
+                "AIへのメッセージは記録されます．" if closing_feedback else "")
+            if not task_shell.confirm_discard(
+                    root, closing_items, title="入力を破棄", consequence=consequence,
+                    cancel_note="キャンセルすると画面に戻り，却下は記録されません．"):
+                return
         if feedback is not None and not feedback.commit():
             return
         try:
@@ -1186,6 +1355,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
             messagebox.showerror("却下できませんでした", "履歴の記録を確認してください．", parent=root)
             return
         rejected_groups.update(targets)
+        explicit_groups.difference_update(targets)
         session.denied_ops = denied_op_numbers(groups, rejected_groups, current.op_ids)
         session.decline_veto = True
         if closing:
@@ -1205,6 +1375,16 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         if pending is not None or reading is not None or shown is None:
             return
         chosen, reviewed = shown
+        # Last gate before anything is sent or committed: if the observation
+        # on screen first shows a merge loss for a group the person never
+        # explicitly selected, turn it off and re-read instead of sending.
+        # (finished() normally does this when the read lands; this covers a
+        # synchronous read path that reached the screen without it.)
+        if deselect_first_merge_losses(reviewed, chosen):
+            if current.chosen is not None:
+                read_latest()
+            show()
+            return
         impact_ticket = None
         if reviewed.ticket.impacts:
             impact_ticket = confirm_impacts(root, reviewed.ticket, chosen.spreadsheet_id, reviewed.title)

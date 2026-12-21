@@ -278,12 +278,38 @@ def attempt_evidence(store, attempt_id, state):
     return ""
 
 
-def find_proposal(proposal_ref, location, root=Path("projects")):
+def file_proposal_ref(store, attempt_id, proposal_ref):
+    """Original proposal fingerprint identifying the attempt's proposal file.
+
+    A veto-filtered trial records the subset fingerprint as its proposal
+    reference, while its reservation keeps the original proposal fingerprint
+    that identifies the file on disk. Resolve through that reservation (by
+    claimed digest first, then by owning attempt for recovery reservations,
+    whose reservation digest is the retry attempt ID); otherwise return the
+    recorded reference unchanged. Callers resolve this on the UI thread and
+    pass the plain value to ``find_proposal`` workers.
+    """
+    if not proposal_ref:
+        return proposal_ref
+    row = store.db.execute(
+        "SELECT proposal_ref FROM reservation_owners WHERE digest=?", (proposal_ref,)).fetchone()
+    if row:
+        return row[0]
+    refs = {found[0] for found in store.db.execute(
+        "SELECT proposal_ref FROM reservation_owners WHERE owner_attempt=?", (attempt_id,))}
+    return refs.pop() if len(refs) == 1 else proposal_ref
+
+
+def find_proposal(proposal_ref, location, root=Path("projects"), *, original_ref=None):
     """The proposal file recorded with the attempt, only while its fingerprint still matches.
 
     ``location`` is the (project, file name) from ``Store.attempt_proposal``.
-    Nothing is scanned: an attempt without a location, or a file that moved or
-    changed, returns None and the person picks the file.
+    ``original_ref`` is the original proposal fingerprint linked to a subset
+    trial through its reservation (see ``file_proposal_ref``); the file
+    matches when its fingerprint equals either reference, so an edited file
+    still returns None either way. Nothing is scanned: an attempt without a
+    location, or a file that moved or changed, returns None and the person
+    picks the file.
     """
     if not proposal_ref or not location:
         return None
@@ -292,7 +318,8 @@ def find_proposal(proposal_ref, location, root=Path("projects")):
     try:
         project, file = access.proposal_location(*location)
         path = projects.direct(projects.direct(root / project / "changes") / file)
-        return path if fingerprint(load_plan(path)) == proposal_ref else None
+        found = fingerprint(load_plan(path))
+        return path if found == proposal_ref or (original_ref and found == original_ref) else None
     except Exception:  # Moved, edited or unreadable: the person chooses the file instead.
         return None
 

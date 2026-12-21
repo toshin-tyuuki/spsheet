@@ -800,7 +800,7 @@ def _review_session():
 class SheetsReviewGuiTest(unittest.TestCase):
     """Real Tk paths for the Sheets review screen (synthetic data only)."""
 
-    def _run_review(self, script, *, target, session=None, with_shell=False):
+    def _run_review(self, script, *, target, session=None, with_shell=False, plan=None):
         import tkinter as tk
 
         from spsheet_core.task_shell import TaskReviewShell
@@ -832,7 +832,8 @@ class SheetsReviewGuiTest(unittest.TestCase):
 
         session = session if session is not None else _review_session()
         with patch.object(tk.Tk, "mainloop", drive), patch.object(cli, "target", target):
-            code = cli.review_details(_review_plan(), Mock(), shell=shell, session=session, project="合成案件")
+            code = cli.review_details(plan or _review_plan(), Mock(), shell=shell,
+                                      session=session, project="合成案件")
         raise_first(errors)
         return shell, session, code
 
@@ -1137,6 +1138,122 @@ class SheetsReviewGuiTest(unittest.TestCase):
 
         _shell, _session, code = self._run_review(
             script, target=lambda *_a, **_k: reviewed, session=session, with_shell=True)
+        self.assertEqual(code, 1)
+
+    def test_sheets_review_merge_loss_starts_unselected_and_manual_selection_is_respected(self):
+        import time
+        import tkinter as tk
+        from tkinter import ttk
+
+        from tk_support import find_named, pump, widgets
+
+        proposal = ChangePlan(SID, "結合の確認", {"明細": 0, "別表": 1}, [
+            op("write", range="A1", values=[[1]]),
+            op("merge", "別表", range="A1:B1", mode="MERGE_ROWS"),
+        ])
+
+        def target(*args, **_kwargs):
+            chosen = args[1]
+            ops = [item["op"] for item in chosen.changes]
+            reviewed = _fake_reviewed("=SUM(A1:A9)")
+            if "merge" in ops:
+                reviewed.batch.merge_losses = {ops.index("merge") + 1: ["loss"]}
+                reviewed.batch.deletions = ["loss"]
+            else:
+                reviewed.batch.merge_losses = {}
+                reviewed.batch.deletions = []
+            return reviewed
+
+        def checked(root, index):
+            deny = [w for w in widgets(root)
+                    if isinstance(w, ttk.Button) and w.cget("text") == "却下"][index]
+            box = next(w for w in deny.master.winfo_children()
+                       if isinstance(w, ttk.Checkbutton))
+            return bool(root.tk.getboolean(root.getvar(str(box.cget("variable"))))), box
+
+        def summary_text(root):
+            labels = [str(w.cget("text")) for w in widgets(root)
+                      if isinstance(w, ttk.Label)]
+            return next((text for text in labels if text.startswith("選択 ")), "")
+
+        def script(root):
+            pump(root, 3)
+            # The first read showed a merge loss, so that group starts off
+            # even though it is no static deletion; the write stays on.
+            self.assertTrue(checked(root, 0)[0])
+            self.assertFalse(checked(root, 1)[0])
+            self.assertIn("1 / 2", summary_text(root))
+            # Selecting it by hand is respected on the following read, which
+            # still reports the same loss.
+            checked(root, 1)[1].invoke()
+            for _ in range(100):
+                pump(root, 2)
+                if checked(root, 1)[0] and "2 / 2" in summary_text(root):
+                    break
+                time.sleep(0.05)
+            self.assertTrue(checked(root, 1)[0])
+            self.assertIn("2 / 2", summary_text(root))
+            with patch("tkinter.messagebox.askokcancel", return_value=True):
+                find_named(root, "decline").invoke()
+
+        _shell, _session, code = self._run_review(script, target=target, plan=proposal)
+        self.assertEqual(code, 1)
+
+    def test_sheets_review_last_reject_confirms_backup_discard_before_recording(self):
+        import time
+        import tkinter as tk
+        from tkinter import ttk
+
+        from tk_support import find_named, pump, widgets
+
+        reviewed = _fake_reviewed("=SUM(A1:A9)")
+        session = _review_session()
+
+        def deny_buttons(root):
+            return [w for w in widgets(root)
+                    if isinstance(w, ttk.Button) and w.cget("text") == "却下"]
+
+        def script(root):
+            pump(root, 3)
+            backup = next(w for w in widgets(root)
+                          if isinstance(w, ttk.Checkbutton)
+                          and w.cget("text") == "バックアップを追加")
+            backup.invoke()
+            for _ in range(100):
+                pump(root, 2)
+                if bool(root.tk.getboolean(root.getvar(str(backup.cget("variable"))))):
+                    break
+                time.sleep(0.05)
+            self.assertTrue(bool(root.tk.getboolean(
+                root.getvar(str(backup.cget("variable"))))))
+            pump(root, 3)
+            # Rejecting non-last groups records without a discard ask.
+            for _ in range(5):
+                with patch("tkinter.messagebox.askyesno", return_value=True) as yes, \
+                        patch("tkinter.messagebox.askokcancel",
+                              return_value=False) as cancel:
+                    deny_buttons(root)[0].invoke()
+                    yes.assert_called_once()
+                    cancel.assert_not_called()
+                pump(root, 3)
+            self.assertEqual(session.store.reject_groups.call_count, 5)
+            # Rejecting the last group would close the screen and lose the
+            # backup choice: cancelling that ask records no further veto.
+            with patch("tkinter.messagebox.askyesno", return_value=True), \
+                    patch("tkinter.messagebox.askokcancel",
+                          return_value=False) as cancel:
+                deny_buttons(root)[0].invoke()
+                cancel.assert_called_once()
+                self.assertIn("バックアップの選択", cancel.call_args.args[1])
+                self.assertIn("却下は記録されません", cancel.call_args.args[1])
+            self.assertEqual(session.store.reject_groups.call_count, 5)
+            self.assertTrue(root.winfo_exists())
+            self.assertEqual(len(deny_buttons(root)), 1)
+            with patch("tkinter.messagebox.askokcancel", return_value=True):
+                find_named(root, "decline").invoke()
+
+        _shell, _session, code = self._run_review(
+            script, target=lambda *_a, **_k: reviewed, session=session)
         self.assertEqual(code, 1)
 
     def test_offline_preview_omits_future_permissions_and_uses_named_bold_font(self):

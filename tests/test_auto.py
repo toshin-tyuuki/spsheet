@@ -208,6 +208,95 @@ class AutoTest(unittest.TestCase):
         self.assertEqual(self.process(proposal).status, "duplicate")
         self.http.batch_update.assert_called_once()
 
+    def test_append_reentry_keeps_unsent_group_and_requires_fresh_permission(self):
+        proposal = plan(op("append", values=[[1]]), ADD)
+        groups = approval_groups(proposal)
+        append = selected_plan(proposal, groups, [True, False])
+        add = selected_plan(proposal, groups, [False, True])
+        self.assertEqual(self.accepting(proposal, selected=append).status, "applied_subset")
+        self.assertEqual(self.accepting(proposal, selected=add).status, "applied_subset")
+        self.assertEqual(self.accepting(proposal, selected=add).status, "rejected")
+        for _ in range(2):
+            self.assertEqual(self.accepting(proposal, selected=append, permit_append=True).status,
+                             "applied_subset")
+        self.assertEqual(self.http.batch_update.call_count, 4)
+
+    def test_sent_original_proposal_ops_cannot_be_resent_in_either_outcome(self):
+        for outcome_name, failure, first_status in (
+                ("applied", None, "applied"), ("unknown", TimeoutError(), "unknown")):
+            with self.subTest(outcome=outcome_name):
+                self.store.db.close()
+                self.store = engine.Store(self.home / f"history-{outcome_name}.sqlite")
+                self.addCleanup(self.store.db.close)
+                self.http.batch_update.reset_mock()
+                self.http.batch_update.side_effect = None
+                self.allow("append", "create")
+                proposal = plan(op("append", values=[[1]]), ADD)
+                self.http.batch_update.side_effect = failure
+                self.assertEqual(self.accepting(proposal).status, first_status)
+                self.assertEqual(self.http.batch_update.call_count, 1)
+                self.http.batch_update.side_effect = None
+                groups = approval_groups(proposal)
+                # Selecting only the already-sent non-append operation must not resend it.
+                only_add = selected_plan(proposal, groups, [False, True])
+                self.assertEqual(self.accepting(proposal, selected=only_add).status, "rejected")
+                self.assertEqual(self.http.batch_update.call_count, 1)
+                # Permitting the append must not carry the already-sent non-append along.
+                permitted = self.accepting(proposal, permit_append=True)
+                self.assertEqual(permitted.status,
+                                 "rejected" if outcome_name == "applied" else "declined")
+                self.assertEqual(self.http.batch_update.call_count, 1)
+                if outcome_name == "applied":
+                    # Re-entering only the permitted append of that proposal stays
+                    # allowed (in a fresh history: the full-permit attempt above
+                    # consumed its one-time authorization even though it was stopped).
+                    self.store.db.close()
+                    self.store = engine.Store(self.home / "history-applied-append.sqlite")
+                    self.addCleanup(self.store.db.close)
+                    self.http.batch_update.reset_mock()
+                    self.allow("append", "create")
+                    resent = plan(op("append", values=[[1]]), ADD)
+                    self.assertEqual(self.accepting(resent).status, "applied")
+                    only_append = selected_plan(resent, approval_groups(resent), [True, False])
+                    permitted_append = self.accepting(
+                        resent, selected=only_append, permit_append=True)
+                    self.assertEqual(permitted_append.status, "applied_subset")
+                    self.assertEqual(self.http.batch_update.call_count, 2)
+
+    def test_veto_filtered_retry_subset_cannot_be_resent_as_fresh_proposal(self):
+        for outcome_name, failure, first_status in (
+                ("applied", None, "applied_subset"), ("unknown", TimeoutError(), "unknown")):
+            with self.subTest(outcome=outcome_name):
+                self.store.db.close()
+                self.store = engine.Store(self.home / f"retry-history-{outcome_name}.sqlite")
+                self.addCleanup(self.store.db.close)
+                self.http.batch_update.reset_mock()
+                self.http.batch_update.side_effect = None
+                proposal = plan(op("add", "設定", rows=10, cols=2), ADD)
+                with patch.object(cli, "review", return_value=1):
+                    self.assertEqual(self.process(proposal).status, "declined")
+                self.store.reject_groups(proposal, [1])
+                self.allow("create")
+                self.http.batch_update.side_effect = failure
+                self.assertEqual(self.accepting(proposal).status, first_status)
+                self.assertEqual(self.http.batch_update.call_count, 1)
+                self.http.batch_update.side_effect = None
+                # The retry trial reserved a random digest; its subset fingerprint
+                # must still stop the same operation arriving as a fresh proposal.
+                self.assertEqual(self.accepting(plan(ADD)).status, "rejected")
+                self.assertEqual(self.http.batch_update.call_count, 1)
+
+    def test_manual_partial_selection_blocks_fresh_subset_resend(self):
+        # No create grant: the decision stays manual, so the mocked screen
+        # is what selects the subset (an automatic path would send it all).
+        proposal = plan(op("add", "設定", rows=10, cols=2), ADD)
+        selected = selected_plan(proposal, approval_groups(proposal), [False, True])
+        self.assertEqual(self.accepting(proposal, selected=selected).status, "applied_subset")
+        self.assertEqual(self.http.batch_update.call_count, 1)
+        self.assertEqual(self.accepting(plan(ADD)).status, "duplicate")
+        self.assertEqual(self.accepting(proposal, selected=selected).status, "duplicate")
+        self.assertEqual(self.http.batch_update.call_count, 1)
+
     def test_gas_veto_is_scoped_to_source_and_edit(self):
         a = {"file": "Code.gs", "old": "f();", "new": "g();"}
         b = {"file": "Util.gs", "new": "function util() {}"}
