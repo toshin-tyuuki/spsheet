@@ -746,6 +746,19 @@ class ProtectionTest(HookCase):
             sh("spsheet-auto inventory-results"), sh("spsheet-auto inventory-results --latest"),
             sh("python -m spsheet_auto.inventory_results --latest"),
             codex("spsheet-auto", "inventory-results"),
+            # The extended inventory options stay for a person only, in both modes.
+            sh("spsheet-auto inventory --relations"),
+            sh("spsheet-auto inventory --form-id synthetic-form"),
+            sh("spsheet-auto inventory --sheet-id synthetic-sheet"),
+            sh("spsheet-auto inventory --gas-id synthetic-gas"),
+            sh("spsheet-auto inventory --all-forms"), sh("spsheet-auto inventory --all-sheets"),
+            sh("spsheet-auto inventory --all-gas"),
+            sh("spsheet-auto inventory --structure-json synthetic-structure.json"),
+            sh("spsheet-auto inventory --max-targets 1"), sh("spsheet-auto inventory --candidate-pages 1"),
+            sh("spsheet-auto inventory-results --trace synthetic-id"),
+            sh("spsheet-auto inventory-results --trace synthetic-id --depth 1"),
+            sh("spsheet-auto inventory-results --trace synthetic-id --trace-depth 1"),
+            sh("spsheet-auto inventory-results --trace synthetic-id --depth 1 --ai-brief"),
         ]])
         # Inline execution of the inventory modules uses the person's own Google
         # login, so it stays refused while developing too (unlike the

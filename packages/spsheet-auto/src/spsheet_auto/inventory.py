@@ -11,6 +11,7 @@ from pathlib import Path
 from urllib.parse import quote
 import json
 import os
+import re
 import secrets
 import time
 
@@ -21,6 +22,7 @@ DRIVE_BASE = "https://www.googleapis.com/drive/v3"
 SCRIPT_BASE = "https://script.googleapis.com/v1"
 SPREADSHEET_MIME = "application/vnd.google-apps.spreadsheet"
 SCRIPT_MIME = "application/vnd.google-apps.script"
+FORM_MIME = "application/vnd.google-apps.form"
 BASE_SCOPES = (
     # files.listで必要な情報はメタデータだけのため，内容への権限は求めない．
     "https://www.googleapis.com/auth/drive.metadata.readonly",
@@ -31,10 +33,18 @@ EXECUTION_SCOPES = (
     "https://www.googleapis.com/auth/script.processes",
 )
 SCOPES = BASE_SCOPES + EXECUTION_SCOPES
+# 関連の詳査で実際にフォーム／スプレッドシートの内容（リンク）を読む場合だけ足す．
+FORM_READONLY_SCOPE = "https://www.googleapis.com/auth/forms.body.readonly"
+SPREADSHEET_READONLY_SCOPE = "https://www.googleapis.com/auth/spreadsheets.readonly"
+RELATION_SCOPES = (FORM_READONLY_SCOPE, SPREADSHEET_READONLY_SCOPE)
 
 
-def required_scopes(executions=True):
-    return SCOPES if executions else BASE_SCOPES
+def required_scopes(executions=True, relation_scopes=()):
+    scopes = list(SCOPES if executions else BASE_SCOPES)
+    for scope in relation_scopes:
+        if scope not in scopes:
+            scopes.append(scope)
+    return tuple(scopes)
 FORMAT_VERSION = 1
 RETRIABLE = {429, 500, 502, 503, 504}
 MAX_PAGES = 10000
@@ -254,12 +264,192 @@ def fetch_script_project(transport, script_id, *, executions=True):
     return record
 
 
-def collect_inventory(transport, script_ids, *, executions=True, now=None, progress=None):
+def _fetch_links(transport, kind, ident, *, parent_id=None, parent_kind=None):
+    """関連詳査を別担当の inventory_fetch へ委ねる（遅延importで循環を避ける）．"""
+    import importlib
+    module = importlib.import_module("spsheet_auto.inventory_fetch")
+    return module.fetch_links(
+        transport, kind, ident, parent_id=parent_id, parent_kind=parent_kind)
+
+
+def _structure_links(path):
+    """構造JSONからの関連抽出を別担当の inventory_links へ委ねる．"""
+    import importlib
+    module = importlib.import_module("spsheet_auto.inventory_links")
+    return module.structure_links(path)
+
+
+def _collect_candidates(transport, pages):
+    """スクリプト候補の取得を別担当の inventory_candidates へ委ねる（遅延import）．"""
+    import importlib
+    module = importlib.import_module("spsheet_auto.inventory_candidates")
+    return module.collect_candidates(transport, pages)
+
+
+def _valid_candidate_pages(value):
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 100:
+        raise ValueError("候補ページ数を1〜100で指定してください．")
+    return value
+
+
+def parse_target_ids(values=()):
+    """--form-id／--sheet-id／--gas-idの値を重複なく集める．"""
+    ids, seen = [], set()
+    for value in values or ():
+        ident = str(value).strip()
+        if not ident or any(char.isspace() for char in ident) \
+                or "/" in ident or "\\" in ident:
+            raise ValueError("対象IDの形式を確認できません．")
+        if ident not in seen:
+            seen.add(ident)
+            ids.append(ident)
+    return ids
+
+
+def _valid_max_targets(value):
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError("詳査対象数の上限を確認できません．")
+    return value
+
+
+def _relation_scopes_needed(form_ids, sheet_ids, *, all_forms=False, all_sheets=False):
+    scopes = []
+    if form_ids or all_forms:
+        scopes.append(FORM_READONLY_SCOPE)
+    if sheet_ids or all_sheets:
+        scopes.append(SPREADSHEET_READONLY_SCOPE)
+    return tuple(scopes)
+
+
+_CELL_LOCATION_RE = re.compile(r"[A-Z]{1,3}[1-9][0-9]*")
+_SETTING_LOCATION_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
+
+
+def _normalize_location(value):
+    """位置情報は許可キーと型が一致する項目だけを残す．"""
+    if not isinstance(value, dict):
+        return None
+    location = {}
+    sheet_id = value.get("sheetId")
+    if type(sheet_id) is int and sheet_id >= 0:
+        location["sheetId"] = sheet_id
+    cell = value.get("cell")
+    if isinstance(cell, str) and _CELL_LOCATION_RE.fullmatch(cell):
+        location["cell"] = cell
+    setting = value.get("setting")
+    if isinstance(setting, str) and _SETTING_LOCATION_RE.fullmatch(setting):
+        location["setting"] = setting
+    setting_index = value.get("settingIndex")
+    if type(setting_index) is int and setting_index >= 0:
+        location["settingIndex"] = setting_index
+    target_sheet_id = value.get("targetSheetId")
+    if type(target_sheet_id) is int and target_sheet_id >= 0:
+        location["targetSheetId"] = target_sheet_id
+    return location or None
+
+
+def _normalize_edge(raw, known_ids):
+    """辺を保存する．IDが確定しない辺はNoneのまま保持する．
+
+    本文・数式等の余分なキーは保存しない．非機密な位置情報
+    （line／dynamic／location）は，キーと型の許可リストに一致する
+    場合だけ残す．位置が異なる辺を1件に潰さないためである．
+    """
+    if not isinstance(raw, dict):
+        return None
+    kinds = {}
+    for key in ("fromKind", "toKind", "relation"):
+        value = raw.get(key)
+        if not isinstance(value, str) or not value:
+            return None
+        kinds[key] = value
+    ids = {}
+    for key in ("fromId", "toId"):
+        value = raw.get(key)
+        if value is None:
+            ids[key] = None
+        elif isinstance(value, str):
+            ids[key] = value or None
+        else:
+            return None
+    edge = {
+        "fromKind": kinds["fromKind"],
+        "fromId": ids["fromId"],
+        "relation": kinds["relation"],
+        "toKind": kinds["toKind"],
+        "toId": ids["toId"],
+    }
+    resolved = raw.get("resolved")
+    if edge["toId"] is None:
+        resolved = False
+    elif not isinstance(resolved, bool):
+        resolved = edge["toId"] in (known_ids or {}).get(edge["toKind"], set())
+    edge["resolved"] = resolved
+    line = raw.get("line")
+    if type(line) is int and line >= 1:
+        edge["line"] = line
+    dynamic = raw.get("dynamic")
+    if isinstance(dynamic, bool):
+        edge["dynamic"] = dynamic
+    location = _normalize_location(raw.get("location"))
+    if location is not None:
+        edge["location"] = location
+    return edge
+
+
+def _edge_key(edge):
+    """重複判定と並べ替えを兼ねるキー．NoneのIDでも比較でき，位置も区別する．"""
+    location = edge.get("location") or {}
+    return (
+        edge["fromKind"],
+        edge["fromId"] is not None, edge["fromId"] or "",
+        edge["relation"],
+        edge["toKind"],
+        edge["toId"] is not None, edge["toId"] or "",
+        edge["resolved"],
+        "dynamic" in edge, edge.get("dynamic") is True,
+        "line" in edge, edge.get("line") or 0,
+        "sheetId" in location, location.get("sheetId") or 0,
+        "cell" in location, location.get("cell") or "",
+        "setting" in location, location.get("setting") or "",
+        "settingIndex" in location, location.get("settingIndex") or 0,
+        "targetSheetId" in location, location.get("targetSheetId") or 0,
+    )
+
+
+def collect_inventory(transport, script_ids, *, executions=True, now=None, progress=None,
+                      relations=False, form_ids=(), sheet_ids=(), gas_ids=(),
+                      all_forms=False, all_sheets=False, all_gas=False,
+                      structure_jsons=(), max_targets=None, candidate_pages=None):
     """Driveの列挙と，指定されたscriptIdの照合をまとめる．内容は取得しない．
 
+    relationsが有効な場合だけ，Driveのフォーム列挙，既知scriptIdの親と
+    フォーム／スプレッドシートの照合，対象指定時の関連詳査を行う．
     progressが指定された場合は，(種類，ページ番号，件数) を呼ぶ．
-    種類は "spreadsheet"，"script"，"project"．projectでは件数は照合対象の総数である．
+    種類は "spreadsheet"，"script"，"project"，"form"，"relation"．
+    projectでは件数は照合対象の総数である．
     """
+    form_ids = parse_target_ids(form_ids)
+    sheet_ids = parse_target_ids(sheet_ids)
+    gas_ids = parse_target_ids(gas_ids)
+    max_targets = _valid_max_targets(max_targets)
+    candidate_pages = _valid_candidate_pages(candidate_pages)
+    if candidate_pages is not None and not executions:
+        raise ValueError("候補の取得は実行状況の照合と併用してください．")
+    structure_jsons = [Path(path) for path in (structure_jsons or ())]
+    relations = bool(relations or form_ids or sheet_ids or gas_ids or all_forms
+                     or all_sheets or all_gas or structure_jsons
+                     or max_targets is not None)
+    # --gas-idはscriptIdとしても照合する（projects.getの対象へ加える）．
+    effective_script_ids = []
+    for script_id in list(script_ids or ()) + gas_ids:
+        if script_id not in effective_script_ids:
+            effective_script_ids.append(script_id)
+    script_ids = effective_script_ids
 
     def page_progress(kind):
         return (lambda page, count: progress(kind, page, count)) if progress else None
@@ -268,8 +458,31 @@ def collect_inventory(transport, script_ids, *, executions=True, now=None, progr
         transport, SPREADSHEET_MIME, progress=page_progress("spreadsheet"))
     script_files, script_stats = enumerate_drive_files(
         transport, SCRIPT_MIME, progress=page_progress("script"))
+    forms, form_stats = [], {"skipped": 0, "duplicates": 0, "incomplete_search": False}
+    if relations:
+        forms, form_stats = enumerate_drive_files(
+            transport, FORM_MIME, progress=page_progress("form"))
     sheets_by_id = {entry["id"]: entry for entry in spreadsheets}
     files_by_id = {entry["id"]: entry for entry in script_files}
+    forms_by_id = {entry["id"]: entry for entry in forms}
+    edges, edge_keys = [], set()
+
+    def add_edge(raw):
+        edge = _normalize_edge(raw, known)
+        if edge is None:
+            return False
+        key = _edge_key(edge)
+        if key in edge_keys:
+            return False
+        edge_keys.add(key)
+        edges.append(edge)
+        return True
+
+    known = {
+        "form": set(forms_by_id),
+        "spreadsheet": set(sheets_by_id),
+        "script": set(files_by_id) | set(script_ids),
+    }
     projects = []
     for index, script_id in enumerate(script_ids, 1):
         project = fetch_script_project(transport, script_id, executions=executions)
@@ -277,15 +490,40 @@ def collect_inventory(transport, script_ids, *, executions=True, now=None, progr
         project["parentKind"] = (
             "bound" if parent_id else "standalone" if project["status"] == "ok" else "unknown")
         project["parentSpreadsheet"] = sheets_by_id.get(parent_id) if parent_id else None
+        if relations:
+            parent_form = forms_by_id.get(parent_id) if parent_id else None
+            project["parentForm"] = parent_form
+            if parent_id and project["status"] == "ok":
+                if parent_form is not None:
+                    to_kind, resolved = "form", True
+                elif project["parentSpreadsheet"] is not None:
+                    to_kind, resolved = "spreadsheet", True
+                else:
+                    to_kind, resolved = "unknown", False
+                add_edge({"fromKind": "script", "fromId": script_id,
+                          "relation": "boundTo", "toKind": to_kind,
+                          "toId": parent_id, "resolved": resolved})
         project["driveFile"] = files_by_id.get(script_id)
         projects.append(project)
         if progress:
             progress("project", index, len(script_ids))
+    script_candidates = None
+    if candidate_pages is not None:
+        try:
+            raw_candidates = _collect_candidates(transport, candidate_pages)
+            if not isinstance(raw_candidates, dict):
+                raise ValueError("候補の応答を確認できません．")
+            script_candidates = raw_candidates
+        except (InventoryError, ValueError, OSError) as exc:
+            script_candidates = {
+                "status": "failed",
+                "error": {"httpStatus": getattr(exc, "status", None)}}
     supplied = set(script_ids)
     fetched = [project for project in projects if project["status"] == "ok"]
-    incomplete_search = sheet_stats["incomplete_search"] or script_stats["incomplete_search"]
+    incomplete_search = bool(sheet_stats["incomplete_search"] or script_stats["incomplete_search"]
+                             or form_stats["incomplete_search"])
     generated = now or datetime.now(timezone.utc)
-    return {
+    result = {
         "format_version": FORMAT_VERSION,
         "generated_at": generated.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
         "source": {
@@ -322,11 +560,160 @@ def collect_inventory(transport, script_ids, *, executions=True, now=None, progr
             # scriptIdを確認して再実行すると，親IDと実行状況も照合できます．
             "script_files_without_project": sum(
                 1 for entry in script_files if entry["id"] not in supplied),
-            "skipped_drive_entries": sheet_stats["skipped"] + script_stats["skipped"],
-            "duplicate_drive_entries": sheet_stats["duplicates"] + script_stats["duplicates"],
+            "skipped_drive_entries": sheet_stats["skipped"] + script_stats["skipped"]
+            + form_stats["skipped"],
+            "duplicate_drive_entries": sheet_stats["duplicates"] + script_stats["duplicates"]
+            + form_stats["duplicates"],
             "incomplete_search": incomplete_search,
         },
     }
+    if candidate_pages is not None:
+        result["scriptCandidates"] = script_candidates
+        candidates_status = script_candidates.get("status") \
+            if isinstance(script_candidates, dict) else None
+        result["summary"].update({
+            "candidate_pages": candidate_pages,
+            "script_candidates_status": candidates_status,
+            "script_candidates_failed": 1 if candidates_status in ("failed", "partial") else 0,
+        })
+    if not relations:
+        return result
+
+    # 詳査対象は実行前に固定する．検出された辺の先を勝手に追加取得しない．
+    targets, target_keys = [], set()
+
+    def add_target(kind, ident):
+        if (kind, ident) not in target_keys:
+            target_keys.add((kind, ident))
+            targets.append({"kind": kind, "id": ident})
+
+    for ident in form_ids:
+        add_target("form", ident)
+    for ident in sheet_ids:
+        add_target("spreadsheet", ident)
+    for ident in gas_ids:
+        add_target("script", ident)
+    if all_forms:
+        for entry in forms:
+            add_target("form", entry["id"])
+    if all_sheets:
+        for entry in spreadsheets:
+            add_target("spreadsheet", entry["id"])
+    if all_gas:
+        for ident in script_ids:
+            add_target("script", ident)
+        for entry in script_files:
+            add_target("script", entry["id"])
+    # GASのソース取得は，明示した--gas-id／--all-gasだけが許可する．
+    # --relationsや--structure-jsonと--script-idだけでは，対象に含めない．
+
+    projects_by_id = {project["scriptId"]: project for project in projects}
+    relation_checks = []
+    relation_fetched = relation_failed = relation_not_processed = 0
+    source_allowed = bool(gas_ids or all_gas)
+    to_fetch = targets if max_targets is None else targets[:max_targets]
+    for index, target in enumerate(to_fetch, 1):
+        kind, ident = target["kind"], target["id"]
+        if kind == "script" and not source_allowed:
+            # 対象の組み立てで除外する二重の守り．ここへ来たら取得せず未処理として残す．
+            relation_not_processed += 1
+            relation_checks.append({
+                "kind": kind, "id": ident, "status": "not_processed",
+                "reason": "gas_not_specified"})
+            if progress:
+                progress("relation", index, len(to_fetch))
+            continue
+        parent_id = parent_kind = None
+        if kind == "script":
+            project = projects_by_id.get(ident)
+            if project is not None and project["status"] == "ok":
+                parent_id = project["parentId"]
+                if parent_id in forms_by_id:
+                    parent_kind = "form"
+                elif parent_id in sheets_by_id:
+                    parent_kind = "spreadsheet"
+        try:
+            raw_edges = _fetch_links(transport, kind, ident,
+                                     parent_id=parent_id, parent_kind=parent_kind)
+            if not isinstance(raw_edges, list):
+                raise ValueError("関連の応答を確認できません．")
+        except (InventoryError, ValueError) as exc:
+            relation_failed += 1
+            relation_checks.append({
+                "kind": kind, "id": ident, "status": "failed",
+                "error": {"httpStatus": getattr(exc, "status", None)}})
+        else:
+            relation_fetched += 1
+            added = sum(1 for raw in raw_edges if add_edge(raw))
+            relation_checks.append({
+                "kind": kind, "id": ident, "status": "ok", "relationCount": added})
+        if progress:
+            progress("relation", index, len(to_fetch))
+    for target in targets[len(to_fetch):]:
+        relation_not_processed += 1
+        relation_checks.append({
+            "kind": target["kind"], "id": target["id"], "status": "not_processed",
+            "reason": "max_targets"})
+    # 単独GAS（Drive上のスクリプトファイルで未指定のもの）は候補として残す．
+    relation_candidates = 0
+    for entry in script_files:
+        if entry["id"] in supplied or ("script", entry["id"]) in target_keys:
+            continue
+        relation_candidates += 1
+        relation_checks.append({"kind": "script", "id": entry["id"], "status": "candidate"})
+    structure_failed = structure_ok = 0
+    for path in structure_jsons:
+        try:
+            raw_edges = _structure_links(path)
+            if not isinstance(raw_edges, list):
+                raise ValueError("構造の応答を確認できません．")
+        except (InventoryError, ValueError, OSError) as exc:
+            structure_failed += 1
+            relation_checks.append({
+                "kind": "structure", "id": str(path), "status": "failed",
+                "error": {"httpStatus": getattr(exc, "status", None)}})
+        else:
+            structure_ok += 1
+            added = sum(1 for raw in raw_edges if add_edge(raw))
+            relation_checks.append({
+                "kind": "structure", "id": str(path), "status": "ok",
+                "relationCount": added})
+    edges.sort(key=_edge_key)
+    result["forms"] = forms
+    result["relations"] = edges
+    result["relationChecks"] = relation_checks
+    result["source"]["relationsEnabled"] = True
+    # contentFetchedとnoteは，実際に詳査できた内容へ合わせる．
+    # 構造JSONだけの場合はオフラインで読んだだけなので，Google側の取得とは区別する．
+    detail_fetched = relation_fetched > 0
+    result["source"]["contentFetched"] = detail_fetched
+    if detail_fetched or structure_ok:
+        sentences = ["ID，名前，親，共有ドライブと更新時刻を記録します．"]
+        if detail_fetched:
+            sentences.append(
+                "明示指定された対象の関連を解析するために内容を参照しましたが，"
+                "セル値・数式・ソース本文は保存しません．")
+        else:
+            sentences.append("セル値とソースは取得しません．")
+        if structure_ok:
+            sentences.append("指定された構造JSONから参照を抽出しました．")
+        result["source"]["note"] = "".join(sentences)
+    result["summary"].update({
+        "forms": len(forms),
+        "relations": len(edges),
+        "bound_to_enumerated_form": sum(
+            1 for project in fetched if project.get("parentForm") is not None),
+        "bound_to_enumerated_parent": sum(
+            1 for edge in edges if edge["relation"] == "boundTo" and edge["resolved"]),
+        "relation_targets": len(targets),
+        "relation_fetched": relation_fetched,
+        "relation_failed": relation_failed,
+        "relation_not_processed": relation_not_processed,
+        "relation_candidates": relation_candidates,
+        "structure_files": len(structure_jsons),
+        "structure_failed": structure_failed,
+    })
+    return result
 
 
 def parse_script_ids(values=(), files=()):
@@ -570,6 +957,30 @@ def add_arguments(parser):
                              "省略時は非公開フォルダに日時付きで保存します．")
     parser.add_argument("--without-executions", action="store_true",
                         help="実行指標と実行記録の照合を省略します．")
+    parser.add_argument("--relations", action="store_true",
+                        help="Driveのフォームも列挙し，既知scriptIdの親とフォーム・"
+                             "スプレッドシートを照合します．")
+    parser.add_argument("--form-id", action="append", default=[],
+                        help="関連を詳査するフォームIDを指定します（複数可）．--relationsを含みます．")
+    parser.add_argument("--sheet-id", action="append", default=[],
+                        help="関連を詳査するスプレッドシートIDを指定します（複数可）．--relationsを含みます．")
+    parser.add_argument("--gas-id", action="append", default=[],
+                        help="関連を詳査するGASのscriptIdを指定します（複数可）．"
+                             "--script-idとしても照合し，--relationsを含みます．")
+    parser.add_argument("--all-forms", action="store_true",
+                        help="列挙したフォームをすべて詳査します．--relationsを含みます．")
+    parser.add_argument("--all-sheets", action="store_true",
+                        help="列挙したスプレッドシートをすべて詳査します．--relationsを含みます．")
+    parser.add_argument("--all-gas", action="store_true",
+                        help="既知scriptIdとDrive上の単独GASをすべて詳査します．--relationsを含みます．")
+    parser.add_argument("--structure-json", action="append", default=[],
+                        help="オフラインの構造JSONを追加の関連資料として読みます（複数可）．"
+                             "--relationsを含みます．")
+    parser.add_argument("--max-targets", type=int, default=None,
+                        help="関連の詳査対象数の上限を指定します（省略時は上限なし）．--relationsを含みます．")
+    parser.add_argument("--candidate-pages", type=int, default=None, metavar="N",
+                        help="スクリプト候補を先頭からNページだけ取得します（1〜100）．"
+                             "--without-executionsとは併用できません．")
     return parser
 
 
@@ -648,7 +1059,12 @@ def _prepare_interactive(args, ask):
     print("- セル値とGASのソース")
     print("- ファイルの内容")
     print("要求する権限:")
-    for scope in required_scopes(executions):
+    for scope in required_scopes(
+            executions,
+            relation_scopes=_relation_scopes_needed(
+                getattr(args, "form_id", []) or [], getattr(args, "sheet_id", []) or [],
+                all_forms=getattr(args, "all_forms", False),
+                all_sheets=getattr(args, "all_sheets", False))):
         print(f"- {scope}")
     print(f"保存先: {folder}（既存ファイルは上書きしません）")
     if not _ask_yes_no("この内容で実行しますか？ [y/N]: ", ask, False):
@@ -666,6 +1082,10 @@ def _progress_printer():
             print(f"スプレッドシートを列挙しています: {page}ページ，{count}件")
         elif kind == "script":
             print(f"スクリプトファイルを列挙しています: {page}ページ，{count}件")
+        elif kind == "form":
+            print(f"フォームを列挙しています: {page}ページ，{count}件")
+        elif kind == "relation":
+            print(f"関連の詳査 {page}/{count}件目が終わりました．")
         else:
             print(f"scriptIdの照合 {page}/{count}件目が終わりました．")
 
@@ -693,11 +1113,31 @@ def run(args, *, credentials_loader=None, transport_factory=None, now=None,
             return 130
     try:
         script_ids = parse_script_ids(args.script_id, args.script_ids_file)
+        form_ids = parse_target_ids(getattr(args, "form_id", []))
+        sheet_ids = parse_target_ids(getattr(args, "sheet_id", []))
+        gas_ids = parse_target_ids(getattr(args, "gas_id", []))
+        max_targets = _valid_max_targets(getattr(args, "max_targets", None))
+        candidate_pages = _valid_candidate_pages(getattr(args, "candidate_pages", None))
+        if candidate_pages is not None and getattr(args, "without_executions", False):
+            raise ValueError("候補の取得は実行状況の照合と併用してください．")
     except (OSError, UnicodeDecodeError, ValueError):
         print("scriptIdを確認できませんでした．各行が1件のIDになっているか，"
               "一覧ファイルのパスが正しいか確認してください．ファイルは保存されていません．",
               file=sys.stderr)
         return 1
+    for gas_id in gas_ids:
+        if gas_id not in script_ids:
+            script_ids.append(gas_id)
+    all_forms = bool(getattr(args, "all_forms", False))
+    all_sheets = bool(getattr(args, "all_sheets", False))
+    all_gas = bool(getattr(args, "all_gas", False))
+    structure_jsons = list(getattr(args, "structure_json", []) or [])
+    relations_enabled = bool(getattr(args, "relations", False) or form_ids or sheet_ids
+                             or gas_ids or all_forms or all_sheets or all_gas
+                             or structure_jsons or max_targets is not None)
+    relation_scopes = _relation_scopes_needed(
+        form_ids, sheet_ids, all_forms=all_forms, all_sheets=all_sheets) \
+        if relations_enabled else ()
     explicit_output = args.output is not None
     try:
         output_path = _preflight_output(
@@ -711,7 +1151,8 @@ def run(args, *, credentials_loader=None, transport_factory=None, now=None,
     try:
         credentials = (credentials_loader or load_user_credentials)(
             args.credentials, args.token,
-            scopes=required_scopes(not args.without_executions))
+            scopes=required_scopes(not args.without_executions,
+                                   relation_scopes=relation_scopes))
     except InventoryError as exc:
         print(str(exc), file=sys.stderr)
         return 1
@@ -723,7 +1164,11 @@ def run(args, *, credentials_loader=None, transport_factory=None, now=None,
     try:
         inventory = collect_inventory(
             transport, script_ids, executions=not args.without_executions, now=now,
-            progress=_progress_printer() if interactive else None)
+            progress=_progress_printer() if interactive else None,
+            relations=relations_enabled, form_ids=form_ids, sheet_ids=sheet_ids,
+            gas_ids=gas_ids, all_forms=all_forms, all_sheets=all_sheets, all_gas=all_gas,
+            structure_jsons=structure_jsons, max_targets=max_targets,
+            candidate_pages=candidate_pages)
     except InventoryError as exc:
         status = f"（HTTP {exc.status}）" if exc.status else ""
         print(f"棚卸しを完了できませんでした{status}．ファイルは保存されていません．"
@@ -764,6 +1209,11 @@ def run(args, *, credentials_loader=None, transport_factory=None, now=None,
           f"Drive上のスクリプトファイル {summary['script_files']}件，"
           f"照合したscriptId {summary['script_projects_fetched']}件"
           f"（失敗 {summary['script_projects_failed']}件）．")
+    if relations_enabled:
+        print(f"フォーム {summary.get('forms', 0)}件，関連 {summary.get('relations', 0)}件，"
+              f"詳査した対象 {summary.get('relation_fetched', 0)}件"
+              f"（失敗 {summary.get('relation_failed', 0)}件，"
+              f"未処理 {summary.get('relation_not_processed', 0)}件）．")
     print(f"保存先　{output_path}")
     if summary.get("incomplete_search"):
         print("警告：Driveの検索が未完了（incompleteSearch）のため，一覧は部分的な可能性があります．",
@@ -773,8 +1223,17 @@ def run(args, *, credentials_loader=None, transport_factory=None, now=None,
     if execution_failed:
         print("警告：実行状況の一部を取得できませんでした．取得できた結果は保存しています．",
               file=sys.stderr)
+    relation_partial = bool(summary.get("relation_failed") or summary.get("structure_failed")
+                            or summary.get("relation_not_processed"))
+    if relation_partial:
+        print("警告：関連の詳査の一部を取得できませんでした．取得できた結果は保存しています．",
+              file=sys.stderr)
+    candidates_partial = bool(summary.get("script_candidates_failed"))
+    if candidates_partial:
+        print("警告：スクリプト候補の取得が完了しませんでした．取得できた結果は保存しています．",
+              file=sys.stderr)
     return 1 if (summary["script_projects_failed"] or summary.get("incomplete_search")
-                 or execution_failed) else 0
+                 or execution_failed or relation_partial or candidates_partial) else 0
 
 
 def main(argv=None, *, credentials_loader=None, transport_factory=None, now=None, input_fn=None):

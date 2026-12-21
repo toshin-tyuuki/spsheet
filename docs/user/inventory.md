@@ -1,6 +1,6 @@
 # スプレッドシートとGASの棚卸し
 
-自分のGoogleログインで，Drive上のスプレッドシートと独立型GASを，共有ドライブも含めて一覧にする．結果は非公開フォルダに保存する．セル値とGASのソースは取得しない．ゴミ箱のファイルは対象外である．用語の意味は[用語集](glossary.md)にある．
+自分のGoogleログインで，Drive上のスプレッドシートと独立型GASを，共有ドライブも含めて一覧にする．結果は非公開フォルダに保存する．既定ではセル値・数式・GASのソースは取得しない．依存関係の調査では，人が対象を指定して数式やソースをメモリ内で解析できる．ゴミ箱のファイルは対象外である．用語の意味は[用語集](glossary.md)にある．
 
 この操作は人だけが行う．結果，認証情報，指定したscriptIdの一覧はAIに渡さない（AIからの実行やファイルの読み取りは[実行前フック](../developer/hooks.md)が拒否する）．
 
@@ -100,7 +100,52 @@ uv run --locked --no-sync spsheet-auto inventory-results --search <文字列>  #
 - Driveの検索が未完了だった結果には警告が出る．時間をおいて再実行する．
 - Driveでは見つかったがscriptIdを指定しなかったスクリプトファイルは，件数が表示される．独立型ならファイルのIDがそのままscriptIdなので，次回 `--script-id` に指定すると親や実行状況も照合できる．
 
-## 4. うまくいかないとき
+## 4. 依存関係とデータの流れを調べる
+
+最初は一覧と手元の構造JSONだけで調べる．以下は人がリポジトリのルートから実行する例で，山括弧の部分は実際のIDやパスに置き換える．
+
+```text
+uv run --locked --no-sync spsheet-auto inventory --relations --structure-json <構造JSON> --script-id <scriptId> --without-executions
+uv run --locked --no-sync spsheet-auto inventory --candidate-pages 2
+```
+
+- `--relations` はDrive上のフォームも列挙し，指定したGASの親IDと照合する．[紐付きGAS](https://developers.google.com/apps-script/guides/bound)はDrive一覧に現れないため，親からすべてのGASを逆引きすることはできない．
+- `--candidate-pages` は[本人の実行履歴](https://developers.google.com/apps-script/api/reference/rest/v1/processes/list)を指定ページ数まで調べる．候補名と件数を手掛かりにダッシュボードでIDを確認する．同名でも同一のGASとは限らず，実行履歴にないGASもある．`--without-executions` とは併用できない．
+- `--structure-json` は指定した構造ファイルの参照を抽出する．このファイルの解析はローカルで行うが，棚卸し自体はDriveに接続する．仮名から実IDを推測しない．
+
+### 対象を選んで詳しく調べる
+
+```text
+uv run --locked --no-sync spsheet-auto inventory --form-id <フォームID> --sheet-id <スプレッドシートID> --gas-id <scriptId> --without-executions
+uv run --locked --no-sync spsheet-auto inventory --all-forms --all-sheets --all-gas --max-targets 20
+```
+
+| 指定 | 取得する情報 | 必要なAPIと読み取り権限 |
+| --- | --- | --- |
+| `--form-id` | [回答先のスプレッドシートID](https://developers.google.com/workspace/forms/api/reference/rest/v1/forms)．回答本文は取得しない | Forms API，`forms.body.readonly` |
+| `--sheet-id` | [数式など参照の解析に必要な項目](https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets/get) | Sheets API，`spreadsheets.readonly` |
+| `--gas-id` | [スクリプトの内容](https://developers.google.com/apps-script/api/reference/rest/v1/projects/getContent)．実行や反映は行わない | Apps Script API，`script.projects.readonly` |
+
+対応するAPIをCloudプロジェクトで有効にする．OAuthの権限は指定したファイル以外にも及ぶため，取得対象はコマンドで絞る．数式やソースには機密情報が含まれ得る．本文は棚卸し結果に保存しない．
+
+各IDは繰り返し指定できる．種類ごとの全件指定は取得量が大きくなるため，最初は少数のIDから始める．上限で処理しなかった対象や取得失敗は「参照なし」を意味しない．参照先を自動で追加取得しないため，必要なものは次回の対象に含める．
+
+### 関係をたどり，必要な部分だけAIに渡す
+
+```text
+uv run --locked --no-sync spsheet-auto inventory-results --trace <起点ID> --depth 2
+uv run --locked --no-sync spsheet-auto inventory-results --trace <起点ID> --depth 2 --ai-brief
+```
+
+例では起点から2段先までを調べる．`--depth` を省略するとつながっている範囲全体をたどる．
+
+フォームから回答先へデータが流れる．`IMPORTRANGE` は式のあるブックが別のブックを参照し，データは参照先から式のあるブックへ流れる．GASの親やコードに現れる参照だけでは，読み書きの方向や実行の有無は確定しない．値の取得や書き込みをコードから特定できる場合も，表示するのは実行時に起こり得る読み書きの候補である．動的なID，アクセスできないファイル，未実行の分岐は個別に確認する．
+
+別タブへの参照はタブIDで区別する．`INDIRECT` などで対象を特定できない場合は未解決とする．`IMPORTXML`，`IMPORTHTML`，`IMPORTDATA`，`IMPORTFEED` は関数名だけを手掛かりとし，参照先URLは記録しない．
+
+`--ai-brief` は実IDや名前を除いた分析用の情報を画面に出す．接続関係だけでも業務内容が推測されることがある．人が表示範囲を確認し，必要な部分だけをコピーして，例えば「回答から集計までの経路と，向きが未確認の接続を分けて」と指示する．AIへの自動送信は行わない．この要約は原本へのアクセス許可にはならない．
+
+## 5. うまくいかないとき
 
 | 症状 | 確認すること |
 | --- | --- |

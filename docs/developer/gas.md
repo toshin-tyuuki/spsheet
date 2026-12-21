@@ -2,7 +2,7 @@
 
 Google Apps Script（GAS）の原本，共有版，変更候補は別々に管理する．人が用意した原本から認証情報と開示対象外の内容を伏せ，人が確認した版をAIに共有する．AIが作った変更案は，人が選んだ分だけ非公開の候補ファイルに出力する．この時点では原本も共有版も変わらない．
 
-[利用者の操作](../user/gas.md)と[AIの照合・分析手順](../../.agents/skills/spsheet-gas/SKILL.md)を参照する．Apps Script APIによる取得・反映，OAuth，clasp，GASの実行はspsheetの対象外である．
+[利用者の操作](../user/gas.md)と[AIの照合・分析手順](../../.agents/skills/spsheet-gas/SKILL.md)を参照する．この共有・変更手順ではApps Script API，OAuth，claspを使わず，GASを実行しない．別途，人専用の[棚卸し](../user/inventory.md)ではOAuthで指定したソースを読み，参照関係だけを抽出できる．
 
 ## 構成
 

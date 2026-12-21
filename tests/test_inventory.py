@@ -5,8 +5,9 @@ from io import StringIO
 from pathlib import Path
 import json
 import os
+import sys
 import tempfile
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -29,6 +30,11 @@ STANDALONE_FILE = {"id": "script-standalone", "name": "Standalone job",
                    "mimeType": inventory.SCRIPT_MIME, "parents": ["folder-2"]}
 ORPHAN_FILE = {"id": "script-orphan", "name": "Orphan job",
                "mimeType": inventory.SCRIPT_MIME, "parents": []}
+FORM_A = {"id": "form-a", "name": "Alpha form", "mimeType": inventory.FORM_MIME,
+          "parents": ["folder-3"], "createdTime": "2026-01-03T00:00:00Z",
+          "modifiedTime": "2026-02-03T00:00:00Z", "trashed": False}
+FORM_B = {"id": "form-b", "name": "Beta form", "mimeType": inventory.FORM_MIME,
+          "parents": [], "modifiedTime": "2026-02-04T00:00:00Z"}
 NOW = datetime(2026, 12, 19, 1, 2, 3, tzinfo=timezone.utc)
 
 
@@ -46,6 +52,8 @@ class FakeTransport:
                             "nextPageToken": "sheets-2",
                             "incompleteSearch": self.incomplete_search}
                 return {"files": [dict(SHEET_B, name="Beta duplicate"), SHEET_A]}
+            if inventory.FORM_MIME in params["q"]:
+                return {"files": [FORM_B, FORM_A]}
             return {"files": [ORPHAN_FILE, STANDALONE_FILE]}
         if "processes:listScriptProcesses" in url:
             if params["scriptId"] == "script-bound":
@@ -72,6 +80,11 @@ class FakeTransport:
                     "creator": {"email": "synthetic@example.invalid"}}
         if script_id == "script-standalone":
             return {"scriptId": script_id, "title": "Standalone job"}
+        if script_id == "script-form-bound":
+            return {"scriptId": script_id, "title": "Form bound job", "parentId": "form-a"}
+        if script_id == "script-bound-outside":
+            return {"scriptId": script_id, "title": "Outside bound job",
+                    "parentId": "outside-1"}
         raise inventory.InventoryError("synthetic", 404)
 
 
@@ -300,6 +313,736 @@ class InventoryTest(unittest.TestCase):
         self.assertEqual(output.parent.parent.name, ".spsheet-auto")
         self.assertTrue(output.name.startswith("inventory-"))
         self.assertTrue(output.name.endswith(".json"))
+
+
+def _edge(from_kind, from_id, relation, to_kind, to_id, resolved=True, **extra):
+    edge = {"fromKind": from_kind, "fromId": from_id, "relation": relation,
+            "toKind": to_kind, "toId": to_id, "resolved": resolved}
+    edge.update(extra)
+    return edge
+
+
+class RelationsTest(unittest.TestCase):
+    def test_default_unchanged_without_relation_options(self):
+        transport = FakeTransport()
+        result = inventory.collect_inventory(transport, ["script-bound"], now=NOW)
+        self.assertNotIn("forms", result)
+        self.assertNotIn("relations", result)
+        self.assertNotIn("relationChecks", result)
+        self.assertNotIn("forms", result["summary"])
+        for _url, params in transport.calls:
+            self.assertNotIn(inventory.FORM_MIME, params.get("q", ""))
+        self.assertNotIn(inventory.FORM_READONLY_SCOPE, inventory.SCOPES)
+        self.assertNotIn(inventory.SPREADSHEET_READONLY_SCOPE, inventory.SCOPES)
+        args = inventory.build_parser().parse_args([])
+        self.assertFalse(args.relations)
+        self.assertIsNone(args.max_targets)
+        self.assertEqual(args.form_id, [])
+
+    def test_relations_enumerates_forms_reconciles_parents_and_candidates(self):
+        calls = []
+
+        def fake_fetch(_transport, kind, ident, *, parent_id=None, parent_kind=None):
+            calls.append((kind, ident, parent_id, parent_kind))
+            if ident == "script-bound":
+                # 検出先（script-orphan）を再帰取得してはいけない．
+                return [_edge("script", ident, "linkedScript", "script", "script-orphan")]
+            return []
+
+        with patch.object(inventory, "_fetch_links", fake_fetch):
+            result = inventory.collect_inventory(
+                FakeTransport(),
+                ["script-bound", "script-form-bound", "script-bound-outside",
+                 "script-standalone"],
+                executions=False, now=NOW, relations=True)
+        self.assertEqual([entry["id"] for entry in result["forms"]], ["form-a", "form-b"])
+        self.assertEqual(result["summary"]["forms"], 2)
+        bound_to = [edge for edge in result["relations"] if edge["relation"] == "boundTo"]
+        self.assertEqual(bound_to, [
+            _edge("script", "script-bound", "boundTo", "spreadsheet", "sheet-a"),
+            _edge("script", "script-bound-outside", "boundTo", "unknown", "outside-1", False),
+            _edge("script", "script-form-bound", "boundTo", "form", "form-a"),
+        ])
+        projects = {p["scriptId"]: p for p in result["scriptProjects"]}
+        self.assertEqual(projects["script-form-bound"]["parentForm"]["id"], "form-a")
+        self.assertIsNone(projects["script-bound"]["parentForm"])
+        self.assertEqual(result["summary"]["bound_to_enumerated_form"], 1)
+        self.assertEqual(result["summary"]["bound_to_enumerated_parent"], 2)
+        # --relationsと--script-idだけではGASソースを取得しない．親の照合だけを行う．
+        # script-orphanは候補止まり．
+        self.assertEqual(calls, [])
+        self.assertNotIn("linkedScript",
+                         [edge["relation"] for edge in result["relations"]])
+        checks = {(c["kind"], c["id"]): c["status"] for c in result["relationChecks"]}
+        self.assertEqual(checks[("script", "script-orphan")], "candidate")
+        self.assertEqual(result["summary"]["relation_candidates"], 1)
+        self.assertEqual(result["summary"]["relation_targets"], 0)
+        self.assertEqual(result["summary"]["relation_fetched"], 0)
+        self.assertTrue(result["source"]["relationsEnabled"])
+        self.assertFalse(result["source"]["contentFetched"])
+        self.assertIn("セル値とソースは取得しません", result["source"]["note"])
+
+    def test_explicit_targets_only_and_gas_id_joins_script_ids(self):
+        calls = []
+
+        def fake_fetch(_transport, kind, ident, *, parent_id=None, parent_kind=None):
+            calls.append((kind, ident, parent_id, parent_kind))
+            return [_edge(kind, ident, "linkedScript", "script", "script-bound",
+                          body="synthetic-body", formula="=SYNTHETIC()"),
+                    _edge(kind, ident, "mentions", "spreadsheet", "sheet-a",
+                          resolved="yes"),
+                    _edge(kind, None, "unresolvedFrom", "spreadsheet", None, False),
+                    _edge(kind, ident, "openById", "spreadsheet", None, True,
+                          line=4, dynamic=True,
+                          location={"sheetId": 7, "cell": "B2", "targetSheetId": 9,
+                                    "formula": "=SYNTHETIC()"}),
+                    {"fromKind": kind, "relation": "broken"}]
+
+        with patch.object(inventory, "_fetch_links", fake_fetch):
+            result = inventory.collect_inventory(
+                FakeTransport(), [], executions=False, now=NOW,
+                form_ids=["form-b"], sheet_ids=["sheet-b"], gas_ids=["script-standalone"])
+        self.assertEqual([p["scriptId"] for p in result["scriptProjects"]],
+                         ["script-standalone"])
+        self.assertEqual(result["summary"]["script_ids_requested"], 1)
+        self.assertEqual(calls, [
+            ("form", "form-b", None, None),
+            ("spreadsheet", "sheet-b", None, None),
+            ("script", "script-standalone", None, None),
+        ])
+        for edge in result["relations"]:
+            self.assertLessEqual(set(edge), {"fromKind", "fromId", "relation",
+                                             "toKind", "toId", "resolved", "line",
+                                             "dynamic", "location"})
+            if "location" in edge:
+                self.assertLessEqual(set(edge["location"]),
+                                     {"sheetId", "cell", "setting", "settingIndex",
+                                      "targetSheetId"})
+        mentions = [e for e in result["relations"] if e["relation"] == "mentions"]
+        self.assertTrue(all(e["resolved"] for e in mentions))
+        # fromId／toIdがNoneの未解決辺も保持し，未解決側はresolved=Falseへそろえる．
+        unresolved = [e for e in result["relations"] if e["relation"] == "unresolvedFrom"]
+        self.assertEqual(len(unresolved), 3)
+        for edge in unresolved:
+            self.assertIsNone(edge["fromId"])
+            self.assertIsNone(edge["toId"])
+            self.assertFalse(edge["resolved"])
+        positioned = [e for e in result["relations"] if e["relation"] == "openById"]
+        self.assertEqual(len(positioned), 3)
+        for edge in positioned:
+            self.assertIsNone(edge["toId"])
+            self.assertFalse(edge["resolved"])
+            self.assertEqual(edge["line"], 4)
+            self.assertTrue(edge["dynamic"])
+            self.assertEqual(edge["location"],
+                             {"sheetId": 7, "cell": "B2", "targetSheetId": 9})
+        self.assertTrue(result["source"]["contentFetched"])
+        self.assertNotIn("セル値とソースは取得しません", result["source"]["note"])
+        self.assertIn("保存しません", result["source"]["note"])
+        saved = json.dumps(result, ensure_ascii=False)
+        self.assertNotIn("synthetic-body", saved)
+        self.assertNotIn("SYNTHETIC()", saved)
+
+    def test_all_flags_select_all_of_each_kind(self):
+        calls = []
+
+        def fake_fetch(_transport, kind, ident, *, parent_id=None, parent_kind=None):
+            calls.append((kind, ident))
+            return []
+
+        with patch.object(inventory, "_fetch_links", fake_fetch):
+            result = inventory.collect_inventory(
+                FakeTransport(), ["script-bound"], executions=False, now=NOW,
+                all_forms=True, all_sheets=True, all_gas=True)
+        self.assertEqual({kind for kind, _ in calls}, {"form", "spreadsheet", "script"})
+        self.assertEqual({ident for kind, ident in calls if kind == "form"},
+                         {"form-a", "form-b"})
+        self.assertEqual({ident for kind, ident in calls if kind == "spreadsheet"},
+                         {"sheet-a", "sheet-b"})
+        self.assertEqual({ident for kind, ident in calls if kind == "script"},
+                         {"script-bound", "script-standalone", "script-orphan"})
+        self.assertEqual(result["summary"]["relation_targets"], 7)
+        self.assertEqual(result["summary"]["relation_candidates"], 0)
+        self.assertTrue(result["source"]["contentFetched"])
+
+    def test_max_targets_marks_unprocessed(self):
+        calls = []
+
+        def fake_fetch(_transport, kind, ident, *, parent_id=None, parent_kind=None):
+            calls.append(ident)
+            return []
+
+        with patch.object(inventory, "_fetch_links", fake_fetch):
+            result = inventory.collect_inventory(
+                FakeTransport(), [],
+                executions=False, now=NOW, max_targets=1,
+                gas_ids=["script-bound", "script-standalone", "script-form-bound"])
+        self.assertEqual(calls, ["script-bound"])
+        checks = result["relationChecks"][:3]
+        self.assertEqual([c["status"] for c in checks], ["ok", "not_processed", "not_processed"])
+        self.assertEqual(checks[1]["reason"], "max_targets")
+        self.assertEqual(result["summary"]["relation_not_processed"], 2)
+
+    def test_relation_failures_recorded_without_raw_error(self):
+        def fake_fetch(_transport, kind, ident, *, parent_id=None, parent_kind=None):
+            if ident == "script-bound":
+                raise inventory.InventoryError("synthetic-secret-body", 403)
+            if ident == "script-standalone":
+                raise ValueError("synthetic-secret-value")
+            return []
+
+        with patch.object(inventory, "_fetch_links", fake_fetch):
+            result = inventory.collect_inventory(
+                FakeTransport(), [], executions=False, now=NOW,
+                gas_ids=["script-bound", "script-standalone", "script-form-bound"])
+        failed = {c["id"]: c for c in result["relationChecks"] if c["status"] == "failed"}
+        self.assertEqual(failed["script-bound"]["error"], {"httpStatus": 403})
+        self.assertEqual(failed["script-standalone"]["error"], {"httpStatus": None})
+        self.assertEqual(result["summary"]["relation_failed"], 2)
+        self.assertEqual(result["summary"]["relation_fetched"], 1)
+        self.assertNotIn("synthetic-secret", json.dumps(result, ensure_ascii=False))
+
+    def test_structure_json_edges_and_failure(self):
+        def fake_structure(path):
+            if Path(path).name == "broken.json":
+                raise ValueError("synthetic-secret-structure")
+            return [_edge("spreadsheet", "sheet-a", "importsScript", "script",
+                          "script-bound"),
+                    _edge("spreadsheet", "sheet-a", "importsScript", "script",
+                          "script-bound"),
+                    _edge("spreadsheet", None, "IMPORTRANGE", "spreadsheet",
+                          "sheet-a")]
+
+        fetch_calls = []
+        with patch.object(inventory, "_structure_links", fake_structure), \
+                patch.object(inventory, "_fetch_links",
+                             lambda *a, **k: fetch_calls.append(a) or []):
+            with tempfile.TemporaryDirectory() as folder:
+                good = Path(folder) / "good.json"
+                good.write_text("{}", encoding="utf-8")
+                result = inventory.collect_inventory(
+                    FakeTransport(), [], executions=False, now=NOW,
+                    structure_jsons=[good, Path(folder) / "broken.json"])
+        self.assertEqual(fetch_calls, [])
+        # 重複辺は1件にまとめる．fromIdがNoneの辺も保持する（Noneが先に並ぶ）．
+        self.assertEqual(result["relations"], [
+            _edge("spreadsheet", None, "IMPORTRANGE", "spreadsheet", "sheet-a"),
+            _edge("spreadsheet", "sheet-a", "importsScript", "script", "script-bound")])
+        checks = {c["id"]: c for c in result["relationChecks"] if c["kind"] == "structure"}
+        self.assertEqual(checks[str(good)]["status"], "ok")
+        self.assertEqual(checks[str(good)]["relationCount"], 2)
+        self.assertEqual(result["summary"]["structure_failed"], 1)
+        self.assertFalse(result["source"]["contentFetched"])
+        self.assertIn("構造JSONから参照を抽出しました", result["source"]["note"])
+        self.assertIn("セル値とソースは取得しません", result["source"]["note"])
+        self.assertNotIn("synthetic-secret-structure",
+                         json.dumps(result, ensure_ascii=False))
+
+    def test_main_relations_scopes_only_when_needed(self):
+        seen = {}
+
+        def loader(_credentials, _token, *, scopes):
+            seen["scopes"] = scopes
+            return object()
+
+        fetch_calls = []
+
+        def fake_fetch(_transport, kind, ident, *, parent_id=None, parent_kind=None):
+            fetch_calls.append((kind, ident))
+            return []
+
+        with tempfile.TemporaryDirectory() as folder, private_dir(folder):
+            output = Path(folder) / "relations.json"
+            with patch.object(inventory, "_fetch_links", fake_fetch):
+                with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+                    code = inventory.main(
+                        ["--relations", "--script-id", "script-bound",
+                         "--without-executions", "--output", str(output)],
+                        credentials_loader=loader,
+                        transport_factory=lambda _c: FakeTransport(), now=NOW)
+            self.assertEqual(code, 0)
+            self.assertEqual(seen["scopes"], inventory.BASE_SCOPES)
+            # --relationsと--script-idだけでは詳細取得（ソース取得を含む）をしない．
+            self.assertEqual(fetch_calls, [])
+            saved = json.loads(output.read_text(encoding="utf-8"))
+            self.assertIn("forms", saved)
+            self.assertIn("relations", saved)
+            self.assertIn("relationChecks", saved)
+            self.assertFalse(saved["source"]["contentFetched"])
+            self.assertIn("セル値とソースは取得しません", saved["source"]["note"])
+
+        with tempfile.TemporaryDirectory() as folder, private_dir(folder):
+            output = Path(folder) / "targets.json"
+            with patch.object(inventory, "_fetch_links", fake_fetch):
+                with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+                    code = inventory.main(
+                        ["--form-id", "form-a", "--sheet-id", "sheet-a",
+                         "--without-executions", "--output", str(output)],
+                        credentials_loader=loader,
+                        transport_factory=lambda _c: FakeTransport(), now=NOW)
+            self.assertEqual(code, 0)
+            self.assertIn(inventory.FORM_READONLY_SCOPE, seen["scopes"])
+            self.assertIn(inventory.SPREADSHEET_READONLY_SCOPE, seen["scopes"])
+            saved = json.loads(output.read_text(encoding="utf-8"))
+            self.assertTrue(saved["source"]["contentFetched"])
+            self.assertNotIn("セル値とソースは取得しません", saved["source"]["note"])
+
+        with tempfile.TemporaryDirectory() as folder, private_dir(folder):
+            output = Path(folder) / "offline.json"
+            structure = Path(folder) / "structure.json"
+            structure.write_text("{}", encoding="utf-8")
+            with patch.object(inventory, "_structure_links", lambda _p: []):
+                with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+                    code = inventory.main(
+                        ["--structure-json", str(structure), "--without-executions",
+                         "--output", str(output)],
+                        credentials_loader=loader,
+                        transport_factory=lambda _c: FakeTransport(), now=NOW)
+            self.assertEqual(code, 0)
+            self.assertEqual(seen["scopes"], inventory.BASE_SCOPES)
+
+    def test_main_insufficient_relation_scopes_stops_before_api(self):
+        with self.assertRaises(inventory.InventoryError):
+            inventory._require_scopes(
+                SimpleNamespace(scopes=list(inventory.BASE_SCOPES),
+                                granted_scopes=list(inventory.BASE_SCOPES)),
+                inventory.required_scopes(
+                    False, relation_scopes=(inventory.FORM_READONLY_SCOPE,)))
+
+        def loader(_credentials, _token, *, scopes):
+            raise inventory.InventoryError("トークンの権限が不足しています．")
+
+        def no_transport(_credentials):
+            raise AssertionError("must not enumerate after scope failure")
+
+        with tempfile.TemporaryDirectory() as folder, private_dir(folder):
+            output = Path(folder) / "result.json"
+            with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+                code = inventory.main(
+                    ["--form-id", "form-a", "--without-executions",
+                     "--output", str(output)],
+                    credentials_loader=loader, transport_factory=no_transport, now=NOW)
+            self.assertEqual(code, 1)
+            self.assertFalse(output.exists())
+
+    def test_main_invalid_target_id_stops_before_login(self):
+        with tempfile.TemporaryDirectory() as folder, private_dir(folder):
+            output = Path(folder) / "result.json"
+            with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+                code = inventory.main(
+                    ["--form-id", "bad id", "--output", str(output)],
+                    credentials_loader=lambda *_a, **_k: self.fail("must not log in"),
+                    transport_factory=lambda _c: self.fail("must not enumerate"),
+                    now=NOW)
+            self.assertEqual(code, 1)
+            self.assertFalse(output.exists())
+
+    def test_main_relation_failure_saves_partially_and_exits_1(self):
+        def fake_fetch(_transport, kind, ident, *, parent_id=None, parent_kind=None):
+            raise inventory.InventoryError("synthetic", 503)
+
+        with tempfile.TemporaryDirectory() as folder, private_dir(folder):
+            output = Path(folder) / "result.json"
+            stdout, stderr = StringIO(), StringIO()
+            with patch.object(inventory, "_fetch_links", fake_fetch):
+                with redirect_stdout(stdout), redirect_stderr(stderr):
+                    # 詳細取得の失敗は，明示した--gas-idで試みた場合の契約として確かめる．
+                    code = inventory.main(
+                        ["--gas-id", "script-bound",
+                         "--without-executions", "--output", str(output)],
+                        credentials_loader=lambda *_a, **_k: object(),
+                        transport_factory=lambda _c: FakeTransport(), now=NOW)
+            self.assertEqual(code, 1)
+            self.assertIn("関連の詳査の一部", stderr.getvalue())
+            saved = json.loads(output.read_text(encoding="utf-8"))
+            self.assertEqual(saved["summary"]["relation_failed"], 1)
+
+    def test_main_zero_max_targets_is_explicit_partial(self):
+        def no_fetch(*_a, **_k):
+            raise AssertionError("must not fetch with --max-targets 0")
+
+        with tempfile.TemporaryDirectory() as folder, private_dir(folder):
+            output = Path(folder) / "result.json"
+            stderr = StringIO()
+            with patch.object(inventory, "_fetch_links", no_fetch):
+                with redirect_stdout(StringIO()), redirect_stderr(stderr):
+                    code = inventory.main(
+                        ["--gas-id", "script-bound", "--max-targets", "0",
+                         "--without-executions", "--output", str(output)],
+                        credentials_loader=lambda *_a, **_k: object(),
+                        transport_factory=lambda _c: FakeTransport(), now=NOW)
+            self.assertEqual(code, 1)
+            self.assertIn("関連の詳査の一部", stderr.getvalue())
+            saved = json.loads(output.read_text(encoding="utf-8"))
+            self.assertEqual(saved["relationChecks"][0]["status"], "not_processed")
+            self.assertEqual(saved["summary"]["relation_not_processed"], 1)
+
+
+class EdgeNormalizationTest(unittest.TestCase):
+    def test_none_ids_are_preserved_and_unresolved_when_target_unknown(self):
+        known = {"spreadsheet": {"sheet-a"}, "script": set(), "form": set()}
+        edge = inventory._normalize_edge(
+            _edge("spreadsheet", None, "IMPORTRANGE", "spreadsheet", None, True), known)
+        self.assertIsNone(edge["fromId"])
+        self.assertIsNone(edge["toId"])
+        self.assertFalse(edge["resolved"])
+        # 参照元のNoneは保持し，toId側の解決済み表示はそのまま残す．
+        edge = inventory._normalize_edge(
+            _edge("spreadsheet", None, "IMPORTRANGE", "spreadsheet", "elsewhere", True),
+            known)
+        self.assertIsNone(edge["fromId"])
+        self.assertEqual(edge["toId"], "elsewhere")
+        self.assertTrue(edge["resolved"])
+        # resolvedがboolでない場合は，既知IDで判定し直す．
+        edge = inventory._normalize_edge(
+            _edge("spreadsheet", "sheet-a", "mentions", "spreadsheet", "sheet-a", "yes"),
+            known)
+        self.assertTrue(edge["resolved"])
+        edge = inventory._normalize_edge(
+            _edge("spreadsheet", "sheet-a", "mentions", "spreadsheet", "missing", "yes"),
+            known)
+        self.assertFalse(edge["resolved"])
+        # 種別・関係が欠ける，IDの型が違う辺は捨てる．
+        self.assertIsNone(inventory._normalize_edge(
+            {"fromKind": "spreadsheet", "relation": "broken"}, known))
+        self.assertIsNone(inventory._normalize_edge(
+            _edge("spreadsheet", 123, "mentions", "spreadsheet", "sheet-a"), known))
+        self.assertIsNone(inventory._normalize_edge(["not-a-dict"], known))
+
+    def test_position_allowlist_keeps_only_typed_non_secret_items(self):
+        known = {"spreadsheet": set(), "script": set(), "form": set()}
+        edge = inventory._normalize_edge(
+            _edge("script", "script-a", "openById", "spreadsheet", None, False,
+                  line=12, dynamic=True,
+                  location={"sheetId": 7, "cell": "B2", "setting": "dataValidation",
+                            "settingIndex": 0, "targetSheetId": 9,
+                            "formula": "=SYNTHETIC()", "sheetName": "synthetic-secret"},
+                  source="synthetic-body", url="https://synthetic.invalid/secret",
+                  body="synthetic-body"), known)
+        self.assertEqual(edge["line"], 12)
+        self.assertTrue(edge["dynamic"])
+        self.assertEqual(edge["location"],
+                         {"sheetId": 7, "cell": "B2", "setting": "dataValidation",
+                          "settingIndex": 0, "targetSheetId": 9})
+        self.assertEqual(set(edge), {"fromKind", "fromId", "relation", "toKind",
+                                     "toId", "resolved", "line", "dynamic", "location"})
+        # 型や値が許可リスト外の位置情報は，その項目だけ落とす．
+        edge = inventory._normalize_edge(
+            _edge("spreadsheet", "sheet-a", "IMPORTRANGE", "spreadsheet", None, False,
+                  line=True, dynamic="yes",
+                  location={"sheetId": "7", "cell": "=SYNTHETIC()", "setting": "bad setting",
+                            "settingIndex": -1, "targetSheetId": "9"}), known)
+        self.assertEqual(set(edge), {"fromKind", "fromId", "relation", "toKind",
+                                     "toId", "resolved"})
+        edge = inventory._normalize_edge(
+            _edge("spreadsheet", "sheet-a", "IMPORTRANGE", "spreadsheet", None, False,
+                  line=0,
+                  location={"sheetId": -1, "cell": "A0", "targetSheetId": -2}), known)
+        self.assertEqual(set(edge), {"fromKind", "fromId", "relation", "toKind",
+                                     "toId", "resolved"})
+
+    def test_position_differences_are_not_collapsed_and_sort_with_none(self):
+        known = {"spreadsheet": set(), "script": set(), "form": set()}
+        base = _edge("spreadsheet", "sheet-a", "IMPORTRANGE", "spreadsheet", None, False,
+                     dynamic=True, location={"sheetId": 7, "cell": "B2"})
+        same_core_other_cell = _edge(
+            "spreadsheet", "sheet-a", "IMPORTRANGE", "spreadsheet", None, False,
+            dynamic=True, location={"sheetId": 7, "cell": "A2", "targetSheetId": 3})
+        none_from = _edge("spreadsheet", None, "IMPORTRANGE", "spreadsheet", "sheet-a",
+                          True, dynamic=False)
+        edges = [inventory._normalize_edge(item, known)
+                 for item in (base, same_core_other_cell, none_from, dict(base))]
+        keys = [inventory._edge_key(edge) for edge in edges]
+        self.assertEqual(keys[0], keys[3])
+        self.assertNotEqual(keys[0], keys[1])
+        ordered = sorted(edges, key=inventory._edge_key)
+        self.assertIsNone(ordered[0]["fromId"])
+        self.assertEqual([edge["location"]["cell"] for edge in ordered[1:]
+                          if edge["location"]], ["A2", "B2", "B2"])
+
+
+class DetailedTransport(FakeTransport):
+    """Drive／projectはFakeTransportへ委ね，詳細GETだけ実抽出向け応答を返す．"""
+
+    BOOK = "bookAlpha1234567890ABCDE"
+    OTHER = "synthetic-other-spreadsheet-123456"
+    OTHER2 = "synthetic-second-spreadsheet-12345"
+    OTHER3 = "synthetic-third-spreadsheet-123456"
+    SECRET = "synthetic-secret-canary"
+
+    def get_json(self, url, params):
+        if "/forms/form-a" in url:
+            self.calls.append((url, dict(params)))
+            return {"formId": "form-a", "linkedSheetId": "sheet-a",
+                    "info": {"title": self.SECRET}}
+        if "/forms/form-b" in url:
+            self.calls.append((url, dict(params)))
+            return {"formId": "form-b"}
+        if url.endswith("/spreadsheets/sheet-b"):
+            self.calls.append((url, dict(params)))
+            return {
+                "spreadsheetId": "sheet-b",
+                "properties": {"locale": "en_US"},
+                "sheets": [{
+                    "properties": {"sheetId": 7, "title": "Data", "sheetType": "GRID"},
+                    "data": [{
+                        "startRow": 1, "startColumn": 0,
+                        "rowData": [
+                            {"values": [
+                                {"userEnteredValue": {
+                                    "formulaValue":
+                                        f'=IMPORTRANGE("x"&A1,"S!A1")&"{self.SECRET}"'}},
+                                {"userEnteredValue": {
+                                    "formulaValue":
+                                        f'=IMPORTRANGE("{self.OTHER}","S!A1")',
+                                    "stringValue": self.SECRET},
+                                 "dataValidation": {"condition": {
+                                     "type": "ONE_OF_RANGE",
+                                     "values": [{"userEnteredValue":
+                                                 f'=IMPORTRANGE("{self.OTHER2}","S!A1")'}]}}},
+                            ]},
+                            {"values": [
+                                {"userEnteredValue": {"formulaValue": "=SUM(A1:B1)"}},
+                            ]},
+                        ],
+                    }],
+                    "conditionalFormats": [{"booleanRule": {"condition": {
+                        "type": "CUSTOM_FORMULA",
+                        "values": [{"userEnteredValue":
+                                     f'=IMPORTRANGE("{self.OTHER3}","S!A1")'}]}}}],
+                }],
+            }
+        if url.endswith("/projects/script-bound/content"):
+            self.calls.append((url, dict(params)))
+            source = "\n".join([
+                "// synthetic",
+                f"SpreadsheetApp.openById('{self.BOOK}');",
+                f"SpreadsheetApp.openById('{self.BOOK}');",
+                "SpreadsheetApp.openById(dynamicId);",
+                f"const hidden = '{self.SECRET}';",
+            ])
+            return {"scriptId": "script-bound", "files": [
+                {"name": "Code", "type": "SERVER_JS", "source": source}]}
+        return super().get_json(url, params)
+
+
+def _structure_document():
+    return {
+        "format_version": 2, "disclosure": "limited",
+        "spreadsheets": [
+            {"spreadsheet_id": DetailedTransport.BOOK, "sheets": [
+                {"name": "SheetA", "sheet_id": 0, "dependencies": [
+                    {"reference": {"spreadsheet_id": "importedBook1234567890AB",
+                                   "resolved": True}, "ranges": ["A1"]}]}]},
+        ],
+        "unfollowed_import_ids": ["unfollowedBook1234567890"],
+    }
+
+
+class RealExtractionIntegrationTest(unittest.TestCase):
+    """実抽出処理（inventory_fetch／inventory_links）とモックtransportの結合．"""
+
+    def test_explicit_detail_targets_preserve_positions_and_unresolved(self):
+        transport = DetailedTransport()
+        with tempfile.TemporaryDirectory() as folder:
+            structure = Path(folder) / "structure.json"
+            structure.write_text(json.dumps(_structure_document()), encoding="utf-8")
+            result = inventory.collect_inventory(
+                transport, [], executions=False, now=NOW,
+                form_ids=["form-a", "form-b"], sheet_ids=["sheet-b"],
+                gas_ids=["script-bound"], structure_jsons=[structure])
+        urls = [url for url, _params in transport.calls]
+        self.assertEqual(sum(url.endswith("/projects/script-bound/content")
+                             for url in urls), 1)
+        self.assertTrue(any("/spreadsheets/sheet-b" in url for url in urls))
+        self.assertTrue(any("/forms/form-a" in url for url in urls))
+        self.assertTrue(result["source"]["contentFetched"])
+        self.assertNotIn("セル値とソースは取得しません", result["source"]["note"])
+        self.assertIn("保存しません", result["source"]["note"])
+
+        def find(relation, from_id="__any__", to_id="__any__"):
+            return [edge for edge in result["relations"]
+                    if edge["relation"] == relation
+                    and (from_id == "__any__" or edge["fromId"] == from_id)
+                    and (to_id == "__any__" or edge["toId"] == to_id)]
+
+        # GAS：同じ参照先でも行番号が違えば2件残り，未解決はtoId=Noneで残る．
+        opened = find("openById", "script-bound", DetailedTransport.BOOK)
+        self.assertEqual([edge["line"] for edge in opened], [2, 3])
+        self.assertTrue(all(edge["resolved"] for edge in opened))
+        unresolved = find("openById", "script-bound", None)
+        self.assertEqual([edge["line"] for edge in unresolved], [4])
+        self.assertFalse(unresolved[0]["resolved"])
+        # シート：セル位置・設定位置の違いを潰さず，動的参照も残す．
+        imported = find("IMPORTRANGE", "sheet-b")
+        by_target = {edge["toId"]: edge for edge in imported}
+        self.assertEqual(by_target[None]["location"], {"sheetId": 7, "cell": "A2"})
+        self.assertTrue(by_target[None]["dynamic"])
+        self.assertEqual(by_target[DetailedTransport.OTHER]["location"],
+                         {"sheetId": 7, "cell": "B2"})
+        self.assertEqual(by_target[DetailedTransport.OTHER2]["location"],
+                         {"sheetId": 7, "cell": "B2", "setting": "dataValidation"})
+        self.assertEqual(by_target[DetailedTransport.OTHER3]["location"],
+                         {"sheetId": 7, "setting": "conditionalFormats",
+                          "settingIndex": 0})
+        # フォーム：回答先がなければ辺は出さないが，取得自体は成功として記録する．
+        self.assertEqual(find("responsesTo", "form-b"), [])
+        form_checks = {c["id"]: c["status"] for c in result["relationChecks"]
+                       if c["kind"] == "form"}
+        self.assertEqual(form_checks, {"form-a": "ok", "form-b": "ok"})
+        self.assertEqual(len(find("responsesTo", "form-a", "sheet-a")), 1)
+        # 構造JSON：参照元が確定しない未追跡importもfromId=Noneで残す．
+        structure_edges = find("IMPORTRANGE", None, "unfollowedBook1234567890")
+        self.assertEqual(len(structure_edges), 1)
+        self.assertTrue(structure_edges[0]["resolved"])
+        self.assertEqual(len(find("IMPORTRANGE", DetailedTransport.BOOK,
+                                  "importedBook1234567890AB")), 1)
+        self.assertIn(_edge("script", "script-bound", "boundTo", "spreadsheet",
+                            "sheet-a"), result["relations"])
+        saved = json.dumps(result, ensure_ascii=False)
+        for secret in (DetailedTransport.SECRET, "=IMPORTRANGE", "SpreadsheetApp",
+                       "stringValue"):
+            self.assertNotIn(secret, saved)
+
+    def test_relations_script_id_and_structure_never_fetch_source(self):
+        transport = DetailedTransport()
+        with tempfile.TemporaryDirectory() as folder:
+            structure = Path(folder) / "structure.json"
+            structure.write_text(json.dumps(_structure_document()), encoding="utf-8")
+            result = inventory.collect_inventory(
+                transport, ["script-bound"], executions=False, now=NOW,
+                relations=True, structure_jsons=[structure])
+        urls = [url for url, _params in transport.calls]
+        self.assertFalse(any("/content" in url for url in urls))
+        self.assertFalse(any("forms.googleapis.com" in url for url in urls))
+        self.assertFalse(any("sheets.googleapis.com" in url for url in urls))
+        self.assertNotIn("openById", [edge["relation"] for edge in result["relations"]])
+        self.assertFalse(result["source"]["contentFetched"])
+        self.assertIn("セル値とソースは取得しません", result["source"]["note"])
+        self.assertIn("構造JSONから参照を抽出しました", result["source"]["note"])
+        # 親IDの照合と構造JSONの抽出は残る．
+        self.assertIn(_edge("script", "script-bound", "boundTo", "spreadsheet",
+                            "sheet-a"), result["relations"])
+        self.assertTrue(any(edge["fromId"] is None
+                            and edge["toId"] == "unfollowedBook1234567890"
+                            for edge in result["relations"]))
+        self.assertNotIn(DetailedTransport.SECRET,
+                         json.dumps(result, ensure_ascii=False))
+
+
+class LazyModuleIntegrationTest(unittest.TestCase):
+    def test_fetch_and_structure_modules_are_imported_lazily(self):
+        fetch_module = ModuleType("spsheet_auto.inventory_fetch")
+        fetch_module.fetch_links = lambda *_a, **_k: [
+            _edge("form", "form-a", "linkedScript", "script", "script-bound")]
+        links_module = ModuleType("spsheet_auto.inventory_links")
+        links_module.structure_links = lambda _p: [
+            _edge("spreadsheet", "sheet-a", "importsScript", "script", "script-bound")]
+        candidates_module = ModuleType("spsheet_auto.inventory_candidates")
+        candidates_module.collect_candidates = lambda _t, _n: {"status": "ok"}
+        fakes = {
+            "spsheet_auto.inventory_fetch": fetch_module,
+            "spsheet_auto.inventory_links": links_module,
+            "spsheet_auto.inventory_candidates": candidates_module,
+        }
+        with patch.dict(sys.modules, fakes):
+            with tempfile.TemporaryDirectory() as folder:
+                structure = Path(folder) / "structure.json"
+                structure.write_text("{}", encoding="utf-8")
+                result = inventory.collect_inventory(
+                    FakeTransport(), [], executions=True, now=NOW,
+                    form_ids=["form-a"], structure_jsons=[structure], candidate_pages=1)
+        relations = {(e["fromKind"], e["fromId"], e["relation"]) for e in result["relations"]}
+        self.assertIn(("form", "form-a", "linkedScript"), relations)
+        self.assertIn(("spreadsheet", "sheet-a", "importsScript"), relations)
+        self.assertEqual(result["scriptCandidates"], {"status": "ok"})
+
+
+class CandidatePagesTest(unittest.TestCase):
+    def test_not_stored_by_default(self):
+        result = inventory.collect_inventory(FakeTransport(), [], executions=False, now=NOW)
+        self.assertNotIn("scriptCandidates", result)
+        self.assertIsNone(inventory.build_parser().parse_args([]).candidate_pages)
+
+    def test_stored_only_when_specified(self):
+        seen = []
+
+        def fake_candidates(_transport, pages):
+            seen.append(pages)
+            return {"status": "ok", "candidates": [{"scriptId": "synthetic-candidate"}]}
+
+        with patch.object(inventory, "_collect_candidates", fake_candidates):
+            result = inventory.collect_inventory(
+                FakeTransport(), ["script-bound"], executions=True, now=NOW,
+                candidate_pages=2)
+        self.assertEqual(seen, [2])
+        self.assertEqual(result["scriptCandidates"]["candidates"],
+                         [{"scriptId": "synthetic-candidate"}])
+        self.assertEqual(result["summary"]["candidate_pages"], 2)
+        self.assertEqual(result["summary"]["script_candidates_status"], "ok")
+        self.assertEqual(result["summary"]["script_candidates_failed"], 0)
+        # relationsを含まないためフォーム列挙はしない．
+        self.assertNotIn("forms", result)
+
+    def test_partial_and_failed_statuses_are_recorded(self):
+        with patch.object(inventory, "_collect_candidates",
+                          lambda _t, _n: {"status": "partial", "candidates": []}):
+            result = inventory.collect_inventory(
+                FakeTransport(), [], executions=True, now=NOW, candidate_pages=1)
+        self.assertEqual(result["scriptCandidates"]["status"], "partial")
+        self.assertEqual(result["summary"]["script_candidates_failed"], 1)
+
+        def broken(_transport, _pages):
+            raise inventory.InventoryError("synthetic-secret-candidates", 503)
+
+        with patch.object(inventory, "_collect_candidates", broken):
+            result = inventory.collect_inventory(
+                FakeTransport(), [], executions=True, now=NOW, candidate_pages=1)
+        self.assertEqual(result["scriptCandidates"],
+                         {"status": "failed", "error": {"httpStatus": 503}})
+        self.assertNotIn("synthetic-secret-candidates",
+                         json.dumps(result, ensure_ascii=False))
+
+    def test_range_and_without_executions_are_rejected_before_api(self):
+        transport = FakeTransport()
+        for pages in (0, 101):
+            with self.assertRaises(ValueError):
+                inventory.collect_inventory(
+                    transport, [], executions=True, now=NOW, candidate_pages=pages)
+        with self.assertRaises(ValueError):
+            inventory.collect_inventory(
+                FakeTransport(), [], executions=False, now=NOW, candidate_pages=1)
+        self.assertEqual(transport.calls, [])
+
+    def test_main_partial_candidates_saves_and_exits_1(self):
+        with tempfile.TemporaryDirectory() as folder, private_dir(folder):
+            output = Path(folder) / "result.json"
+            stderr = StringIO()
+            with patch.object(inventory, "_collect_candidates",
+                              lambda _t, _n: {"status": "failed", "candidates": []}):
+                with redirect_stdout(StringIO()), redirect_stderr(stderr):
+                    code = inventory.main(
+                        ["--script-id", "script-bound", "--candidate-pages", "3",
+                         "--output", str(output)],
+                        credentials_loader=lambda *_a, **_k: object(),
+                        transport_factory=lambda _c: FakeTransport(), now=NOW)
+            self.assertEqual(code, 1)
+            self.assertIn("スクリプト候補", stderr.getvalue())
+            saved = json.loads(output.read_text(encoding="utf-8"))
+            self.assertEqual(saved["scriptCandidates"]["status"], "failed")
+
+    def test_main_rejects_candidate_pages_with_without_executions_before_login(self):
+        with tempfile.TemporaryDirectory() as folder, private_dir(folder):
+            output = Path(folder) / "result.json"
+            with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+                code = inventory.main(
+                    ["--candidate-pages", "1", "--without-executions",
+                     "--output", str(output)],
+                    credentials_loader=lambda *_a, **_k: self.fail("must not log in"),
+                    transport_factory=lambda _c: self.fail("must not enumerate"),
+                    now=NOW)
+            self.assertEqual(code, 1)
+            self.assertFalse(output.exists())
 
 
 class FakeResponse:

@@ -828,12 +828,17 @@ CLI_ARGS = {
     "write retry": {"file": 1},
     "auto manage": {}, "auto start": {}, "auto check": {}, "auto check-receiver": {},
     "auto inventory": {"--script-id": 1, "--script-ids-file": 1, "--credentials": 1, "--token": 1,
-                       "--output": 1, "--without-executions": 0},
-    "auto inventory-results": {"file": "?", "--latest": 0, "--search": 1},
+                       "--output": 1, "--without-executions": 0, "--relations": 0, "--form-id": 1,
+                       "--sheet-id": 1, "--gas-id": 1, "--all-forms": 0, "--all-sheets": 0,
+                       "--all-gas": 0, "--structure-json": 1, "--max-targets": 1,
+                       "--candidate-pages": 1},
+    "auto inventory-results": {"file": "?", "--latest": 0, "--search": 1, "--trace": 1,
+                               ("--depth", "--trace-depth"): 1, "--ai-brief": 0},
 }
 CLI_APPEND = {"--format-range", "--header", "--follow-id", "--suggest", "--search-suggest", "--range-note",
               "--mask-group", "--mask-if", "--sheet", "--python-repo", "--structure", "--gas-manifest",
-              "--script-id", "--script-ids-file"}
+              "--script-id", "--script-ids-file", "--form-id", "--sheet-id", "--gas-id",
+              "--structure-json"}
 CLI_INPUTS = {"path", "file", "changes", "reviewed_cells", "python_repo", "structure", "gas_manifest",
               "script_ids_file", "credentials", "token"}
 CLI_OUTPUTS = {"output", "save_as"}
