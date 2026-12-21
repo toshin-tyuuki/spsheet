@@ -6,7 +6,7 @@ profile: system
 mode: analysis
 status: draft
 created: 2026-12-17
-updated: 2026-12-19
+updated: 2026-12-21
 settings: ../../spec-settings.yaml
 unit: auto
 ---
@@ -26,14 +26,17 @@ spsheet の `spsheet-auto` は人が用途別に起動する．管理画面と�
 | `start` | `listen` で接続を待ち受け，接続ごとに `serve_one` を呼ぶ | 一度に1接続を処理．処理中に停止した場合は照合が必要 |
 | `check` | 作業場所，Python，パッケージ，Tk，保護状態を検査 | ローカル環境の検査．Googleの接続成功は判定しない |
 | `check-receiver` | 受信側への疎通を検査 | 業務依頼の適用結果は判定しない |
+| `inventory` | 人のGoogleログインでDriveを列挙し，非公開フォルダへ保存する．オプション省略時は対話的に案内する | セル値とGASのソースは取得しない．実行中・完了時は件数だけを表示する |
+| `inventory-results` | 保存した棚卸し結果の一覧・要約・検索を表示する | 結果の形式は変えず，読み取りだけを行う．非公開フォルダ内の結果だけを対象とする |
 
-管理画面の補助機能はいずれも自動送信や自動確定を行わない．〔コード: auto/cli.py の diagnostic_text・run_local_environment_checks・compare_unresolved_write・dashboard，auto/diagnostics.py，core/receiver.py，auto/server.py〕
+管理画面の補助機能はいずれも自動送信や自動確定を行わない．〔コード: auto/cli.py の run_local_environment_checks・dashboard，auto/dashboard_data.py の diagnostic_text・compare_unresolved_write，auto/diagnostics.py，core/receiver.py，auto/server.py〕
 
 - **仮名の共有**: `cell_exports.export_project_pseudonyms` / `import_project_pseudonyms` で案件の仮名生成情報を書き出すか，16MB上限付きで取り込む．書き出しは `save_project_pseudonyms` がデータを生成してから `projects.write_new(..., mode=0o600)` で同名ファイルを上書きせずに公開する．同じ鍵で対応が矛盾しなければ再度取り込める．
 - **結果不明の書き込みの照合**: `prepare_unresolved_write` は画面側で試行が `UNKNOWN` / `DISPATCHING` の `sheets_write` であること，提案参照とスプレッドシートIDが一致すること，予約済みの送信対象操作が1通りに特定できることを検証する（Google接続は開かない）．検証済みの選択を引き継いだ `compare_prepared_write` を `ThreadWorker` で実行し，提案の値・数式をシートの現在値と比較する．照合中は対象ボタンを無効化して状態欄に照合中であることを表示し，二重に開始させない．一致だけで適用済みと判定せず，再送もしない．人が変更履歴を確認してから適用の有無を答えた場合だけ，`access.exclusive` 下の `store.resolve_write` で原子的に記録する．`compare_unresolved_write` は準備と比較を続けて呼ぶ入口である．
 - **復旧と却下解除**: 見送った試行や未適用を確認した試行などから，人が `expected_ref` を伴って `spsheet-write retry` を起動できる（`retry_offered`）．`manage_vetoes` は履歴タブで未選択時に許可タブの選択へフォールバックせず，対象名とIDを表示・確認して `access.exclusive` 下で `restore_veto` を呼ぶ（変更案は送信しない）．`open_selected_sheet` は独立型スクリプトのキーを除外する．
 - **診断と動作環境**: `diagnostic_text` は版とOSを出力し，試行を選んだ場合は試行ID，操作，状態，段階，理由，`effect`，`resolution` を加える．シートIDや本文は含めない．`diagnostics.checks` は `try/finally` でTkウィンドウを破棄し，`run_local_environment_checks` は既存のTkルートを流用して実行する．鍵・設定・履歴・実シート接続は検査しない．
-- **一覧のタイトル更新**: ファイル名の取得が終わったときは履歴行を作り直さず，`history_title_updates` で名前列だけを更新する．読み込み済みの履歴ページと選択は保つ．一覧と許可の要約は `management_reads.overview` から表示用に作り，保存時の版比較には使わない．
+- **一覧と画面配置**: ファイル名の取得が終わったときは履歴行を作り直さず，`history_title_updates` で名前列だけを更新する．読み込み済みの履歴ページと選択は保つ．一覧と許可の要約は `management_reads.overview` から表示用に作り，保存時の版比較には使わない．ブック一覧は構造の取得が禁止・確認・自動（伏せる／含める）のどれかで示す．許可管理画面の左右ペインは `uniform="cols"`（比率2:3）で配分し，幅960未満では上下に折り返す．右上のボタンは「IDをコピー」に短縮し，初期幅1120で一覧の「許可/禁止」列と各ボタンが欠けずに読めるようにする．
+- **履歴の件数と検索**: 一覧には件数を載せず，詳細では種類ごとに件数を示す（Sheets変更とピボット作成は内部操作数，GAS候補はGASの変更数，選択件数を記録しない種類は件数を示さない）．承認が記録される前の予約で選択0件・未選択N件の記録は「提案 N件・承認記録なし」と読み，人がN件を外した意味にはしない．結果の絞り込み（すべて／取得・適用／見送り・禁止・停止／結果不明）は検索欄の下の段に常時表示のセグメント切替ボタン（`review_style.segmented_choice`）として配置する．絞り込みの「結果不明」は結果不明の状態だけを示し，見送り・禁止・停止（送信拒否・適用前の停止・見送り・却下）とは分ける．検索は，完全な生成ID（依頼番号 `R-`＋32桁，履歴ID `att-`＋32桁，64桁の提案参照）だけを最後まで入力したときに大文字・小文字を区別せず完全一致とし，途中の文字列は通常の部分一致検索にする．一覧は101件取得し100件を表示し，101件目で続きの有無を決める．タイトルと却下理由の文脈はページの読み直しで使い回し，行ごとには引かない．
 
 ## 2. 転送プロトコル
 <!-- section: auto-wire -->
@@ -90,5 +93,5 @@ spsheet の受信側は，依頼ごとに照合番号と結果を管理し，人
 spsheet の受信機能では，入力を受信側でも検査することと，通信が切れた時点に応じて結果を区別できることを確認する．〔コード: tests/test_receiver.py，tests/test_manage.py，tests/test_diagnostics.py〕
 
 - [test_receiver.py](../../tests/test_receiver.py) で直接実行への切替防止，再確認の転送拒否，送信後切断を確認する．あわせて，結果確定後の例外・`SystemExit`・`KeyboardInterrupt` で確定済みの結果を保持すること，確定前の停止が伝播すること，不正な申し送りを除いて結果を保つこと，セッション一時ファイルの排他作成と失敗時の後処理を確認する．
-- [test_manage.py](../../tests/test_manage.py) で管理画面の単独起動，履歴未確定の場合の表示，結果不明の書き込みの照合（準備ではGoogle接続を開かないこと），却下の解除，診断情報の出力を確認する．あわせて，一覧のタイトル更新で履歴行と選択対応を保つこと，仮名生成情報の移出で既存ファイルを上書きしないこと，`management_reads` の一括取得を確認する．
+- [test_manage.py](../../tests/test_manage.py) で管理画面の単独起動，履歴未確定の場合の表示，結果不明の書き込みの照合（準備ではGoogle接続を開かないこと），却下の解除，診断情報の出力を確認する．あわせて，一覧のタイトル更新で履歴行と選択対応を保つこと，仮名生成情報の移出で既存ファイルを上書きしないこと，`management_reads` の一括取得を確認する．履歴については，完全な生成IDだけが完全一致検索になること，大文字・小文字を区別しないこと，「結果不明」の絞り込みが結果不明だけを示すこと，100件境界で次の1件を先読みして続きを判定すること，読み直した文脈を使い回すことを確認する．
 - [test_diagnostics.py](../../tests/test_diagnostics.py) と [test_formatting_and_diagnostics.py](../../tests/test_formatting_and_diagnostics.py) で環境診断と管理画面からのローカル動作環境確認を検証する．OSユーザーが異なる構成では，本編 Q-001 の確認が別途必要になる．
