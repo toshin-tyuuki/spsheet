@@ -6,10 +6,11 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import Mock, patch
 
-from spsheet_core import access, outcome
+from spsheet_core import access, management_reads, outcome
 
 
 class AccessTest(unittest.TestCase):
@@ -69,7 +70,7 @@ class AccessTest(unittest.TestCase):
         self.home.return_value = linked
         callback = Mock()
         with redirect_stderr(io.StringIO()):
-            self.assertEqual(access.run(callback), 1)
+            self.assertEqual(access.run(callback).code, 1)
         callback.assert_not_called()
         self.assertEqual(list(target.iterdir()), [])
 
@@ -128,7 +129,7 @@ class AccessTest(unittest.TestCase):
                 raise RuntimeError("path-canary C:/secret/projects") from exc
 
         output = io.StringIO()
-        self.assertEqual(access.run(fail, report=lambda message, **_: output.write(message)), 3)
+        self.assertEqual(access.run(fail, report=lambda message, **_: output.write(message)).code, 3)
         log = (self.folder / "errors.log").read_text(encoding="utf-8")
         self.assertIn("builtins.RuntimeError", log)
         self.assertIn("builtins.KeyError", log)
@@ -143,13 +144,13 @@ class AccessTest(unittest.TestCase):
         self.assertLess((self.folder / "errors.log").stat().st_size, 1000)
 
     def test_callback_fault_is_not_reported_as_pre_execution_rejection(self):
-        with outcome.request_ref.set("R-" + "0" * 32), outcome.current.set(None), redirect_stderr(io.StringIO()):
-            self.assertEqual(access.run(Mock(side_effect=RuntimeError("synthetic-private"))), 3)
-            observed = outcome.current.get()
-            self.assertEqual((observed.status, observed.effect, observed.stage), ("unknown", "unknown", "execute"))
-            log = (self.folder / "errors.log").read_text(encoding="utf-8")
-            self.assertIn("request=R-" + "0" * 32, log)
-            self.assertNotIn("synthetic-private", log)
+        with outcome.request_ref.set("R-" + "0" * 32), redirect_stderr(io.StringIO()):
+            observed = access.run(Mock(side_effect=RuntimeError("synthetic-private")))
+        self.assertEqual((observed.status, observed.effect, observed.stage, observed.code),
+                         ("unknown", "unknown", "execute", 3))
+        log = (self.folder / "errors.log").read_text(encoding="utf-8")
+        self.assertIn("request=R-" + "0" * 32, log)
+        self.assertNotIn("synthetic-private", log)
 
     def test_unversioned_history_blocks_callback(self):
         with closing(sqlite3.connect(self.path)) as db:
@@ -160,35 +161,34 @@ class AccessTest(unittest.TestCase):
             """)
             callback = Mock()
             with redirect_stderr(io.StringIO()):
-                self.assertEqual(access.run(callback), 1)
+                self.assertEqual(access.run(callback).code, 1)
             callback.assert_not_called()
             self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (0,))
             self.assertEqual(db.execute("SELECT mode FROM rules").fetchone(), ("許可",))
             self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='jobs'").fetchone())
 
-    def test_disclosure_defaults_to_limited_and_keeps_existing_access(self):
+    def test_auto_disclosure_defaults_to_limited_and_keeps_existing_access(self):
         store = self.store()
         store.update("a", {"structure": ("許可", 0), "delete": ("禁止", 0)})
         store.db.close()
         store = self.store()
-        self.assertEqual(store.disclosure("a"), "limited")
         self.assertEqual(store.auto_disclosure("a"), "limited")
         self.assertEqual(store.mode("a", "structure"), "許可")
         self.assertEqual(store.mode("a", "delete"), "禁止")
         self.assertEqual(store.db.execute("PRAGMA user_version").fetchone(), (7,))
         for options, expected in (
-            (dict(disclosure="full", auto_disclosure="full"), ("full", "full")),
-            (dict(auto_disclosure="limited"), ("full", "limited")),
-            (dict(disclosure="limited", auto_disclosure="full"), ("limited", "limited")),
+            (dict(auto_disclosure="full"), "full"),
+            (dict(auto_disclosure="limited"), "limited"),
+            (dict(auto_disclosure="full"), "full"),
         ):
             store.update("a", {}, **options)
-            self.assertEqual((store.disclosure("a"), store.auto_disclosure("a")), expected)
+            self.assertEqual(store.auto_disclosure("a"), expected)
             self.assertEqual(store.snapshot_policy("a").auto, store.auto_disclosure("a"))
         # Book title cache survives reopen.
         store.set_book_title("a", "合成の売上台帳")
         self.assertEqual(self.store().book_title("a"), "合成の売上台帳")
         with self.assertRaises(ValueError):
-            store.update("a", {}, disclosure="unmasked")
+            store.update("a", {}, auto_disclosure="unmasked")
 
     def test_scope_and_pause(self):
         store = self.store()
@@ -226,7 +226,7 @@ with exclusive(Path(sys.argv[1])):
                 self.assertEqual(child.stdout.readline().strip(), "locked")
                 operation = Mock(return_value=0)
                 with redirect_stderr(io.StringIO()):
-                    self.assertEqual(access.run(operation), 4)
+                    self.assertEqual(access.run(operation).code, 4)
                 operation.assert_not_called()
                 self.assertEqual(access.run(lambda store: int(store.paused()), manage=True), 0)
             finally:
@@ -239,51 +239,119 @@ with exclusive(Path(sys.argv[1])):
         callback = Mock(side_effect=RuntimeError("synthetic-private-data"))
         with redirect_stderr(io.StringIO()) as err:
             self.warning.return_value = "開発用の環境です．"
-            self.assertEqual(access.run(callback), 1)
+            self.assertEqual(access.run(callback).code, 1)
             self.home.assert_not_called()
             callback.assert_not_called()
             self.warning.return_value = None
-            self.assertEqual(access.run(callback), 3)
+            self.assertEqual(access.run(callback).code, 3)
         self.assertNotIn("synthetic-private-data", err.getvalue())
 
-    def test_reopen_preserves_disclosures_scopes_and_auto_default(self):
+    def test_reopen_preserves_scopes_and_auto_default(self):
         store = self.store()
-        store.update("book_full", {"structure": ("許可", 0)}, disclosure="full", auto_disclosure="full",
+        store.update("book_full", {"structure": ("許可", 0)}, auto_disclosure="full",
                      headers=[(0, 1, 1, 4)], append_ids=[0])
         store.update("book_lim", {"delete": ("禁止", 0)})
-        store.update("fallback_full", {}, disclosure="full")
+        store.update("fallback_full", {}, auto_disclosure="full")
         store.db.close()
         store = self.store()
         self.assertEqual(store.mode("book_full", "structure"), "許可")
         self.assertEqual(store.mode("book_lim", "delete"), "禁止")
-        self.assertEqual(store.disclosure("book_full"), "full")
         self.assertEqual(store.auto_disclosure("book_full"), "full")
-        self.assertEqual(store.auto_disclosure("fallback_full"), "limited")
-        self.assertEqual(store.disclosure("book_lim"), "limited")
+        self.assertEqual(store.auto_disclosure("fallback_full"), "full")
         self.assertEqual(store.auto_disclosure("book_lim"), "limited")
         self.assertEqual(store.headers("book_full"), {(0, 1, 1, 4)})
         self.assertEqual(store.append_ids("book_full"), {0})
-        # Lowering limit to limited records auto_disclosure=limited; raising back keeps auto safe at limited.
-        store.update("book_full", {}, disclosure="limited")
-        self.assertEqual(store.auto_disclosure("book_full"), "limited")
-        store.update("book_full", {}, disclosure="full")
-        self.assertEqual(store.disclosure("book_full"), "full")
-        self.assertEqual(store.auto_disclosure("book_full"), "limited")
+        # A rules-only save never rewrites the stored auto preference.
+        store.update("book_full", {"structure": ("確認", 0)})
+        self.assertEqual(store.auto_disclosure("book_full"), "full")
 
-    def test_saved_draft_tracks_only_edited_fields_and_requires_both_revisions(self):
+    def test_explicit_auto_full_is_stored_and_listed(self):
+        store = self.store()
+        store.update("a", {"structure": ("許可", 0)})
+        store.update("a", {}, auto_disclosure="full")
+        self.assertEqual(store.auto_disclosure("a"), "full")
+        snapshot = store.snapshot_policy("a")
+        self.assertEqual((snapshot.auto, snapshot.auto_preference), ("full", "full"))
+        listed = management_reads.overview(store).policies["a"]
+        self.assertEqual((listed.auto, listed.auto_preference), ("full", "full"))
+        store.db.close()
+        reopened = self.store()
+        self.assertEqual(reopened.auto_disclosure("a"), "full")
+        self.assertEqual(management_reads.overview(reopened).policies["a"].auto, "full")
+        # A save that does not pass auto leaves it untouched.
+        reopened.update("a", {"structure": ("確認", 0)})
+        self.assertEqual(reopened.auto_disclosure("a"), "full")
+
+    def test_legacy_ceiling_table_is_refused_until_migrated(self):
+        store = self.store()
+        with store.db:
+            store.db.execute("DELETE FROM settings WHERE name=?", (access.MIGRATED_MARKER,))
+            store.db.execute("CREATE TABLE disclosures (book TEXT PRIMARY KEY, level TEXT NOT NULL)")
+            store.db.execute("INSERT INTO disclosures VALUES('a','limited')")
+            store.db.execute("INSERT INTO disclosure_prefs VALUES('a','full')")
+        store.db.close()
+        # A database still carrying the dropped ceiling table is old format;
+        # refuse it and let the migration script materialize the old value.
+        with self.assertRaises(access.UnsupportedHistory):
+            self.store()
+
+    def test_legacy_header_tab_name_rows_are_refused_until_migrated(self):
+        store = self.store()
+        with store.db:
+            store.db.execute("INSERT INTO settings VALUES('header_tab_names:a',1)")
+        store.db.close()
+        with self.assertRaises(access.UnsupportedHistory):
+            self.store()
+
+    def test_stored_limited_auto_stays_limited_until_explicitly_changed(self):
+        store = self.store()
+        store.update("a", {"structure": ("許可", 0)}, auto_disclosure="full")
+        self.assertEqual(store.auto_disclosure("a"), "full")
+        with store.db:
+            store.db.execute("INSERT OR REPLACE INTO disclosure_prefs VALUES('a','limited')")
+        self.assertEqual(store.auto_disclosure("a"), "limited")
+        store.update("a", {"delete": ("禁止", 0)})
+        self.assertEqual(store.auto_disclosure("a"), "limited")
+        self.assertEqual(management_reads.overview(store).policies["a"].auto, "limited")
+        store.update("a", {}, auto_disclosure="limited")
+        self.assertEqual(store.auto_disclosure("a"), "limited")
+
+    def test_failed_save_rolls_back_explicit_auto_full(self):
+        store = self.store()
+        store.update("a", {"structure": ("許可", 0)})
+        with self.assertRaises(ValueError):
+            store.update("a", {}, auto_disclosure="full", headers=[(0, 0, 1, 2)])
+        self.assertEqual(store.auto_disclosure("a"), "limited")
+        self.assertIsNone(store.snapshot_policy("a").auto_preference)
+        self.assertEqual(management_reads.overview(store).policies["a"].auto, "limited")
+
+    def test_header_ranges_do_not_change_modes(self):
+        store = self.store()
+        store.update("a", {"header": ("禁止", 0), "structure": ("許可", 0)},
+                     headers=[(0, 1, 1, 2)])
+        snapshot = store.snapshot_policy("a")
+        self.assertEqual(snapshot.mode("header"), "禁止")
+        self.assertEqual(snapshot.mode("structure"), "許可")
+        expired = int(time.time()) - 1
+        store.update("a", {"header": ("許可", expired)})
+        self.assertEqual(store.snapshot_policy("a").mode("header"), "確認")
+
+    def test_saved_draft_tracks_only_supplied_values_and_requires_both_revisions(self):
         store = self.store()
         base = store.snapshot_policy("a")
-        draft = {"__changes__": {"structure": ("許可", 0)}, "__policy_snapshot__": base,
-                 "__dirty_fields__": ("rules", "headers"), "__scopes__": ({(0, 1, 1, 2)}, {42})}
+        draft = {"base": base, "rules": {"structure": ("許可", 0)},
+                 "headers": {(0, 1, 1, 2)}, "append_ids": {42}}
         saved = store.apply_draft("a", draft).snapshot
-        self.assertEqual((saved.book_rev, saved.header_ranges, saved.append_tabs), (1, ((0, 1, 1, 2),), ()))
+        self.assertEqual((saved.book_rev, saved.header_ranges, saved.append_tabs), (1, ((0, 1, 1, 2),), (42,)))
         self.assertEqual(saved.mode("structure"), "許可")
         with self.assertRaises(ValueError):
-            store.apply_draft("a", {"__changes__": {}})
+            store.apply_draft("a", {})
+        with self.assertRaises(ValueError):
+            store.apply_draft("a", {"rules": {"structure": ("許可", 0)}})
         for expected in (base, saved):
             if expected is saved:
                 store.set_paused(True)
-            conflict = store.apply_draft("a", {"delete": ("禁止", 0)}, expected=expected)
+            conflict = store.apply_draft("a", {"rules": {"delete": ("禁止", 0)}}, expected=expected)
             self.assertIsInstance(conflict, access.PolicyConflict)
             self.assertEqual(store.mode("a", "delete"), "確認")
         self.assertEqual(conflict.current.global_rev, saved.global_rev + 1)
@@ -331,7 +399,7 @@ with exclusive(Path(sys.argv[1])):
 
     def test_owned_digest_and_semantic_append_reservations_are_atomic(self):
         store = self.store()
-        key = "append:v2:" + "a" * 64
+        key = "append:v3:" + "a" * 64
         self.assertTrue(store.reserve_owned("digest-1", "att-one", "proposal-1", ["op-1"], key,
                                             book="book-one"))
         self.assertEqual(store.db.execute("SELECT * FROM reservations WHERE digest='digest-1'").fetchall(),

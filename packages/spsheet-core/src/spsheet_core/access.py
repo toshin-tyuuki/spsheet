@@ -23,7 +23,7 @@ ACTIONS = {
 }
 READS = {
     "structure": "構造と数式の取得",
-    "header": "見出し行の値の取得",
+    "header": "指定した行範囲の値の取得",
     "cells": "任意のセルの値",
     "gas": "GASソースの共有",
 }
@@ -51,8 +51,13 @@ def _effective_mode(action, mode, expires, paused, now):
     return "許可"
 
 
-def _auto_disclosure(ceiling, preference):
-    return (preference or "limited") if ceiling == "full" else "limited"
+# Written by _create_schema and by scripts/migrate_history.py. A v7 database
+# without it is legacy format and is refused until the migration has run.
+MIGRATED_MARKER = "compat_migrated_v1"
+
+
+def _auto_disclosure(preference):
+    return "full" if preference == "full" else "limited"
 
 
 @dataclass(frozen=True)
@@ -61,7 +66,6 @@ class PolicySnapshot:
     book_rev: int
     global_rev: int
     checked_at: int
-    ceiling: str
     auto: str
     auto_preference: str | None
     paused: bool
@@ -131,7 +135,54 @@ def check_history(db, *, initialize=False):
         return True
     if initialize and version == 0 and not db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
         return False
-    raise UnsupportedHistory("履歴DBの形式に対応していません．DBを削除せず，更新手順を確認してください．")
+    raise UnsupportedHistory("履歴DBの形式に対応していません．DBを削除せず，scripts/migrate_history.py で移行してから再試行してください．")
+
+
+def _is_legacy_veto(digest, label):
+    """A memberless veto row shaped like a pre-members Sheets fingerprint."""
+    if not re.fullmatch(r"[0-9a-f]{64}", digest or ""):
+        return False
+    if label in Store.READ_VETOES.values():
+        return False
+    if label:
+        head, sep, rest = label.partition("：")
+        if head == "GAS" and sep and "." in rest and "：" not in rest:
+            return False
+    return True
+
+
+def reject_legacy_history(db):
+    """Refuse a v7 database still in legacy format; migration fixes it in one shot."""
+    present = {name for name, in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+    if "disclosures" in present:
+        raise UnsupportedHistory("履歴DBが旧形式です．scripts/migrate_history.py を実行してから再試行してください．")
+    if "settings" in present and db.execute(
+            "SELECT 1 FROM settings WHERE name GLOB 'header_tab_names:*' LIMIT 1").fetchone():
+        raise UnsupportedHistory("履歴DBが旧形式です．scripts/migrate_history.py を実行してから再試行してください．")
+    if "settings" not in present or db.execute(
+            "SELECT 1 FROM settings WHERE name=? AND value=1", (MIGRATED_MARKER,)).fetchone():
+        return
+    legacy = db.execute(
+        "SELECT 1 FROM settings WHERE name GLOB 'auto_full_independent:*' LIMIT 1").fetchone()
+    if not legacy and "disclosure_prefs" in present:
+        legacy = db.execute(
+            "SELECT 1 FROM disclosure_prefs WHERE auto_level='full' LIMIT 1").fetchone()
+    if not legacy:
+        for table in ("append_reservations", "append_attempts", "new_append_authorizations"):
+            if table in present and db.execute(
+                    f"SELECT 1 FROM {table} WHERE semantic_key GLOB 'append:v2:*' LIMIT 1").fetchone():
+                legacy = True
+                break
+    if not legacy and {"write_vetoes", "write_veto_labels", "write_veto_members"} <= present:
+        for digest, label in db.execute(
+                "SELECT v.digest,l.summary FROM write_vetoes v LEFT JOIN write_veto_labels l "
+                "ON l.book=v.book AND l.digest=v.digest WHERE NOT EXISTS "
+                "(SELECT 1 FROM write_veto_members m WHERE m.book=v.book AND m.digest=v.digest)"):
+            if _is_legacy_veto(digest, label):
+                legacy = True
+                break
+    if legacy:
+        raise UnsupportedHistory("履歴DBが旧形式です．scripts/migrate_history.py を実行してから再試行してください．")
 
 
 @contextmanager
@@ -143,6 +194,7 @@ def read_history(store):
     uri = _private_file(runtime_database(folder)).absolute().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as db:
         check_history(db)
+        reject_legacy_history(db)
         yield db
 
 
@@ -160,6 +212,7 @@ class Store:
                     self._create_schema()
                     self.db.execute(f"PRAGMA user_version={HISTORY_VERSION}")
                 else:
+                    reject_legacy_history(self.db)
                     # Existing v7 files may predate the auxiliary tables in the
                     # schema. Only missing tables are created; rows stay intact.
                     # (Fresh files got them from _create_schema already.)
@@ -265,8 +318,6 @@ class Store:
                 PRIMARY KEY(book,gid,row,first_col,last_col))""",
             "CREATE TABLE appends (book TEXT,gid INTEGER,PRIMARY KEY(book,gid))",
             "CREATE TABLE settings (name TEXT PRIMARY KEY,value INTEGER)",
-            """CREATE TABLE disclosures (
-                book TEXT PRIMARY KEY, level TEXT NOT NULL CHECK(level IN ('limited','full')))""",
             """CREATE TABLE books (
                 book TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '',
                 updated INTEGER NOT NULL DEFAULT 0)""",
@@ -315,17 +366,14 @@ class Store:
         ):
             self.db.execute(sql)
         self.db.execute("INSERT INTO policy_global VALUES(1,0)")
-
-    def disclosure(self, book):
-        row = self.db.execute("SELECT level FROM disclosures WHERE book=?", (book,)).fetchone()
-        return row[0] if row else "limited"
+        self.db.execute("INSERT INTO settings VALUES(?,1)", (MIGRATED_MARKER,))
 
     def _auto_preference(self, book):
         row = self.db.execute("SELECT auto_level FROM disclosure_prefs WHERE book=?", (book,)).fetchone()
         return row[0] if row else None
 
     def auto_disclosure(self, book):
-        return _auto_disclosure(self.disclosure(book), self._auto_preference(book))
+        return _auto_disclosure(self._auto_preference(book))
 
     def book_title(self, book):
         row = self.db.execute("SELECT title FROM books WHERE book=?", (book,)).fetchone()
@@ -380,9 +428,9 @@ class Store:
             "FROM rules WHERE book=? AND action=?", (book, action)).fetchone()
         return _effective_mode(action, *row, time.time()) if row else "確認"
 
-    def update(self, book, changes, *, headers=None, append_ids=None, disclosure=None,
-               auto_disclosure=None, title=None, expected_rev=None, expected_global_rev=None,
-               _return_snapshot=False):
+    def update(self, book, changes, *, headers=None, append_ids=None,
+               auto_disclosure=None, title=None,
+               expected_rev=None, expected_global_rev=None, _return_snapshot=False):
         with self._policy_write():
             if expected_rev is not None:
                 current_rev = self.policy_revision(book)
@@ -393,15 +441,11 @@ class Store:
                 if any(mode == "許可" and expiry and expiry <= now for mode, expiry in changes.values()):
                     raise PolicyExpiredError
             before = self._policy_fields(book)
-            if disclosure is not None:
-                if disclosure not in {"limited", "full"}:
-                    raise ValueError("AIに渡す範囲の設定を確認してください．")
-                self.db.execute("INSERT OR REPLACE INTO disclosures VALUES(?,?)", (book, disclosure))
             if auto_disclosure is not None and auto_disclosure not in {"limited", "full"}:
-                raise ValueError("確認なしで取得するときに渡す範囲の設定を確認してください．")
-            if disclosure == "limited" or auto_disclosure is not None:
-                effective = auto_disclosure if (disclosure or before[0]) == "full" else "limited"
-                self.db.execute("INSERT OR REPLACE INTO disclosure_prefs VALUES(?,?)", (book, effective))
+                raise ValueError("自動承認する内容の設定を確認してください．")
+            if auto_disclosure is not None:
+                # Stored as chosen: the preference is the effective value.
+                self.db.execute("INSERT OR REPLACE INTO disclosure_prefs VALUES(?,?)", (book, auto_disclosure))
             if isinstance(title, str) and title.strip():
                 self.db.execute(
                     "INSERT OR REPLACE INTO books VALUES(?,?,?)", (book, title.strip(), int(time.time()))
@@ -445,33 +489,37 @@ class Store:
 
     def _policy_fields(self, book):
         # Canonical values for both revision comparisons and the committed snapshot.
-        return (self.disclosure(book), self._auto_preference(book),
+        return (self._auto_preference(book),
                 tuple(sorted((action, mode, expires) for action, (mode, expires) in self.rules(book).items())),
                 tuple(sorted(self.headers(book))), tuple(sorted(self.append_ids(book))))
 
     def _snapshot_policy(self, book, *, now=None, fields=None):
         now = int(time.time() if now is None else now)
-        ceiling, preference, rules, headers, appends = fields or self._policy_fields(book)
-        auto = _auto_disclosure(ceiling, preference)
+        preference, rules, headers, appends = \
+            fields or self._policy_fields(book)
+        auto = _auto_disclosure(preference)
         return PolicySnapshot(book, self.policy_revision(book), self.global_revision(), now,
-                              ceiling, auto, preference, self.paused(), rules, headers, appends)
+                              auto, preference, self.paused(), rules, headers, appends)
 
-    def compare_update(self, book, expected, dirty_fields, changes, **values):
-        """Apply a management draft only against the exact policy revision it displayed."""
+    # The only values a draft may change, named as in update(). A key absent
+    # from a draft is unchanged; an empty headers/append_ids set clears all.
+    DRAFT_VALUES = ("rules", "headers", "append_ids", "auto_disclosure")
+
+    def compare_update(self, book, expected, *, rules=None, headers=None, append_ids=None,
+                       auto_disclosure=None):
+        """Apply only the supplied values against the exact revision displayed.
+
+        Keywords left as None keep the stored value; an empty headers or
+        append_ids collection explicitly clears every registration.
+        """
         if expected.book != book:
             raise ValueError("ブックを確認してください．")
-        dirty_fields = set(dirty_fields)
-        changes = changes if "rules" in dirty_fields or any(
-            field.startswith("rules.") for field in dirty_fields
-        ) else {}
-        for key, names in (("headers", {"headers", "scopes"}), ("append_ids", {"append_tabs", "scopes"}),
-                           ("disclosure", {"ceiling", "disclosure"}), ("auto_disclosure", {"auto", "auto_disclosure"})):
-            if dirty_fields.isdisjoint(names):
-                values.pop(key, None)
         try:
-            result = self.update(book, changes, expected_rev=expected.book_rev,
+            result = self.update(book, rules or {}, headers=headers, append_ids=append_ids,
+                                 auto_disclosure=auto_disclosure,
+                                 expected_rev=expected.book_rev,
                                  expected_global_rev=expected.global_rev,
-                                 _return_snapshot=True, **values)
+                                 _return_snapshot=True)
         except PolicyConflictError:
             return PolicyConflict(self.snapshot_policy(book))
         except PolicyExpiredError:
@@ -479,18 +527,19 @@ class Store:
         return PolicyUpdated(result)
 
     def apply_draft(self, book, draft, *, expected=None):
-        """Use the displayed policy revision for both manager and post-apply grants."""
-        expected = draft.get("__policy_snapshot__", expected)
-        if expected is None:
+        """Save the edit-start snapshot ("base") together with its changed values.
+
+        Editor saves carry both in the draft; a write-review grant passes the
+        snapshot it froze at review time as ``expected`` instead. Only keys
+        present in the draft change.
+        """
+        if not isinstance(draft, dict) or set(draft) - {"base", *self.DRAFT_VALUES}:
+            raise ValueError("保存する設定を確認してください．")
+        base = draft.get("base") or expected
+        if base is None:
             raise ValueError("保存する設定の版を確認できません．")
-        if "__changes__" not in draft:  # Legacy, rules-only review.
-            return self.compare_update(book, expected, {"rules"}, draft)
-        headers, appends = draft.get("__scopes__", (None, None))
         return self.compare_update(
-            book, expected, draft.get("__dirty_fields__", ()), draft["__changes__"],
-            headers=headers, append_ids=appends, disclosure=draft.get("__disclosure__"),
-            auto_disclosure=draft.get("__auto_disclosure__"),
-        )
+            book, base, **{key: draft[key] for key in self.DRAFT_VALUES if key in draft})
 
     def create_attempt(self, book, action, *, request_ref=None, proposal_ref=None,
                        state="PREPARED", selected_count=0, unselected_count=0, in_transaction=False):
@@ -589,10 +638,10 @@ class Store:
     def attempt_history_page(self, *, status_class=None, book=None, ref=None, cursor=None, limit=100, matches=None):
         return self._history_page(status_class, book, ref, cursor, limit, matches=matches)
 
-    def _history_page(self, status_class, book, ref, cursor, limit, *, before=None, proposal=True, matches=None):
+    def _history_page(self, status_class, book, ref, cursor, limit, *, matches=None):
         clauses, params = [], []
         sql = ATTEMPTS
-        references = ("attempt_id", "request_ref", "proposal_ref") if proposal else ("attempt_id", "request_ref")
+        references = ("attempt_id", "request_ref", "proposal_ref")
         if book is not None:
             clauses.append("book=?")
             params.append(book)
@@ -606,9 +655,6 @@ class Store:
         if states:
             clauses.append("state IN (" + ",".join("?" for _ in states) + ")")
             params.extend(states)
-        if before is not None:
-            clauses.append("created<?")
-            params.append(before)
         if cursor is not None:
             clauses.append("(created,attempt_id) < (?,?)")
             params.extend(cursor)
@@ -635,7 +681,7 @@ class Store:
         """
         if not all(isinstance(value, str) and value for value in (digest, owner_attempt, proposal_ref)):
             raise ValueError("予約参照を確認してください．")
-        if append_key is not None and not re.fullmatch(r"append:v[23]:[0-9a-f]{64}", append_key):
+        if append_key is not None and not re.fullmatch(r"append:v3:[0-9a-f]{64}", append_key):
             raise ValueError("追記予約キーを確認してください．")
         if isinstance(selected_op_ids, (str, bytes)):
             raise ValueError("選択操作IDを確認してください．")
@@ -800,11 +846,18 @@ def exclusive(folder):
 
 
 def run(callback, *, store_class=Store, manage=False, report=print):
-    """Run one operation; only pre-callback failures prove no submission."""
+    """Run one operation; only pre-callback failures prove no submission.
+
+    The callback settles and returns its Outcome. This wrapper turns only its
+    own failures (protection, busy, history setup, an unhandled callback
+    exception) into Outcomes; a callback that must survive its own reporting
+    failure guards that report itself. ``manage`` keeps the dashboard's plain
+    return value and integer codes.
+    """
     def verdict(status, *, reason=None, stage=None):
-        if not manage and outcome.request_ref.get():
-            return outcome.finish(outcome.Outcome(status, reason=reason, stage=stage))
-        return outcome.RESULTS[status][0]
+        if manage:
+            return outcome.RESULTS[status][0]
+        return outcome.Outcome(status, reason=reason, stage=stage)
 
     issue = protection.warning()
     if issue:
@@ -835,8 +888,6 @@ def run(callback, *, store_class=Store, manage=False, report=print):
     stage = "execute" if callback_started else "history"
     record_error(exc, stage=stage)
     if callback_started:
-        if not manage and outcome.request_ref.get() and (known := outcome.current.get()) is not None:
-            return known.code
         report("処理を完了できません．結果を確認できないため，再実行せず履歴と対象を照合してください．",
                file=sys.stderr)
         return 1 if manage else verdict("unknown", reason=reason, stage=stage)

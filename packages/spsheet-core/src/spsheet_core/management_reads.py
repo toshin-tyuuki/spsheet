@@ -6,7 +6,7 @@ from . import access
 
 BOOKS = """SELECT book FROM books UNION SELECT book FROM jobs UNION SELECT book FROM rules
 UNION SELECT book FROM headers UNION SELECT book FROM appends
-UNION SELECT book FROM disclosures UNION SELECT book FROM managed
+UNION SELECT book FROM managed
 UNION SELECT book FROM attempts"""
 
 
@@ -36,21 +36,19 @@ def overview(store):
     for book, action, mode, expires in db.execute("SELECT book,action,mode,expires FROM rules"):
         rules.setdefault(book, []).append((action, mode, expires))
     levels = {}
-    for book, kind, value in db.execute(
-            "SELECT book,'ceiling',level FROM disclosures UNION ALL "
-            "SELECT book,'auto',auto_level FROM disclosure_prefs"):
-        levels.setdefault(book, {})[kind] = value
-    paused = bool(db.execute(
-        "SELECT 1 FROM settings WHERE name='paused' AND value=1").fetchone())
+    for book, value in db.execute(
+            "SELECT book,auto_level FROM disclosure_prefs"):
+        levels[book] = value
+    setting_names = [name for name, in db.execute(
+        "SELECT name FROM settings WHERE value=1")]
+    paused = "paused" in setting_names
     now = int(time.time())
     policies = {}
     for book in books:
-        values = levels.get(book, {})
-        ceiling = values.get("ceiling", "limited")
-        preference = values.get("auto")
-        auto = access._auto_disclosure(ceiling, preference)
+        preference = levels.get(book)
+        auto = access._auto_disclosure(preference)
         policies[book] = access.PolicySnapshot(
-            book, 0, 0, now, ceiling, auto, preference, paused,
+            book, 0, 0, now, auto, preference, paused,
             tuple(sorted(rules.get(book, ()))), (), (),
         )
     return Overview(books, titles, policies, paused)
