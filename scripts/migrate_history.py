@@ -34,7 +34,8 @@ import tempfile
 from spsheet_core import access
 
 POST_V5_TABLES = frozenset({"write_vetoes", "write_veto_members", "write_veto_labels",
-                            "write_attempt_pre_values"})
+                            "write_attempt_pre_values", "attempt_proposals",
+                            "write_attempt_undo_snapshots"})
 MIGRATED_MARKER = access.MIGRATED_MARKER
 PROJECT_ID_FILE = ".spsheet-project-id"
 _READ_LABELS = frozenset(access.Store.READ_VETOES.values())

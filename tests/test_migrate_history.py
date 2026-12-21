@@ -57,6 +57,28 @@ def _legacy_v7(path):
     return path
 
 
+def _legacy_v5(path):
+    """A v0.5.1 (user_version=5) DB: no post-v5 tables at all.
+
+    v0.5.1 created neither the veto tables nor write_attempt_pre_values,
+    attempt_proposals or write_attempt_undo_snapshots in the history DB;
+    retry_attempts (from the write engine) may also be absent.
+    """
+    _legacy_v7(path)
+    _sql(path, """
+        CREATE TABLE legacy_job_aliases (digest TEXT, canonical TEXT, book TEXT, created INTEGER, seen INTEGER);
+        DROP TABLE write_vetoes;
+        DROP TABLE write_veto_labels;
+        DROP TABLE write_veto_members;
+        DROP TABLE retry_attempts;
+        DROP TABLE attempt_proposals;
+        DROP TABLE write_attempt_undo_snapshots;
+        INSERT INTO settings VALUES('v4_write_guard',0);
+        PRAGMA user_version=5;
+    """)
+    return path
+
+
 def _attempt(path, attempt_id, state, effect, book=BOOK, selected_count=1):
     _sql(path, "INSERT INTO attempts VALUES(?,NULL,NULL,?,1000,'write',?,?,0,?,?)",
          attempt_id, book, state, selected_count, effect, "")
@@ -184,16 +206,9 @@ class HistoryMigrationTest(unittest.TestCase):
             self.assertEqual(store.db.execute("SELECT count(*) FROM retry_attempts").fetchone(), (0,))
 
     def test_v5_synthetic_migrates_in_one_run(self):
-        _legacy_v7(self.path)
-        _sql(self.path, """
-            CREATE TABLE legacy_job_aliases (digest TEXT, canonical TEXT, book TEXT, created INTEGER, seen INTEGER);
-            DROP TABLE write_vetoes;
-            DROP TABLE write_veto_labels;
-            DROP TABLE write_veto_members;
-            DROP TABLE retry_attempts;
-            INSERT INTO settings VALUES('v4_write_guard',0);
-            PRAGMA user_version=5;
-        """)
+        # A faithful v0.5.1 DB has no attempt_proposals /
+        # write_attempt_undo_snapshots; migration must not require them.
+        _legacy_v5(self.path)
         saved, _ = migration.migrate(self.folder)
         self.assertEqual(self._version(saved), 5)
         self.assertEqual(self._version(), 8)
@@ -202,6 +217,7 @@ class HistoryMigrationTest(unittest.TestCase):
             self.assertIn("write_vetoes", names)
             self.assertIn("write_attempt_pre_values", names)
             self.assertIn("write_attempt_undo_snapshots", names)
+            self.assertIn("attempt_proposals", names)
             self.assertNotIn("legacy_job_aliases", names)
             self.assertNotIn("disclosures", names)
             self.assertIsNone(db.execute(
@@ -211,6 +227,29 @@ class HistoryMigrationTest(unittest.TestCase):
             self.assertEqual(store.auto_disclosure("book-independent"), "full")
             self.assertEqual(store.auto_disclosure("book-inconsistent"), "limited")
             self.assertTrue(store.paused())
+
+    def test_v5_deviation_from_v051_shape_stops_without_changes(self):
+        # Not requiring the post-v5 tables must not loosen the exact
+        # v0.5.1 shape check: missing/extra tables and column drift stop.
+        cases = (
+            ("missing_shared_table", "DROP TABLE books"),
+            ("unknown_extra_table", "CREATE TABLE unexpected_probe (x TEXT)"),
+            ("post_v5_table_present",
+             "CREATE TABLE attempt_proposals (attempt_id TEXT PRIMARY KEY "
+             "REFERENCES attempts(attempt_id), project TEXT NOT NULL, file TEXT NOT NULL)"),
+            ("column_drift", "DROP TABLE books; CREATE TABLE books (book TEXT PRIMARY KEY)"),
+        )
+        for name, mutate in cases:
+            with self.subTest(name=name):
+                folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+                path = folder / "history.sqlite"
+                _legacy_v5(path)
+                _sql(path, mutate)
+                before = path.read_bytes()
+                with self.assertRaises(ValueError):
+                    migration.migrate(folder)
+                self.assertEqual(path.read_bytes(), before)
+                self.assertEqual(list(folder.glob("backup-*")), [])
 
     def test_unresolved_v2_append_stops_without_changes(self):
         _legacy_v7(self.path)
