@@ -1,5 +1,5 @@
 """The pre-tool hook, with synthetic events only: no real keys, settings or approval data."""
-from functools import cache
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -64,12 +64,36 @@ class HookCase(unittest.TestCase):
         # A command has the same immutable syntax in both modes. Keep real
         # parser errors and both policy checks; discard this cache after the table.
         parse = guard.syntax.powershell
+        sources = set()
+        for event, _normal, _developing in cases:
+            try:
+                op = guard.read_event(event)
+            except Exception:
+                continue
+            if op.kind == "shell" and op.shell in {"pwsh", "powershell"} and op.text and not op.argv:
+                sources.add(op.text)
 
-        @cache
-        def parsed(source):
-            return tuple(parse(source))
+        def parse_one(source):
+            try:
+                return tuple(parse(source)), None
+            except Exception as error:
+                return None, error
 
-        with patch.object(guard.syntax, "powershell", lambda source: iter(parsed(source))):
+        parsed = {}
+        if sources:
+            sources = sorted(sources)
+            with ThreadPoolExecutor(max_workers=min(8, len(sources), os.cpu_count() or 1)) as pool:
+                parsed.update(zip(sources, pool.map(parse_one, sources)))
+
+        def cached(source):
+            if source not in parsed:
+                parsed[source] = parse_one(source)
+            commands, error = parsed[source]
+            if error is not None:
+                raise error
+            return commands
+
+        with patch.object(guard.syntax, "powershell", lambda source: iter(cached(source))):
             for event, normal, dev in cases:
                 for developing, expected in ((False, normal), (True, dev)):
                     with self.subTest(event=event, developing=developing):
@@ -447,7 +471,7 @@ class ArgumentTest(HookCase):
         import argparse
         from spsheet_auto import cli as auto
         from spsheet_core import projects
-        from spsheet_get import check, cli, dependencies, execution, review_cells, review_output, show, structure
+        from spsheet_get import cell_args, check, cli, dependencies, execution, review_output, show, structure
         from spsheet_write import cli as write
 
         # Stop before argument conversion, filesystem checks or command dispatch.
@@ -471,7 +495,7 @@ class ArgumentTest(HookCase):
                   "read dependencies": signature(capture(dependencies.main)),
                   "read review-output": signature(capture(review_output.main)),
                   "read structure": signature(structure.build_parser()),
-                  "read review-cells": signature(review_cells.build_parser())}
+                  "read review-cells": signature(cell_args.build_parser())}
         for kind in execution.KINDS:
             with patch.object(execution, "parse", side_effect=Captured) as parse:
                 with self.assertRaises(Captured):
@@ -480,8 +504,7 @@ class ArgumentTest(HookCase):
         for prefix, parser in [("read project ", capture(projects.run, "project")), ("write ", capture(write.main))]:
             actual.update({prefix + key: signature(child) for key, child in children(parser).items()})
         auto_parser = capture(auto.main)
-        self.assertEqual(signature(auto_parser), signature(guard.cli_parser({"command": 1})))
-        actual.update({"auto " + key: {} for key in next(a.choices for a in auto_parser._actions if a.dest == "command")})
+        actual.update({"auto " + key: signature(child) for key, child in children(auto_parser).items()})
         self.assertEqual(set(cli.COMMANDS), {k.split()[1] for k in actual if k.startswith("read ")})
         self.assertEqual(actual.keys(), guard.CLI_ARGS.keys())
         for command, definition in guard.CLI_ARGS.items():
@@ -634,7 +657,9 @@ class AllowedWorkTest(HookCase):
             claude("Write", file_path="projects/a/data/reviewed.json", content="{}"),
             claude("Edit", file_path="docs/developer/README.md", old_string="a", new_string="SPSHEET_GUARD_DEV=1"),
             sh('spsheet-read request structure x --project "a" --reviewed-cells "選択 (1).json"'),
-            sh('spsheet-read request structure x --project a --request-detail "比較文字列の確認"'),
+            sh('spsheet-read request structure x --project a --reason "構造確認"'),
+            sh('spsheet-read request structure x --project a --request-detail --reason "比較文字列の確認"'),
+            sh('spsheet-read request gas --project a --id x --reason "GAS確認"'),
             sh('spsheet-read request structure abcdefghijklmnopqrstuv --project "売上 集計"'),
             sh("spsheet-read request cells --project a --id x --suggest 'S'!A1:B2 --reason r"),
             sh("spsheet-write plan --changes d.json -o p.json --send --project a"),
@@ -710,73 +735,34 @@ class ProtectionTest(HookCase):
             sh("node node_modules/@google/clasp/build/src/index.js pull"),
             sh("python -c \"import subprocess; subprocess.run(['clasp', 'pull'])\""),
             sh("python -c \"import os; os.system('spsheet-auto manage')\""),
-            # The inventory script signs in as the person: every run is for a person.
-            sh("uv run --locked --no-sync python scripts/inventory.py --script-id synthetic"),
-            sh("uv run --locked --no-sync python scripts/inventory.py"),
-            sh("python scripts/inventory.py --script-id synthetic"),
-            ps(r"python scripts\inventory.py"), sh("uv run python scripts/inventory.py"),
-            sh("uv run scripts/inventory.py --script-id synthetic"),
-            sh("python -m inventory --script-id synthetic"), sh("uv run -m inventory"),
-            codex("python", "scripts/inventory.py"),
-            sh("python -c \"import subprocess; subprocess.run(['python', 'scripts/inventory.py'])\""),
-            # Module form, direct execution and path spellings reach the same script.
-            sh("python -m scripts.inventory --script-id synthetic"), sh("uv run -m scripts.inventory"),
-            sh("./scripts/inventory.py --script-id synthetic"), sh("scripts/inventory.py"),
-            sh("python scripts//inventory.py"), sh("python scripts/./inventory.py"),
-            ps(r"scripts\inventory.py --script-id x"),
-            ps(r"& .\scripts\inventory.py"), codex("python", "-m", "scripts.inventory"),
-            codex("./scripts/inventory.py"),
-            # Inline execution of the module is a run, in both modes.
-            sh('python -c "import scripts.inventory"'),
-            sh('python -c "from scripts import inventory; inventory.main()"'),
-            sh('python -c "import runpy; runpy.run_path(\'scripts/inventory.py\')"'),
-            sh('python -c "import runpy; runpy.run_module(\'scripts.inventory\')"'),
-            sh('python -c "import importlib; importlib.import_module(\'scripts.inventory\')"'),
-            sh('python -c "__import__(\'scripts.inventory\')"'),
-            sh('python -c "import subprocess; subprocess.run([\'python\',\'-m\',\'scripts.inventory\'])"'),
-            sh("env -C scripts python inventory.py"),
-            sh("uv run --directory . python scripts/inventory.py"),
-            sh("python scripts/inventory.pyw"), sh("uv run scripts/inventory.pyw"),
-            sh("pythonw scripts/inventory.py"),
-            # Keyword arguments and aliases reach the same dynamic imports.
-            sh('python -c "import importlib; importlib.import_module(name=\'scripts.inventory\')"'),
-            sh('python -c "__import__(name=\'scripts.inventory\')"'),
-            sh('python -c "import runpy; runpy.run_module(mod_name=\'scripts.inventory\')"'),
-            sh('python -c "import runpy; runpy.run_path(path_name=\'scripts/inventory.py\')"'),
-            sh('python -c "from importlib import import_module; import_module(\'scripts.inventory\')"'),
-            sh('python -c "from importlib import import_module as im; im(name=\'scripts.inventory\')"'),
-            sh('python -c "import importlib as il; il.import_module(\'scripts.inventory\')"'),
-            sh('python -c "from runpy import run_path; run_path(\'scripts/inventory.py\')"'),
-            sh('python -c "from runpy import run_module as rm; rm(mod_name=\'scripts.inventory\')"'),
-            sh('python -c "import runpy as rp; rp.run_path(path_name=\'scripts/inventory.py\')"'),
-            sh('python -c "from scripts import inventory as inv; inv.main()"'),
-            sh('python -c "import scripts.inventory as inv; inv.main()"'),
-            # An absolute path is this script from any working folder.
-            (sh("python " + REPO + "/scripts/inventory.py") | {"cwd": "C:/other/project"}),
-            (sh('python -c "import runpy; runpy.run_path(\'' + REPO + '/scripts/inventory.py\')"')
-             | {"cwd": "C:/other/project"}),
-            (sh('python -c "import runpy; runpy.run_path(path_name=\'' + REPO + '/scripts/inventory.py\')"')
-             | {"cwd": "C:/other/project"}),
-            # cd moves the folder the next command runs from.
-            (sh("cd " + REPO + " && python scripts/inventory.py") | {"cwd": "C:/other/project"}),
-            (sh("cd " + REPO + " && python -m scripts.inventory") | {"cwd": "C:/other/project"}),
-            (sh("cd " + REPO + "/scripts && python inventory.py") | {"cwd": "C:/other/project"}),
-            (sh('cd ' + REPO + ' && python -c "import scripts.inventory"') | {"cwd": "C:/other/project"}),
-            (ps("Set-Location " + REPO + "; python scripts/inventory.py") | {"cwd": "C:/other/project"}),
-            (ps("cd " + REPO + "; python -m scripts.inventory") | {"cwd": "C:/other/project"}),
-            # An explicit PYTHONPATH reaching the script works from anywhere.
-            (sh("PYTHONPATH=" + REPO + " python -m scripts.inventory") | {"cwd": "C:/other/project"}),
-            (sh("PYTHONPATH=" + REPO + "/scripts python -m inventory") | {"cwd": "C:/other/project"}),
-            (sh("env PYTHONPATH=" + REPO + " python -m scripts.inventory") | {"cwd": "C:/other/project"}),
-            (sh("PYTHONPATH=" + REPO + " uv run -m scripts.inventory") | {"cwd": "C:/other/project"}),
-            (sh('PYTHONPATH=' + REPO + ' python -c "import scripts.inventory"') | {"cwd": "C:/other/project"}),
-            (sh("export PYTHONPATH=" + REPO + "; python -m scripts.inventory") | {"cwd": "C:/other/project"}),
-            (ps("$env:PYTHONPATH='" + REPO + "'; python -m scripts.inventory") | {"cwd": "C:/other/project"}),
-            (ps("$env:PYTHONPATH='" + REPO + "/scripts'; python -m inventory") | {"cwd": "C:/other/project"}),
-            (sh("PYTHONPATH=" + REPO + "/scripts; python -m inventory") | {"cwd": "C:/other/project"}),
-            (sh('bash -c "cd ' + REPO + ' && python -m scripts.inventory"') | {"cwd": "C:/other/project"}),
-            sh('python -c "import subprocess as sp; sp.run([\'python\',\'-m\',\'scripts.inventory\'])"'),
-            sh("python -c \"from subprocess import run; run(['python','scripts/inventory.py'])\""),
+            # The inventory command signs in as the person: every run is for a person.
+            sh("uv run --locked --no-sync spsheet-auto inventory --script-id synthetic"),
+            sh("spsheet-auto inventory"),
+            codex("spsheet-auto", "inventory"),
+            sh("python -m spsheet_auto inventory --script-id synthetic"),
+            sh("python -m spsheet_auto.inventory --script-id synthetic"),
+            sh("uv run -m spsheet_auto.inventory"),
+            sh("python -c \"import subprocess; subprocess.run(['spsheet-auto', 'inventory'])\""),
+            # Viewing saved results shows the whole file list: also for a person only.
+            sh("spsheet-auto inventory-results"), sh("spsheet-auto inventory-results --latest"),
+            sh("python -m spsheet_auto.inventory_results --latest"),
+            codex("spsheet-auto", "inventory-results"),
+        ]])
+        # Inline execution of the inventory modules uses the person's own Google
+        # login, so it stays refused while developing too (unlike the
+        # service-account modules). Mock tests run through unittest stay allowed.
+        self.check([(event, "人だけが実行", "人だけが実行") for event in [
+            sh('python -c "import spsheet_auto.inventory; spsheet_auto.inventory.main()"'),
+            sh('python -c "from spsheet_auto import inventory; inventory.main()"'),
+            sh('python -c "import spsheet_auto.inventory as inv; inv.main()"'),
+            sh('python -c "import runpy; runpy.run_module(\'spsheet_auto.inventory\')"'),
+            sh('python -c "import runpy; runpy.run_path(\'' + REPO
+               + '/packages/spsheet-auto/src/spsheet_auto/inventory.py\')"'),
+            sh('python -c "import importlib; importlib.import_module(\'spsheet_auto.inventory\')"'),
+            sh('python -c "from importlib import import_module as im; '
+               'im(name=\'spsheet_auto.inventory_results\')"'),
+            sh('python -c "import spsheet_auto.inventory_results"'),
+            sh("python -c \"import subprocess; subprocess.run(['python', '-m', 'spsheet_auto.inventory'])\""),
         ]])
         self.check([(event, ALLOW, ALLOW) for event in [
             sh("clasp --help"), ps("clasp pull -h"), sh("git grep -n 'clasp pull' docs"),
@@ -784,36 +770,17 @@ class ProtectionTest(HookCase):
             sh("timeout 5 git status"), sh("nice -n 10 uv run --locked --no-sync python -m unittest"),
             sh("find . -name '*.py' -exec grep -l clasp {} +"), sh("eval 'echo ok'"), ps("iex 'Get-Date'"),
             sh("python -c \"import subprocess; subprocess.run(['git', 'status'])\""),
-            sh("uv run --locked --no-sync python scripts/inventory.py --help"),
-            sh("python scripts/inventory.py --help"), sh("uv run scripts/inventory.py --help"),
-            sh("python -m inventory --help"),
+            sh("uv run --locked --no-sync spsheet-auto inventory --help"),
+            sh("spsheet-auto inventory --help"), sh("uv run spsheet-auto inventory -h"),
+            sh("python -m spsheet_auto.inventory --help"),
+            sh("spsheet-auto inventory-results --help"),
+            sh("python -m spsheet_auto.inventory_results --help"),
             sh("uv run --locked --no-sync python -m unittest tests.test_inventory"),
-            sh("git grep -n 'scripts/inventory.py' docs"),
-            sh("python -m scripts.inventory --help"), sh("./scripts/inventory.py --help"),
-            sh('python -c "import runpy; runpy.run_path(\'other.py\')"'),
+            sh("uv run --locked --no-sync python -m unittest tests.test_inventory_results"),
+            sh("git grep -n 'spsheet-auto inventory' docs"),
+            # A same-named script or module elsewhere is not this command.
             sh("python tools/inventory.py"),
-            # A same-named script at the repository root or in another folder
-            # under it is not this repository's scripts/inventory.py.
-            sh("python inventory.py"),
-            (sh("python inventory.py") | {"cwd": REPO + "/tools"}),
-            sh("cd tools && python inventory.py"),
-            # A PYTHONPATH that does not reach the script changes nothing.
-            (sh("PYTHONPATH=C:/other/project python -m scripts.inventory") | {"cwd": "C:/other/project"}),
-            (sh("PYTHONPATH=" + REPO + " python -m inventory") | {"cwd": "C:/other/project"}),
-            (sh("PYTHONPATH=" + REPO + "/scripts python -m scripts.inventory") | {"cwd": "C:/other/project"}),
-            # cd out of the repository leaves the same-named module outside this entry.
-            (sh("cd C:/other/project && python -m inventory") | {"cwd": REPO}),
-            # A same-named script outside this repository is not this human-only entry.
-            sh("python C:/other/project/scripts/inventory.py"),
-            sh("python scripts/inventory.py") | {"cwd": "C:/other/project"},
-            sh("python -m inventory") | {"cwd": "C:/other/project"},
-            sh("uv run -m inventory") | {"cwd": "C:/other/project"},
-            sh('python -c "import inventory"') | {"cwd": "C:/other/project"},
-            sh("python -c \"import subprocess; subprocess.run(['python', 'scripts/inventory.py'])\"")
-            | {"cwd": "C:/other/project"},
-            sh("env -C C:/other/project python scripts/inventory.py"),
-            sh("uv run --directory C:/other/project python scripts/inventory.py"),
-            sh("uv run --directory C:/other/project -m inventory"),
+            sh("python -m inventory"),
         ]])
 
     def test_inventory_results_and_credentials_are_private(self):
@@ -838,9 +805,9 @@ class ProtectionTest(HookCase):
              "許可・承認"),
         ]])
         self.check([(event, ALLOW, ALLOW) for event in [
-            claude("Read", file_path="scripts/inventory.py"),
-            sh("cat scripts/inventory.py"),
-            sh("git grep -n inventory scripts/inventory.py"),
+            claude("Read", file_path="packages/spsheet-auto/src/spsheet_auto/inventory.py"),
+            sh("cat packages/spsheet-auto/src/spsheet_auto/inventory.py"),
+            sh("git grep -n inventory packages/spsheet-auto/src/spsheet_auto/inventory.py"),
             sh("cat inventory.py"),
             # Non-default names are not inventory results or credentials by name alone.
             claude("Read", file_path="inventory-data.json"),
@@ -859,27 +826,27 @@ class ProtectionTest(HookCase):
 
     def test_python_writes_cover_pyw_and_extensionless_wrappers(self):
         self.check([
-            (claude("Write", file_path="probe.pyw", content="import scripts.inventory\n"),
-             "人だけ", ALLOW),
+            (claude("Write", file_path="probe.pyw", content="import spsheet_auto.inventory\n"),
+             "モジュール", ALLOW),
             (claude("Write", file_path="probe.pyw", content="import gspread\n"),
              "モジュール", ALLOW),
             (claude("Write", file_path="wrapper",
-                    content="#!/usr/bin/env python\nimport scripts.inventory\ninventory.main()\n"),
-             "人だけ", ALLOW),
-            (claude("Write", file_path="wrapper", content="from scripts import inventory\n"),
-             "人だけ", ALLOW),
+                    content="#!/usr/bin/env python\nimport spsheet_auto.inventory\ninventory.main()\n"),
+             "モジュール", ALLOW),
+            (claude("Write", file_path="wrapper", content="from spsheet_auto import inventory\n"),
+             "モジュール", ALLOW),
             (claude("Write", file_path="probe.py",
-                    content="from importlib import import_module as im\nim(name='scripts.inventory')\n"),
-             "人だけ", ALLOW),
+                    content="from importlib import import_module as im\nim(name='spsheet_auto.inventory')\n"),
+             "モジュール", ALLOW),
             (claude("Write", file_path="probe.py",
-                    content="import runpy as rp\nrp.run_path(path_name='scripts/inventory.py')\n"),
-             "人だけ", ALLOW),
-            (claude("Edit", file_path="wrapper", old_string="a", new_string="import inventory\n"),
-             "人だけ", ALLOW),
-            (claude("apply_patch", command="*** Add File: wrapper.pyw\n+import inventory\n"),
-             "人だけ", ALLOW),
-            (claude("apply_patch", command="*** Add File: wrapper\n+import inventory\n"),
-             "人だけ", ALLOW),
+                    content="import runpy as rp\nrp.run_module(mod_name='spsheet_auto.inventory')\n"),
+             "モジュール", ALLOW),
+            (claude("Edit", file_path="wrapper", old_string="a", new_string="import spsheet_auto.inventory\n"),
+             "モジュール", ALLOW),
+            (claude("apply_patch", command="*** Add File: wrapper.pyw\n+import spsheet_auto.inventory\n"),
+             "モジュール", ALLOW),
+            (claude("apply_patch", command="*** Add File: wrapper\n+import spsheet_auto.inventory\n"),
+             "モジュール", ALLOW),
         ])
         self.check([(event, ALLOW, ALLOW) for event in [
             claude("Write", file_path="probe.pyw", content="import re\n"),
@@ -890,7 +857,7 @@ class ProtectionTest(HookCase):
             # Imports in another repository's own files are not this entry point.
             claude("Write", file_path="C:/other/project/probe.py", content="import inventory\n"),
             claude("Write", file_path="C:/other/project/wrapper",
-                   content="import scripts.inventory\n"),
+                   content="import inventory\n"),
         ]])
 
     def test_module_runs_follow_one_rule(self):
