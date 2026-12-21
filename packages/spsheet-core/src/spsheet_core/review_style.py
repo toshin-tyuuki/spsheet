@@ -248,6 +248,9 @@ def configure(root):
     style.configure("Treeview", fieldbackground=PAPER, background=PAPER, borderwidth=0,
                     rowheight=max(26, base.metrics("linespace") + 8))
     style.map("Treeview", background=[("selected", TINT)], foreground=[("selected", INK)])
+    # Use the grid's blue selection highlight when rows also carry OK_BG pseudonym shading.
+    style.map("Confirm.Treeview", background=[("selected", CELL_SELECTED_BG)],
+              foreground=[("selected", CELL_SELECTED_FG)])
     style.configure("Treeview.Heading", background=SUBTLE, foreground=MUTED, relief="flat",
                     borderwidth=0, padding=(6, 7), font=bold_font)
 

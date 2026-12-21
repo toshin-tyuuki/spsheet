@@ -150,6 +150,29 @@ LABELS = {
 }
 
 
+_BORDER_EDGE_LABELS = {
+    "scope": "対象",
+    "outer": "外枠",
+    "inner": "内枠",
+    "top": "上",
+    "bottom": "下",
+    "left": "左",
+    "right": "右",
+    "innerHorizontal": "内横",
+    "innerVertical": "内縦",
+}
+_BORDER_STYLE_LABELS = {
+    "NONE": "なし",
+    "DOTTED": "点線",
+    "DASHED": "破線",
+    "SOLID": "実線",
+    "SOLID_MEDIUM": "中太線",
+    "SOLID_THICK": "太線",
+    "DOUBLE": "二重線",
+}
+_BORDER_SCOPE_LABELS = {"cells": "各セル", "range": "範囲"}
+
+
 def _describe_metrics(metrics):
     if not (isinstance(metrics, list) and metrics and all(
         isinstance(m, list) and len(m) == 3 and isinstance(m[0], str)
@@ -160,13 +183,61 @@ def _describe_metrics(metrics):
     return "，".join(f"{name}（{col}列の{FUNCTIONS[op]}）" for op, col, name in metrics)
 
 
+def _describe_groups(groups):
+    if not (isinstance(groups, list) and groups and all(
+        isinstance(col, str) and re.fullmatch(r"[A-Z]{1,3}", col)
+        for col in groups
+    )):
+        return show(groups)
+    return "，".join(f"{col}列" for col in groups)
+
+
+def _describe_choices(choices):
+    if not (isinstance(choices, list) and choices and all(isinstance(item, str) for item in choices)):
+        return show(choices)
+    return "，".join(show(item) for item in choices)
+
+
+def _describe_borders(borders):
+    if borders is None:
+        return "なし"
+    if not (isinstance(borders, dict) and borders and set(borders) <= set(_BORDER_EDGE_LABELS)):
+        return show(borders)
+    parts = []
+    for edge, spec in borders.items():
+        edge_label = _BORDER_EDGE_LABELS[edge]
+        if edge == "scope":
+            if not (isinstance(spec, str) and spec in _BORDER_SCOPE_LABELS):
+                return show(borders)
+            parts.append(f"{edge_label} {_BORDER_SCOPE_LABELS[spec]}")
+        elif spec is None:
+            parts.append(f"{edge_label} なし")
+        elif (isinstance(spec, dict) and set(spec) <= {"style", "color"}
+              and isinstance(spec.get("style"), str) and spec["style"] in _BORDER_STYLE_LABELS
+              and ("color" not in spec or isinstance(spec["color"], str))):
+            style_name = _BORDER_STYLE_LABELS[spec["style"]]
+            color = spec.get("color") if spec["style"] != "NONE" else None
+            parts.append(f"{edge_label} {style_name}" + (f" {color}" if color else ""))
+        else:
+            return show(borders)
+    return "，".join(parts)
+
+
+_OPTION_FORMATTERS = {
+    "metrics": _describe_metrics,
+    "groups": _describe_groups,
+    "choices": _describe_choices,
+    "borders": _describe_borders,
+}
+
+
 def describe_options(options):
     style_options = options.pop("style", {})
     check(isinstance(style_options, dict) and set(style_options) <= formatting.STYLE_KEYS,
           "style の項目を確認してください．折り返しは wrap で指定します．")
     options.update(style_options)
     return "　".join(
-        f"{LABELS[key]} {_describe_metrics(value) if key == 'metrics' else show(value)}"
+        f"{LABELS[key]} {_OPTION_FORMATTERS[key](value) if key in _OPTION_FORMATTERS else show(value)}"
         for key, value in options.items()
         if key not in ("axis", "start", "count")
     )

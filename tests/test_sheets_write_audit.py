@@ -251,7 +251,7 @@ class SheetsWriteAuditTest(unittest.TestCase):
     def test_pivot_metrics_are_formatted_without_raw_json(self):
         proposal = ChangePlan(SID, "集計", {"明細": 0}, [
             op("add", "部門別", rows=20, cols=10),
-            op("pivot", "部門別", source="明細", area="A1:G10", groups=["A"], metrics=[
+            op("pivot", "部門別", source="明細", area="A1:G10", groups=["B", "D"], metrics=[
                 ["SUM", "B", "合計額"],
                 ["AVERAGE", "C", "平均額"],
                 ["COUNT", "D", "数値数"],
@@ -261,7 +261,9 @@ class SheetsWriteAuditTest(unittest.TestCase):
             ]),
         ])
         text = proposal.summary()
-        self.assertNotIn("[[\"", text)
+        self.assertNotIn('["', text)
+        self.assertNotIn('[["', text)
+        self.assertIn("分類列 B列，D列", text)
         for expected in (
             "合計額（B列の合計）",
             "平均額（C列の平均）",
@@ -271,6 +273,18 @@ class SheetsWriteAuditTest(unittest.TestCase):
             "最大額（G列の最大値）",
         ):
             self.assertIn(expected, text)
+        self.assertEqual(changes.describe_options({"groups": []}), "分類列 []")
+        self.assertEqual(changes.describe_options({"groups": ["bad"]}), '分類列 ["bad"]')
+        self.assertEqual(changes.describe_options({"choices": ["未処理", "完了"]}),
+                         '選択肢 "未処理"，"完了"')
+        self.assertEqual(changes.describe_options({"choices": []}), "選択肢 []")
+        self.assertEqual(
+            changes.describe_options({"borders": {"scope": "range", "outer": {"style": "SOLID", "color": "#123456"},
+                                                  "inner": None}}),
+            "罫線 対象 範囲，外枠 実線 #123456，内枠 なし",
+        )
+        self.assertEqual(changes.describe_options({"borders": None}), "罫線 なし")
+        self.assertEqual(changes.describe_options({"borders": {}}), "罫線 {}")
         self.assertEqual(changes.describe_options({"metrics": [["BAD", "B", "x"]]}),
                          '集計項目 [["BAD", "B", "x"]]')
         self.assertEqual(changes.describe_options({"metrics": []}), "集計項目 []")
@@ -1206,6 +1220,38 @@ class SheetsReviewGuiTest(unittest.TestCase):
         drive("影響を承認して適用", accepted)
         self.assertIsNone(cancelled[0])
         self.assertIs(accepted[0], ticket)
+
+    def test_permission_options_uses_single_custom_control(self):
+        import tkinter as tk
+        from tkinter import ttk
+        from spsheet_core import review_style as ui
+        from spsheet_write import gui
+        from tk_support import tk_root, widgets
+
+        root = tk_root()
+        self.addCleanup(lambda: root.destroy() if root.winfo_exists() else None)
+        ui.configure(root)
+        frame = ttk.Frame(root)
+        frame.pack()
+        proposal = plan(ADD)
+        reviewed = cli.target(Mock(fetch_sheet_metadata=Mock(return_value=metadata())), proposal)
+        store = Mock()
+        store.required.return_value = ({"create"}, False)
+        with patch.object(gui, "edit_permissions", return_value={"rules": {"create": ("許可", 0)}}) as edit:
+            collect = gui.permission_options(frame, proposal, reviewed, store)
+            all_widgets = list(widgets(frame))
+            self.assertEqual([w for w in all_widgets if isinstance(w, ttk.Button)], [])
+            custom = next(w for w in all_widgets if isinstance(w, ttk.Radiobutton) and str(w.cget("value")) == "custom")
+            custom.invoke()
+            edit.assert_called_once()
+            self.assertEqual(collect(), {"rules": {"create": ("許可", 0)}})
+        with patch.object(gui, "edit_permissions", return_value={}):
+            frame2 = ttk.Frame(root)
+            frame2.pack()
+            collect2 = gui.permission_options(frame2, proposal, reviewed, store)
+            custom2 = next(w for w in widgets(frame2) if isinstance(w, ttk.Radiobutton) and str(w.cget("value")) == "custom")
+            custom2.invoke()
+            self.assertEqual(collect2(), {})
 
 
 if __name__ == "__main__":

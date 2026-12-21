@@ -199,6 +199,7 @@ class ConfirmDialog(tk.Toplevel):
             ("cell", "セル", 72, False, 56),
             ("value", self.value_label, 420, True, 56),
         ))
+        self.table.configure(style="Confirm.Treeview")
         self.table.tag_configure("masked", foreground=ui.OK_FG, background=ui.OK_BG)
 
         self.filter_text.trace_add("write", lambda *_: self._populate())

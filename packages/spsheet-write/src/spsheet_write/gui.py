@@ -2,6 +2,7 @@
 import tkinter as tk
 from tkinter import ttk
 
+from spsheet_core import review_style as ui
 from spsheet_core.access import ACTIONS
 from spsheet_core.permissions import permissions as edit_permissions
 
@@ -21,9 +22,6 @@ def permission_options(frame, plan, reviewed, store, *, on_choice=None):
         ttk.Radiobutton(panel, variable=option, value="always",
                         text=f"このスプレッドシート全体で「{ACTIONS[action]}」を常に許可する（無期限）").pack(anchor="w", pady=(3, 0))
 
-    custom_row = ttk.Frame(panel)
-    custom_row.pack(fill="x", pady=(3, 0))
-
     def edit():
         nonlocal pending
         pending = edit_permissions(panel, book, {}, future=True, store=store,
@@ -31,10 +29,9 @@ def permission_options(frame, plan, reviewed, store, *, on_choice=None):
         option.set("custom" if pending else "once")
         custom.configure(text="設定した詳細を適用の成功後に保存する" if pending else "詳細を設定する…")
 
-    custom = ttk.Radiobutton(custom_row, variable=option, value="custom", text="詳細を設定する…", command=edit)
-    custom.pack(side="left")
-    edit_btn = ttk.Button(custom_row, text="設定を開く…", command=edit)
-    edit_btn.pack(side="left", padx=(8, 0))
+    custom = ttk.Radiobutton(panel, variable=option, value="custom", text="詳細を設定する…", command=edit)
+    custom.pack(anchor="w", pady=(3, 0))
+    ui.tooltip(custom, "選択すると詳細な許可設定を開きます．キャンセルすると「今回のみ」に戻ります．")
 
     if on_choice:
         def changed(*_):
