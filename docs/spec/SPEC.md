@@ -56,7 +56,7 @@ spsheet は依頼をコマンド内で直接実行するか，人が起動した
 | 変更案の作成（実行AI・人） | `spsheet-write plan` | 変更案を検査して保存し，送信の指定があれば実行する | 提案ファイルと処理結果 |〔コード: write/cli.py〕|
 | 確認・適用（人） | `review`，`apply`，`retry` | 変更案をオフラインで確認する，適用する，または再確認する | 差分・適用結果または候補 |〔コード: write/cli.py〕|
 | 許可・履歴の管理（人） | `spsheet-auto manage` | 実行側で許可を設定し，試行ごとの履歴を調べる | 設定変更・履歴照合 |〔コード: auto/cli.py〕|
-| 棚卸し（人） | `spsheet-auto inventory`，`inventory-results` | 人のGoogleアカウントで対象ファイルを一覧にし，結果を要約・検索する | 個人保存先の棚卸し結果 |〔コード: auto/inventory.py，auto/inventory_results.py〕|
+| 棚卸し（人） | `spsheet-auto inventory`，`inventory-results` | 人のGoogleアカウントで一覧を取得し，指定したファイルの依存関係を追跡する．人が選んだ範囲を匿名化して表示できる | 個人保存先の棚卸し結果 |〔コード: auto/inventory.py，auto/inventory_results.py〕|
 
 ## 4. 構成と処理の図解
 <!-- section: architecture -->
@@ -185,7 +185,7 @@ flowchart LR
     H["人"] -->|確認・運用| P
     P <-->|読取・変更| S["Google Sheets"]
     G["Google Apps Script"] -->|人が取得したファイル| P
-    P -->|棚卸し（メタデータの読み取り）| V["Google Drive・Apps Script API"]
+    P -->|棚卸し（指定範囲の読み取り）| V["Drive・Apps Script・Sheets・Forms API"]
     P -->|非公開候補| H
     P -->|共有結果| A
 ```
@@ -193,7 +193,7 @@ flowchart LR
 | 方向・相手 | 接点と用途 | 出所 |
 |---|---|---|
 | 参照・Sheets | メタデータ・グリッドの取得，一括更新 |〔コード: core/google.py，read/structure.py，write/changes.py〕|
-| 参照・GAS | 共有と変更候補はファイル連携で行い，Apps Script APIでソースの取得・反映・実行はしない．棚卸しコマンドだけが，人のOAuthログインでプロジェクトのメタデータと実行記録を読み取る（`script.projects.readonly`，`script.metrics`，`script.processes`） |〔資料: [GAS設計](../developer/gas.md)，冒頭，2026-12-17〕〔コード: auto/inventory.py の SCOPES〕|
+| 参照・GAS | 共有と変更候補はファイル連携で行い，Apps Script APIでソースの取得・反映・実行はしない．棚卸しコマンドだけが，人のOAuthログインでプロジェクトのメタデータと実行記録のほか，明示指定時に限り参照抽出のためソースを読み取る（`script.projects.readonly`，`script.metrics`，`script.processes`） |〔資料: [GAS設計](../developer/gas.md)，冒頭，2026-12-17〕〔コード: auto/inventory.py の SCOPES〕|
 | 参照・Google Drive | 棚卸しコマンドが，人のOAuthログインでファイルのメタデータだけを一覧にする（`drive.metadata.readonly`） |〔コード: auto/inventory.py の DRIVE_BASE・BASE_SCOPES〕|
 | 被参照・実行AI | 設定された実行前フックでの操作判定，取得依頼，変更案，取り消しの確認依頼，機械向け結果 |〔コード: core/guard.py，write/cli.py〕〔資料: [依頼結果](../operator/results.md)，AGENTS.md，2026-12-17〕|
 | 被参照・人 | 確認画面，管理，照合，再確認，取り消しと記録の削除 |〔資料: [運用](../user/auto.md)，[変更](../user/write.md)，2026-12-22〕|
@@ -330,6 +330,7 @@ stateDiagram-v2
     PREPARED --> VISIBLE_UNCONFIRMED : 公開予定を記録
     VISIBLE_UNCONFIRMED --> PUBLISHED : 記録完了
     VISIBLE_UNCONFIRMED --> HISTORY_PENDING : 部分成功
+    HISTORY_PENDING --> PUBLISHED : 配置済みの構造ファイルと記録が一致
     VISIBLE_UNCONFIRMED --> PUBLISHED : 次回共有時の照合（ファイルあり・一致）
     VISIBLE_UNCONFIRMED --> ABORTED_PRE_SEND : 次回共有時の照合（ファイルなし）
     PREPARED --> NOOP : 共有照合
