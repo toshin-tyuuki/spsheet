@@ -26,7 +26,7 @@ relations_search:
 
 # spsheet システム仕様書
 
-> v1.0.0 の開発・リファクタリング用．改修時は「ファイル相関表」で関連箇所を確認し，該当する分冊で業務ルールと回帰テストを調べる．〔ヒアリング〕〔コード: pyproject.toml〕
+> v1.0.1 の開発・リファクタリング用．改修時は「ファイル相関表」で関連箇所を確認し，該当する分冊で業務ルールと回帰テストを調べる．〔ヒアリング〕〔コード: pyproject.toml〕
 
 ## 1. 要約
 <!-- section: summary -->
@@ -343,13 +343,15 @@ stateDiagram-v2
     DISPATCHING --> EXPORTED : 候補配置
     DISPATCHING --> UNKNOWN : 結果不明
     DISPATCHING --> HISTORY_PENDING : 結果判明後に履歴の記録に失敗
+    HISTORY_PENDING --> APPLIED : 記録済みの効果が適用で，人が確定（Sheets）
+    HISTORY_PENDING --> REJECTED_NOT_APPLIED : 記録済みの効果がなしで，人が確定（Sheets）
     REVIEW --> DECLINED : 見送り
     PREPARED --> ABORTED_PRE_SEND : 事前停止
 ```
 
 - `PREPARED`，`REVIEW`，`READY` は処理途中．`NOOP`，`DECLINED`，`ABORTED_PRE_SEND` はその試行での処理終了を表す．〔コード: core/access.py，write/engine.py〕
 - `VISIBLE_UNCONFIRMED` は，同じ案件で次に共有を始めるときに，共有先のファイルの有無と内容から自動で確定する（判断できなければ残す）．〔コード: read/publication.py の reconcile_pending，read/gas.py の _reconcile_unresolved_generations〕
-- `DISPATCHING`，`VISIBLE_UNCONFIRMED`，`UNKNOWN`，`HISTORY_PENDING` が残れば，試行IDで依頼を特定し，配置の記録やシートの現状と照合する．`HISTORY_PENDING` の場合は `effect` も確認する．〔コード: core/access.py の ATTEMPT_HISTORY，write/engine.py〕〔ヒアリング〕
+- `DISPATCHING`，`VISIBLE_UNCONFIRMED`，`UNKNOWN`，`HISTORY_PENDING` が残れば，試行IDで依頼を特定し，配置の記録やシートの現状と照合する．`HISTORY_PENDING` の場合は `effect` も確認する．Sheetsへの書き込みでは，管理画面から記録済みの `effect` と同じ方向にだけ人が確定できる．GASの候補出力と読み取りは対象にしない．〔コード: core/access.py の ATTEMPT_HISTORY，write/engine.py の resolve_write，auto/dashboard_data.py の history_pending_result〕〔ヒアリング〕
 - `APPLIED`，`EXPORTED`，`PUBLISHED` は，それぞれシートへの適用，候補の出力，ファイルの配置が完了したことを表す．`REJECTED_NOT_APPLIED` の再確認は BR-017，BR-018 に従う．〔コード: core/access.py，write/engine.py〕
 
 ### 11.4 操作結果の用語対応
@@ -438,3 +440,4 @@ spsheet 本体の変更履歴は [CHANGELOG](../../CHANGELOG.md) を参照する
 | 2026-12-21 | なし | 構造自動と登録行タブ名の独立化，手動セルとGASの詳細表示の今回限り，GASの非公開記録と旧形式の再現判定，Sheets却下の確認後の記録，履歴の件数と絞り込みの意味を本編と分冊へ反映 | Muse Ember |
 | 2026-12-21 | なし | 上限の廃止と登録範囲のタブ名の扱い，棚卸しコマンドとGoogle Drive・Apps Script APIの参照，確認画面の共通の終了操作と理由表示，追加モジュール（`task_shell`，`dashboard_data`，`gas_records`，`review_cells_logic`）を反映．変更されたファイルへの行番号参照を外し，用語を画面表示（「AIへのメッセージ」）にそろえた | Claude |
 | 2026-12-22 | なし | v1.0.0の取り消し（BR-029），変更案の追加操作，履歴と受信処理，Pythonの参照解析，合成試験の範囲を更新 | Codex |
+| 2026-12-22 | なし | v1.0.1の履歴未確定の確定，取り消しの照合，セル共有の保留行の照合，結合・ピボット・参照順の拒否条件，棚卸しの未解決の関係を反映 | Claude |
