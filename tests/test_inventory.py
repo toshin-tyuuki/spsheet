@@ -1,4 +1,4 @@
-"""棚卸しスクリプトの合成モック試験．Googleへは接続しない．"""
+"""棚卸しコマンドの合成モック試験．Googleへは接続しない．"""
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 from io import StringIO
@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from scripts import inventory
+from spsheet_auto import inventory
 
 
 @contextmanager
@@ -713,6 +713,137 @@ class AuthorizedTransportTest(unittest.TestCase):
             credentials = inventory.load_user_credentials(
                 folder / "credentials.json", token_file(folder, list(inventory.SCOPES)))
             self.assertEqual(credentials.token, "synthetic-token")
+
+
+def _answers(values):
+    remaining = iter(values)
+    prompts = []
+
+    def ask(prompt):
+        prompts.append(prompt)
+        return next(remaining)
+
+    return ask, prompts
+
+
+class InteractiveTest(unittest.TestCase):
+    def test_interactive_answers_are_applied_and_saved(self):
+        with tempfile.TemporaryDirectory() as folder, private_dir(folder):
+            Path(folder, "credentials.json").write_text("{}", encoding="utf-8")
+            seen = {}
+
+            def loader(_credentials, _token, *, scopes):
+                seen["scopes"] = scopes
+                return object()
+
+            ask, _prompts = _answers(["script-bound", "", "", "y"])
+            stdout, stderr = StringIO(), StringIO()
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                code = inventory.main(
+                    [], credentials_loader=loader,
+                    transport_factory=lambda _credentials: FakeTransport(),
+                    now=NOW, input_fn=ask)
+            self.assertEqual(code, 0)
+            self.assertEqual(seen["scopes"], inventory.SCOPES)
+            shown = stdout.getvalue()
+            self.assertIn("ページ", shown)
+            self.assertNotIn("Alpha sheet", shown)
+            self.assertNotIn("sheet-a", shown)
+            self.assertNotIn("script-bound", shown)
+            saved_files = list(Path(folder).glob("inventory-*.json"))
+            self.assertEqual(len(saved_files), 1)
+            saved = json.loads(saved_files[0].read_text(encoding="utf-8"))
+            self.assertEqual(saved["scriptProjects"][0]["scriptId"], "script-bound")
+
+    def test_interactive_without_executions_uses_base_scopes(self):
+        with tempfile.TemporaryDirectory() as folder, private_dir(folder):
+            Path(folder, "credentials.json").write_text("{}", encoding="utf-8")
+            seen = {}
+
+            def loader(_credentials, _token, *, scopes):
+                seen["scopes"] = scopes
+                return object()
+
+            transport = FakeTransport()
+            ask, _prompts = _answers(["script-standalone", "", "n", "y"])
+            with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+                code = inventory.main(
+                    [], credentials_loader=loader,
+                    transport_factory=lambda _credentials: transport,
+                    now=NOW, input_fn=ask)
+            self.assertEqual(code, 0)
+            self.assertEqual(seen["scopes"], inventory.BASE_SCOPES)
+            self.assertFalse(any("metrics" in url or "processes" in url
+                                 for url, _ in transport.calls))
+            saved = json.loads(next(Path(folder).glob("inventory-*.json")).read_text(encoding="utf-8"))
+            self.assertEqual(saved["scriptProjects"][0]["executions"],
+                             {"metrics": None, "processes": None})
+
+    def test_interactive_missing_credentials_stops_without_prompting(self):
+        with tempfile.TemporaryDirectory() as folder, private_dir(folder):
+            ask, prompts = _answers([])
+            stdout, stderr = StringIO(), StringIO()
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                code = inventory.main(
+                    [], credentials_loader=lambda *_args, **_kwargs: self.fail("must not log in"),
+                    transport_factory=lambda _credentials: self.fail("must not enumerate"),
+                    now=NOW, input_fn=ask)
+            self.assertEqual(code, 1)
+            self.assertEqual(prompts, [])
+            self.assertIn("credentials.json", stdout.getvalue() + stderr.getvalue())
+            self.assertEqual(list(Path(folder).glob("inventory-*.json")), [])
+
+    def test_interactive_cancel_at_confirmation_saves_nothing(self):
+        with tempfile.TemporaryDirectory() as folder, private_dir(folder):
+            Path(folder, "credentials.json").write_text("{}", encoding="utf-8")
+            ask, _prompts = _answers(["", "", "y", "n"])
+            with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+                code = inventory.main(
+                    [], credentials_loader=lambda *_args, **_kwargs: self.fail("must not log in"),
+                    transport_factory=lambda _credentials: self.fail("must not enumerate"),
+                    now=NOW, input_fn=ask)
+            self.assertEqual(code, 1)
+            self.assertEqual(list(Path(folder).glob("inventory-*.json")), [])
+
+    def test_interactive_eof_aborts_without_saving(self):
+        def ask(_prompt):
+            raise EOFError
+
+        with tempfile.TemporaryDirectory() as folder, private_dir(folder):
+            Path(folder, "credentials.json").write_text("{}", encoding="utf-8")
+            with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+                code = inventory.main(
+                    [], credentials_loader=lambda *_args, **_kwargs: self.fail("must not log in"),
+                    transport_factory=lambda _credentials: self.fail("must not enumerate"),
+                    now=NOW, input_fn=ask)
+            self.assertEqual(code, 1)
+            self.assertEqual(list(Path(folder).glob("inventory-*.json")), [])
+
+    def test_progress_reports_pages_and_projects(self):
+        calls = []
+        inventory.collect_inventory(
+            FakeTransport(), ["script-bound"], now=NOW,
+            progress=lambda *args: calls.append(args))
+        self.assertIn(("spreadsheet", 1, 1), calls)
+        self.assertIn(("spreadsheet", 2, 2), calls)
+        self.assertIn(("script", 1, 2), calls)
+        self.assertIn(("project", 1, 1), calls)
+
+    def test_keyboard_interrupt_saves_nothing(self):
+        class InterruptingTransport:
+            def get_json(self, _url, _params):
+                raise KeyboardInterrupt
+
+        with tempfile.TemporaryDirectory() as folder, private_dir(folder):
+            output = Path(folder) / "result.json"
+            with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+                code = inventory.main(
+                    ["--output", str(output)],
+                    credentials_loader=lambda *_args, **_kwargs: object(),
+                    transport_factory=lambda _credentials: InterruptingTransport(),
+                    now=NOW)
+            self.assertEqual(code, 130)
+            self.assertFalse(output.exists())
 
 
 if __name__ == "__main__":

@@ -1,9 +1,10 @@
 """人のGoogleログインで，スプレッドシートと独立型GASの棚卸しを記録する．
 
-検出する情報（ID，名前，親フォルダや共有ドライブ，更新時刻）と，内容の開示
-（セル値やGASのソース）は分離する．このスクリプトは内容を取得しない．
-結果は実行ユーザーの非公開フォルダ（既定は ~/.spsheet-auto/inventory/）に
-保存し，AIには渡さない．実行は人だけが行い，実行前フックも拒否する．
+``spsheet-auto inventory`` の本体．検出する情報（ID，名前，親フォルダや
+共有ドライブ，更新時刻）と，内容の開示（セル値やGASのソース）は分離する．
+このコマンドは内容を取得しない．結果は実行ユーザーの非公開フォルダ
+（既定は ~/.spsheet-auto/inventory/）に保存し，AIには渡さない．
+実行は人だけが行い，実行前フックも拒否する．
 """
 from datetime import datetime, timezone
 from pathlib import Path
@@ -13,7 +14,8 @@ import os
 import secrets
 import time
 
-from spsheet_core import access, projects
+from spsheet_core import access, json_bytes, projects
+from spsheet_core.google import retry_delay
 
 DRIVE_BASE = "https://www.googleapis.com/drive/v3"
 SCRIPT_BASE = "https://script.googleapis.com/v1"
@@ -88,11 +90,14 @@ def normalize_drive_file(raw, mime_type):
     }
 
 
-def enumerate_drive_files(transport, mime_type):
-    """共有ドライブを含めて該当ファイルをページ順に列挙する．"""
+def enumerate_drive_files(transport, mime_type, *, progress=None):
+    """共有ドライブを含めて該当ファイルをページ順に列挙する．
+
+    progressが指定された場合は，ページごとに (ページ番号，これまでの件数) を呼ぶ．
+    """
     files, by_id, skipped, duplicates, incomplete = [], {}, 0, 0, False
     token = None
-    for _ in range(MAX_PAGES):
+    for page_no in range(1, MAX_PAGES + 1):
         params = {
             "q": f"mimeType = '{mime_type}' and trashed = false",
             "pageSize": "1000",
@@ -119,6 +124,8 @@ def enumerate_drive_files(transport, mime_type):
                 by_id[entry["id"]] = entry
                 files.append(entry)
         token = _text(page.get("nextPageToken"))
+        if progress:
+            progress(page_no, len(files))
         if not token:
             break
     else:
@@ -247,14 +254,24 @@ def fetch_script_project(transport, script_id, *, executions=True):
     return record
 
 
-def collect_inventory(transport, script_ids, *, executions=True, now=None):
-    """Driveの列挙と，指定されたscriptIdの照合をまとめる．内容は取得しない．"""
-    spreadsheets, sheet_stats = enumerate_drive_files(transport, SPREADSHEET_MIME)
-    script_files, script_stats = enumerate_drive_files(transport, SCRIPT_MIME)
+def collect_inventory(transport, script_ids, *, executions=True, now=None, progress=None):
+    """Driveの列挙と，指定されたscriptIdの照合をまとめる．内容は取得しない．
+
+    progressが指定された場合は，(種類，ページ番号，件数) を呼ぶ．
+    種類は "spreadsheet"，"script"，"project"．projectでは件数は照合対象の総数である．
+    """
+
+    def page_progress(kind):
+        return (lambda page, count: progress(kind, page, count)) if progress else None
+
+    spreadsheets, sheet_stats = enumerate_drive_files(
+        transport, SPREADSHEET_MIME, progress=page_progress("spreadsheet"))
+    script_files, script_stats = enumerate_drive_files(
+        transport, SCRIPT_MIME, progress=page_progress("script"))
     sheets_by_id = {entry["id"]: entry for entry in spreadsheets}
     files_by_id = {entry["id"]: entry for entry in script_files}
     projects = []
-    for script_id in script_ids:
+    for index, script_id in enumerate(script_ids, 1):
         project = fetch_script_project(transport, script_id, executions=executions)
         parent_id = project["parentId"]
         project["parentKind"] = (
@@ -262,6 +279,8 @@ def collect_inventory(transport, script_ids, *, executions=True, now=None):
         project["parentSpreadsheet"] = sheets_by_id.get(parent_id) if parent_id else None
         project["driveFile"] = files_by_id.get(script_id)
         projects.append(project)
+        if progress:
+            progress("project", index, len(script_ids))
     supplied = set(script_ids)
     fetched = [project for project in projects if project["status"] == "ok"]
     incomplete_search = sheet_stats["incomplete_search"] or script_stats["incomplete_search"]
@@ -355,7 +374,7 @@ class AuthorizedTransport:
                     url, params=params or {}, timeout=self._timeout, allow_redirects=False)
             except (ConnectionError, Timeout):
                 if attempt < self._retries:
-                    self._sleep(min(2 ** attempt, 8))
+                    self._sleep(retry_delay(attempt, 8))
                     continue
                 raise InventoryError("Google APIへの接続に失敗しました．") from None
             except RequestException:
@@ -370,7 +389,7 @@ class AuthorizedTransport:
                 except ValueError:
                     raise InventoryError("Google APIの応答を確認できません．") from None
             if status in RETRIABLE and attempt < self._retries:
-                self._sleep(min(2 ** attempt, 8))
+                self._sleep(retry_delay(attempt, 8))
                 continue
             raise InventoryError("Google APIへの接続に失敗しました．", status)
         raise InventoryError("Google APIへの接続に失敗しました．")  # pragma: no cover
@@ -394,15 +413,6 @@ def _private_new_path(path):
         raise ValueError("保存先を確認できません．") from None
 
 
-def _open_private_new(path):
-    """リンク先を追わず，0600で新しいファイルだけを作る．"""
-
-    def opener(name, flags):
-        return os.open(name, flags | getattr(os, "O_NOFOLLOW", 0), 0o600)
-
-    return open(_private_new_path(path), "xb", opener=opener)
-
-
 def save_private_text(path, text):
     """トークン用．非公開のステージに書いてから置き換え，リンク先は書き換えない．"""
     path = Path(path)
@@ -410,17 +420,14 @@ def save_private_text(path, text):
     if path.is_dir():
         raise ValueError("保存先を確認できません．")
     folder = _ensure_private_dir(path.parent)
-    staged = folder / f".save-{secrets.token_hex(8)}.tmp"
-    try:
-        with _open_private_new(staged) as out:
-            out.write(text.encode("utf-8"))
-            out.flush()
-            os.fsync(out.fileno())
+    staged = _private_new_path(folder / f".save-{secrets.token_hex(8)}.tmp")
+
+    def publish():
         if path.is_symlink() or path.is_junction():
             path.unlink()
         os.replace(staged, path)
-    finally:
-        staged.unlink(missing_ok=True)
+
+    projects.publish_staged(staged, text.encode("utf-8"), publish, mode=0o600, nofollow=True)
 
 
 def _scope_set(value):
@@ -439,9 +446,12 @@ def _require_scopes(credentials, required):
     granted = getattr(credentials, "granted_scopes", None)
     effective = (_scope_set(getattr(credentials, "scopes", None)) if granted is None
                  else _scope_set(granted))
-    if not set(required) <= effective:
+    missing = set(required) - effective
+    if missing:
         raise InventoryError(
-            "トークンの権限が不足しています．トークンを削除し，人だけで再実行してください．")
+            "トークンの権限が不足しています（不足: "
+            + "，".join(sorted(missing))
+            + "）．token.jsonを削除し，再実行して同意し直してください．")
 
 
 def load_user_credentials(credentials_path, token_path, *, scopes=SCOPES):
@@ -478,7 +488,7 @@ def load_user_credentials(credentials_path, token_path, *, scopes=SCOPES):
             except ImportError:
                 raise InventoryError(
                     "棚卸し用のOAuth依存がありません．リポジトリで "
-                    "uv sync --locked --extra inventory を実行してください．") from None
+                    "uv sync --locked --package spsheet-auto --extra inventory を実行してください．") from None
             flow = InstalledAppFlow.from_client_secrets_file(
                 str(credentials_path), list(required))
             credentials = flow.run_local_server(port=0)
@@ -495,7 +505,9 @@ def load_user_credentials(credentials_path, token_path, *, scopes=SCOPES):
     except InventoryError:
         raise
     except Exception:
-        raise InventoryError("Googleへのログインを確認できません．") from None
+        raise InventoryError(
+            "Googleへのログインを確認できません．credentials.json の形式と配置場所，"
+            "ネットワークを確認してください．同意し直す場合は token.json を削除してから再実行してください．") from None
     return credentials
 
 
@@ -506,13 +518,7 @@ def default_output_path(now=None):
 
 
 def _fresh_default_output_path(now=None):
-    path = default_output_path(now)
-    stem, suffix = path.stem, path.suffix
-    counter = 1
-    while os.path.lexists(path):
-        counter += 1
-        path = path.with_name(f"{stem}-{counter}{suffix}")
-    return path
+    return projects.fresh_path(default_output_path(now))
 
 
 def _preflight_output(output_path, *, explicit):
@@ -538,25 +544,27 @@ def write_inventory(inventory, output_path):
     output_path = Path(output_path)
     _check_private(output_path)
     _ensure_private_dir(output_path.parent)
-    data = (json.dumps(inventory, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    data = json_bytes(inventory, indent=2) + b"\n"
     projects.write_new(_private_new_path(output_path), data, mode=0o600)
     return output_path
 
 
-def build_parser():
-    import argparse
-    folder = default_inventory_dir()
-    parser = argparse.ArgumentParser(
-        description="Driveのスプレッドシートと独立型GASを棚卸しし，非公開フォルダに保存します．"
-                    "セル値とGASのソースは取得しません．人だけが実行します．")
+def add_arguments(parser):
+    """棚卸しのオプションをparserへ加える．
+
+    認証情報とトークンの既定値はNoneとし，実行時に解決する．
+    パーサの構築だけではホームフォルダへ触れないためである．
+    """
     parser.add_argument("--script-id", action="append", default=[],
                         help="Apps Scriptダッシュボードで確認したscriptIdを指定します（複数可）．")
     parser.add_argument("--script-ids-file", action="append", default=[],
                         help="scriptIdを1行1件書いた一覧ファイルを指定します（複数可）．")
-    parser.add_argument("--credentials", default=str(folder / "credentials.json"),
-                        help="OAuthクライアントのJSON（非公開フォルダ内だけ指定できます）．")
-    parser.add_argument("--token", default=str(folder / "token.json"),
-                        help="OAuthトークンの保存先（非公開フォルダ内だけ指定できます）．")
+    parser.add_argument("--credentials", default=None,
+                        help="OAuthクライアントのJSON（省略時は非公開フォルダの credentials.json．"
+                             "非公開フォルダ内だけ指定できます）．")
+    parser.add_argument("--token", default=None,
+                        help="OAuthトークンの保存先（省略時は非公開フォルダの token.json．"
+                             "非公開フォルダ内だけ指定できます）．")
     parser.add_argument("--output", default=None,
                         help="保存先JSON（非公開フォルダ内だけ指定できます）．"
                              "省略時は非公開フォルダに日時付きで保存します．")
@@ -565,13 +573,130 @@ def build_parser():
     return parser
 
 
-def main(argv=None, *, credentials_loader=None, transport_factory=None, now=None):
-    args = build_parser().parse_args(argv)
+def build_parser(prog=None):
+    import argparse
+    parser = argparse.ArgumentParser(
+        prog=prog,
+        description="Driveのスプレッドシートと独立型GASを棚卸しし，非公開フォルダに保存します．"
+                    "セル値とGASのソースは取得しません．オプションを省略すると対話的に案内します．人だけが実行します．")
+    return add_arguments(parser)
+
+
+def _stdin_isatty():
     import sys
+    try:
+        return bool(sys.stdin and sys.stdin.isatty())
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
+def _ask_yes_no(prompt, ask, default):
+    import sys
+    while True:
+        answer = ask(prompt).strip().casefold()
+        if not answer:
+            return default
+        if answer in {"y", "yes"}:
+            return True
+        if answer in {"n", "no"}:
+            return False
+        print("y または n で入力してください．", file=sys.stderr)
+
+
+def _prepare_interactive(args, ask):
+    """対話の前提確認と入力を受け取り，argsへ反映する．進めなければFalseを返す．"""
+    import sys
+    folder = default_inventory_dir()
+    credentials_path, token_path = Path(args.credentials), Path(args.token)
+    print("棚卸しの準備を確認します．")
+    print(f"認証情報の配置先　{credentials_path}")
+    print(f"トークンの保存先　{token_path}")
+    print(f"結果の保存先　　　{folder}（ファイル名は inventory-<日時>.json）")
+    if token_path.is_file():
+        print("token.json が見つかりました．既存の同意を使います．")
+        print("権限が不足する場合は token.json を削除して再実行し，同意し直してください．")
+    elif credentials_path.is_file():
+        print("credentials.json が見つかりました．実行時にブラウザで同意を求めます．")
+    else:
+        print("OAuthクライアントのJSONが見つかりません．次の手順で用意してください．")
+        print("1. Google Cloudでプロジェクトを作成し，Drive APIとApps Script APIを有効にします．")
+        print("2. OAuthクライアントID（種類: デスクトップアプリ）を作成し，JSONをダウンロードします．")
+        print(f"3. ダウンロードしたJSONを {credentials_path} として配置します．")
+        print("4. このコマンドを再実行します．")
+        return False
+    typed = ask("照合するscriptIdを入力してください（省略可）．複数ある場合はカンマ区切りで貼り付けてください: ")
+    listed = ask("scriptId一覧ファイルのパスを入力してください（省略可．1行に1件）: ")
+    try:
+        script_ids = parse_script_ids(
+            [value.strip() for value in typed.split(",")] if typed.strip() else [],
+            [listed.strip()] if listed.strip() else [])
+    except (OSError, UnicodeDecodeError, ValueError):
+        print("scriptIdを確認できませんでした．入力に空白やパス記号が含まれていないか，"
+              "一覧ファイルのパスが正しいか確認してください．ファイルは保存されていません．",
+              file=sys.stderr)
+        return False
+    executions = _ask_yes_no(
+        "実行状況（実行数・失敗数・最近の実行記録）も照合しますか？"
+        "（権限 script.metrics と script.processes が必要です） [Y/n]: ", ask, True)
+    print("次の内容で実行します．")
+    print("取得するもの:")
+    print("- スプレッドシートとスクリプトファイルの一覧（ID，名前，親フォルダ，共有ドライブ，作成・更新時刻）")
+    print(f"- 指定したscriptIdの親ID・タイトル・作成/更新時刻（{len(script_ids)}件）")
+    if executions:
+        print("- 実行状況の集計と最近の実行記録")
+    print("取得しないもの:")
+    print("- セル値とGASのソース")
+    print("- ファイルの内容")
+    print("要求する権限:")
+    for scope in required_scopes(executions):
+        print(f"- {scope}")
+    print(f"保存先: {folder}（既存ファイルは上書きしません）")
+    if not _ask_yes_no("この内容で実行しますか？ [y/N]: ", ask, False):
+        print("実行を中止しました．ファイルは保存されていません．")
+        return False
+    args.script_id = script_ids
+    args.script_ids_file = []
+    args.without_executions = not executions
+    return True
+
+
+def _progress_printer():
+    def show(kind, page, count):
+        if kind == "spreadsheet":
+            print(f"スプレッドシートを列挙しています: {page}ページ，{count}件")
+        elif kind == "script":
+            print(f"スクリプトファイルを列挙しています: {page}ページ，{count}件")
+        else:
+            print(f"scriptIdの照合 {page}/{count}件目が終わりました．")
+
+    return show
+
+
+def run(args, *, credentials_loader=None, transport_factory=None, now=None,
+        input_fn=None, interactive=False):
+    import sys
+    folder = default_inventory_dir()
+    if not args.credentials:
+        args.credentials = str(folder / "credentials.json")
+    if not args.token:
+        args.token = str(folder / "token.json")
+    if interactive:
+        ask = input_fn if input_fn is not None else input
+        try:
+            if not _prepare_interactive(args, ask):
+                return 1
+        except EOFError:
+            print("入力が終了したため，実行を中止しました．ファイルは保存されていません．", file=sys.stderr)
+            return 1
+        except KeyboardInterrupt:
+            print("中止しました．ファイルは保存されていません．", file=sys.stderr)
+            return 130
     try:
         script_ids = parse_script_ids(args.script_id, args.script_ids_file)
     except (OSError, UnicodeDecodeError, ValueError):
-        print("scriptIdの一覧を確認できません．", file=sys.stderr)
+        print("scriptIdを確認できませんでした．各行が1件のIDになっているか，"
+              "一覧ファイルのパスが正しいか確認してください．ファイルは保存されていません．",
+              file=sys.stderr)
         return 1
     explicit_output = args.output is not None
     try:
@@ -579,7 +704,9 @@ def main(argv=None, *, credentials_loader=None, transport_factory=None, now=None
             Path(args.output) if explicit_output else _fresh_default_output_path(now),
             explicit=explicit_output)
     except (OSError, ValueError):
-        print("棚卸しの結果を保存できませんでした．", file=sys.stderr)
+        print("棚卸しの結果を保存できませんでした．保存先は非公開フォルダ配下で，"
+              "既存ファイルでない必要があります．保存先とフォルダの権限を確認してください．",
+              file=sys.stderr)
         return 1
     try:
         credentials = (credentials_loader or load_user_credentials)(
@@ -589,34 +716,49 @@ def main(argv=None, *, credentials_loader=None, transport_factory=None, now=None
         print(str(exc), file=sys.stderr)
         return 1
     except OSError:
-        print("Googleへのログインを確認できません．", file=sys.stderr)
+        print("Googleへのログインを確認できません．credentials.json と token.json の配置と"
+              "フォルダの権限を確認してください．", file=sys.stderr)
         return 1
     transport = transport_factory(credentials) if transport_factory else AuthorizedTransport(credentials)
     try:
         inventory = collect_inventory(
-            transport, script_ids, executions=not args.without_executions, now=now)
-    except InventoryError:
-        print("棚卸しを完了できませんでした．ファイルは保存されていません．", file=sys.stderr)
+            transport, script_ids, executions=not args.without_executions, now=now,
+            progress=_progress_printer() if interactive else None)
+    except InventoryError as exc:
+        status = f"（HTTP {exc.status}）" if exc.status else ""
+        print(f"棚卸しを完了できませんでした{status}．ファイルは保存されていません．"
+              "Drive APIとApps Script APIが有効か，対象ファイルへのアクセス権があるか確認してください．",
+              file=sys.stderr)
         return 1
+    except KeyboardInterrupt:
+        print("中止しました．ファイルは保存されていません．", file=sys.stderr)
+        return 130
     finally:
         close = getattr(transport, "close", None)
         if close is not None:
             close()
-    for _ in range(100):
-        try:
-            write_inventory(inventory, output_path)
-            break
-        except FileExistsError:
-            if explicit_output:
-                print("棚卸しの結果を保存できませんでした．", file=sys.stderr)
+    try:
+        for _ in range(100):
+            try:
+                write_inventory(inventory, output_path)
+                break
+            except FileExistsError:
+                if explicit_output:
+                    print("棚卸しの結果を保存できませんでした．保存先に既存のファイルがあります．"
+                          "別の名前を指定してください．", file=sys.stderr)
+                    return 1
+                output_path = _fresh_default_output_path(now)
+            except (OSError, ValueError):
+                print("棚卸しの結果を保存できませんでした．保存先とフォルダの権限を確認してください．",
+                      file=sys.stderr)
                 return 1
-            output_path = _fresh_default_output_path(now)
-        except (OSError, ValueError):
-            print("棚卸しの結果を保存できませんでした．", file=sys.stderr)
+        else:
+            print("棚卸しの結果を保存できませんでした．保存先とフォルダの権限を確認してください．",
+                  file=sys.stderr)
             return 1
-    else:
-        print("棚卸しの結果を保存できませんでした．", file=sys.stderr)
-        return 1
+    except KeyboardInterrupt:
+        print("中止しました．結果ファイルは保存されていません．", file=sys.stderr)
+        return 130
     summary = inventory["summary"]
     print(f"棚卸しを保存しました．スプレッドシート {summary['spreadsheets']}件，"
           f"Drive上のスクリプトファイル {summary['script_files']}件，"
@@ -633,6 +775,18 @@ def main(argv=None, *, credentials_loader=None, transport_factory=None, now=None
               file=sys.stderr)
     return 1 if (summary["script_projects_failed"] or summary.get("incomplete_search")
                  or execution_failed) else 0
+
+
+def main(argv=None, *, credentials_loader=None, transport_factory=None, now=None, input_fn=None):
+    import sys
+    tail = list(sys.argv[1:] if argv is None else argv)
+    # 対話は正規コマンド（spsheet-auto inventory）が端末で有効化する．
+    # モジュールを直接実行する従来の使い方では，引数なしは既定値で実行する．
+    interactive = not tail and input_fn is not None
+    return run(build_parser().parse_args(tail),
+               credentials_loader=credentials_loader,
+               transport_factory=transport_factory, now=now,
+               input_fn=input_fn, interactive=interactive)
 
 
 if __name__ == "__main__":
