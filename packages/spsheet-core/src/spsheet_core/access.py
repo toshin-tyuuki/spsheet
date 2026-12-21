@@ -2,6 +2,7 @@
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -127,6 +128,57 @@ HISTORY_VERSION = 8
 # after this retention so cell values do not accumulate in the history DB.
 PRE_SEND_RETENTION_SECONDS = 90 * 24 * 60 * 60
 PRE_SEND_MAX_BYTES = 1_000_000
+# Plain pre-change values kept after an applied write so a person can undo
+# it. Only existing-tab value/formula/note writes are recorded; the payload
+# is {"v":1,"cells":[[gid,row,col,observed],...],"applied_digest":sha256hex}
+# where observed holds at most one entered value (string/number/bool/formula)
+# and/or a note. Rows expire after 7 days, the whole table is capped, and
+# only APPLIED attempts may be read.
+UNDO_RETENTION_SECONDS = 7 * 24 * 60 * 60
+UNDO_MAX_BYTES = 1024 * 1024
+UNDO_MAX_CELLS = 5000
+UNDO_TOTAL_MAX_BYTES = 20 * 1024 * 1024
+_UNDO_OBSERVED_KEYS = {"stringValue", "numberValue", "boolValue", "formulaValue", "note"}
+
+
+def _undo_cell_count(payload):
+    """Cell count of a valid undo payload, or None for any malformed shape."""
+    try:
+        data = json.loads(payload)
+        if not isinstance(data, dict) or set(data) != {"v", "cells", "applied_digest"} \
+                or type(data["v"]) is not int or data["v"] != 1 \
+                or not isinstance(data["applied_digest"], str) \
+                or not re.fullmatch(r"[0-9a-f]{64}", data["applied_digest"]):
+            return None
+        cells = data["cells"]
+        if not isinstance(cells, list) or not cells or len(cells) > UNDO_MAX_CELLS:
+            return None
+        seen = set()
+        for cell in cells:
+            if not isinstance(cell, list) or len(cell) != 4:
+                return None
+            gid, row, col, observed = cell
+            if any(type(part) is not int or part < 0 for part in (gid, row, col)) \
+                    or not isinstance(observed, dict) \
+                    or not set(observed) <= _UNDO_OBSERVED_KEYS \
+                    or (gid, row, col) in seen:
+                return None
+            seen.add((gid, row, col))
+            if sum(key in observed for key in
+                    ("stringValue", "numberValue", "boolValue", "formulaValue")) > 1:
+                return None
+            for key in ("stringValue", "formulaValue", "note"):
+                if key in observed and not isinstance(observed[key], str):
+                    return None
+            if "boolValue" in observed and type(observed["boolValue"]) is not bool:
+                return None
+            if "numberValue" in observed:
+                number = observed["numberValue"]
+                if type(number) not in (int, float) or not math.isfinite(number):
+                    return None
+        return len(cells)
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 def proposal_location(project, file):
@@ -238,6 +290,7 @@ class Store:
                     # or settled pre-send values, which would otherwise sit
                     # in the file until the next recorded send.
                     self._purge_pre_send_values(int(time.time()))
+                    self._purge_undo_snapshots(int(time.time()))
         except BaseException:
             self.db.close()
             raise
@@ -279,6 +332,10 @@ class Store:
         """CREATE TABLE attempt_proposals (
             attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id),
             project TEXT NOT NULL, file TEXT NOT NULL)""",
+        """CREATE TABLE write_attempt_undo_snapshots (
+            attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id), book TEXT NOT NULL,
+            captured INTEGER NOT NULL, payload TEXT NOT NULL, size INTEGER NOT NULL,
+            cell_count INTEGER NOT NULL)""",
     )
 
     def _ensure_auxiliary_tables(self):
@@ -381,6 +438,105 @@ class Store:
         with nullcontext() if self.db.in_transaction else self.db:
             return bool(self.db.execute(
                 "DELETE FROM write_attempt_pre_values WHERE attempt_id=?", (attempt_id,)).rowcount)
+
+    def _purge_undo_snapshots(self, now):
+        # A row captured exactly one retention period ago has expired.
+        self.db.execute(
+            "DELETE FROM write_attempt_undo_snapshots WHERE captured<=?",
+            (now - UNDO_RETENTION_SECONDS,))
+
+    def record_undo_snapshot(self, attempt_id, book, payload, *, captured=None):
+        """Store one attempt's pre-change cells for undo; caller-transaction safe.
+
+        The payload is the JSON contract described at UNDO_RETENTION_SECONDS.
+        Malformed, oversized or book-mismatched payloads store nothing and
+        return False. Expired rows are purged first; when the table then
+        exceeds its total cap the oldest other snapshots are evicted (the
+        row just recorded is never evicted by its own insert). A missing
+        attempt raises sqlite3.IntegrityError through the foreign key, like
+        record_pre_send_values, so senders can savepoint around it.
+        """
+        if (not isinstance(attempt_id, str) or not attempt_id or not isinstance(book, str) or not book
+                or not isinstance(payload, str) or not payload):
+            return False
+        try:
+            size = len(payload.encode("utf-8"))
+        except UnicodeEncodeError:
+            return False
+        if size > UNDO_MAX_BYTES:
+            return False
+        cells = _undo_cell_count(payload)
+        if cells is None:
+            return False
+        owner = self.db.execute(
+            "SELECT book FROM attempts WHERE attempt_id=?", (attempt_id,)).fetchone()
+        if owner is not None and owner[0] != book:
+            return False
+        now = int(time.time() if captured is None else captured)
+        with nullcontext() if self.db.in_transaction else self.db:
+            self._purge_undo_snapshots(now)
+            self.db.execute(
+                "INSERT OR REPLACE INTO write_attempt_undo_snapshots VALUES(?,?,?,?,?,?)",
+                (attempt_id, book, now, payload, size, cells))
+            total, = self.db.execute(
+                "SELECT COALESCE(SUM(size),0) FROM write_attempt_undo_snapshots").fetchone()
+            excess = total - UNDO_TOTAL_MAX_BYTES
+            if excess > 0:
+                evict = []
+                cursor = self.db.execute(
+                    "SELECT attempt_id,size FROM write_attempt_undo_snapshots "
+                    "WHERE attempt_id<>? ORDER BY captured ASC,attempt_id ASC",
+                    (attempt_id,))
+                try:
+                    for old_id, old_size in cursor:
+                        if excess <= 0:
+                            break
+                        evict.append((old_id,))
+                        excess -= old_size
+                finally:
+                    cursor.close()
+                self.db.executemany(
+                    "DELETE FROM write_attempt_undo_snapshots WHERE attempt_id=?", evict)
+        return True
+
+    def undo_snapshot(self, attempt_id):
+        """Parsed undo payload for an APPLIED attempt of its recorded book, or None.
+
+        Expired rows are deleted on reference; a deletion failure propagates
+        as sqlite3.Error rather than being hidden, and an expired row is
+        never returned (the captured-time check below is independent of the
+        purge). Attempts in any other state, book mismatches and malformed
+        rows read as absent; their rows are left for delete_undo_snapshot,
+        expiry or total-cap eviction.
+        """
+        if not isinstance(attempt_id, str) or not attempt_id:
+            return None
+        now = int(time.time())
+        with nullcontext() if self.db.in_transaction else self.db:
+            self._purge_undo_snapshots(now)
+        row = self.db.execute(
+            "SELECT s.book,s.payload,s.captured,a.book FROM write_attempt_undo_snapshots s "
+            "JOIN attempts a ON a.attempt_id=s.attempt_id "
+            "WHERE s.attempt_id=? AND a.state='APPLIED' AND s.captured>?",
+            (attempt_id, now - UNDO_RETENTION_SECONDS)).fetchone()
+        if not row or row[0] != row[3] or type(row[2]) is not int \
+                or row[2] <= now - UNDO_RETENTION_SECONDS \
+                or _undo_cell_count(row[1]) is None:
+            return None
+        return json.loads(row[1])
+
+    def delete_undo_snapshot(self, attempt_id):
+        """Drop one undo snapshot (not-applied confirmed, undo done, or manual).
+
+        Caller-transaction safe, like delete_pre_send_values. Returns True
+        only when a row was present.
+        """
+        if not isinstance(attempt_id, str) or not attempt_id:
+            return False
+        with nullcontext() if self.db.in_transaction else self.db:
+            return bool(self.db.execute(
+                "DELETE FROM write_attempt_undo_snapshots WHERE attempt_id=?",
+                (attempt_id,)).rowcount)
 
     def publication_receipt(self, attempt_id):
         return self.db.execute(

@@ -27,11 +27,16 @@ def send_batch(http, spreadsheet_id, body):
 
 
 def apply_once(http, plan, reviewed, *, before_send=None, on_approval=None, approval_origin="human",
-               impact_ticket=None, append_permission=None):
+               impact_ticket=None, append_permission=None, undo_check=None):
     if reviewed.ticket is None:
         raise ReviewError("承認対象の取得結果がありません．変更案を再確認してください．", reason="approval_mismatch")
     approved = approve(reviewed.ticket, approval_origin, impact_ticket=impact_ticket,
                        append_permission=append_permission)
+    if undo_check is not None:
+        # An undo binds to the observation on screen, human approval only.
+        if approved.origin != "human":
+            raise ReviewError("取り消しには人の確認が必要です．", reason="manual_review_required")
+        undo_check(reviewed)
     if on_approval:
         on_approval(approved)
     if approved.ticket.payload == b'{"requests":[]}':
@@ -44,6 +49,9 @@ def apply_once(http, plan, reviewed, *, before_send=None, on_approval=None, appr
         raise
     except ValueError:
         raise ReviewError(results.REASONS["approval_mismatch"], reason="approval_mismatch") from None
+    if undo_check is not None:
+        # The same conflict check against the fresh just-before-send read.
+        undo_check(fresh)
     google.prepare_write(http, plan.spreadsheet_id)
     if before_send:
         before_send(plan, fresh._replace(ticket=approved.ticket))

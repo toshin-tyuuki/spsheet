@@ -215,7 +215,8 @@
       "note": "string",
       "pivotTable": "PivotTable",
       "userEnteredFormat": "CellFormat",
-      "userEnteredValue": "ExtendedValue"
+      "userEnteredValue": "ExtendedValue",
+      "textFormatRuns": "TextFormatRun[]"
     },
     "CellFormat": {
       "backgroundColor": "Color",
@@ -540,7 +541,9 @@
       "updateConditionalFormatRule": "UpdateConditionalFormatRuleRequest",
       "updateDimensionGroup": "UpdateDimensionGroupRequest",
       "updateNamedRange": "UpdateNamedRangeRequest",
-      "updateSheetProperties": "UpdateSheetPropertiesRequest"
+      "updateSheetProperties": "UpdateSheetPropertiesRequest",
+      "updateEmbeddedObjectPosition": "UpdateEmbeddedObjectPositionRequest",
+      "updateSpreadsheetProperties": "UpdateSpreadsheetPropertiesRequest"
     },
     "Response": {
       "addBanding": "AddBandingResponse",
@@ -550,7 +553,8 @@
       "deleteBanding": "DeleteBandingResponse",
       "deleteConditionalFormatRule": "DeleteConditionalFormatRuleResponse",
       "updateBanding": "UpdateBandingResponse",
-      "updateConditionalFormatRule": "UpdateConditionalFormatRuleResponse"
+      "updateConditionalFormatRule": "UpdateConditionalFormatRuleResponse",
+      "updateEmbeddedObjectPosition": "UpdateEmbeddedObjectPositionResponse"
     },
     "RowData": {
       "values": "CellData[]"
@@ -652,6 +656,29 @@
     "UpdateSheetPropertiesRequest": {
       "fields": "string",
       "properties": "SheetProperties"
+    },
+    "UpdateEmbeddedObjectPositionRequest": {
+      "objectId": "integer",
+      "newPosition": "EmbeddedObjectPosition",
+      "fields": "string"
+    },
+    "UpdateEmbeddedObjectPositionResponse": {
+      "position": "EmbeddedObjectPosition"
+    },
+    "UpdateSpreadsheetPropertiesRequest": {
+      "properties": "SpreadsheetProperties",
+      "fields": "string"
+    },
+    "SpreadsheetProperties": {
+      "locale": "string",
+      "timeZone": "string",
+      "title": "string",
+      "autoRecalc": "string"
+    },
+    "TextFormatRun": {
+      "startIndex": "integer",
+      "format": "TextFormat",
+      "text": "string"
     }
   }
 }

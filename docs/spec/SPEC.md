@@ -163,7 +163,7 @@ spsheet は直接実行と受信プロセス経由の実行で同じ関数を使
 |---|---|---|
 | read / write → auto | ループバック通信．`schema`，`request_ref`，`payload`，任意の `text` |〔コード: core/receiver.py，auto/server.py〕|
 | auto → read | `read` と `args` を再解析し `access.run` 内で `execute` |〔コード: auto/server.py，read/execution.py〕|
-| auto → write | `write` を提案に復元し `review` と `project` を `execute_local` に渡す |〔コード: auto/server.py，write/changes.py〕|
+| auto → write | 通常の変更案は `write` を提案に復元し `review` と `project` を `execute_local` に渡す．取り消しは元の依頼番号 `undo_ref` を `execute_undo_local` に渡し，実行側で復元案を作る |〔コード: auto/server.py，write/changes.py，write/undo_flow.py〕|
 | write → read | 数式の名前解決，共有セルの証跡，GASの共有した版・仮名の照合 |〔コード: write/changes.py，write/gas.py〕|
 | 各実行側 → core | `PolicySnapshot`，試行ID，`Outcome`．書き込み用 `Store` が共通 `Store` を拡張 |〔コード: core/access.py，core/outcome.py，write/engine.py〕|
 | AIエージェント → core | `tool_name`/`tool_input` または `toolCall` のイベントJSONを受け，拒否を対応形式で返す（Antigravity形式では許可も明示） |〔コード: core/guard.py の main〕|
@@ -408,7 +408,7 @@ spsheet の導入先で確認する項目と，確認済みの範囲を示す．
 | Q-012 | 解決 | BR-008 | （解決: 2026-12-21）配置前後に指定先の読み取り権限を必須とし，Windowsでは拒否設定も検出する．実際の利用者による確認は導入手順に残す．〔コード: read/gas.py の verify_release_acl〕 | 導入環境の管理者 |
 | Q-013 | 解決 | BR-008 | （解決: 2026-12-21）icacls のタイムアウト（60秒）を権限付与失敗として gas_release_acl に統一した．〔コード: read/gas.py の _grant_gas_reader〕 | 保守担当者 |
 
-Q-003 の確認範囲を判断する際は，通信と応答の判定を分ける．Sheets の一括更新では，spsheet が HTTP セッションから直接応答を受け，対象ブック，応答件数，操作ごとの内容を検査する．例えばタブ追加では指定したタブIDとの一致，セル更新では空の応答オブジェクトを要求する．[オフライン契約試験](../../tests/test_sheets_contract.py)は Sheets API の Discovery 定義から抽出した資料と模擬応答を使う．〔コード: core/google.py の batch_update_bytes・_matches_batch_reply，tests/test_sheets_contract.py:119–253〕
+Q-003 の確認範囲を判断する際は，通信と応答の判定を分ける．Sheets の一括更新では，spsheet が HTTP セッションから直接応答を受け，対象ブック，応答件数，操作ごとの内容を検査する．例えばタブ追加では指定したタブIDとの一致，セル更新では空の応答オブジェクト，グラフの移動・サイズ変更では指定した位置・寸法と応答の一致を要求する．[オフライン契約試験](../../tests/test_sheets_contract.py)は Sheets API の Discovery 定義から抽出した資料と模擬応答を使う．実シートでの受入試験の対象版と操作範囲は未確認である．〔コード: core/google.py の batch_update_bytes・_matches_batch_reply，tests/test_sheets_contract.py の SheetsContract〕
 
 ## 15. 変更履歴
 <!-- section: changelog -->

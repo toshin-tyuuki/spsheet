@@ -236,3 +236,42 @@ class ProjectTest(unittest.TestCase):
             self.skipTest("directory symlinks unavailable")
         with self.assertRaises(ValueError):
             projects.project("linked")
+
+    def test_read_project_id_never_creates_and_rejects_bad_markers(self):
+        marker = self.root / projects.PROJECT_ID_FILE
+        with self.assertRaises(FileNotFoundError):
+            projects.read_project_id(self.root)
+        with self.assertRaises(ValueError):
+            projects.project_id(self.root, create=False)
+        self.assertFalse(marker.exists())
+
+        marker.write_text("bad-format", encoding="ascii")
+        with self.assertRaises(ValueError):
+            projects.read_project_id(self.root)
+        self.assertEqual(marker.read_text(encoding="ascii"), "bad-format")
+
+        identity = "project-" + "ab" * 16
+        marker.write_text(identity + "\n", encoding="ascii")
+        self.assertEqual(projects.read_project_id(self.root), identity)
+        self.assertEqual(projects.project_id(self.root, create=False), identity)
+
+        alias = self.root / "linked-id"
+        try:
+            alias.hardlink_to(marker)
+        except OSError:
+            pass
+        else:
+            with self.assertRaises(ValueError):
+                projects.read_project_id(self.root)
+            alias.unlink()
+
+        target = self.root / "elsewhere"
+        target.write_text(identity + "\n", encoding="ascii")
+        marker.unlink()
+        try:
+            marker.symlink_to(target)
+        except OSError:
+            pass
+        else:
+            with self.assertRaises(ValueError):
+                projects.read_project_id(self.root)

@@ -53,6 +53,18 @@
 {"op": "format", "sheet": "受付", "range": "A1:E20", "style": {"borders": {"scope": "range", "top": {"style": "SOLID"}, "bottom": null}}}
 ```
 
+## 部分書式（`textFormatRuns`）
+
+既存の文字列の一部を強調する．例えば，A1に「重要：本日締切」と入力されているとき，次の操作は「重要：」を太字にし，「本日締切」を赤字にする．
+
+```json
+{"op":"textFormatRuns","sheet":"受付","range":"A1","runs":[{"startIndex":0,"style":{"bold":true}},{"startIndex":3,"style":{"textColor":"#CC0000"}}]}
+```
+
+`startIndex` は先頭を0とし，UTF-16のコード単位で数える．例えば「😀受付」の「受」は2から始まる．開始位置は小さい順に並べ，1文字を表すサロゲートペアの途中を指定しない．各書式は次の開始位置の直前まで，最後の書式は末尾まで適用される．
+
+`style` には `bold`，`italic`，`underline`，`strikethrough`，`fontFamily`，`fontSize`，`textColor` を使える．既存の部分書式は一覧ごと置き換わる．残す書式も含めて指定し，すべて解除する場合は `"runs":[]` とする．
+
 ## 入力規則（`validation`）
 
 `op: "validation"` は `sheet` と `range` に加え，次のいずれか1種類の規則を指定する．全種別で任意の `filteredRowsIncluded`（真偽値，フィルタで非表示の行にも適用するか）を付けられる．

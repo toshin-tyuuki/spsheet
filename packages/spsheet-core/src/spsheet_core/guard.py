@@ -823,7 +823,7 @@ CLI_ARGS = {
     "read dependencies": {"--python-repo": 1, "--structure": 1, "--gas-manifest": 1,
                           "--project": 1, ("-o", "--output"): 1},
     "write plan": {"--project": 1, "--send": 0, "--send-for-review": 0, "--changes": 1, "--result-format": 1,
-                   ("-o", "--output"): 1},
+                   "--request-undo": 1, ("-o", "--output"): 1},
     "write review": {"file": 1}, "write apply": {"file": "?"},
     "write retry": {"file": 1},
     "auto manage": {}, "auto start": {}, "auto check": {}, "auto check-receiver": {},

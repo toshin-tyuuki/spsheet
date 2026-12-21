@@ -14,7 +14,7 @@ from spsheet_core import access_scopes, google
 from spsheet_get import structure
 from spsheet_get.cell_fetch import FIELDS, SHEET_FIELDS
 from spsheet_write import cli, sheet_review
-from spsheet_write.changes import ChangePlan, ReviewError, SendRejected
+from spsheet_write.changes import ChangePlan, ReviewError, SendRejected, observe
 from test_changes import ADD, WRITE, op, plan
 from test_write import PLAN, SID, metadata
 
@@ -83,6 +83,14 @@ def ack(request):
         body = request["updateConditionalFormatRule"]
         rule = body["rule"]
         return {"updateConditionalFormatRule": {"newIndex": body["index"], "oldRule": rule, "newRule": rule}}
+    if "updateEmbeddedObjectPosition" in request:
+        body = request["updateEmbeddedObjectPosition"]
+        overlay = body["newPosition"]["overlayPosition"]
+        anchor = overlay.get("anchorCell") if isinstance(overlay.get("anchorCell"), dict) else {}
+        position = {"overlayPosition": overlay}
+        if "sheetId" in anchor:
+            position = {"sheetId": anchor["sheetId"], **position}
+        return {"updateEmbeddedObjectPosition": {"position": position}}
     return {}
 
 
@@ -158,7 +166,11 @@ class SheetsContract(unittest.TestCase):
                                               "userEnteredFormat.numberFormat",
                                               "userEnteredFormat.borders.bottom"]),
                  "updateSheetProperties": ("SheetProperties", ["title"]),
-                 "updateNamedRange": ("NamedRange", ["range"])}
+                 "updateNamedRange": ("NamedRange", ["range"]),
+                 # Rooted at OverlayPosition (the newPosition value): only
+                 # the specified parts are updated.
+                 "updateEmbeddedObjectPosition": ("OverlayPosition",
+                                                  ["anchorCell", "widthPixels"])}
         cases = {
             "addSheet addNamedRange addChart updateCells": MIXED,
             "addSheet updateCells": PLAN,
@@ -188,6 +200,10 @@ class SheetsContract(unittest.TestCase):
             "deleteNamedRange": plan(op("unname", name="合計", id="orig")),
             "updateChartSpec": plan(op("chartUpdate", id=7, range="A1:B3", kind="LINE", title="推移")),
             "deleteEmbeddedObject": plan(op("chartDelete", id=7)),
+            "updateEmbeddedObjectPosition": plan(op("chartPosition", id=7, anchor="E1", width=800)),
+            "updateSpreadsheetProperties": plan(op("spreadsheetProperties", locale="en_US", timeZone="UTC")),
+            "updateCells#textFormatRuns": plan(op("textFormatRuns", range="A1", runs=[
+                {"startIndex": 0, "style": {"bold": True}}])),
             "addBanding": plan(op("bandingAdd", range="A1:B3", firstBandColor="#ffffff",
                                   secondBandColor="#eeeeee")),
             "updateBanding": plan(op("bandingUpdate", id="b1", range="A1:B3",
@@ -221,8 +237,9 @@ class SheetsContract(unittest.TestCase):
                         "booleanRule": {"condition": {"type": "CUSTOM_FORMULA", "values": [{"userEnteredValue": "=A1>0"}]},
                                         "format": {"textFormat": {"bold": True}}},
                     }]
-                if kinds in ("updateChartSpec", "deleteEmbeddedObject"):
-                    meta["sheets"][0]["charts"] = [{"chartId": 7, "spec": {"title": "旧"}}]
+                if kinds in ("updateChartSpec", "deleteEmbeddedObject", "updateEmbeddedObjectPosition"):
+                    meta["sheets"][0]["charts"] = [{"chartId": 7, "spec": {
+                        "title": "旧", "basicChart": {"chartType": "LINE", "headerCount": 1}}}]
                 if kinds in ("updateBanding", "deleteBanding"):
                     meta["sheets"][0]["bandedRanges"] = [{
                         "bandedRangeId": "b1",
@@ -233,6 +250,11 @@ class SheetsContract(unittest.TestCase):
                         "range": {"sheetId": 0, "dimension": "ROWS", "startIndex": 1, "endIndex": 3},
                         "collapsed": False}]
                 pivot_ranged = None
+                if kinds == "updateCells#textFormatRuns":
+                    pivot_ranged = {"spreadsheetId": SID, "sheets": [{
+                        "properties": {"sheetId": 0, "title": "明細", "sheetType": "GRID"},
+                        "data": [{"rowData": [{"values": [
+                            {"userEnteredValue": {"stringValue": "合成"}}]}]}]}]}
                 if kinds == "updateCells#pivotUpdate":
                     meta["sheets"].append({"properties": {"sheetId": 1, "title": "集計",
                                                           "sheetType": "GRID",
@@ -263,12 +285,18 @@ class SheetsContract(unittest.TestCase):
                                 change["op"] in ("pivot", "pivotUpdate", "pivotDelete")
                                 for change in proposal.changes):
                             expected = ["pivotTable"]
+                        if kind == "updateCells" and any(
+                                change["op"] == "textFormatRuns" for change in proposal.changes):
+                            expected = ["textFormatRuns"]
                         self.assertIn("fields", data)
                         self.assertCountEqual(data["fields"].split(","), expected)
                         for path in expected:
                             parent = root
                             for field in path.split("."):
                                 parent = schemas[parent][field]
+                    if kind == "updateChartSpec":
+                        # No field mask: the whole merged spec replaces the old one.
+                        self.assertNotIn("fields", data)
                     replies.append(ack(request))
                 result = {"spreadsheetId": SID, "replies": replies}
                 check(BATCH["response"], result)
@@ -307,12 +335,15 @@ class SheetsContract(unittest.TestCase):
 
     def test_no_response_batch_reply_names_share_one_constant(self):
         self.assertIsInstance(google.NO_RESPONSE, frozenset)
+        # updateEmbeddedObjectPosition replies with a position, not nothing.
+        self.assertNotIn("updateEmbeddedObjectPosition", google.NO_RESPONSE)
         for request_type in ("updateBorders", "deleteSheet", "updateSheetProperties", "appendDimension",
                              "insertDimension", "deleteDimension", "moveDimension", "sortRange",
                              "appendCells", "updateCells", "repeatCell", "addConditionalFormatRule",
                              "setDataValidation", "updateNamedRange", "deleteNamedRange",
                              "updateChartSpec", "deleteEmbeddedObject", "addDimensionGroup",
-                             "deleteDimensionGroup", "updateDimensionGroup"):
+                             "deleteDimensionGroup", "updateDimensionGroup",
+                             "updateSpreadsheetProperties"):
             self.assertIn(request_type, google.NO_RESPONSE)
             self.assertTrue(google._matches_batch_reply({request_type: {}}, {}))
         self.assertFalse(google._matches_batch_reply({"unknown": {}}, {}))
@@ -333,6 +364,72 @@ class SheetsContract(unittest.TestCase):
         ):
             with self.subTest(reply=reply):
                 self.assertFalse(google._matches_batch_reply(request, reply))
+
+    def test_embedded_object_position_ack_must_match_requested_overlay(self):
+        requested_overlay = {"anchorCell": {"sheetId": 0, "rowIndex": 0, "columnIndex": 4},
+                             "widthPixels": 800}
+        request = {"updateEmbeddedObjectPosition": {
+            "objectId": 7, "newPosition": {"overlayPosition": requested_overlay},
+            "fields": "anchorCell,widthPixels"}}
+        # Unspecified parts (height, offsets) are kept by the server.
+        good_overlay = dict(requested_overlay, offsetXPixels=12, offsetYPixels=34, heightPixels=400)
+        good_position = {"sheetId": 0, "overlayPosition": good_overlay}
+
+        def reply(position):
+            return {"updateEmbeddedObjectPosition": {"position": position}}
+
+        self.assertTrue(google._matches_batch_reply(request, reply(good_position)))
+        # Zero-valued anchorCell fields and a zero sheetId may be omitted.
+        self.assertTrue(google._matches_batch_reply(
+            request, reply({"overlayPosition": dict(good_overlay, anchorCell={"columnIndex": 4})})))
+        # Width-only: an unspecified anchorCell may come back, but only as a
+        # GridCoordinate (sheetId/rowIndex/columnIndex integers).
+        width_request = {"updateEmbeddedObjectPosition": {
+            "objectId": 7, "newPosition": {"overlayPosition": {"widthPixels": 900}},
+            "fields": "widthPixels"}}
+        width_overlay = dict(good_overlay, widthPixels=900)
+        self.assertTrue(google._matches_batch_reply(width_request, reply(
+            {"sheetId": 0, "overlayPosition": width_overlay})))
+        self.assertFalse(google._matches_batch_reply(width_request, reply(
+            {"sheetId": 0, "overlayPosition": dict(
+                width_overlay, anchorCell={"sheetId": 0, "rowIndex": 0, "columnIndex": 4,
+                                           "bogus": 1})})))
+        for bad_reply in (
+                {}, {"updateEmbeddedObjectPosition": {}},
+                reply({}), reply({"sheetId": 0}),
+                reply({"sheetId": 9, "overlayPosition": good_overlay}),
+                reply({"sheetId": 0, "newSheet": True, "overlayPosition": good_overlay}),
+                reply({"sheetId": 0, "newSheet": 0, "overlayPosition": good_overlay}),
+                reply({"sheetId": 0, "overlayPosition": good_overlay, "bogus": 1}),
+                reply({"sheetId": 0, "overlayPosition": dict(good_overlay, widthPixels=801)}),
+                reply({"sheetId": 0, "overlayPosition": dict(good_overlay, widthPixels=False)}),
+                reply({"sheetId": 0, "overlayPosition": dict(
+                    good_overlay, anchorCell={"sheetId": 0, "rowIndex": 1, "columnIndex": 4})}),
+                reply({"sheetId": 0, "overlayPosition": dict(
+                    good_overlay, anchorCell={"sheetId": 9, "rowIndex": 0, "columnIndex": 4})}),
+                reply({"sheetId": 0, "overlayPosition": {
+                    k: v for k, v in good_overlay.items() if k != "widthPixels"}}),
+                reply({"sheetId": 0, "overlayPosition": dict(good_overlay, bogus=1)}),
+                reply({"sheetId": 0, "overlayPosition": dict(good_overlay, offsetXPixels="12")}),
+                {"updateEmbeddedObjectPosition": {"position": good_position, "extra": {}}},
+                {**reply(good_position), "addChart": {"chart": {"chartId": 7}}},
+                {"addChart": {"chart": {"chartId": 7}}},
+        ):
+            with self.subTest(reply=bad_reply):
+                self.assertFalse(google._matches_batch_reply(request, bad_reply))
+        # The old request forms (position/sheetId at the root and prefixed
+        # field names) are not accepted against a well-formed reply either.
+        for bad_request in (
+                {"updateEmbeddedObjectPosition": {
+                    "objectId": 7,
+                    "position": {"sheetId": 0, "overlayPosition": requested_overlay},
+                    "fields": "overlayPosition.anchorCell,overlayPosition.widthPixels"}},
+                {"updateEmbeddedObjectPosition": {
+                    "objectId": 7, "newPosition": {"overlayPosition": requested_overlay},
+                    "fields": "overlayPosition.anchorCell,overlayPosition.widthPixels"}},
+        ):
+            with self.subTest(request=bad_request):
+                self.assertFalse(google._matches_batch_reply(bad_request, reply(good_position)))
 
     def test_discovery_masks_and_actual_get_parameters(self):
         for fields in (structure.META_FIELDS, structure.HEADER_FIELDS, structure.GRID_FIELDS,
@@ -376,6 +473,39 @@ class SheetsContract(unittest.TestCase):
                         self.assertNotIn("commentsViewMode", query)
                         self.assertFalse(paths & {"sheets.drawings", "sheets.embeddedImages",
                                                   "sheets.commentAnchors", "commentsViewMode"})
+
+    def test_actual_read_masks_get_whole_chart_and_book_properties(self):
+        # The snapshot read must return whole charts (spec and position) for
+        # chart operations and the book locale/timeZone for book operations,
+        # also on the removing path where the removal field set is used.
+        cases = (
+            (dict(objects=True), {"sheets.charts"}),
+            (dict(book=True), {"properties.locale", "properties.timeZone"}),
+            (dict(objects=True, book=True),
+             {"sheets.charts", "properties.locale", "properties.timeZone"}),
+            (dict(removing=True, objects=True, book=True),
+             {"sheets.charts", "properties.locale", "properties.timeZone"}),
+            (dict(removing=True, book=True),
+             {"sheets.charts", "properties.locale", "properties.timeZone"}),
+        )
+        for kwargs, expected in cases:
+            with self.subTest(kwargs=kwargs):
+                seen = []
+
+                def fetch(_spreadsheet_id, params, seen=seen):
+                    seen.append(params)
+                    return metadata(INCLUDED)
+
+                http = Mock()
+                http.fetch_sheet_metadata.side_effect = fetch
+                observe(http, SID, **kwargs)
+                self.assertEqual(len(seen), 1)
+                paths = projection(seen[0]["fields"])
+                self.assertTrue(expected <= paths)
+                # Selecting the parent alone returns the whole chart object;
+                # a sub-selection would appear as deeper paths instead.
+                self.assertNotIn("sheets.charts.spec", paths)
+                self.assertNotIn("sheets.charts.position", paths)
 
     def test_refused_removal_does_not_retry_with_fewer_fields(self):
         for code in (400, 403):

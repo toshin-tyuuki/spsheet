@@ -1,7 +1,8 @@
 """Non-Tk Sheets fetch and response conversion for the cell review screen.
 
 Automatic header approval and other headless paths import this module so they
-do not load Tk. ``review_cells`` re-exports the same names for compatibility.
+do not load Tk. ``review_cells`` imports ``fetch_book_sheets`` and
+``fetch_candidates`` from here for its own processing.
 """
 from __future__ import annotations
 

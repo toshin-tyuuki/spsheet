@@ -23,6 +23,7 @@ NO_RESPONSE = frozenset({
     "deleteDimension", "moveDimension", "sortRange", "appendCells", "updateCells",
     "repeatCell", "addConditionalFormatRule", "setDataValidation", "updateNamedRange",
     "deleteNamedRange", "updateChartSpec", "deleteEmbeddedObject",
+    "updateSpreadsheetProperties",
     "addDimensionGroup", "deleteDimensionGroup", "updateDimensionGroup",
 })
 
@@ -205,6 +206,57 @@ def _matches_batch_reply(request, reply):
         expected = body.get("index")
         return (type(index) is int and type(expected) is int and index == expected and "oldIndex" not in result
                 and all(isinstance(result.get(k), dict) and result[k] for k in ("newRule", "oldRule")))
+    if request_type == "updateEmbeddedObjectPosition":
+        # Reply is {position: EmbeddedObjectPosition}, not an empty object:
+        # the OverlayPosition parts named by fields must come back as asked.
+        response = reply.get(request_type)
+        position = response.get("position") if isinstance(response, dict) else None
+        new_position = body.get("newPosition")
+        overlay = new_position.get("overlayPosition") if isinstance(new_position, dict) else None
+        if (set(reply) != {request_type} or not isinstance(response, dict)
+                or set(response) != {"position"} or not isinstance(position, dict)
+                or not set(position) <= {"sheetId", "newSheet", "overlayPosition"}
+                or position.get("newSheet")
+                or ("newSheet" in position and type(position["newSheet"]) is not bool)
+                or not isinstance(overlay, dict) or not overlay):
+            return False
+        reply_overlay = position.get("overlayPosition")
+        fields = body.get("fields")
+        if (not isinstance(reply_overlay, dict) or not reply_overlay
+                or not set(reply_overlay) <= {"anchorCell", "offsetXPixels", "offsetYPixels",
+                                              "widthPixels", "heightPixels"}
+                or ("anchorCell" in reply_overlay
+                    and (not isinstance(reply_overlay["anchorCell"], dict)
+                         or not set(reply_overlay["anchorCell"]) <= {"sheetId", "rowIndex", "columnIndex"}
+                         or any(type(value) is not int
+                                for value in reply_overlay["anchorCell"].values())))
+                or any(type(value) is not int for key, value in reply_overlay.items()
+                       if key != "anchorCell")
+                or not isinstance(fields, str) or not fields):
+            return False
+        names = fields.split(",")
+        if len(set(names)) != len(names) or set(names) != set(overlay):
+            return False
+        for name in names:
+            if name not in reply_overlay:
+                return False
+            expected, actual = overlay[name], reply_overlay[name]
+            if name == "anchorCell":
+                if not isinstance(expected, dict) or not isinstance(actual, dict) \
+                        or not set(actual) <= {"sheetId", "rowIndex", "columnIndex"}:
+                    return False
+                # Zero-valued GridCoordinate fields may be omitted in JSON.
+                if any(type(actual.get(key, 0)) is not int or type(expected.get(key, 0)) is not int
+                       or actual.get(key, 0) != expected.get(key, 0)
+                       for key in ("sheetId", "rowIndex", "columnIndex")):
+                    return False
+            elif type(expected) is not int or type(actual) is not int or actual != expected:
+                return False
+        anchor = overlay.get("anchorCell")
+        return ("sheetId" not in position
+                or (type(position["sheetId"]) is int
+                    and (not isinstance(anchor, dict)
+                         or position["sheetId"] == anchor.get("sheetId", 0))))
     return request_type in NO_RESPONSE and not reply
 
 

@@ -36,6 +36,16 @@ GASを変更する場合は，別の手順で[GASの変更案を作る](gas.md#g
 見送られた提案を機械的に送り直さない．利用者から改めて依頼された場合や，AIへのメッセージに示された条件を満たした場合には，正規の手順で再提案できる．同一案も確認画面に出る．前回と同じ内容の追記は，人が確認画面で許可するまで送られない．AIが許可する方法はない．却下された操作は，利用者が解除したことを確認できるまで別の変更に移して再提案しない．結果不明・適用済みの変更は再送せず，結果に応じて履歴と対象の照合を人に依頼する．
 
 
+## 適用した変更の取り消しを依頼する
+
+利用者が取り消しを依頼し，対象の変更が適用済みと確かめられた場合に限り，元の変更の結果にある `request_ref` を指定する．次の依頼番号は架空の例である．
+
+```text
+uv run --locked --no-sync spsheet-write plan --request-undo R-0123456789abcdef0123456789abcdef --result-format=json
+```
+
+`--project`，`--changes`，`-o`，`--send`，`--send-for-review` は併用できない．変更前の値を含む下書きは作らない．実行側で[取り消しの確認画面](../user/write.md#適用した変更を取り消す)を開き，人が承認した場合だけ反映する．元の依頼番号が分からない場合は，管理画面の「依頼の記録」で対象を選ぶよう人に頼む．履歴を探索したり，依頼番号を推測したりしない．結果不明の場合は，先に人に照合を依頼する．
+
 ## 下書きと提案の例
 
 案件「受付管理」の例．下書きは `projects/受付管理/changes/draft.json` に保存する．`tabs` には既存タブを `{"タブ名またはsheet_id:番号": sheet_id}` の形で列挙する．新規タブだけなら空の辞書でよい．`changes` は記載順に処理される．
@@ -98,7 +108,10 @@ uv run --locked --no-sync spsheet-write plan --project 受付管理 --changes dr
 | conditional | `range` と `action`（add，update，delete）．詳細は[書式ガイド](formatting.md#条件付き書式conditional) |
 | validation | `range` と規則（`choices`，`type`，`source`，`clear`）．詳細は[書式ガイド](formatting.md#入力規則validation) |
 | chart | `range` の先頭行を見出し，先頭列を分類とする．`kind` は LINE，COLUMN，BAR，AREA，SCATTER，COMBO（先頭の系列を縦棒，残りを折れ線），PIE（分類列と数値列を1列ずつ），HISTOGRAM（全列を系列）．`title` と配置先セル `anchor` も指定 |
-| chartUpdate / chartDelete | 既存グラフを構造JSONの `charts` の `chart_id` で `id` に指定する．更新は `range`，`kind`（LINE，COLUMN，BAR，AREA），`title` で作り直し，位置は変えない．円グラフなど基本グラフ以外は更新できない |
+| chartUpdate / chartDelete | 構造JSONの `charts` の `chart_id` を `id` に指定する．更新は `range`，`kind`，`title` を指定する．`chart` と同じ8種類に対応する．既存のグラフと同じ種類を指定する．位置は変わらない |
+| chartPosition | 同じタブ上のグラフの `id` と，配置先の左上のセル `anchor`，幅 `width`，高さ `height` のうち変更する項目を指定する．幅と高さの単位はピクセル |
+| textFormatRuns | 既存の文字列の `range` と部分書式の一覧 `runs` を指定する．[部分書式の指定例](formatting.md#部分書式textformatruns)を参照する |
+| spreadsheetProperties | 地域 `locale`（例 `ja_JP`），タイムゾーン `timeZone`（例 `Asia/Tokyo`）の一方または両方を指定する．`sheet` に指定したタブを含むファイル全体に影響する |
 | pivot | 新規タブのA1へ作成．既存タブのキー `source`，見出し込みの `area`（例 B1:F），`groups`（例 ["B"]），`metrics`（例 [["SUM","F","合計"]]） |
 | pivotUpdate / pivotDelete | 既存ピボットの起点セルを `range`（1セル）で指定する．更新は `source`，`area`，`groups`，`metrics` を pivot と同じ形で指定する．集計結果が変わる変更と削除は確認画面で示される |
 | freeze | `frozenRows` と `frozenCols`（0以上，タブの行数・列数以内）を両方指定する |
@@ -108,6 +121,8 @@ uv run --locked --no-sync spsheet-write plan --project 受付管理 --changes dr
 | bandingAdd / bandingUpdate / bandingDelete | 交互の背景色．追加は `range`，`firstBandColor`，`secondBandColor`（`"#FFFFFF"` などの色）．更新と削除は構造JSONの `banded_ranges` の `banded_range_id` を `id` に指定する |
 | groupAdd / groupDelete / groupUpdate | 行・列のグループ化．`axis`，`start`，`count` で範囲を指定する．解除と更新は既存のグループと範囲が完全に一致する必要がある．更新は `collapsed`（true で折りたたむ）だけを変える |
 | name / redefine / unname | 名前付き範囲の `name`．追加・変更は `range`，変更・削除は構造JSONの `namedRangeId` を `id` に指定 |
+
+グラフの種類が確認できない場合は更新できない．同じグラフの仕様変更は1回にまとめる．仕様と位置は一緒に変更できるが，削除とは併用できない．位置と寸法，ファイル全体の地域とタイムゾーンは，同じ項目を重ねて指定しない．
 
 ## まとめて承認する変更
 

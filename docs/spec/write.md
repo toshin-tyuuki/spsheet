@@ -16,6 +16,8 @@ unit: write
 [本編](SPEC.md)の「モジュール詳細」の分冊．出所の短縮パスは「ファイル・コンポーネント一覧」，BR番号は「業務ルールと権限」を参照する．
 
 ## 1. 提案ファイルと実行経路
+
+`plan --request-undo` は適用済みの依頼番号を指定する[取り消し専用の経路](#適用した変更の取り消し)である．下書きや出力先を指定せず，通常の提案ファイルの作成・送信とは併用できない．
 <!-- section: write-input -->
 
 [cli.main](../../packages/spsheet-write/src/spsheet_write/cli.py) は `plan` で提案を検査して保存する．送信を指定した場合は続けて `send` を実行する．`--send-for-review` を指定すると，自動適用を許可した操作も人が確認する．`review` は提案をオフラインで表示し，`apply` は確認付きで実行する．`retry` は管理画面から `expected_ref` を伴って呼ばれ，`fingerprint` 一致を検査する．〔コード: write/cli.py〕
@@ -42,6 +44,15 @@ spsheet が Sheets に変更を送るとき，一つの操作が複数のAPIリ�
 6. `apply_once` は空の送信内容なら終了する．最新の取得結果から作り直したチケットを `validate` に渡し，通過した場合に承認時のバイト列を受け取る．対象の観測は `approval.observation` が返す `observed_digest` で比べ，全セルの直列化は持たない．差異は `selection_changed`，`observation_changed`，`payload_mismatch`，`approval_mismatch` に分類する．〔コード: write/sheet_review.py:29，write/approval.py:86〕
 7. 送信結果は画面の更新前に一度だけ処理する．送信中に画面の処理が終了しても，送信の完了を待って結果を記録する．〔コード: write/cli.py，write/sheet_review.py:131〕
 
+### グラフ，部分書式，ファイル全体の設定
+
+- `chartPosition` は同じタブ内の埋め込みグラフの配置先と寸法を変更する．[Sheets APIの定義](https://github.com/googleapis/google-api-python-client/blob/main/googleapiclient/discovery_cache/documents/sheets.v4.json)に従い，`newPosition.overlayPosition` のうち指定した項目だけを送る．`fields` は `anchorCell`，`widthPixels`，`heightPixels` の該当分を列挙する．新しいタブを作る `newPosition.sheetId` は指定しない．応答には変更後の位置が含まれる．
+- `chartUpdate` は作成時と同じ8種類を扱い，既存の種類が不明な場合や種類が変わる場合は拒否する．`updateChartSpec` には仕様全体を渡す．副題や背景などは既存の仕様から引き継ぐが，系列数が変わると系列ごとの追加設定は引き継がない．同じグラフの仕様変更の重複，削除と変更の併用，同じ位置項目やファイル設定の重複は拒否する．
+- `textFormatRuns` は既存の文字列に対する部分書式を置き換える．開始位置をUTF-16のコード単位で検査し，サロゲートペアの途中は拒否する．空の一覧は消去として扱う．同じセルへの値の書き込みやセル書式の変更との併用は拒否する．
+- `spreadsheetProperties` は指定した `locale`・`timeZone` だけを変更する．既存タブを指定するが，設定の効力はファイル全体に及ぶ．確認画面に影響を示し，送信直前の照合にファイルの設定を含める．
+
+〔コード: write/changes.py の _compile_request・snapshot・observed_rows，write/formatting.py の compile_text_runs〕
+
 ## 3. 送信と重複照合
 <!-- section: write-dispatch -->
 
@@ -67,6 +78,18 @@ spsheet は変更案全体，今回選択した操作，追記する行の内容
 | 人の照合記録 | `resolve_write` が排他・`BEGIN IMMEDIATE` 下で `attempts`・`jobs`・予約（未適用時は部分予約を含む）を原子的に更新し，送信前の値を削除する．`未適用を確認` は再確認可能 |〔コード: write/engine.py，auto/cli.py〕|
 | 強い証拠の自動記録 | 結果不明の読み直しで，選択した全操作が値・数式の書き込みであり，すべてのセルが「送信前の値と異なり提案値と一致」（反映）にそろう場合だけ，人の確定と同じ `record_resolution` → `resolve_write` の排他・原子的な経路で反映として自動記録する．すべて「送信前の値のまま」（未反映）でも自動記録しない．Google側でまだ処理中の要求を未反映と誤認して予約を解放すると，再確認で二重に適用され得るためである．この場合と，混在・第三者の値・情報のないセル・送信前の値がない場合は人が確定し，「いいえ」の確認では送信からの経過時間を確かめるよう求める |〔コード: auto/dashboard_data.py の compare_prepared_write・resolution_verdict，auto/cli.py〕|
 | 送信後のタイムアウト等 | `UNKNOWN`．成否が分かるまで再送しない．送信前の値は保持する．人による変更案の再確認を使う．適用済みと同じ内容の追記の再入力は確認画面の許可だけによる |〔コード: write/engine.py，tests/test_auto.py〕|
+
+### 適用した変更の取り消し
+
+既存タブの `write` と `note` だけを適用した試行を対象とする．部分書式やスマートチップなど，上書きで失う情報を元に戻せない場合は対象外とする．送信直前の観測から，変更する項目の元の内容，位置，適用後に期待する状態の照合用要約を[履歴DBの補助表](core.md)に保存する．結果不明の照合用の表とは保存期限も削除条件も異なる．
+
+取り消しには適用済みの試行だけを使う．期限切れデータの削除に失敗した場合は取得を中止する．復元案は実行側のメモリ内で作り，案件の提案ファイルに書き出さない．AIから確認を依頼した場合も人の確認を必須とし，変更前の値や差分はAIに返さない．現在の状態を適用後の要約と照合し，一部でも一致しなければ全体を止める．確認後も送信直前に再照合する．
+
+値の変更だけを戻す場合，メモは照合用要約に含めず，書き換えない．メモだけを戻す場合も同様に値を維持する．変更前の空欄は空のオブジェクト，メモなしは `note` の空文字で表す．元の値が空欄で値とメモがともに変わる場合は，保存形式上メモだけの変更と区別できないため試行全体を対象外とする．
+
+`write_undo_links` は元の試行と取り消しの試行をIDで関連付ける．取り消しを見送った場合や，取り消しが未適用と確定した場合は元の復元データを残す．取り消しが結果不明の間も保存期限と総量の上限は変わらない．適用が確定したら元の復元データを削除する．取り消し自体には新しい復元データを作らない．
+
+〔コード: write/undo.py の build_undo_payload・build_undo_plan・check_undo_conflicts，write/undo_flow.py の resolve_undo_target・process_undo，write/engine.py の record_undo_link，core/access.py の record_undo_snapshot・undo_snapshot・delete_undo_snapshot〕
 
 ## 4. GASと回帰テスト
 <!-- section: write-gas -->

@@ -1,5 +1,6 @@
 import io
 from contextlib import closing, redirect_stderr
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -24,6 +25,13 @@ class AccessTest(unittest.TestCase):
         store = access.Store(self.path)
         self.addCleanup(store.db.close)
         return store
+
+    def undo_payload(self, cells=None, digest="a" * 64):
+        return json.dumps(
+            {"v": 1,
+             "cells": [[0, 0, 0, {"stringValue": "old"}]] if cells is None else cells,
+             "applied_digest": digest},
+            ensure_ascii=False, separators=(",", ":"))
 
     def test_unsupported_history_is_rejected_without_changes(self):
         with closing(sqlite3.connect(self.path)) as db:
@@ -97,6 +105,319 @@ class AccessTest(unittest.TestCase):
             "SELECT 1 FROM write_attempt_pre_values WHERE attempt_id=?", (stale,)).fetchone())
         self.assertIsNotNone(reopened.pre_send_values(fresh))
 
+    def test_undo_snapshot_round_trip_applied_only_book_and_delete(self):
+        store = self.store()
+        cells = [[0, 0, 0, {"stringValue": "old"}],
+                 [0, 1, 2, {"formulaValue": "=A1", "note": "合成メモ"}]]
+        payload = self.undo_payload(cells, digest="b" * 64)
+        attempt = store.create_attempt("book", "sheets_write", state="UNKNOWN")
+        self.assertTrue(store.record_undo_snapshot(attempt, "book", payload))
+        # Recording is allowed before the outcome settles, but reading the
+        # values back is limited to APPLIED attempts.
+        self.assertIsNone(store.undo_snapshot(attempt))
+        self.assertIsNotNone(store.db.execute(
+            "SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=?", (attempt,)).fetchone())
+        self.assertTrue(store.transition_attempt(attempt, "UNKNOWN", "APPLIED", effect="applied"))
+        self.assertEqual(store.undo_snapshot(attempt),
+                         {"v": 1, "cells": cells, "applied_digest": "b" * 64})
+        # A rejected (not-applied) attempt never reads back either.
+        rejected = store.create_attempt("book", "sheets_write", state="REJECTED_NOT_APPLIED")
+        self.assertTrue(store.record_undo_snapshot(rejected, "book", payload))
+        self.assertIsNone(store.undo_snapshot(rejected))
+        # The recorded book must match the attempt's book.
+        other = store.create_attempt("other-book", "sheets_write", state="APPLIED")
+        self.assertFalse(store.record_undo_snapshot(other, "book", payload))
+        self.assertIsNone(store.db.execute(
+            "SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=?", (other,)).fetchone())
+        # Unknown attempts fail through the foreign key, like pre-send values.
+        with self.assertRaises(sqlite3.IntegrityError):
+            store.record_undo_snapshot("att-missing", "book", payload)
+        # Manual deletion: True once, then the row is gone for good.
+        self.assertTrue(store.delete_undo_snapshot(attempt))
+        self.assertIsNone(store.undo_snapshot(attempt))
+        self.assertFalse(store.delete_undo_snapshot(attempt))
+        self.assertFalse(store.delete_undo_snapshot(""))
+        # Malformed shapes store nothing.
+        for bad in (
+            self.undo_payload(digest="not-a-digest"),
+            self.undo_payload(cells=[]),
+            self.undo_payload(cells=[[0, 0, 0, {"effectiveValue": {"stringValue": "x"}}]]),
+            self.undo_payload(cells=[[0, 0, 0, {}], [0, 0, 0, {}]]),
+            self.undo_payload(cells=[[-1, 0, 0, {}]]),
+            self.undo_payload(cells=[[0, 0, 0, {"numberValue": float("inf")}]]),
+            '{"v":1,"cells":[[0,0,0,{}]],"applied_digest":"' + "a" * 64 + '","extra":1}',
+            "not json",
+        ):
+            with self.subTest(bad=bad[:40]):
+                self.assertFalse(store.record_undo_snapshot(other, "other-book", bad))
+        self.assertIsNone(store.db.execute(
+            "SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=?", (other,)).fetchone())
+
+    def test_undo_snapshot_cell_and_byte_boundaries(self):
+        store = self.store()
+        attempt = store.create_attempt("book", "sheets_write", state="APPLIED")
+        at_cap = store.create_attempt("book", "sheets_write", state="APPLIED")
+        self.assertTrue(store.record_undo_snapshot(
+            at_cap, "book", self.undo_payload([[0, i, 0, {}] for i in range(access.UNDO_MAX_CELLS)])))
+        over_cells = store.create_attempt("book", "sheets_write", state="APPLIED")
+        self.assertFalse(store.record_undo_snapshot(
+            over_cells, "book", self.undo_payload([[0, i, 0, {}] for i in range(access.UNDO_MAX_CELLS + 1)])))
+        base = self.undo_payload([[0, 0, 0, {"stringValue": ""}]])
+        padding = access.UNDO_MAX_BYTES - len(base.encode("utf-8"))
+        exact = self.undo_payload([[0, 0, 0, {"stringValue": "a" * padding}]])
+        self.assertEqual(len(exact.encode("utf-8")), access.UNDO_MAX_BYTES)
+        self.assertTrue(store.record_undo_snapshot(attempt, "book", exact))
+        self.assertEqual(store.db.execute(
+            "SELECT size,cell_count FROM write_attempt_undo_snapshots WHERE attempt_id=?",
+            (attempt,)).fetchone(), (access.UNDO_MAX_BYTES, 1))
+        over_bytes = store.create_attempt("book", "sheets_write", state="APPLIED")
+        self.assertFalse(store.record_undo_snapshot(
+            over_bytes, "book", self.undo_payload([[0, 0, 0, {"stringValue": "a" * (padding + 1)}]])))
+        # The cap counts UTF-8 bytes, not characters.
+        multibyte = self.undo_payload([[0, 0, 0, {"stringValue": "あ" * 400_000}]])
+        self.assertLess(len(multibyte), access.UNDO_MAX_BYTES)
+        self.assertGreater(len(multibyte.encode("utf-8")), access.UNDO_MAX_BYTES)
+        self.assertFalse(store.record_undo_snapshot(over_bytes, "book", multibyte))
+        self.assertIsNone(store.db.execute(
+            "SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=?", (over_bytes,)).fetchone())
+
+    def test_undo_snapshot_expiry_on_reference_record_and_open(self):
+        store = self.store()
+        now = int(time.time())
+        payload = self.undo_payload()
+        expired = store.create_attempt("book", "sheets_write", state="APPLIED")
+        fresh = store.create_attempt("book", "sheets_write", state="APPLIED")
+        self.assertTrue(store.record_undo_snapshot(
+            expired, "book", payload, captured=now - access.UNDO_RETENTION_SECONDS - 5))
+        self.assertTrue(store.record_undo_snapshot(
+            fresh, "book", payload, captured=now - access.UNDO_RETENTION_SECONDS + 3600))
+        # Each record purges against its own captured time, so the expired
+        # row is still there; reading it deletes it on sight.
+        self.assertIsNone(store.undo_snapshot(expired))
+        self.assertIsNone(store.db.execute(
+            "SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=?", (expired,)).fetchone())
+        self.assertIsNotNone(store.undo_snapshot(fresh))
+        # A directly inserted expired row is purged by the next record...
+        stale = store.create_attempt("book", "sheets_write", state="APPLIED")
+        with store.db:
+            store.db.execute("INSERT INTO write_attempt_undo_snapshots VALUES(?,?,?,?,?,?)",
+                             (stale, "book", now - access.UNDO_RETENTION_SECONDS - 5,
+                              payload, len(payload.encode("utf-8")), 1))
+        another = store.create_attempt("book", "sheets_write", state="APPLIED")
+        self.assertTrue(store.record_undo_snapshot(another, "book", payload))
+        self.assertIsNone(store.db.execute(
+            "SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=?", (stale,)).fetchone())
+        store.db.close()
+        # ...and by reopening the database.
+        with closing(sqlite3.connect(self.path)) as db:
+            with db:
+                db.execute("INSERT INTO write_attempt_undo_snapshots VALUES(?,?,?,?,?,?)",
+                           (stale, "book", now - access.UNDO_RETENTION_SECONDS - 5,
+                            payload, len(payload.encode("utf-8")), 1))
+        reopened = self.store()
+        self.assertIsNone(reopened.db.execute(
+            "SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=?", (stale,)).fetchone())
+        self.assertIsNotNone(reopened.undo_snapshot(another))
+
+    def test_undo_snapshot_total_cap_evicts_oldest_first(self):
+        store = self.store()
+        base = self.undo_payload([[0, 0, 0, {"stringValue": ""}]])
+        padding = access.UNDO_MAX_BYTES - len(base.encode("utf-8"))
+        payload = self.undo_payload([[0, 0, 0, {"stringValue": "a" * padding}]])
+        self.assertEqual(len(payload.encode("utf-8")), access.UNDO_MAX_BYTES)
+        now = int(time.time())
+        count = access.UNDO_TOTAL_MAX_BYTES // access.UNDO_MAX_BYTES + 1
+        attempts = []
+        for index in range(count):
+            attempt = store.create_attempt("book", "sheets_write", state="APPLIED")
+            self.assertTrue(store.record_undo_snapshot(
+                attempt, "book", payload, captured=now - 1000 + index))
+            attempts.append(attempt)
+        present = [row[0] for row in store.db.execute(
+            "SELECT attempt_id FROM write_attempt_undo_snapshots ORDER BY captured ASC")]
+        self.assertEqual(present, attempts[1:])  # Only the oldest was evicted.
+        total, = store.db.execute(
+            "SELECT COALESCE(SUM(size),0) FROM write_attempt_undo_snapshots").fetchone()
+        self.assertLessEqual(total, access.UNDO_TOTAL_MAX_BYTES)
+        self.assertIsNone(store.undo_snapshot(attempts[0]))
+        self.assertIsNotNone(store.undo_snapshot(attempts[-1]))
+
+    def test_undo_snapshot_survives_reconnect_and_missing_table_is_recreated(self):
+        store = self.store()
+        attempt = store.create_attempt("book", "sheets_write", state="APPLIED")
+        self.assertTrue(store.record_undo_snapshot(attempt, "book", self.undo_payload()))
+        store.db.close()
+        reopened = self.store()
+        self.assertIsNotNone(reopened.undo_snapshot(attempt))
+        self.assertEqual(reopened.db.execute("PRAGMA user_version").fetchone(), (8,))
+        reopened.db.close()
+        # An existing v8 file without the auxiliary table gains it on open.
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("DROP TABLE write_attempt_undo_snapshots")
+        recreated = self.store()
+        self.assertEqual(recreated.db.execute("PRAGMA user_version").fetchone(), (8,))
+        self.assertEqual(recreated.db.execute(
+            "SELECT count(*) FROM write_attempt_undo_snapshots").fetchone(), (0,))
+        self.assertIsNone(recreated.undo_snapshot(attempt))
+        self.assertTrue(recreated.record_undo_snapshot(attempt, "book", self.undo_payload()))
+        self.assertIsNotNone(recreated.undo_snapshot(attempt))
+
+    def test_undo_snapshot_rollback_savepoint_and_caller_transaction(self):
+        store = self.store()
+        attempt = store.create_attempt("book", "sheets_write", state="APPLIED")
+        payload = self.undo_payload()
+        # A rolled-back caller transaction leaves no row behind...
+        with self.assertRaises(RuntimeError):
+            with store.db:
+                store.db.execute("BEGIN IMMEDIATE")
+                self.assertTrue(store.record_undo_snapshot(attempt, "book", payload))
+                raise RuntimeError("synthetic")
+        self.assertIsNone(store.undo_snapshot(attempt))
+        self.assertEqual(store.db.execute(
+            "SELECT count(*) FROM write_attempt_undo_snapshots").fetchone(), (0,))
+        # ...and a committed one persists without the API committing early.
+        with store.db:
+            store.db.execute("BEGIN IMMEDIATE")
+            self.assertTrue(store.record_undo_snapshot(attempt, "book", payload))
+            self.assertIsNotNone(store.undo_snapshot(attempt))
+            self.assertTrue(store.db.in_transaction)
+        self.assertIsNotNone(store.undo_snapshot(attempt))
+        # Deleting inside a rolled-back transaction restores the row.
+        with self.assertRaises(RuntimeError):
+            with store.db:
+                store.db.execute("BEGIN IMMEDIATE")
+                self.assertTrue(store.delete_undo_snapshot(attempt))
+                raise RuntimeError("synthetic")
+        self.assertIsNotNone(store.undo_snapshot(attempt))
+        # The savepoint pattern the send path uses: a failed insert (missing
+        # attempt) rolls back to the savepoint and the outer transaction,
+        # including a following valid record, still commits.
+        with store.db:
+            store.db.execute("BEGIN IMMEDIATE")
+            store.db.execute("SAVEPOINT undo_snapshot")
+            with self.assertRaises(sqlite3.IntegrityError):
+                store.record_undo_snapshot("att-missing", "book", payload)
+            store.db.execute("ROLLBACK TO undo_snapshot")
+            store.db.execute("RELEASE undo_snapshot")
+            self.assertTrue(store.record_undo_snapshot(attempt, "book", payload))
+        self.assertIsNotNone(store.undo_snapshot(attempt))
+
+    def test_undo_snapshot_expires_exactly_at_seven_days(self):
+        store = self.store()
+        payload = self.undo_payload()
+        retention = access.UNDO_RETENTION_SECONDS
+        captured = 1_700_000_000
+
+        def insert(attempt, at):
+            with store.db:
+                store.db.execute(
+                    "INSERT INTO write_attempt_undo_snapshots VALUES(?,?,?,?,?,?)",
+                    (attempt, "book", at, payload, len(payload.encode("utf-8")), 1))
+
+        def present(attempt):
+            return store.db.execute(
+                "SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=?",
+                (attempt,)).fetchone()
+
+        # One second before the seventh day: still returned and kept.
+        before = store.create_attempt("book", "sheets_write", state="APPLIED")
+        insert(before, captured)
+        with patch.object(access.time, "time", return_value=captured + retention - 1):
+            self.assertIsNotNone(store.undo_snapshot(before))
+        self.assertIsNotNone(present(before))
+        # Exactly at seven days: expired, deleted on reference, never returned.
+        with patch.object(access.time, "time", return_value=captured + retention):
+            self.assertIsNone(store.undo_snapshot(before))
+        self.assertIsNone(present(before))
+        # After seven days: same.
+        after = store.create_attempt("book", "sheets_write", state="APPLIED")
+        insert(after, captured)
+        with patch.object(access.time, "time", return_value=captured + retention + 1):
+            self.assertIsNone(store.undo_snapshot(after))
+        self.assertIsNone(present(after))
+        # Recording purges with the same boundary: kept one second before,
+        # purged at exactly seven days.
+        retained = store.create_attempt("book", "sheets_write", state="APPLIED")
+        insert(retained, captured)
+        keeper = store.create_attempt("book", "sheets_write", state="APPLIED")
+        self.assertTrue(store.record_undo_snapshot(
+            keeper, "book", payload, captured=captured + retention - 1))
+        self.assertIsNotNone(present(retained))
+        at_boundary = store.create_attempt("book", "sheets_write", state="APPLIED")
+        self.assertTrue(store.record_undo_snapshot(
+            at_boundary, "book", payload, captured=captured + retention))
+        self.assertIsNone(present(retained))
+
+    def test_undo_snapshot_expiry_delete_failure_propagates_and_never_returns_expired(self):
+        store = self.store()
+        payload = self.undo_payload()
+        retention = access.UNDO_RETENTION_SECONDS
+        captured = 1_700_000_000
+        attempt = store.create_attempt("book", "sheets_write", state="APPLIED")
+        with store.db:
+            store.db.execute(
+                "INSERT INTO write_attempt_undo_snapshots VALUES(?,?,?,?,?,?)",
+                (attempt, "book", captured, payload, len(payload.encode("utf-8")), 1))
+            store.db.execute(
+                "CREATE TRIGGER fail_undo_delete BEFORE DELETE "
+                "ON write_attempt_undo_snapshots "
+                "BEGIN SELECT RAISE(ABORT, 'synthetic delete failure'); END")
+        with patch.object(access.time, "time", return_value=captured + retention + 1):
+            with self.assertRaises(sqlite3.Error):
+                store.undo_snapshot(attempt)
+        # The failed deletion is not hidden behind a stale return value: the
+        # row is still there, and once deletes work again it expires.
+        self.assertIsNotNone(store.db.execute(
+            "SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=?",
+            (attempt,)).fetchone())
+        with store.db:
+            store.db.execute("DROP TRIGGER fail_undo_delete")
+        with patch.object(access.time, "time", return_value=captured + retention + 1):
+            self.assertIsNone(store.undo_snapshot(attempt))
+        self.assertIsNone(store.db.execute(
+            "SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=?",
+            (attempt,)).fetchone())
+
+    def test_undo_snapshot_rejects_multiple_value_types_but_allows_note(self):
+        store = self.store()
+        values = (
+            {"stringValue": "old"},
+            {"numberValue": 1},
+            {"boolValue": True},
+            {"formulaValue": "=A1"},
+        )
+        mixed = []
+        for index, left in enumerate(values):
+            for right in values[index + 1:]:
+                mixed.append({**left, **right})
+        mixed.append({**values[0], **values[1], **values[2], **values[3]})
+        attempt = store.create_attempt("book", "sheets_write", state="APPLIED")
+        for observed in mixed:
+            with self.subTest(observed=sorted(observed)):
+                self.assertFalse(store.record_undo_snapshot(
+                    attempt, "book", self.undo_payload([[0, 0, 0, observed]])))
+        self.assertIsNone(store.db.execute(
+            "SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=?",
+            (attempt,)).fetchone())
+        # A mixed row planted directly (older code) also reads as absent.
+        planted = store.create_attempt("book", "sheets_write", state="APPLIED")
+        planted_payload = self.undo_payload([[0, 0, 0, mixed[0]]])
+        with store.db:
+            store.db.execute(
+                "INSERT INTO write_attempt_undo_snapshots VALUES(?,?,?,?,?,?)",
+                (planted, "book", int(time.time()), planted_payload,
+                 len(planted_payload.encode("utf-8")), 1))
+        self.assertIsNone(store.undo_snapshot(planted))
+        # note may coexist with any single value type (and alone).
+        allowed = [dict(value, note="合成メモ") for value in values] + [{"note": "合成メモ"}]
+        for observed in allowed:
+            with self.subTest(observed=observed):
+                note_attempt = store.create_attempt("book", "sheets_write", state="APPLIED")
+                self.assertTrue(store.record_undo_snapshot(
+                    note_attempt, "book", self.undo_payload([[0, 0, 0, observed]])))
+                self.assertEqual(store.undo_snapshot(note_attempt)["cells"],
+                                 [[0, 0, 0, observed]])
+
     def test_store_rejects_symlink_and_hardlink_without_changing_targets(self):
         target = self.folder / "external.sqlite"
         target.write_bytes(b"keep")
@@ -155,7 +476,7 @@ class AccessTest(unittest.TestCase):
 
     def test_auxiliary_tables_join_the_schema_and_existing_v7_is_kept(self):
         auxiliary = ("write_vetoes", "write_veto_labels", "write_veto_members", "retry_attempts",
-                     "write_attempt_pre_values")
+                     "write_attempt_pre_values", "write_attempt_undo_snapshots")
         store = self.store()
         tables = {name for name, in store.db.execute(
             "SELECT name FROM sqlite_master WHERE type='table'")}

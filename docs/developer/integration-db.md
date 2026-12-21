@@ -1,6 +1,6 @@
 # 履歴DBの更新と復旧
 
-履歴，許可設定，変更の試行記録は `history.sqlite` に保存し，GASの版ごとの共有記録は `releases.sqlite` に保存する．`history.sqlite` の現行スキーマはv8である．空のDBだけを版付きスキーマで初期化する．既存のv8 DBでは，欠けた補助表（却下，再試行，送信前の値の表）だけを空で作成し，既存の行は書き換えない．旧形式（v5・v6・v7）のDBは変更せず，依頼を受け付ける前に移行を促して処理を止める．移行は [`scripts/migrate_history.py`](../../scripts/migrate_history.py) で一度だけ行う．
+履歴，許可設定，変更の試行記録は `history.sqlite` に保存し，GASの版ごとの共有記録は `releases.sqlite` に保存する．`history.sqlite` の現行スキーマはv8である．空のDBだけを版付きスキーマで初期化する．既存のv8 DBでは，欠けた補助表（却下，再試行，送信前の値，取り消し用データの表）だけを空で作成し，既存の行は書き換えない．旧形式（v5・v6・v7）のDBは変更せず，依頼を受け付ける前に移行を促して処理を止める．移行は [`scripts/migrate_history.py`](../../scripts/migrate_history.py) で一度だけ行う．
 
 ## 更新時の手順
 
@@ -49,7 +49,9 @@ uv run --locked --no-sync python scripts/migrate_history.py
 - 接続時（`access.Store.__init__`）に `PRAGMA foreign_keys = ON` を有効化する（`attempts(attempt_id)` への `REFERENCES` を宣言する `gas_candidate_intents`，`append_attempts`，`new_append_authorizations`，`publication_intents`，`attempt_reasons`，`attempt_stages`，`write_attempt_pre_values` の7テーブルに適用）．却下，再試行，送信前の値の補助表（`write_vetoes`，`write_veto_labels`，`write_veto_members`，`retry_attempts`，`write_attempt_pre_values`）は版付きスキーマに含まれ，接続時に `access.Store._ensure_auxiliary_tables()` が欠落分だけを作成する（既存v8への表追加であり，旧版DBには適用されない）．却下一覧・表示要約・解除（`list_vetoes`，`veto_labels`，`restore_veto`）もcoreのStoreが持つ．
 - `find_attempt` は同一秒の試行を安定して並べるため `ORDER BY created DESC, attempt_id DESC` で引く．SQLiteのビジー・ロック判定は拡張エラーコードを含め `exc.sqlite_errorcode & 0xFF` を `SQLITE_BUSY`・`SQLITE_LOCKED` と照合する．
 - 権限にはブックごとの版と全体版を持つ．保存時は読み取った両方の版を比較し，競合があれば草稿を保って保存を止める．期限が自然に切れた許可は，別項目の保存で延長・再付与されない．構造の自動承認する内容は `disclosure_prefs.auto_level` に保存し，その値がそのまま有効値になる．登録行を自動で取得するときのタブ名は専用設定を持たず，構造の取得が実効で「許可」かつ自動承認する内容が「シート名や文字も共有する」のときだけ本名を渡し，それ以外では仮名にする．手動セルの個人保存の既定は常に伏せる．自動承認する内容は，編集項目として明示したときだけ版比較の対象に含めて適用し，未編集のまま渡された値は適用しない．旧形式の記録は移行スクリプトが旧実効値をこの明示値へ固定し，旧「渡せる範囲の上限」の表と登録行専用のタブ名設定を捨て，移行済み標識（`compat_migrated_v1`）を置く．旧形式のDBは開く前に拒否する．
-- 試行記録にはID，提案参照，ブック，操作種別，選択件数，状態と安全な結果分類を保存する．セル値，数式，GAS本文，送信payloadは保存しない．例外は，送信直前に観測した書き込み対象セルの `userEnteredValue` であり，結果不明になった試行の照合専用に `write_attempt_pre_values` へ試行ごとに保存する（合計5,000セル・1試行あたり1MBまで）．結果が確定した試行ではそのトランザクション内で削除し，未解決の行も記録から90日で期限切れにするため，確定した試行のセル値は履歴DBに残らない．観測値が記録できない場合も送信は止めず，照合は従来の2値比較へ落とす．
+- 試行記録にはID，提案参照，ブック，操作種別，選択件数，状態と安全な結果分類を保存する．GAS本文と送信payloadは保存しない．変更前のセルの内容は，用途ごとに別の補助表で管理する．
+  - 結果不明の照合には，送信直前に観測した書き込み対象セルの `userEnteredValue` を `write_attempt_pre_values` に保存する（合計5,000セル・1試行あたり1MBまで）．結果の確定と同じトランザクションで削除し，未解決の行も記録から90日で期限切れにする．観測値が記録できない場合も送信は止めず，照合は従来の2値比較へ落とす．
+  - [取り消し用のデータ](../user/auto.md#取り消し用に残るデータ)は適用確定後も残る．バックアップにも変更前の値・数式・メモが平文で含まれ得る．DBを退避した後は，稼働中のDBから削除しても退避先には反映されない．
 - 送信済み効果と履歴の記録状態を分ける．送信後の中断や記録失敗は自動再送の許可にならない．管理画面の未解決一覧で照合する．
 - 追記の予約はブックと試行IDを照合する．同じ値の再入力を行う場合も，直前の適用済み試行に結び付いた人専用の明示操作を使う．
 - 配置記録の `PENDING` はファイルが可視になった可能性を含む．配置済みか判断できない場合は，再配置や記録の補修をせず，案件・対象・digest・共有した版を管理側で照合する．

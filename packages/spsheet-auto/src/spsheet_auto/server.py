@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import hmac
 import json
 import os
+import re
 import secrets
 import socket
 import sqlite3
@@ -37,7 +38,8 @@ def dispatch(request):
         raise ValueError
     ref, payload, text = request["request_ref"], request["payload"], request.get("text", False)
     if (request["schema"] != outcome.SCHEMA or type(text) is not bool or type(payload) is not dict
-            or payload.keys() not in ({"read", "args"}, {"write", "review", "project", "file"})):
+            or payload.keys() not in ({"read", "args"}, {"write", "review", "project", "file"},
+                                      {"undo_ref", "review", "project", "file"})):
         raise ValueError
     command = "read" if "read" in payload else "write"
     outcome.Outcome("invalid").project(command, ref)  # Validate before executing.
@@ -73,6 +75,15 @@ def _execute(payload, report):
         except (ValueError, TypeError, RecursionError, KeyError, OSError) as exc:
             raise _InvalidRequest from exc
         return access.run(lambda store: execution.execute(store, kind, args, report=collect), report=collect)
+    if "undo_ref" in payload:
+        # Only the original request reference crosses; the undo proposal and
+        # its recorded values are built and reviewed on this side.
+        ref = payload["undo_ref"]
+        if (payload["review"] is not True or payload["project"] is not None
+                or payload["file"] is not None or not isinstance(ref, str)
+                or not re.fullmatch(r"R-[0-9a-f]{32}", ref)):
+            raise _InvalidRequest
+        return cli.execute_undo_local(request_ref=ref, report=collect)
     try:
         project = payload["project"]
         if project is not None:

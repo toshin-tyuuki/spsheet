@@ -161,13 +161,19 @@ def submit(request, *, proposals=()):
                         or result.get("schema") != outcome.SCHEMA):
                     raise ValueError
                 write = request.get("write", {})
-                operation_count = len(write.get("changes", write.get("edits", [])))
-                message_targets = operation_count if "write" in request else len(proposals)
+                # An undo request carries no proposal: its operation count
+                # is known only on the receiver side, so feedback targets
+                # cannot be bounded here.
+                operation_count = None if "undo_ref" in request else len(
+                    write.get("changes", write.get("edits", [])))
+                message_targets = operation_count if "write" in request or "undo_ref" in request \
+                    else len(proposals)
                 feedback_items = result.get("feedback")
                 if "feedback" in result:
                     try:
                         feedback.validate(feedback_items)
-                        if any(item["target"] > message_targets for item in feedback_items):
+                        if message_targets is not None and any(
+                                item["target"] > message_targets for item in feedback_items):
                             raise ValueError
                     except (ValueError, TypeError) as exc:
                         from . import access
@@ -184,7 +190,9 @@ def submit(request, *, proposals=()):
                                         feedback=feedback_items, denied_ops=result.get("denied_ops"),
                                         skipped_cells=result.get("skipped_cells"), applied_ops=result.get("applied_ops"))
                 if (result.get("safe_next") == "correct_arguments"
-                        or ((value.applied_ops or value.denied_ops) and value.proposed_count != operation_count)):
+                        or (operation_count is not None
+                            and (value.applied_ops or value.denied_ops)
+                            and value.proposed_count != operation_count)):
                     raise ValueError
                 if value.denied_cells or value.skipped_cells:
                     if request.get("read") not in ("cells", "header"):

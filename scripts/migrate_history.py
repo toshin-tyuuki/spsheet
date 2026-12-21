@@ -35,7 +35,7 @@ from spsheet_core import access
 
 POST_V5_TABLES = frozenset({"write_vetoes", "write_veto_members", "write_veto_labels",
                             "write_attempt_pre_values"})
-MIGRATED_MARKER = "compat_migrated_v1"
+MIGRATED_MARKER = access.MIGRATED_MARKER
 PROJECT_ID_FILE = ".spsheet-project-id"
 _READ_LABELS = frozenset(access.Store.READ_VETOES.values())
 _PROJECT_ID = re.compile(r"project-[0-9A-Za-z]+")
@@ -159,7 +159,7 @@ def validate_semantics(db, version):
 
 
 def _is_legacy_sheets_veto(digest, label):
-    """Mirror of the deleted body check: a memberless pre-members Sheets fingerprint."""
+    """Mirror of ``access._is_legacy_veto``: a memberless pre-members Sheets fingerprint."""
     if not re.fullmatch(r"[0-9a-f]{64}", digest or ""):
         return False
     if label in _READ_LABELS:

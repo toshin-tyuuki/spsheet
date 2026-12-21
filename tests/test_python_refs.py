@@ -551,6 +551,112 @@ ws.update('A2', [['x']])
                          [("Roster", "Roster!A1", True), (None, None, False),
                           (None, None, True), ("Roster", "Roster!B1", True)])
 
+    def test_reverse_client_alias_chain_resolves_last_name(self):
+        lines = ["import gspread", "gc = gspread.authorize(creds)", "c0 = gc"]
+        lines += [f"c{i} = c{i - 1}" for i in range(120, 0, -1)]
+        lines.append("c120.open('Title')")
+        refs = by_method(analyze("\n".join(lines)), "open")
+        self.assertEqual([r["book_title"] for r in refs], ["Title"])
+
+    def test_reverse_worksheet_alias_chain_keeps_book_and_tab(self):
+        lines = ["wb = gc.open_by_key('syntheticbook1234567890')",
+                 "ws0 = wb.worksheet('Roster')"]
+        lines += [f"ws{i} = ws{i - 1}" for i in range(120, 0, -1)]
+        lines.append("ws120.get_all_values()")
+        lines.append("ws120.get('A1')")
+        refs = analyze("\n".join(lines))
+        self.assertEqual([(r["book"], r["tab"]) for r in
+                          by_method(refs, "get_all_values")],
+                         [("syntheticbook1234567890", "Roster")])
+        self.assertEqual([(r["book"], r["tab"], r["range"]) for r in
+                          by_method(refs, "get")],
+                         [("syntheticbook1234567890", "Roster", "A1")])
+
+    def test_alias_cycles_stay_unresolved_without_a_base(self):
+        clients = by_method(analyze("a = b\nb = a\na.open('T')\nb.open('T2')"), "open")
+        self.assertEqual(clients, [])
+        sheets = by_method(analyze("sa = sb\nsb = sa\nsa.get_all_values()"),
+                           "get_all_values")
+        self.assertEqual([(r["book"], r["tab"], r["resolved"]) for r in sheets],
+                         [(None, None, False)])
+
+    def test_alias_cycle_with_a_base_resolves_through_the_cycle(self):
+        clients = by_method(analyze(
+            "import gspread\n"
+            "a = b\n"
+            "b = a\n"
+            "a = gspread.authorize(creds)\n"
+            "a.open('T')\n"
+            "b.open('T2')\n"), "open")
+        self.assertEqual([r["book_title"] for r in clients], ["T", "T2"])
+        sheets = by_method(analyze(
+            "wb = gc.open_by_key('syntheticbook1234567890')\n"
+            "sa = sb\n"
+            "sb = wb.worksheet('Roster')\n"
+            "sa.get_all_values()\n"), "get_all_values")
+        self.assertEqual([(r["book"], r["tab"]) for r in sheets],
+                         [("syntheticbook1234567890", "Roster")])
+
+    def test_intermediate_binding_from_two_step_resolution_is_kept(self):
+        # d's two book bindings arrive on either side of a's assignment in
+        # successive passes, so a keeps both the intermediate single-book
+        # tuple and the final book-less tuple and stays ambiguous, exactly
+        # as repeated full passes leave it.
+        source = (
+            "d = e\n"
+            "a = d.worksheet('S')\n"
+            "d = f\n"
+            "e = gc.open_by_key('syntheticbook1234567890')\n"
+            "f = gc.open_by_key('syntheticbook1234567891')\n"
+            "a.get_all_values()\n"
+            "a.get('A1')\n"
+        )
+        refs = analyze(source)
+        self.assertEqual([(r["book"], r["tab"]) for r in
+                          by_method(refs, "get_all_values")],
+                         [(None, None)])
+        self.assertEqual(by_method(refs, "get"), [])
+
+    def test_conflicting_books_around_worksheet_assignment_stay_ambiguous(self):
+        source = (
+            "wb = gc.open_by_key('syntheticbook1234567890')\n"
+            "ws = wb.worksheet('Roster')\n"
+            "wb = gc.open_by_key('syntheticbook1234567891')\n"
+            "ws.get_all_values()\n"
+        )
+        refs = by_method(analyze(source), "get_all_values")
+        self.assertEqual([(r["book"], r["tab"]) for r in refs], [(None, None)])
+
+    def test_reverse_environment_alias_chain_keeps_env_name(self):
+        lines = ["import os", "e0 = os.getenv('BOOK_ID')"]
+        lines += [f"e{i} = e{i - 1}" for i in range(80, 0, -1)]
+        lines.append("gc.open_by_key(e80)")
+        refs = by_method(analyze("\n".join(lines)), "open_by_key")
+        self.assertEqual([(r["book"], r["env_names"]) for r in refs],
+                         [(None, ["BOOK_ID"])])
+
+    def test_shadowed_client_parameter_blocks_aliases_in_worklist(self):
+        source = (
+            "import gspread\n"
+            "def helper(gc):\n"
+            "    gc = gspread.authorize(creds)\n"
+            "    other = gc\n"
+            "    other.open('T')\n"
+            "    gc.open('T2')\n"
+        )
+        self.assertEqual(by_method(analyze(source), "open"), [])
+
+    def test_assignments_in_another_scope_still_bind_by_name(self):
+        source = (
+            "def helper():\n"
+            "    wb = gc.open_by_key('syntheticbook1234567890')\n"
+            "    ws = wb.worksheet('Roster')\n"
+            "ws.get_all_values()\n"
+        )
+        refs = by_method(analyze(source), "get_all_values")
+        self.assertEqual([(r["book"], r["tab"]) for r in refs],
+                         [("syntheticbook1234567890", "Roster")])
+
     def test_deep_attribute_chain_does_not_recurse(self):
         source = "x" + ".a" * 3000 + ".get('A1')"
         self.assertIsInstance(analyze(source), list)

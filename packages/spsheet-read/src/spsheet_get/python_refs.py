@@ -34,7 +34,9 @@ gspread client, so file and database calls are not mistaken for Sheets calls.
 from __future__ import annotations
 
 import ast
+import heapq
 import re
+from collections import deque
 
 from spsheet_core import unquote_sheet
 
@@ -410,32 +412,91 @@ class _Analyzer:
                 poisoned.update(t.id for t in node.targets if isinstance(t, ast.Name))
         # Fixpoint: a chain may go through a name bound later in the file.
         # Any other assignment to a name poisons its earlier chain binding,
-        # so a reassignment never leaves a stale binding behind.
+        # so a reassignment never leaves a stale binding behind. Assignments
+        # are re-evaluated in passes in file order, but only when a name in
+        # the right-hand side gained a binding since the last evaluation:
+        # chain() reads bindings only through those names, so an unchanged
+        # right-hand side would give the same result as before. A gain from
+        # assignment i schedules later assignments in the same pass and
+        # earlier ones in the next pass, matching repeated full passes and
+        # the intermediate bindings they observe.
+        eligible = [not _SENSITIVE.search(name) and name not in self.shadowed
+                    for name, _value in assignments]
+        deps_of = []
+        dependents = {}
+        for index, ((_name, value), ok) in enumerate(zip(assignments, eligible)):
+            if isinstance(value, ast.Name):
+                deps = (value.id,)
+            else:
+                deps = tuple({child.id for child in _inorder(value)
+                              if isinstance(child, ast.Name)})
+            deps_of.append(deps)
+            if ok:
+                for dep in deps:
+                    dependents.setdefault(dep, []).append(index)
         known = {}
         self.bindings = known
-        changed = True
-        while changed:
-            changed = False
-            for name, value in assignments:
-                if _SENSITIVE.search(name) or name in self.shadowed:
-                    continue
-                book, tab, kind, created = self.chain(value)
-                if kind is not None and (book, tab, kind, created) not in known.setdefault(name, set()):
-                    known[name].add((book, tab, kind, created))
-                    changed = True
+        versions = {}
+        seen = [None] * len(assignments)
+
+        def snapshot(index):
+            return tuple(versions.get(dep, 0) for dep in deps_of[index])
+
+        pending = [(1, index) for index, ok in enumerate(eligible) if ok]
+        heapq.heapify(pending)
+        scheduled = set(pending)
+        while pending:
+            pass_no, index = heapq.heappop(pending)
+            scheduled.discard((pass_no, index))
+            current = snapshot(index)
+            if seen[index] == current:
+                continue
+            seen[index] = current
+            name, value = assignments[index]
+            book, tab, kind, created = self.chain(value)
+            if kind is None:
+                continue
+            entry = (book, tab, kind, created)
+            bound = known.setdefault(name, set())
+            if entry in bound:
+                continue
+            bound.add(entry)
+            versions[name] = versions.get(name, 0) + 1
+            for dependent in dependents.get(name, ()):
+                when = ((pass_no, dependent) if dependent > index
+                        else (pass_no + 1, dependent))
+                if when not in scheduled:
+                    scheduled.add(when)
+                    heapq.heappush(pending, when)
         # Poisoning propagates: an alias of a poisoned name loses its chain
-        # once the poisoned binding is filtered out.
-        while True:
-            self.bindings = {name: values for name, values in known.items()
-                             if name not in poisoned}
-            new = {name for name, value in assignments
-                   if _SENSITIVE.search(name) or name in self.shadowed
-                   or self.chain(value)[2] is None}
-            if new <= poisoned:
-                break
-            poisoned.update(new)
-        self.bindings = {name: values for name, values in known.items()
-                         if name not in poisoned}
+        # once the poisoned binding is filtered out. Bindings only shrink
+        # here, so a chain that loses its kind stays lost; re-check only
+        # assignments whose right-hand side mentions a newly poisoned name.
+        working = {name: values for name, values in known.items()
+                   if name not in poisoned}
+        self.bindings = working
+        bad = [False] * len(assignments)
+        newly = deque()
+        for index, (name, value) in enumerate(assignments):
+            if not eligible[index] or self.chain(value)[2] is None:
+                bad[index] = True
+                if name not in poisoned:
+                    poisoned.add(name)
+                    working.pop(name, None)
+                    newly.append(name)
+        while newly:
+            for index in dependents.get(newly.popleft(), ()):
+                if bad[index]:
+                    continue
+                name, value = assignments[index]
+                if self.chain(value)[2] is not None:
+                    continue
+                bad[index] = True
+                if name not in poisoned:
+                    poisoned.add(name)
+                    working.pop(name, None)
+                    newly.append(name)
+        self.bindings = working
 
     def _gspread_aliases(self):
         """Module names and constructor names bound to gspread in this file."""
@@ -504,24 +565,55 @@ class _Analyzer:
                     assignments.append((key, value))
         # Fixpoint for client aliases (``other = gc``); any assignment of a
         # non-client value poisons the name or attribute for good.
+        # _is_client_expr reads `known` only for a plain name or attribute
+        # right-hand side, so each assignment has at most one such
+        # dependency; call right-hand sides are decided statically.
+        dep_of = []
+        dependents = {}
+        for index, (_key, value) in enumerate(assignments):
+            if isinstance(value, ast.Name):
+                dep = ("name", value.id)
+            elif isinstance(value, ast.Attribute):
+                dep = ("attr", self._dotted(value))
+            else:
+                dep = None
+            dep_of.append(dep)
+            if dep is not None:
+                dependents.setdefault(dep, []).append(index)
         known = set()
-        changed = True
-        while changed:
-            changed = False
-            for key, value in assignments:
-                if key in known or (key[0] == "name" and key[1] in self.shadowed):
+        queue = deque(index for index, dep in enumerate(dep_of) if dep is None)
+        while queue:
+            key, value = assignments[queue.popleft()]
+            if key in known or (key[0] == "name" and key[1] in self.shadowed):
+                continue
+            if self._is_client_expr(value, known):
+                known.add(key)
+                queue.extend(dependents.get(key, ()))
+        # Poisoning propagates to aliases of a poisoned client. Effective
+        # clients only shrink here, so an assignment that stops looking
+        # like a client stays that way; re-check only its dependents.
+        effective = known - poisoned
+        bad = [False] * len(assignments)
+        newly = deque()
+        for index, (key, value) in enumerate(assignments):
+            if not self._is_client_expr(value, effective):
+                bad[index] = True
+                if key not in poisoned:
+                    poisoned.add(key)
+                    effective.discard(key)
+                    newly.append(key)
+        while newly:
+            for index in dependents.get(newly.popleft(), ()):
+                if bad[index]:
                     continue
-                if self._is_client_expr(value, known):
-                    known.add(key)
-                    changed = True
-        # Poisoning propagates to aliases of a poisoned client.
-        while True:
-            effective = known - poisoned
-            new = {key for key, value in assignments
-                   if not self._is_client_expr(value, effective)}
-            if new <= poisoned:
-                break
-            poisoned.update(new)
+                key, value = assignments[index]
+                if self._is_client_expr(value, effective):
+                    continue
+                bad[index] = True
+                if key not in poisoned:
+                    poisoned.add(key)
+                    effective.discard(key)
+                    newly.append(key)
         for kind, ident in known - poisoned:
             if kind == "name":
                 if ident not in self.shadowed:
@@ -581,19 +673,31 @@ class _Analyzer:
                 continue
             refs = {child.id for child in _inorder(value) if isinstance(child, ast.Name)}
             facts.append((names, self._direct_env_names(value), refs))
-        changed = True
-        while changed:
-            changed = False
-            for names, direct, refs in facts:
-                found = set(direct)
-                for ref in refs:
-                    found.update(self.env_taint.get(ref, ()))
-                if not found:
+        # Taint only grows, so a fact needs re-checking only when a name
+        # it references gains taint (or it reads the environment itself).
+        dependents = {}
+        for index, (_names, _direct, refs) in enumerate(facts):
+            for ref in refs:
+                dependents.setdefault(ref, []).append(index)
+        queue = deque(index for index, (_n, direct, _r) in enumerate(facts) if direct)
+        queued = set(queue)
+        while queue:
+            index = queue.popleft()
+            queued.discard(index)
+            names, direct, refs = facts[index]
+            found = set(direct)
+            for ref in refs:
+                found.update(self.env_taint.get(ref, ()))
+            if not found:
+                continue
+            for name in names:
+                if found <= self.env_taint.get(name, set()):
                     continue
-                for name in names:
-                    if not found <= self.env_taint.get(name, set()):
-                        self.env_taint.setdefault(name, set()).update(found)
-                        changed = True
+                self.env_taint.setdefault(name, set()).update(found)
+                for dependent in dependents.get(name, ()):
+                    if dependent not in queued:
+                        queued.add(dependent)
+                        queue.append(dependent)
 
     def _direct_env_names(self, node):
         found = set()

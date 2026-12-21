@@ -317,17 +317,13 @@ def project_pseudonym_status(project_name):
         return {"state": "none", "slots": 0, "entries": 0, "message": "案件を選んでください．"}
     try:
         root = projects.project(project_name)
-        marker = projects.direct(root / ".spsheet-project-id")
-        if not marker.exists():
+        try:
+            identity = projects.read_project_id(root)
+        except FileNotFoundError:
             return {
                 "state": "missing", "slots": 0, "entries": 0,
                 "message": "状態：仮名生成情報はまだありません（取り込みできます）．",
             }
-        if marker.stat().st_nlink != 1:
-            raise ValueError("hardlink")
-        identity = marker.read_text(encoding="ascii").strip()
-        if not identity.startswith("project-") or not identity[8:].isalnum():
-            raise ValueError("format")
     except (OSError, ValueError):
         return {
             "state": "unknown", "slots": 0, "entries": 0,

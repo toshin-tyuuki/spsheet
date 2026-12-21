@@ -66,6 +66,23 @@ def _valid_project_id(identity):
     return identity.startswith("project-") and identity[8:].isalnum()
 
 
+def read_project_id(root):
+    """Read the existing marker ID under *root* without creating anything.
+
+    Raises FileNotFoundError when the marker is absent, and ValueError for a
+    linked or hardlinked marker or a malformed ID.
+    """
+    marker = direct(Path(root) / PROJECT_ID_FILE)
+    if not marker.exists():
+        raise FileNotFoundError(marker)
+    if marker.stat().st_nlink != 1:
+        raise ValueError("案件IDにハードリンクは使えません．")
+    identity = marker.read_text(encoding="ascii").strip()
+    if not _valid_project_id(identity):
+        raise ValueError("案件IDファイルの形式が正しくありません．")
+    return identity
+
+
 def project_id(project_folder, *, create=True, missing_message="案件IDがありません．"):
     """The stable, non-secret ID kept in the project folder's marker file.
 
@@ -76,14 +93,10 @@ def project_id(project_folder, *, create=True, missing_message="案件IDがあ�
     root = project(project_folder.name)
     marker = direct(root / PROJECT_ID_FILE)
     if not create:
-        if marker.exists():
-            if marker.stat().st_nlink != 1:
-                raise ValueError("案件IDにハードリンクは使えません．")
-            identity = marker.read_text(encoding="ascii").strip()
-            if not _valid_project_id(identity):
-                raise ValueError("案件IDファイルの形式が正しくありません．")
-            return identity
-        raise ValueError(missing_message)
+        try:
+            return read_project_id(root)
+        except FileNotFoundError:
+            raise ValueError(missing_message) from None
     if marker.exists() and marker.stat().st_nlink != 1:
         raise ValueError("案件IDにハードリンクは使えません．")
     try:

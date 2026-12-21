@@ -1,6 +1,7 @@
 """Offline planning and preview, checked execution and manual application."""
 import argparse
 import gc
+import re
 from dataclasses import asdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
@@ -9,7 +10,7 @@ import sys
 import sqlite3
 
 from spsheet_core import access, google, outcome as results, projects
-from . import gas
+from . import gas, undo_flow
 from .approval import backup_sources
 from .gas import GasPlan
 from .changes import ChangePlan, ReviewError, ReviewRow, approval_groups, default_choices, destructive, load_plan
@@ -558,9 +559,12 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
             session.stage = "prepare"
         try:
             if session and session.reviewed is not None and session.reviewed_plan is chosen:
-                current.observed(0, session.reviewed)  # the observation that made auto-approval ineligible
+                initial = session.reviewed  # the observation that made auto-approval ineligible
             else:
-                current.observed(0, target(http, chosen))
+                initial = target(http, chosen)
+            if session is not None and getattr(session, "undo_prior", None):
+                session.undo_check(initial)
+            current.observed(0, initial)
         except Exception as exc:
             if not choosable:
                 raise  # nothing to deselect: stop as before, with the engine's reason
@@ -687,6 +691,11 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
             permit_note.pack(anchor="w")
             ui.wrap_to(permit_note, warn_anchor, 24)
             ui.tooltip(permit_note, duplicate_append_tooltip(duplicate_state, duplicate_created, latest_id))
+    if session is not None and getattr(session, "undo_prior", None):
+        undo_notice = ttk.Label(warn_anchor, text=undo_flow.UNDO_NOTICE,
+                                wraplength=760, style="WarnStrong.TLabel", justify="left")
+        undo_notice.pack(anchor="w")
+        ui.wrap_to(undo_notice, warn_anchor, 24)
     rejected_groups = set()
     if choosable:
         picker = ttk.Frame(body)
@@ -1049,6 +1058,11 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
             reviewed, error = None, exc
             if not isinstance(exc, ReviewError):
                 access.record_error(exc)
+        if error is None and session is not None and getattr(session, "undo_prior", None):
+            try:
+                session.undo_check(reviewed)
+            except ReviewError as exc:
+                reviewed, error = None, exc
         if not current.observed(generation, reviewed, error) and current.waiting():
             read_latest()
         show()
@@ -1231,7 +1245,9 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
                               impact_ticket=impact_ticket,
                               append_permission=append_permission,
                               before_send=session.before_send if session else None,
-                              on_approval=session.on_approval if session else None)
+                              on_approval=session.on_approval if session else None,
+                              undo_check=session.undo_check if session is not None
+                              and getattr(session, "undo_prior", None) else None)
         schedule_poll(pending, finish)
 
     def settle():
@@ -1337,6 +1353,37 @@ def send(proposal, *, require_review=False, project=None, retry=False, path=None
     return execute_local(proposal, require_review=require_review, project=project, retry=retry, file=file)
 
 
+def send_undo(request_ref):
+    """Ask for the undo of one applied trial by its request reference only."""
+    from spsheet_core import receiver
+
+    if receiver.enabled():
+        return receiver.submit({"undo_ref": request_ref, "review": True,
+                                "project": None, "file": None})
+    return execute_undo_local(request_ref=request_ref)
+
+
+def execute_undo_local(request_ref=None, attempt_id=None, *, project=None, report=print):
+    """Run one undo locally (direct terminal or the receiver side)."""
+    from . import engine
+
+    def execute(store):
+        outcome = undo_flow.process_undo(store, google.writer, request_ref=request_ref,
+                                         attempt_id=attempt_id, project=project)
+        message = f"結果　{outcome.message}"
+        if outcome.reason:
+            message += f"　理由: {results.REASONS[outcome.reason]}"
+        if outcome.stage:
+            message += f"　段階: {results.STAGES[outcome.stage]}"
+        try:
+            report(message)
+        except Exception as exc:
+            access.record_error(exc, stage="execute")
+        return outcome
+
+    return access.run(execute, store_class=engine.Store, report=report)
+
+
 def execute_local(proposal, *, require_review, project, report=print, retry=False, file=None):
     from . import engine
 
@@ -1388,6 +1435,7 @@ def _plan_argparse_hint(error):
         ("-o/--output", "提案の保存先を -o/--output で指定してください．"),
         ("--send-for-review", "--send と --send-for-review は同時に指定できません．"),
         ("--send", "--send と --send-for-review は同時に指定できません．"),
+        ("--request-undo", "取り消しは --request-undo だけを指定してください．"),
         ("--project", "--project の案件名を確認してください．"),
         ("--changes", "--changes に下書きJSONファイルを指定してください．"),
         ("unrecognized arguments", "plan で使えない引数が指定されています．--help で引数を確認してください．"),
@@ -1424,9 +1472,12 @@ def _main(argv, *, expected_ref=None):
     delivery = plan.add_mutually_exclusive_group()
     delivery.add_argument("--send", action="store_true", help="許可設定に従って変更案を適用する")
     delivery.add_argument("--send-for-review", action="store_true", help="許可済みの変更も，今回は人の確認を経て適用する")
-    plan.description = "--changes と -o が必須です．GASの変更案には --project も必要です．"
-    plan.add_argument("--changes", required=True, help="Sheets または GAS の変更案を記述したJSONファイル．既存タブの固定範囲・表示・タブ色には sheet_id:番号 を使えます．checks には照合専用の範囲を指定します")
-    plan.add_argument("-o", "--output", required=True,
+    plan.description = ("通常の提案では --changes と -o が必須です．GASの変更案には --project も必要です．"
+                        "取り消しは --request-undo だけを指定します．")
+    plan.add_argument("--request-undo",
+                      help="取り消す適用済み変更の依頼番号（R-…）．通常の提案作成とは排他です")
+    plan.add_argument("--changes", help="Sheets または GAS の変更案を記述したJSONファイル．既存タブの固定範囲・表示・タブ色には sheet_id:番号 を使えます．checks には照合専用の範囲を指定します")
+    plan.add_argument("-o", "--output",
                       help="保存する提案ファイル名（既存ファイルは上書きしない）")
     commands.add_parser("review", help="提案だけをオフラインで確認").add_argument(
         "file", type=Path, help="提案ファイル")
@@ -1461,11 +1512,30 @@ def _main(argv, *, expected_ref=None):
     try:
         if command == "plan":
             args.pop("result_format")
+            request_undo = args.pop("request_undo")
             path = args.pop("output")
             require_review = args.pop("send_for_review")
             sending = args.pop("send") or require_review
             source = args.pop("changes")
             project = args.pop("project")
+            if request_undo is not None:
+                if source is not None or path is not None or sending or project is not None:
+                    return plan_invalid(
+                        "--request-undo は通常の提案作成と同時に指定できません．",
+                        "取り消しは --request-undo だけを指定してください．")
+                if not re.fullmatch(r"R-[0-9a-f]{32}", request_undo):
+                    return plan_invalid(
+                        "依頼番号を確認してください．",
+                        "取り消す変更の依頼番号を --request-undo で指定してください．")
+                return send_undo(request_undo)
+            if source is None or path is None:
+                if path is None:
+                    return plan_invalid(
+                        "提案の保存先を -o/--output で指定してください．",
+                        "提案の保存先を -o/--output で指定してください．")
+                return plan_invalid(
+                    "--changes に下書きJSONファイルを指定してください．",
+                    "--changes に下書きJSONファイルを指定してください．")
             try:
                 if project:
                     path = projects.json_path(project, "changes", path)

@@ -13,6 +13,7 @@ from spsheet_core import outcome
 from . import sheet_review
 from .changes import (ChangePlan, OPERATIONS, ReviewError, SendRejected, approval_groups,
                       destructive, entered)
+from .undo import build_undo_payload, check_undo_conflicts
 from .plan import proposal_fields
 
 
@@ -196,6 +197,21 @@ def _pre_send_payload(plan, reviewed):
         return text if len(text.encode("utf-8")) <= access.PRE_SEND_MAX_BYTES else None
     except Exception:
         return None
+
+
+def _undo_snapshot_payload(plan, reviewed):
+    """Undo payload text for one selected trial, or None when out of scope.
+
+    Any partially excluded cell puts the whole trial out of scope: no
+    snapshot is recorded, so there is nothing to undo later.
+    """
+    try:
+        built = build_undo_payload(plan, reviewed)
+    except Exception:
+        return None
+    if built.payload is None or built.excluded:
+        return None
+    return built.payload
 
 
 def classify(plan, managed):
@@ -605,6 +621,7 @@ class Store(access.Store):
                     raise sqlite3.DatabaseError("受付状態を確定できません．")
                 self.release_append_reservation(attempt_id)
                 self.delete_pre_send_values(attempt_id)
+                self._settle_undo_snapshot(attempt_id, delete_prior=applied, delete_own=not applied)
                 if not applied:
                     # A retry also owns the original job. Only a partial selection has no job.
                     partial = self.db.execute(
@@ -617,9 +634,57 @@ class Store(access.Store):
             access.record_error(exc)
             return False
 
+    def _ensure_undo_links(self):
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS write_undo_links ("
+            "prior_attempt_id TEXT NOT NULL, undo_attempt_id TEXT PRIMARY KEY, "
+            "created INTEGER NOT NULL)")
+
+    def record_undo_link(self, prior_attempt_id, undo_attempt_id):
+        """Link one undo attempt to the applied trial it restores."""
+        if not isinstance(prior_attempt_id, str) or not prior_attempt_id \
+                or not isinstance(undo_attempt_id, str) or not undo_attempt_id:
+            return False
+        with self.db:
+            self._ensure_undo_links()
+            self.db.execute("INSERT OR REPLACE INTO write_undo_links VALUES(?,?,?)",
+                            (prior_attempt_id, undo_attempt_id, int(time.time())))
+        return True
+
+    def undo_prior_for(self, attempt_id):
+        """The applied trial an undo attempt restores, or None."""
+        if not isinstance(attempt_id, str) or not attempt_id:
+            return None
+        from contextlib import nullcontext
+        with nullcontext() if self.db.in_transaction else self.db:
+            self._ensure_undo_links()
+            row = self.db.execute(
+                "SELECT prior_attempt_id FROM write_undo_links WHERE undo_attempt_id=?",
+                (attempt_id,)).fetchone()
+        return row[0] if row else None
+
+    def _settle_undo_snapshot(self, attempt_id, *, delete_prior, delete_own):
+        """Apply the settlement deletion rule inside the caller's transaction.
+
+        An undo attempt deletes the prior trial's snapshot only when the
+        undo itself is confirmed applied. A normal attempt deletes its own
+        snapshot when a refusal or a not-applied verdict settles it; an
+        applied normal trial keeps its snapshot for a later undo. A
+        declined or still-unknown attempt deletes nothing.
+        """
+        self._ensure_undo_links()
+        row = self.db.execute(
+            "SELECT prior_attempt_id FROM write_undo_links WHERE undo_attempt_id=?",
+            (attempt_id,)).fetchone()
+        if row:
+            if delete_prior:
+                self.delete_undo_snapshot(row[0])
+        elif delete_own:
+            self.delete_undo_snapshot(attempt_id)
+
     def start_send(self, digest, plan, *, attempt_id, automatic=False, retry_of=None,
                    total_count=None, policy_snapshot=None, authorized_prior=None, backup=False,
-                   pre_send_values=None):
+                   pre_send_values=None, undo_snapshot=None):
         # Plan-closed work (formula analysis, groups, append keys) runs here,
         # before the transaction. Inside BEGIN IMMEDIATE only SQL rechecks run:
         # policy revisions, veto rows and reservation ownership are re-read
@@ -696,6 +761,16 @@ class Store(access.Store):
                 except sqlite3.Error:
                     self.db.execute("ROLLBACK TO pre_send_values")
                 self.db.execute("RELEASE pre_send_values")
+            if undo_snapshot is not None:
+                # Same evidence rule as pre-send values: a failed save rolls
+                # back to the savepoint and the send proceeds without an
+                # undo record, rather than blocking an approved change.
+                self.db.execute("SAVEPOINT undo_snapshot")
+                try:
+                    self.record_undo_snapshot(attempt_id, plan.spreadsheet_id, undo_snapshot)
+                except sqlite3.Error:
+                    self.db.execute("ROLLBACK TO undo_snapshot")
+                self.db.execute("RELEASE undo_snapshot")
 
     def rejected(self, digest, plan, retry_of, attempt_id):
         """Close a send that Sheets refused. Nothing was applied, so the selection may be retried."""
@@ -715,6 +790,7 @@ class Store(access.Store):
                 raise sqlite3.DatabaseError("拒否された依頼の状態を確認できません．")
             self.release_append_reservation(attempt_id)
             self.delete_pre_send_values(attempt_id)
+            self._settle_undo_snapshot(attempt_id, delete_prior=False, delete_own=True)
 
     def sent(self, digest, plan, reviewed, gid, status, attempt_id):
         book = plan.spreadsheet_id
@@ -735,6 +811,7 @@ class Store(access.Store):
                 raise sqlite3.DatabaseError("依頼の記録を確定できません．")
             self.release_append_reservation(attempt_id)
             self.delete_pre_send_values(attempt_id)
+            self._settle_undo_snapshot(attempt_id, delete_prior=True, delete_own=False)
 
     def mark_unrecorded(self, digest, attempt_id, *, applied):
         """Persist a known ACK or refusal without reclassifying it as an unknown send."""
@@ -752,6 +829,7 @@ class Store(access.Store):
             if not self.db.execute("UPDATE jobs SET status=? WHERE digest=?", (status, digest)).rowcount:
                 raise sqlite3.DatabaseError("受付記録を確認できません．")
             self.delete_pre_send_values(attempt_id)
+            self._settle_undo_snapshot(attempt_id, delete_prior=applied, delete_own=not applied)
 
 
 def operations(plan):
@@ -818,7 +896,8 @@ def append_keys(plan):
 class Session:
     """One claimed proposal. Persist permissions only after a confirmed write."""
     def __init__(self, store, digest, retry_of=None, attempt_id=None, proposal=None,
-                 duplicate_state=None, duplicate_prior=None, duplicate_created=None):
+                 duplicate_state=None, duplicate_prior=None, duplicate_created=None,
+                 undo_prior=None, undo_payload=None):
         self.store = store
         self.digest = digest
         self.pending = {}
@@ -844,6 +923,11 @@ class Session:
         self.duplicate_created = duplicate_created
         self.authorized_prior = None
         self.authorized_key = None
+        # The applied trial this session restores, when it is an undo. The
+        # payload is re-read from the store at every check so an expiry or
+        # a manual deletion stops the whole undo.
+        self.undo_prior = undo_prior
+        self.undo_payload = undo_payload
         self.rejected = None
         self.attempt_id = attempt_id
         self.total = operation_count(proposal)
@@ -886,6 +970,25 @@ class Session:
         self.authorized_prior, self.authorized_key = prior, key
         return prior, key
 
+    def _undo_payload_now(self):
+        """The prior trial's record as stored now; stop when absent or changed."""
+        payload = self.store.undo_snapshot(self.undo_prior)
+        if payload is None:
+            raise ReviewError(
+                "取り消すための記録がありません．期限が切れたか削除された可能性があります．",
+                reason="observation_changed")
+        if self.undo_payload is not None and payload != self.undo_payload:
+            raise ReviewError(
+                "取り消すための記録が変わっています．取り消しを中止してください．",
+                reason="observation_changed")
+        return payload
+
+    def undo_check(self, reviewed):
+        """Stop the whole undo unless every recorded field still holds its applied value."""
+        if not self.undo_prior:
+            return
+        check_undo_conflicts(self._undo_payload_now(), reviewed)
+
     def on_approval(self, approved):
         """Capture the decision before a fresh observation can fail. Not authority to send."""
         self.stage = "revalidate"
@@ -898,6 +1001,14 @@ class Session:
                     if self.authorized_prior is not None else None)
         if permission != expected:
             raise ReviewError(outcome.REASONS["approval_mismatch"], reason="approval_mismatch")
+        if self.undo_prior:
+            # An undo always reaches the person; automatic approval and a
+            # missing/expired/deleted record stop it here as well.
+            if approved.origin != "human":
+                raise ReviewError("取り消しには人の確認が必要です．", reason="manual_review_required")
+            self._undo_payload_now()
+            if count != total:
+                raise ReviewError(outcome.REASONS["selection_changed"], reason="selection_changed")
         self.approved_count = count
         if not self.store.update_attempt_selection(self.attempt_id, count, total - count):
             raise ReviewError("依頼の選択件数を確定できません．", reason="history_db")
@@ -920,6 +1031,8 @@ class Session:
                 self.grant_result = "failed"
 
     def before_send(self, plan, reviewed):
+        if self.undo_prior:
+            self.undo_check(reviewed)
         count = operation_count(plan)
         if not 0 < count <= self.total or (self.approved_count and count != self.approved_count):
             raise ReviewError(outcome.REASONS["selection_changed"], reason="selection_changed")
@@ -928,19 +1041,27 @@ class Session:
                               retry_of=self.retry_of, attempt_id=self.attempt_id,
                               total_count=self.total, policy_snapshot=self.policy_snapshot,
                               authorized_prior=self.authorized_prior,
-                              pre_send_values=_pre_send_payload(plan, reviewed))
+                              pre_send_values=_pre_send_payload(plan, reviewed),
+                              undo_snapshot=None if self.undo_prior
+                              else _undo_snapshot_payload(plan, reviewed))
         self.approved_count = count
         self.submitted = plan, reviewed
         self.stage = "dispatch"
 
 
-def process(store, plan, connect, *, require_review=False, project=None, retry=False):
-    require_review = require_review or retry
+def process(store, plan, connect, *, require_review=False, project=None, retry=False,
+            undo_context=None):
+    require_review = require_review or retry or undo_context is not None
     original_plan = plan
     original_count = operation_count(plan)
     plan, denied_ops = store.without_vetoed_groups(plan)
     if plan is None:
         return outcome.Outcome("rejected", "却下済みの変更だけが含まれています．",
+                               reason="vetoed", stage="admission", backend="sheets",
+                               proposed_count=original_count, denied_ops=denied_ops)
+    if undo_context is not None and denied_ops:
+        # A vetoed part must never turn an undo into a partial restore.
+        return outcome.Outcome("rejected", "却下済みの変更が含まれているため，取り消しを中止しました．",
                                reason="vetoed", stage="admission", backend="sheets",
                                proposed_count=original_count, denied_ops=denied_ops)
     require_review = require_review or bool(denied_ops)
@@ -977,7 +1098,9 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
                       else fingerprint(plan) if retry else None,
                       attempt_id=attempt_id, proposal=original_plan,
                       duplicate_state=duplicate_state, duplicate_prior=duplicate_prior,
-                      duplicate_created=duplicate_created)
+                      duplicate_created=duplicate_created,
+                      undo_prior=getattr(undo_context, "prior_attempt_id", None),
+                      undo_payload=getattr(undo_context, "payload", None))
     # Admission already prepared this (possibly veto-filtered) plan outside any
     # transaction; hand its analyses to the review so formulas parse once.
     session.prepared = _prepare(plan) if isinstance(plan, ChangePlan) else None
@@ -1024,6 +1147,13 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
     def unknown(reason):
         store.close_attempt(digest, attempt_id, "結果未確認", "UNKNOWN")
         return result("unknown", "結果不明", reason, "dispatch")
+
+    if undo_context is not None:
+        try:
+            store.record_undo_link(undo_context.prior_attempt_id, attempt_id)
+        except sqlite3.Error as exc:
+            access.record_error(exc)
+            return unsent("rejected", "適用前に停止", "history_db")
 
     def show_manual_review(http, reviewed=None):
         from .cli import review
@@ -1075,6 +1205,11 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
             groups = session.prepared.groups if session.prepared is not None else approval_groups(
                 plan, _analysis_cache=session.formula_analyses)
             if len(groups) > 1 or any(destructive(item, plan.tabs) for item in plan.changes):
+                if undo_context is not None:
+                    # Conflict-check before the confirmation screen is shown.
+                    pre_reviewed = sheet_review.target(http, plan)
+                    session.undo_check(pre_reviewed)
+                    return show_manual_review(http, pre_reviewed)
                 return show_manual_review(http)
         reviewed = sheet_review.target(http, plan)
         if reviewed.title:
@@ -1082,6 +1217,8 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
                 store.set_book_title(plan.spreadsheet_id, reviewed.title)
             except sqlite3.Error:
                 pass
+        if undo_context is not None:
+            session.undo_check(reviewed)
         if not reviewed.batch.requests:
             return unsent("no_change", "変更なし")
         if decision == "許可" and not require_review and duplicate_state is None:
@@ -1089,7 +1226,8 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
             if not (batch.rich or batch.formulas or batch.overwrites):
                 session.automatic = True
                 gid = sheet_review.apply_once(http, plan, reviewed, before_send=session.before_send,
-                                              on_approval=session.on_approval, approval_origin="policy")
+                                              on_approval=session.on_approval, approval_origin="policy",
+                                              undo_check=session.undo_check if session.undo_prior else None)
                 session.applied(gid)
                 return applied()
         return show_manual_review(http, reviewed)

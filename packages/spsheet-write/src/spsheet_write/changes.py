@@ -1,4 +1,5 @@
 """Compile a closed set of human-reviewable operations into one Sheets batch."""
+import copy
 from dataclasses import asdict, dataclass, field
 import hashlib
 import json
@@ -133,9 +134,10 @@ class Batch:
 
 
 ID_OPERATIONS = {"write", "format", "validation", "conditional", "sort", "visibility", "tabColor", "freeze",
-                 "chartUpdate", "chartDelete", "pivotUpdate", "pivotDelete",
+                 "chartUpdate", "chartDelete", "chartPosition", "pivotUpdate", "pivotDelete",
                  "bandingAdd", "bandingUpdate", "bandingDelete",
-                 "groupAdd", "groupDelete", "groupUpdate"}
+                 "groupAdd", "groupDelete", "groupUpdate",
+                 "textFormatRuns", "spreadsheetProperties"}
 
 OPERATIONS = {
     "add": ("タブを追加", "rows cols"),
@@ -165,6 +167,9 @@ OPERATIONS = {
     "note": ("メモを設定", "range text"),
     "chartUpdate": ("グラフを更新", "id range kind title"),
     "chartDelete": ("グラフを削除", "id"),
+    "chartPosition": ("グラフの位置を変更", "id anchor width height"),
+    "textFormatRuns": ("文字の一部に書式を設定", "range runs"),
+    "spreadsheetProperties": ("地域と時刻の設定を変更", "locale timeZone"),
     "pivotUpdate": ("ピボットテーブルを更新", "range source area groups metrics"),
     "pivotDelete": ("ピボットテーブルを削除", "range"),
     "bandingAdd": ("交互の背景色を追加", "range firstBandColor secondBandColor"),
@@ -178,7 +183,7 @@ OPERATIONS = {
 # Operations whose current objects must be read into the snapshot metadata so
 # that compile can verify them and the observed digest can bind them.
 OBJECT_OPERATIONS = frozenset((
-    "chartUpdate", "chartDelete", "bandingAdd", "bandingUpdate", "bandingDelete",
+    "chartUpdate", "chartDelete", "chartPosition", "bandingAdd", "bandingUpdate", "bandingDelete",
     "groupAdd", "groupDelete", "groupUpdate",
 ))
 
@@ -195,6 +200,7 @@ LABELS = {
     "frozenRows": "固定する行数", "frozenCols": "固定する列数", "mode": "結合方法",
     "size": "サイズ", "hidden": "非表示", "text": "メモ",
     "firstBandColor": "最初の帯の色", "secondBandColor": "次の帯の色", "collapsed": "折りたたむ",
+    "width": "幅", "height": "高さ", "locale": "地域", "timeZone": "時刻", "runs": "部分書式",
     **formatting.EXTRA_LABELS,
 }
 
@@ -493,6 +499,9 @@ class _CompileState:
                 check(ref["scope"] in ("cells", "header"), "照合にはセル共有の参照を指定してください．")
             batch.observations.append((0, name, grid, guard))
         self.touched, self.structural, self.written = set(), set(), set()
+        self.chart_positions, self.text_runs, self.text_formatted = {}, set(), set()
+        self.chart_updates, self.chart_deletes, self.chart_position_fields = set(), set(), {}
+        self.book_properties = set()
         self.plan_merges, self.noted = {}, set()  # gid -> [grid ranges merged by this plan]; noted cells
         self.append_only, self.cond_state = {}, {}
         self.allocated = {s.get("sheetId", 0) for s in live.values()} | set(ids.values())
@@ -651,6 +660,86 @@ def _chart_kind_label(spec):
     return "種類不明"
 
 
+_CHART_KIND_KEYS = ("basicChart", "pieChart", "scatterChart", "histogramChart", "orgChart",
+                    "waterfallChart", "candlestickChart", "treemapChart", "geoChart")
+
+
+def _chart_kind_key(requested):
+    if requested == "PIE":
+        return "pieChart"
+    if requested == "HISTOGRAM":
+        return "histogramChart"
+    return "basicChart"
+
+
+def _existing_chart_kind(spec):
+    """Canonical kind of an existing spec, or None when it carries no kind key."""
+    if not isinstance(spec, dict):
+        return None
+    if isinstance(spec.get("pieChart"), dict):
+        return "PIE"
+    if isinstance(spec.get("histogramChart"), dict):
+        return "HISTOGRAM"
+    basic = spec.get("basicChart")
+    if isinstance(basic, dict) and isinstance(basic.get("chartType"), str) \
+            and basic["chartType"] not in ("BASIC_CHART_TYPE_UNSPECIFIED", ""):
+        return basic["chartType"]
+    for key in _CHART_KIND_KEYS:
+        if key in spec and key not in ("basicChart", "pieChart", "histogramChart"):
+            return key
+    return None
+
+
+def _merged_chart_spec(found_spec, built_spec, kind):
+    """Full-replacement spec preserving settings the rebuild does not decide.
+
+    updateChartSpec without a field mask replaces the whole spec, so every
+    unrelated ChartSpec setting (subtitle, background, font, sortSpecs and
+    the like) and every basic/pie/histogram setting the fresh body does not
+    set (legend, stacking, series extras) is carried over from the existing
+    spec. Stray keys that are not part of a ChartSpec -- a leftover ``fields``
+    or another kind's body -- are dropped instead of being sent back.
+    """
+    kind_key = _chart_kind_key(kind)
+    old = found_spec if isinstance(found_spec, dict) else {}
+    result = {}
+    for key, value in old.items():
+        if key in ("title", "fields", kind_key) or key in _CHART_KIND_KEYS \
+                or key == "dataSourceChartProperties":
+            continue
+        result[key] = copy.deepcopy(value)
+    body = copy.deepcopy(built_spec[kind_key])
+    old_body = old.get(kind_key) if isinstance(old.get(kind_key), dict) else {}
+
+    def carry_chart_data(fresh_data, stale_data):
+        # ChartData settings the rebuild does not decide (aggregateType and
+        # the like) stay with their series; sourceRange is rebuilt.
+        if isinstance(fresh_data, dict) and isinstance(stale_data, dict):
+            for extra, value in stale_data.items():
+                if extra not in fresh_data and extra != "fields":
+                    fresh_data[extra] = copy.deepcopy(value)
+
+    for key, value in old_body.items():
+        if key not in body and key != "fields":
+            body[key] = copy.deepcopy(value)
+    for key in ("domains", "series"):
+        fresh, stale = body.get(key), old_body.get(key)
+        if isinstance(fresh, list) and isinstance(stale, list) and len(fresh) == len(stale):
+            for new_entry, old_entry in zip(fresh, stale):
+                if isinstance(new_entry, dict) and isinstance(old_entry, dict):
+                    for extra, value in old_entry.items():
+                        if extra not in new_entry and extra != "fields":
+                            new_entry[extra] = copy.deepcopy(value)
+                    for nested in ("domain", "series"):
+                        carry_chart_data(new_entry.get(nested), old_entry.get(nested))
+    if kind_key == "pieChart":
+        for nested in ("domain", "pieSeries"):
+            carry_chart_data(body.get(nested), old_body.get(nested))
+    result[kind_key] = body
+    result["title"] = built_spec["title"]
+    return result
+
+
 def _chart_before(entry):
     spec = entry.get("spec", {}) if isinstance(entry, dict) else {}
     title_text = spec.get("title") if isinstance(spec, dict) else None
@@ -782,6 +871,8 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
             cells = []
             for c, value in enumerate(row, x):
                 check((gid, r, c) not in state.written, "同じセルへの入力が重複しています．")
+                check((gid, r, c) not in state.text_runs,
+                      "部分書式を指定したセルへは同じ変更案で値を入力できません．")
                 for merged in state.plan_merges.get(gid, []):
                     check(not (merged["startRowIndex"] <= r < merged["endRowIndex"]
                                 and merged["startColumnIndex"] <= c < merged["endColumnIndex"]
@@ -803,6 +894,12 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
         check(grid["startColumnIndex"] <= col < grid["endColumnIndex"])
         return {"sortRange": {"range": grid, "sortSpecs": [dict(dimensionIndex=col, sortOrder=order)]}}
     if op == "format":
+        if set(item["style"]) & formatting.TEXT_FORMAT_KEYS:
+            cells = {(gid, y, x) for y in range(grid["startRowIndex"], grid["endRowIndex"])
+                     for x in range(grid["startColumnIndex"], grid["endColumnIndex"])}
+            check(not cells & state.text_runs,
+                  "部分書式を指定したセルへは同じ変更案で文字書式を設定できません．")
+            state.text_formatted |= cells
         return formatting.compile_format(grid, item["style"])
     if op == "conditional":
         request, has_formula = formatting.compile_conditional(gid, grid, item, state.cond_state)
@@ -902,6 +999,16 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
     if op in ("chartUpdate", "chartDelete"):
         chart_id = item["id"]
         check(integer(chart_id, 0, 2**31 - 1), "グラフのIDを確認してください．")
+        chart_key = (gid, chart_id)
+        if op == "chartDelete":
+            check(chart_key not in state.chart_deletes and chart_key not in state.chart_updates
+                  and chart_key not in state.chart_position_fields,
+                  "同じグラフの変更と削除を同じ変更案に併用できません．変更案を分けてください．")
+            state.chart_deletes.add(chart_key)
+        else:
+            check(chart_key not in state.chart_updates and chart_key not in state.chart_deletes,
+                  "同じグラフの更新を同じ変更案で複数回指定できません．変更案を分けてください．")
+            state.chart_updates.add(chart_key)
         number, found = (None, None)
         if meta:
             number, found = _find_chart(meta, gid, chart_id)
@@ -911,28 +1018,154 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
                 _, old_title, _ = _chart_before(found)
                 batch.lines[-1] += f"\n    グラフ {number}「{old_title or '題名なし'}」を削除します"
             return {"deleteEmbeddedObject": {"objectId": chart_id}}
-        # The update mask covers basicChart only; pie and histogram specs live elsewhere.
-        check(item["kind"] in ("LINE", "COLUMN", "BAR", "AREA"),
-              "グラフの更新では種類に LINE，COLUMN，BAR，AREA だけを指定できます．")
-        spec = chart(grid, item["kind"], item["title"],
-                     dict(sheetId=gid, startRowIndex=0, startColumnIndex=0))["chart"]["spec"]
+        # Same kinds as creation. The kind of an existing chart cannot be
+        # changed here; updateChartSpec without a field mask replaces the
+        # whole spec, so unrelated settings are carried over by the merge.
+        check(item["kind"] in ("LINE", "COLUMN", "BAR", "AREA", "SCATTER", "COMBO", "PIE", "HISTOGRAM"),
+              "グラフの更新では種類に LINE，COLUMN，BAR，AREA，SCATTER，COMBO，PIE，HISTOGRAM だけを指定できます．")
+        built = chart(grid, item["kind"], item["title"],
+                      dict(sheetId=gid, startRowIndex=0, startColumnIndex=0))["chart"]["spec"]
         if found is not None:
             old_spec = found.get("spec", {}) if isinstance(found.get("spec"), dict) else {}
-            check(not (set(old_spec) & {"pieChart", "scatterChart", "histogramChart", "orgChart",
-                                        "waterfallChart", "candlestickChart", "treemapChart",
-                                        "geoChart", "dataSourceChartProperties"}),
-                  "基本グラフ以外のグラフは更新できません．", "manual_review_required")
+            check("dataSourceChartProperties" not in old_spec,
+                  "データソースグラフは更新できません．", "manual_review_required")
+            existing_kind = _existing_chart_kind(old_spec)
+            check(existing_kind is not None,
+                  "既存グラフの種類を確認できません．手動で確認してください．",
+                  "manual_review_required")
+            check(existing_kind == item["kind"],
+                  "グラフの種類をまたぐ変更はできません．種類を変える場合は作り直してください．",
+                  "manual_review_required")
+            spec = _merged_chart_spec(old_spec, built, item["kind"])
             old_kind, old_title, old_range = _chart_before(found)
             parts = []
-            new_kind = _CHART_KIND_LABELS[item["kind"]]
-            if old_kind != new_kind:
-                parts.append(f"種類 {old_kind} → {new_kind}")
-            if old_title != item["title"]:
-                parts.append(f"題名 {old_title or '（なし）'} → {item['title']}")
             if old_range is not None and old_range != item["range"]:
                 parts.append(f"範囲 {old_range} → {item['range']}")
+            if old_title != item["title"]:
+                parts.append(f"題名 {old_title or '（なし）'} → {item['title']}")
             batch.lines[-1] += f"\n    グラフ {number}　" + ("　".join(parts) if parts else "変更なし")
-        return {"updateChartSpec": {"chartId": chart_id, "spec": spec, "fields": "title,basicChart"}}
+        else:
+            spec = built
+        return {"updateChartSpec": {"chartId": chart_id, "spec": spec}}
+    if op == "chartPosition":
+        chart_id = item["id"]
+        check(integer(chart_id, 0, 2**31 - 1), "グラフのIDを確認してください．")
+        position_key = (gid, chart_id)
+        check(position_key not in state.chart_deletes,
+              "同じグラフの削除と位置の変更を同じ変更案に併用できません．変更案を分けてください．")
+        specified_fields = [api_name for item_key, api_name in
+                            (("anchor", "anchorCell"), ("width", "widthPixels"),
+                             ("height", "heightPixels")) if item_key in item]
+        seen_fields = state.chart_position_fields.setdefault(position_key, set())
+        check(not (set(specified_fields) & seen_fields),
+              "同じグラフの同じ位置項目を同じ変更案で複数回指定できません．変更案を分けてください．")
+        seen_fields.update(specified_fields)
+        specified_overlay = {}
+        number, found = (None, None)
+        if meta:
+            number, found = _find_chart(meta, gid, chart_id)
+            check(found is not None, "対象のグラフがありません．", "target_changed")
+        overlay = copy.deepcopy(state.chart_positions.get(chart_id, {}))
+        old_anchor = old_width = old_height = None
+        if found is not None:
+            position = found.get("position", {}) if isinstance(found.get("position"), dict) else {}
+            check(not position.get("newSheet"), "新しいタブに置かれたグラフはこの操作で変更できません．",
+                  "manual_review_required")
+            check(position.get("sheetId", gid) == gid,
+                  "グラフの置かれているタブを確認できません．", "target_changed")
+            found_overlay = position.get("overlayPosition") \
+                if isinstance(position.get("overlayPosition"), dict) else {}
+            if not overlay:
+                overlay = copy.deepcopy(found_overlay)
+            anchor_cell = found_overlay.get("anchorCell") \
+                if isinstance(found_overlay.get("anchorCell"), dict) else {}
+            check(anchor_cell.get("sheetId", gid) == gid,
+                  "別のタブに置かれたグラフの位置は変更できません．", "target_changed")
+            if type(anchor_cell.get("rowIndex", 0)) is int and type(anchor_cell.get("columnIndex", 0)) is int:
+                old_anchor = cell(anchor_cell.get("rowIndex", 0) + 1, anchor_cell.get("columnIndex", 0) + 1)
+            old_width, old_height = found_overlay.get("widthPixels"), found_overlay.get("heightPixels")
+        parts = []
+        if "anchor" in item:
+            check(":" not in item["anchor"], "グラフの配置先は1セルで指定してください．")
+            anchor = area(gid, item["anchor"], sizes[name])
+            row, col = anchor["startRowIndex"], anchor["startColumnIndex"]
+            overlay["anchorCell"] = dict(sheetId=gid, rowIndex=row, columnIndex=col)
+            specified_overlay["anchorCell"] = dict(overlay["anchorCell"])
+            if found is not None:
+                new_text = cell(row + 1, col + 1)
+                parts.append(f"位置 {old_anchor or '（不明）'} → {new_text}" if old_anchor != new_text else "位置 変更なし")
+        for key, label_text in (("width", "幅"), ("height", "高さ")):
+            if key in item:
+                check(integer(item[key], 1, 100000), f"{key} は 1〜100000 の整数（px）で指定してください．")
+                overlay[f"{key}Pixels"] = item[key]
+                specified_overlay[f"{key}Pixels"] = item[key]
+                if found is not None:
+                    old_value = old_width if key == "width" else old_height
+                    shown = old_value if type(old_value) is int else "既定"
+                    parts.append(f"{label_text} {shown} → {item[key]} px"
+                                 if old_value != item[key] else f"{label_text} 変更なし")
+        state.chart_positions[chart_id] = copy.deepcopy(overlay)
+        if found is not None:
+            batch.lines[-1] += f"\n    グラフ {number}　" + ("　".join(parts) if parts else "変更なし")
+        # Same-tab move: newPosition is an EmbeddedObjectPosition holding
+        # only the specified overlayPosition parts, and its field mask is
+        # rooted at OverlayPosition. A root sheetId on the position would
+        # create a new sheet, so the tab is named only by
+        # anchorCell.sheetId when the anchor is among the specified parts.
+        # Unspecified parts (offsets included) stay as they are on the
+        # server, even when this compile did not read the whole position.
+        return {"updateEmbeddedObjectPosition": {
+            "objectId": chart_id,
+            "newPosition": {"overlayPosition": specified_overlay},
+            "fields": ",".join(specified_fields)}}
+    if op == "spreadsheetProperties":
+        check(name in tabs, "スプレッドシートの設定には既存のタブを指定してください．")
+        props, fields = {}, []
+        for key in ("locale", "timeZone"):
+            if key not in item:
+                continue
+            value = item[key]
+            if key == "locale":
+                check(isinstance(value, str) and re.fullmatch(r"[A-Za-z]{2,3}(_[A-Za-z]{2})?", value),
+                      "locale は ja_JP のような形式で指定してください．")
+            else:
+                check(isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_+\-/:]{1,100}", value),
+                      "timeZone は Asia/Tokyo のような形式で指定してください．")
+            check(key not in state.book_properties,
+                  "ブックの設定を同じ変更案で複数回指定できません．変更案を分けてください．")
+            state.book_properties.add(key)
+            props[key] = value
+            fields.append(key)
+        if meta:
+            current = meta.get("properties", {}) if isinstance(meta.get("properties"), dict) else {}
+            labels = {"locale": "地域", "timeZone": "時刻"}
+            parts = [f"{labels[key]} {current.get(key) or '（未設定）'} → {props[key]}"
+                     for key in fields]
+            batch.lines[-1] += ("\n    ブック全体の日付・数値の解釈が変わります．　"
+                                + "　".join(parts))
+        return {"updateSpreadsheetProperties": {"properties": props, "fields": ",".join(fields)}}
+    if op == "textFormatRuns":
+        check(name in tabs, "部分書式は既存タブの文字列にだけ設定できます．")
+        api_runs = formatting.compile_text_runs(item["runs"])
+        cells = [(gid, y, x) for y in range(grid["startRowIndex"], grid["endRowIndex"])
+                 for x in range(grid["startColumnIndex"], grid["endColumnIndex"])]
+        check(not any(pos in state.written for pos in cells),
+              "値を入力するセルへは同じ変更案で部分書式を設定できません．")
+        check(not any(pos in state.text_runs for pos in cells),
+              "同じセルへの部分書式の指定が重複しています．")
+        check(not any(pos in state.text_formatted for pos in cells),
+              "文字書式を設定したセルへは同じ変更案で部分書式を設定できません．")
+        for y, x in ((pos[1], pos[2]) for pos in cells):
+            for merged in state.plan_merges.get(gid, []):
+                check(not (merged["startRowIndex"] <= y < merged["endRowIndex"]
+                           and merged["startColumnIndex"] <= x < merged["endColumnIndex"]
+                           and (y, x) != (merged["startRowIndex"], merged["startColumnIndex"])),
+                      "結合範囲の左上以外のセルへは部分書式を設定できません．")
+        state.text_runs.update(cells)
+        rows = [{"values": [{"textFormatRuns": copy.deepcopy(api_runs)} for _ in range(
+            grid["endColumnIndex"] - grid["startColumnIndex"])]}
+            for _ in range(grid["endRowIndex"] - grid["startRowIndex"])]
+        return {"updateCells": {"range": grid, "rows": rows, "fields": "textFormatRuns"}}
     if op in ("pivotUpdate", "pivotDelete"):
         check(name in tabs, "既存のピボットテーブルだけを更新・削除できます．")
         check(grid["endRowIndex"] - grid["startRowIndex"] == 1
@@ -1100,7 +1333,7 @@ def compile_changes(plan, meta=None, *, allocations=None, titles=None):
                 grid = area(gid, item["range"], sizes[name])
                 line += "  " + options.pop("range")
                 if name in tabs and op in ("format", "validation", "sort", "note", "merge",
-                                           "pivotUpdate", "pivotDelete"):
+                                           "pivotUpdate", "pivotDelete", "textFormatRuns"):
                     batch.observations.append((index, name, grid, item))
                 if op == "conditional" and item.get("action", "add") != "add":
                     check(name in tabs, "既存タブのルールだけを更新・削除できます．")
@@ -1145,6 +1378,9 @@ def compile_changes(plan, meta=None, *, allocations=None, titles=None):
             if op == "note":
                 text = options.pop("text")
                 line += "　メモを消去" if not text else f"　メモ {_note_display(text)}"
+            if op == "textFormatRuns":
+                runs = options.pop("runs")
+                line += "　部分書式をすべて解除" if not runs else f"　部分書式 {len(runs)} 件（UTF-16位置）"
             if options:
                 line += "　" + describe_options(options)
             batch.lines.append(line)
@@ -1312,6 +1548,76 @@ def display(v):
     if "formulaValue" in v:
         return "数式 " + show(v["formulaValue"])
     return show(next(iter(v.values())))
+
+
+def _utf16_length(text):
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _utf16_boundary_ok(text, index):
+    """True when a UTF-16 code-unit index is a code-point boundary of text."""
+    if type(index) is not int or index < 0:
+        return False
+    units = text.encode("utf-16-le")
+    total = len(units) // 2
+    if index > total:
+        return False
+    if index == 0 or index == total:
+        return True
+    # Splitting a surrogate pair would land right after a high surrogate.
+    high = units[(index - 1) * 2] | (units[(index - 1) * 2 + 1] << 8)
+    return not 0xD800 <= high <= 0xDBFF
+
+
+def _utf16_slice(text, start, end=None):
+    units = text.encode("utf-16-le")
+    stop = None if end is None else end * 2
+    return units[start * 2:stop].decode("utf-16-le")
+
+
+def _run_format_text(fmt):
+    if not isinstance(fmt, dict) or not fmt:
+        return "書式なし"
+    parts = []
+    for key, value in fmt.items():
+        label_text = FORMAT_LABELS.get(f"textFormat.{key}", key)
+        parts.append(f"{label_text} {_format_value(value)}")
+    return "，".join(parts)
+
+
+def _existing_runs_text(runs, text):
+    if not isinstance(runs, list) or not runs:
+        return "なし"
+    parts = []
+    for pos, run in enumerate(runs):
+        if not isinstance(run, dict):
+            parts.append(show(run))
+            continue
+        segment = run.get("text")
+        if not isinstance(segment, str) and isinstance(text, str):
+            start = run.get("startIndex", 0)
+            nxt = runs[pos + 1].get("startIndex") if pos + 1 < len(runs) \
+                and isinstance(runs[pos + 1], dict) else None
+            if _utf16_boundary_ok(text, start) and (nxt is None or _utf16_boundary_ok(text, nxt)):
+                segment = _utf16_slice(text, start, nxt)
+        shown = show(segment) if isinstance(segment, str) else "?"
+        parts.append(f"{shown}（{_run_format_text(run.get('format'))}）")
+    return "／".join(parts)
+
+
+def _proposed_runs_text(api_runs, text):
+    if not api_runs:
+        return "すべて解除"
+    if not isinstance(text, str):
+        return show(api_runs)
+    parts = []
+    for pos, run in enumerate(api_runs):
+        start = run["startIndex"]
+        nxt = api_runs[pos + 1]["startIndex"] if pos + 1 < len(api_runs) else None
+        if not _utf16_boundary_ok(text, start) or (nxt is not None and not _utf16_boundary_ok(text, nxt)):
+            return show(api_runs)
+        parts.append(f"{show(_utf16_slice(text, start, nxt))}（{_run_format_text(run.get('format'))}）")
+    return "／".join(parts)
 
 
 def display_observation(data):
@@ -1597,6 +1903,7 @@ def observed_rows(plan, batch, previous):
         caption = {"format": "変更前の直接書式", "validation": "変更前の入力規則",
                    "sort": "並べ替え前", "note": "メモの変更（変更前 → 変更後）",
                    "merge": "結合前の値（左上以外で値があるセルは失われます）",
+                   "textFormatRuns": "部分書式の変更（変更前 → 変更後）",
                    "pivotUpdate": "変更前のピボットテーブル",
                    "pivotDelete": "変更前のピボットテーブル", None: "照合のみ"}[op]
         if "artifact" in item:
@@ -1631,6 +1938,29 @@ def observed_rows(plan, batch, previous):
                 elif op == "validation":
                     before = show(data["dataValidation"]) if "dataValidation" in data else "設定なし"
                     text = "変更なし　" + before if data.get("dataValidation") == rule else f"{before} → {after}"
+                elif op == "textFormatRuns":
+                    request = batch.compiled.get(number)
+                    api_runs = request["updateCells"]["rows"][y - top][
+                        "values"][x - left].get("textFormatRuns", []) if request else \
+                        formatting.compile_text_runs(item.get("runs") or [])
+                    entered_value = data.get("userEnteredValue", {}) \
+                        if isinstance(data.get("userEnteredValue"), dict) else {}
+                    cell_text = entered_value.get("stringValue") \
+                        if isinstance(entered_value.get("stringValue"), str) else None
+                    before_runs = _existing_runs_text(data.get("textFormatRuns"), cell_text)
+                    normalized = [{"startIndex": run.get("startIndex"),
+                                   "format": run.get("format", {})}
+                                  for run in data.get("textFormatRuns", [])
+                                  if isinstance(run, dict)] \
+                        if isinstance(data.get("textFormatRuns"), list) else []
+                    if normalized == api_runs:
+                        text = f"変更なし　{show(cell_text) if cell_text is not None else display_observation(data)}　部分書式 {before_runs}"
+                    else:
+                        shown_text = show(cell_text) if cell_text is not None else display_observation(data)
+                        text = (f"{shown_text}　部分書式 {before_runs} → "
+                                f"{_proposed_runs_text(api_runs, cell_text)}")
+                    if data.get("chipRuns"):
+                        text += "　スマートチップがあります"
                 elif op == "note":
                     old_note = data.get("note") or None
                     new_note = item.get("text") or None
@@ -1750,6 +2080,9 @@ def review_rows(plan, batch, previous=None, removed=()):
         yield ReviewRow("部分書式やリンク，スマートチップが失われる可能性があります．", "warn")
         for ref in batch.rich:
             yield ReviewRow("    " + ref, "warn")
+    if any(item["op"] == "spreadsheetProperties" for item in plan.changes):
+        yield ReviewRow("スプレッドシート全体の地域・時刻の設定が変わります．"
+                        "ブック全体の日付・数値の解釈に影響します．", "warn")
     counts = {number: count for number, count, _ in removed}
     if batch.removals:
         yield ReviewRow("通常書式や他のセル・ファイルからの参照は未確認です．削除すると書式や参照先が失われる場合があります．", "danger")
@@ -1828,6 +2161,10 @@ def _kept_cell(value, kinds, removal=False):
         kept["dataValidation"] = value["dataValidation"]
     if ("pivotUpdate" in kinds or "pivotDelete" in kinds) and "pivotTable" in value:
         kept["pivotTable"] = value["pivotTable"]
+    if "textFormatRuns" in kinds and value.get("textFormatRuns"):
+        kept["textFormatRuns"] = value["textFormatRuns"]
+    if "textFormatRuns" in kinds and value.get("chipRuns"):
+        kept["chipRuns"] = True
     if "write" in kinds:
         for name in ("textFormatRuns", "chipRuns"):
             if value.get(name):
@@ -1874,11 +2211,14 @@ INCLUDED = "COMMENTS_VIEW_MODE_INCLUDED"
 
 
 def observe(http, spreadsheet_id, *, removing=False, ranges=None, rules=False, objects=False,
-            cell_fields=_CELL_FIELDS, merges=False, dimensions=False):
+            cell_fields=_CELL_FIELDS, merges=False, dimensions=False, book=False):
     """Bind the projection and comment permission check to one spreadsheets.get call."""
     if ranges is None:
         params = {"fields": REMOVAL_FIELDS if removing else FIELDS}
-        if (rules or merges or objects) and not removing:
+        if book and removing:
+            params["fields"] = params["fields"].replace(
+                "properties(title)", "properties(title,locale,timeZone)", 1)
+        if (rules or merges or objects or book) and not removing:
             sections = [_TAB]
             if merges:
                 sections.append("merges")
@@ -1886,7 +2226,9 @@ def observe(http, spreadsheet_id, *, removing=False, ranges=None, rules=False, o
                 sections.append("conditionalFormats")
             if objects:
                 sections.append("charts,bandedRanges,rowGroups,columnGroups")
-            params["fields"] = _CATALOG + f"sheets({','.join(sections)})"
+            catalog = ("spreadsheetId,properties(title,locale,timeZone),namedRanges(namedRangeId,name,range),"
+                       if book else _CATALOG)
+            params["fields"] = catalog + f"sheets({','.join(sections)})"
     else:
         grid = f"startRow,startColumn,rowData(values({cell_fields}))"
         tab = "properties(sheetId,title,sheetType)"
@@ -1955,6 +2297,7 @@ def snapshot(http, plan, *, allocations=None):
     meta = observe(http, plan.spreadsheet_id, removing=removing,
                    rules=any(i["op"] == "conditional" and i["sheet"] in plan.tabs for i in plan.changes),
                    merges=any(i["op"] in ("merge", "unmerge") and i["sheet"] in plan.tabs for i in plan.changes),
+                   book=any(i["op"] == "spreadsheetProperties" for i in plan.changes),
                    objects=any(i["op"] in OBJECT_OPERATIONS for i in plan.changes))
     batch = compile_changes(plan, meta, allocations=allocations)
     impacts = []
@@ -2002,6 +2345,12 @@ def snapshot(http, plan, *, allocations=None):
         fields.append("userEnteredFormat")
     if "note" in kinds and "note" not in fields:
         fields.append("note")
+    if "textFormatRuns" in kinds:
+        # Boundary checks and the before/after display read the entered
+        # string itself, so a runs-only plan must fetch it too.
+        for name_field in ("userEnteredValue", "textFormatRuns", "chipRuns"):
+            if name_field not in fields:
+                fields.append(name_field)
     if "merge" in kinds:
         for name_field in ("userEnteredValue", "effectiveValue", "note"):
             if name_field not in fields:
@@ -2150,6 +2499,30 @@ def snapshot(http, plan, *, allocations=None):
                     batch.deletions.append(line)
         if losses:
             batch.merge_losses[number] = losses
+    for number, name, grid, item in batch.observations:
+        if item.get("op") != "textFormatRuns":
+            continue
+        gid = grid["sheetId"]
+        request = batch.compiled.get(number)
+        api_runs = request["updateCells"]["rows"][0]["values"][0].get("textFormatRuns", []) \
+            if request else formatting.compile_text_runs(item.get("runs") or [])
+        for y in range(grid["startRowIndex"], grid["endRowIndex"]):
+            for x in range(grid["startColumnIndex"], grid["endColumnIndex"]):
+                data = previous.get((gid, y, x), {})
+                entered_value = data.get("userEnteredValue", {}) \
+                    if isinstance(data.get("userEnteredValue"), dict) else {}
+                check(isinstance(entered_value.get("stringValue"), str),
+                      "部分書式は文字列のセルにだけ設定できます．数式・数値・空白のセルは対象外です．",
+                      "target_changed")
+                text = entered_value["stringValue"]
+                total = _utf16_length(text)
+                for run in api_runs:
+                    start = run["startIndex"]
+                    check(start < total and _utf16_boundary_ok(text, start),
+                          "部分書式の位置が文字列の境界（UTF-16単位）として不正です．",
+                          "target_changed")
+                if data.get("textFormatRuns") or data.get("chipRuns"):
+                    batch.rich.append(f"{show(name)}!{cell(y + 1, x + 1)}")
     omit_unchanged(plan, batch, previous)
     summary = tuple((number, count, hashlib.sha256("\n".join(
         f"{row},{col}:{value}" for (row, col), value in sorted(parts.items())).encode()).hexdigest())
@@ -2405,6 +2778,8 @@ def destructive(item, existing_tabs=None):
             or (item["op"] == "write" and (existing_tabs is None or item["sheet"] in existing_tabs)
                 and any(v is None or v == "" for row in item["values"] for v in row))
             or (item["op"] == "note" and not item.get("text")
+                and (existing_tabs is None or item["sheet"] in existing_tabs))
+            or (item["op"] == "textFormatRuns" and not item.get("runs")
                 and (existing_tabs is None or item["sheet"] in existing_tabs)))
 
 

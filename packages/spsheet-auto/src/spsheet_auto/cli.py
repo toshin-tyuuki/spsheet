@@ -399,6 +399,12 @@ def dashboard(store, *, auto_fetch=True):
     restore_veto = ttk.Button(hist_recovery, text="却下を解除", state="disabled")
     restore_veto.pack(side="left", padx=(6, 0))
     ui.tooltip(restore_veto, "選んだファイルの却下記録を確認・解除します．解除しても送信や出力は行いません．")
+    undo_start = ttk.Button(hist_recovery, text="変更を取り消す", state="disabled")
+    undo_start.pack(side="left", padx=(6, 0))
+    ui.tooltip(undo_start, "選択した適用を取り消す案を作成し，確認画面を表示します．自動では適用されません．")
+    undo_delete = ttk.Button(hist_recovery, text="取り消し記録を削除", state="disabled")
+    undo_delete.pack(side="left", padx=(6, 0))
+    ui.tooltip(undo_delete, "選択した依頼の取り消し記録だけを削除します．シートの内容は変わりません．")
 
     hist_table = ui.treeview(hist_tab, (
         ("date", "日時", 150, False),
@@ -413,7 +419,8 @@ def dashboard(store, *, auto_fetch=True):
     hist_table.tag_configure("attention", foreground=ui.DANGER_FG, background=ui.DANGER_BG)
 
     state = {"selected_book": None, "switching_book": False, "editor": None, "summaries": [],
-             "comparing": False, "finding_proposal": False, "history_context": None, "history_job": None,
+             "comparing": False, "finding_proposal": False, "undoing": False,
+             "history_context": None, "history_job": None,
              "history_generation": 0,
              "copy_ref_tip": dashboard_data.copy_reference_tooltip((), "")}
     ui.tooltip(copy_reference, lambda: state["copy_ref_tip"])
@@ -646,6 +653,7 @@ def dashboard(store, *, auto_fetch=True):
                 for book in snapshot.books
             ]
         except sqlite3.Error:
+            footer_status.set("一覧を更新できませんでした．前回の内容を表示しています．")
             return
         if state["history_context"] is not None:
             _, vetoed = state["history_context"]
@@ -776,6 +784,25 @@ def dashboard(store, *, auto_fetch=True):
         copy_reference.configure(text=dashboard_data.copy_reference_label(refs, query))
         state["copy_ref_tip"] = dashboard_data.copy_reference_tooltip(refs, query)
 
+    def undo_record_exists(attempt_id):
+        if not attempt_id:
+            return False
+        try:
+            return store.db.execute(
+                "SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=?",
+                (attempt_id,)).fetchone() is not None
+        except Exception:
+            return False
+
+    def undo_available(attempt_id):
+        """A live (unexpired, APPLIED, same-book) undo record for this row."""
+        if not attempt_id:
+            return False
+        try:
+            return store.undo_snapshot(attempt_id) is not None
+        except Exception:
+            return False
+
     def on_hist_select(_event=None):
         attempt_id, refs = selected_history()
         selected_row = next((row for row in history_rows if row[0] == attempt_id), None)
@@ -787,6 +814,8 @@ def dashboard(store, *, auto_fetch=True):
                                        comparing=state["comparing"])
         for name, enabled in states.items():
             buttons[name].configure(state="normal" if enabled else "disabled")
+        undo_start.configure(state="normal" if undo_available(attempt_id) else "disabled")
+        undo_delete.configure(state="normal" if undo_record_exists(attempt_id) else "disabled")
         sync_copy_reference_button()
 
     def copy_selected_book_id():
@@ -814,6 +843,65 @@ def dashboard(store, *, auto_fetch=True):
                                  reason=row and store.attempt_reason(attempt_id))
         if ui.copy_text(root, report):
             footer_status.set("シート内容やファイルパスを含まない診断情報をコピーしました．")
+
+    def start_undo_selected():
+        if state["undoing"] or state["finding_proposal"] or state["comparing"]:
+            return
+        attempt_id, _ = selected_history()
+        row = store.attempt(attempt_id) if attempt_id else None
+        if not row or not undo_available(attempt_id):
+            return
+        if not messagebox.askyesno(
+                "変更を取り消す",
+                "選択した適用を取り消す案を作成し，確認画面を表示しますか？\n"
+                "取り消しは通常の確認画面を通ります．自動では適用されません．",
+                parent=root, default="no"):
+            return
+        # The undo review opens its own Tk root; hide this one meanwhile.
+        state["undoing"] = True
+        root.withdraw()
+        try:
+            from spsheet_write.cli import execute_undo_local
+            result = execute_undo_local(attempt_id=attempt_id, project=None,
+                                        report=lambda message, **_kwargs: None)
+        except Exception as exc:
+            result = exc
+        finally:
+            root.deiconify()
+            state["undoing"] = False
+        if isinstance(result, Exception):
+            messagebox.showerror("取り消しを開始できません",
+                                 f"取り消し案を作成できませんでした（{type(result).__name__}）．",
+                                 parent=root)
+            on_hist_select()
+            return
+        footer_status.set("取り消しの確認が終わりました．結果は「依頼の記録」で確認してください．"
+                          if getattr(result, "code", 1) == 0
+                          else "取り消しを適用できませんでした．結果は「依頼の記録」で確認してください．")
+        load_history_page(reset=True)
+
+    def delete_undo_selected():
+        attempt_id, _ = selected_history()
+        if not attempt_id or not undo_record_exists(attempt_id):
+            return
+        if not messagebox.askyesno(
+                "取り消し記録を削除",
+                "選択した依頼の取り消し記録を削除しますか？\n"
+                "削除後はこの変更を取り消せなくなります．シートの内容は変わりません．",
+                parent=root, default="no"):
+            return
+        try:
+            with access.exclusive(access.home()):
+                deleted = store.delete_undo_snapshot(attempt_id)
+        except access.Busy:
+            messagebox.showerror("削除できません", "別の依頼を処理中です．終了後に再度お試しください．",
+                                 parent=root)
+            return
+        except (OSError, sqlite3.Error, ValueError):
+            messagebox.showerror("削除できません", "実行ロックと履歴DBを確認してください．", parent=root)
+            return
+        footer_status.set("取り消し記録を削除しました．" if deleted else "取り消し記録がありませんでした．")
+        on_hist_select()
 
     def review_selected_proposal():
         if state["finding_proposal"]:
@@ -1222,6 +1310,8 @@ def dashboard(store, *, auto_fetch=True):
     copy_book_id.configure(command=copy_selected_book_id)
     open_sheet.configure(command=open_selected_sheet)
     review_again.configure(command=review_selected_proposal)
+    undo_start.configure(command=start_undo_selected)
+    undo_delete.configure(command=delete_undo_selected)
     compare_result.configure(command=compare_selected_proposal)
     restore_veto.configure(command=manage_vetoes)
     veto_from_files.configure(command=manage_vetoes)

@@ -1122,11 +1122,15 @@ class Stage2ObjectsTest(unittest.TestCase):
             return {"sourceRange": {"sources": [source(column)]}}
 
         sheet["charts"] = [{"chartId": 7, "spec": {
-            "title": "旧題名",
-            "basicChart": {"chartType": "COLUMN", "headerCount": 1,
+            "title": "旧題名", "subtitle": "副題", "fields": "title",
+            "backgroundColorStyle": {"themeColor": "BACKGROUND"},
+            "basicChart": {"chartType": "COLUMN", "headerCount": 1, "legendPosition": "BOTTOM_LEGEND",
+                           "stackedType": "NOT_STACKED",
                            "domains": [{"domain": data(0)}],
-                           "series": [{"series": data(1)}]}},
-            "position": {"overlayPosition": {"anchorCell": {"sheetId": 0, "rowIndex": 0, "columnIndex": 3}}}}]
+                           "series": [{"series": data(1), "targetAxis": "RIGHT_AXIS"}]}},
+            "position": {"overlayPosition": {"anchorCell": {"sheetId": 0, "rowIndex": 0, "columnIndex": 3},
+                                             "offsetXPixels": 12, "offsetYPixels": 34,
+                                             "widthPixels": 600, "heightPixels": 400}}}]
         sheet["bandedRanges"] = [{"bandedRangeId": "b1",
                                   "range": {"sheetId": 0, "startRowIndex": 0, "endRowIndex": 20,
                                             "startColumnIndex": 0, "endColumnIndex": 6},
@@ -1140,15 +1144,23 @@ class Stage2ObjectsTest(unittest.TestCase):
     def test_chart_update_and_delete(self):
         from spsheet_write import engine
         meta = self.meta_with_objects()
-        update = plan(op("chartUpdate", id=7, range="A1:B11", kind="LINE", title="新題名"))
+        update = plan(op("chartUpdate", id=7, range="A1:B11", kind="COLUMN", title="新題名"))
         batch = compile_changes(update, meta)
         request = batch.requests[0]["updateChartSpec"]
         self.assertEqual(request["chartId"], 7)
-        self.assertEqual(request["fields"], "title,basicChart")
-        self.assertEqual(request["spec"]["basicChart"]["chartType"], "LINE")
+        self.assertNotIn("fields", request)
+        spec = request["spec"]
+        self.assertEqual(spec["basicChart"]["chartType"], "COLUMN")
+        # fields-less full replacement preserves unrelated existing settings
+        # and drops the stray existing fields key instead of sending it back.
+        self.assertEqual(spec["subtitle"], "副題")
+        self.assertEqual(spec["backgroundColorStyle"], {"themeColor": "BACKGROUND"})
+        self.assertNotIn("fields", spec)
+        self.assertEqual(spec["basicChart"]["legendPosition"], "BOTTOM_LEGEND")
+        self.assertEqual(spec["basicChart"]["stackedType"], "NOT_STACKED")
+        self.assertEqual(spec["basicChart"]["series"][0]["targetAxis"], "RIGHT_AXIS")
         text = "\n".join(batch.lines)
         self.assertIn("グラフ 1", text)
-        self.assertIn("種類 縦棒 → 折れ線", text)
         self.assertIn("題名 旧題名 → 新題名", text)
         self.assertEqual(engine.classify(update, set()), ({"edit"}, True))
 
@@ -1162,19 +1174,118 @@ class Stage2ObjectsTest(unittest.TestCase):
 
         pie_meta = self.meta_with_objects()
         pie_meta["sheets"][0]["charts"][0]["spec"] = {"title": "円", "pieChart": {}}
+        pie_update = compile_changes(
+            plan(op("chartUpdate", id=7, range="A1:B11", kind="PIE", title="新しい円")), pie_meta)
+        self.assertIn("pieChart", pie_update.requests[0]["updateChartSpec"]["spec"])
         for bad, meta_arg in (
                 (op("chartUpdate", id=7, range="A1:B11", kind="LINE", title="x"), pie_meta),
-                (op("chartUpdate", id=99, range="A1:B11", kind="LINE", title="x"), meta),
+                (op("chartUpdate", id=7, range="A1:B11", kind="LINE", title="x"), meta),
+                (op("chartUpdate", id=99, range="A1:B11", kind="COLUMN", title="x"), meta),
                 (op("chartDelete", id=True), meta),
-                (op("chartUpdate", id=7, range="A1:B11", kind="PIE", title="x"), None),
+                (op("chartUpdate", id=7, range="A1:C11", kind="PIE", title="x"), None),
                 (op("chartUpdate", id=7, range="A1", kind="LINE", title="x"), None)):
             with self.subTest(bad=bad), self.assertRaises(ReviewError):
                 compile_changes(plan(bad), meta_arg)
 
+    def test_chart_update_preserves_settings_and_series_for_all_eight_kinds(self):
+        def data(column, aggregate=None):
+            built = {"sourceRange": {"sources": [{"sheetId": 0, "startRowIndex": 0, "endRowIndex": 11,
+                                                  "startColumnIndex": column, "endColumnIndex": column + 1}]}}
+            if aggregate:
+                built["aggregateType"] = aggregate
+            return built
+
+        cases = []
+        for kind in ("LINE", "COLUMN", "BAR", "AREA", "SCATTER", "COMBO"):
+            count = 2 if kind == "COMBO" else 1
+            body = {"chartType": kind, "headerCount": 1, "legendPosition": "BOTTOM_LEGEND",
+                    "stackedType": "STACKED", "threeDimensional": True,
+                    "domains": [{"domain": data(0, "SUM"), "reversed": True}],
+                    "series": [{"series": data(i + 1, "AVERAGE"), "targetAxis": "RIGHT_AXIS",
+                                "colorStyle": {"themeColor": "ACCENT1"}} for i in range(count)]}
+            shifted = "B1:D11" if count == 2 else "B1:C11"
+            cases.append((kind, shifted, {"basicChart": body}, "basicChart"))
+        cases.append(("PIE", "B1:C11",
+                      {"pieChart": {"headerCount": 1, "threeDimensional": True,
+                                    "domain": data(0, "SUM"), "pieSeries": data(1, "MAX")}}, "pieChart"))
+        cases.append(("HISTOGRAM", "B1:B11",
+                      {"histogramChart": {"headerCount": 1, "legendPosition": "BOTTOM_LEGEND",
+                                          "series": [{"series": data(0, "COUNT"),
+                                                      "barColorStyle": {"themeColor": "ACCENT2"}}]}},
+                      "histogramChart"))
+        kind_keys = {"basicChart", "pieChart", "scatterChart", "histogramChart", "orgChart",
+                     "waterfallChart", "candlestickChart", "treemapChart", "geoChart"}
+        for kind, shifted, body_spec, body_key in cases:
+            with self.subTest(kind=kind):
+                meta = self.meta_with_objects()
+                meta["sheets"][0]["charts"][0]["spec"] = {
+                    "title": "旧題名", "subtitle": "副題", "fontName": "Arial",
+                    "backgroundColorStyle": {"themeColor": "BACKGROUND"},
+                    "sortSpecs": [{"dimensionIndex": 0, "sortOrder": "ASCENDING"}],
+                    **body_spec}
+                request = compile_changes(
+                    plan(op("chartUpdate", id=7, range=shifted, kind=kind, title="新題名")), meta) \
+                    .requests[0]["updateChartSpec"]
+                self.assertNotIn("fields", request)  # fields-less whole-spec replacement
+                spec = request["spec"]
+                self.assertEqual(spec["title"], "新題名")
+                self.assertEqual(spec["subtitle"], "副題")
+                self.assertEqual(spec["fontName"], "Arial")
+                self.assertEqual(spec["backgroundColorStyle"], {"themeColor": "BACKGROUND"})
+                self.assertEqual(spec["sortSpecs"], [{"dimensionIndex": 0, "sortOrder": "ASCENDING"}])
+                self.assertEqual(set(spec) & kind_keys, {body_key})
+                self.assertNotIn("fields", spec)
+                body = spec[body_key]
+
+                def source_column(chart_data):
+                    return chart_data["sourceRange"]["sources"][0]["startColumnIndex"]
+
+                if kind == "PIE":
+                    self.assertTrue(body["threeDimensional"])
+                    self.assertEqual(source_column(body["domain"]), 1)
+                    self.assertEqual(body["domain"]["aggregateType"], "SUM")
+                    self.assertEqual(source_column(body["pieSeries"]), 2)
+                    self.assertEqual(body["pieSeries"]["aggregateType"], "MAX")
+                elif kind == "HISTOGRAM":
+                    self.assertEqual(body["legendPosition"], "BOTTOM_LEGEND")
+                    self.assertEqual(len(body["series"]), 1)
+                    self.assertEqual(source_column(body["series"][0]["series"]), 1)
+                    self.assertEqual(body["series"][0]["series"]["aggregateType"], "COUNT")
+                    self.assertEqual(body["series"][0]["barColorStyle"], {"themeColor": "ACCENT2"})
+                else:
+                    self.assertEqual(body["chartType"], kind)
+                    self.assertEqual(body["legendPosition"], "BOTTOM_LEGEND")
+                    self.assertEqual(body["stackedType"], "STACKED")
+                    self.assertTrue(body["threeDimensional"])
+                    self.assertTrue(body["domains"][0]["reversed"])
+                    self.assertEqual(source_column(body["domains"][0]["domain"]), 1)
+                    self.assertEqual(body["domains"][0]["domain"]["aggregateType"], "SUM")
+                    self.assertEqual(source_column(body["series"][0]["series"]), 2)
+                    self.assertEqual(body["series"][0]["series"]["aggregateType"], "AVERAGE")
+                    self.assertEqual(body["series"][0]["targetAxis"], "RIGHT_AXIS")
+                    self.assertEqual(body["series"][0]["colorStyle"], {"themeColor": "ACCENT1"})
+                    if kind == "COMBO":
+                        self.assertEqual([s["type"] for s in body["series"]], ["COLUMN", "LINE"])
+                        self.assertEqual(body["series"][1]["targetAxis"], "RIGHT_AXIS")
+                # Carrying settings over must not mutate the observed spec.
+                self.assertEqual(meta["sheets"][0]["charts"][0]["spec"]["title"], "旧題名")
+
+    def test_chart_update_rejects_unknown_existing_kind(self):
+        for old_spec in ({"title": "旧"}, {}, {"basicChart": {}},
+                         {"basicChart": {"chartType": "BASIC_CHART_TYPE_UNSPECIFIED"}},
+                         {"title": "旧", "pieChart": "文字列"}, {"geoChart": {}}):
+            with self.subTest(old_spec=old_spec):
+                meta = self.meta_with_objects()
+                meta["sheets"][0]["charts"][0]["spec"] = old_spec
+                with self.assertRaises(ReviewError) as stopped:
+                    compile_changes(plan(op("chartUpdate", id=7, range="A1:B11",
+                                             kind="LINE", title="新題名")), meta)
+                self.assertEqual(stopped.exception.reason, "manual_review_required")
+
     def test_chart_change_stops_before_send(self):
         import copy
         meta = self.meta_with_objects()
-        proposal = plan(op("chartUpdate", id=7, range="A1:B11", kind="LINE", title="新題名"))
+        proposal = plan(op("chartUpdate", id=7, range="A1:B11", kind="COLUMN", title="新題名"))
         http = Mock()
         http.fetch_sheet_metadata.side_effect = [copy.deepcopy(meta)]
         reviewed = cli.target(http, proposal)
@@ -1183,6 +1294,276 @@ class Stage2ObjectsTest(unittest.TestCase):
         http.fetch_sheet_metadata.side_effect = [changed]
         with self.assertRaises(ReviewError) as stopped:
             cli.apply_once(http, proposal, reviewed)
+        self.assertEqual(stopped.exception.reason, "observation_changed")
+        http.batch_update.assert_not_called()
+
+    def test_chart_position_keeps_same_tab_and_unspecified_parts(self):
+        from spsheet_write import engine
+        meta = self.meta_with_objects()
+        move = plan(op("chartPosition", id=7, anchor="F2", width=800))
+        batch = compile_changes(move, meta)
+        request = batch.requests[0]["updateEmbeddedObjectPosition"]
+        self.assertEqual(request["objectId"], 7)
+        # UpdateEmbeddedObjectPositionRequest is objectId/newPosition/fields
+        # only: newPosition holds just overlayPosition, with no root sheetId
+        # (that would create a new sheet). The target tab is named by
+        # anchorCell.sheetId, and fields is rooted at OverlayPosition, so it
+        # names only the specified parts without an overlayPosition. prefix.
+        # Unspecified parts and offsets are not resent, so the server keeps
+        # them (height 400, offsets 12/34).
+        self.assertEqual(set(request), {"objectId", "newPosition", "fields"})
+        self.assertEqual(set(request["newPosition"]), {"overlayPosition"})
+        self.assertEqual(request["fields"], "anchorCell,widthPixels")
+        overlay = request["newPosition"]["overlayPosition"]
+        self.assertEqual(overlay, {"anchorCell": {"sheetId": 0, "rowIndex": 1, "columnIndex": 5},
+                                   "widthPixels": 800})
+        self.assertNotIn("heightPixels", overlay)
+        self.assertNotIn("offsetXPixels", overlay)
+        self.assertNotIn("offsetYPixels", overlay)
+        width_only = compile_changes(plan(op("chartPosition", id=7, width=900)), meta) \
+            .requests[0]["updateEmbeddedObjectPosition"]
+        self.assertEqual(set(width_only), {"objectId", "newPosition", "fields"})
+        self.assertEqual(set(width_only["newPosition"]), {"overlayPosition"})
+        self.assertEqual(width_only["fields"], "widthPixels")
+        self.assertEqual(width_only["newPosition"]["overlayPosition"], {"widthPixels": 900})
+        text = "\n".join(batch.lines)
+        self.assertIn("位置 D1 → F2", text)
+        self.assertIn("幅 600 → 800 px", text)
+        self.assertEqual(engine.classify(move, set()), ({"edit"}, True))
+
+        both = plan(op("chartPosition", id=7, anchor="F2"), op("chartPosition", id=7, height=500))
+        both_requests = compile_changes(both, meta).requests
+        self.assertEqual(both_requests[0]["updateEmbeddedObjectPosition"]["fields"], "anchorCell")
+        self.assertEqual(both_requests[0]["updateEmbeddedObjectPosition"]["newPosition"],
+                         {"overlayPosition": {"anchorCell": {"sheetId": 0, "rowIndex": 1,
+                                                             "columnIndex": 5}}})
+        second = both_requests[1]["updateEmbeddedObjectPosition"]
+        # The second request carries only its own part; the anchor from the
+        # first request stands on the server, it is not resent here.
+        self.assertEqual(set(second), {"objectId", "newPosition", "fields"})
+        self.assertEqual(second["fields"], "heightPixels")
+        self.assertEqual(second["newPosition"]["overlayPosition"], {"heightPixels": 500})
+
+        other_tab = self.meta_with_objects()
+        other_tab["sheets"][0]["charts"][0]["position"]["sheetId"] = 9
+        for bad, meta_arg in (
+                (op("chartPosition", id=99, anchor="F2"), meta),
+                (op("chartPosition", id=7, anchor="A1:B2"), meta),
+                (op("chartPosition", id=7, width=0), meta),
+                (op("chartPosition", id=7, height=100001), meta),
+                (op("chartPosition", id=7, anchor="F2"), other_tab)):
+            with self.subTest(bad=bad), self.assertRaises(ReviewError):
+                compile_changes(plan(bad), meta_arg)
+        with self.assertRaises(ReviewError):
+            plan(op("chartPosition", id=7))
+
+    def test_duplicate_chart_and_book_specifications_rejected(self):
+        meta = self.meta_with_objects()
+        update = op("chartUpdate", id=7, range="A1:B11", kind="COLUMN", title="新題名")
+        # Spec and position are separate requests, so combining them is fine.
+        self.assertEqual(len(compile_changes(
+            plan(update, op("chartPosition", id=7, anchor="F2")), meta).requests), 2)
+        for changes in (
+                (update, op("chartUpdate", id=7, range="A1:C11", kind="COLUMN", title="別題名")),
+                (update, op("chartDelete", id=7)),
+                (op("chartDelete", id=7), update),
+                (op("chartDelete", id=7), op("chartPosition", id=7, anchor="F2")),
+                (op("chartPosition", id=7, anchor="F2"), op("chartDelete", id=7)),
+                (op("chartPosition", id=7, anchor="F2"), op("chartPosition", id=7, anchor="G3")),
+                (op("chartPosition", id=7, width=800),
+                 op("chartPosition", id=7, width=900, height=500))):
+            with self.subTest(changes=changes), self.assertRaises(ReviewError):
+                compile_changes(plan(*changes), meta)
+        # Book properties: disjoint fields in two operations compose, the
+        # same field twice does not.
+        disjoint = compile_changes(
+            plan(op("spreadsheetProperties", locale="en_US"),
+                 op("spreadsheetProperties", timeZone="UTC")), meta)
+        self.assertEqual([r["updateSpreadsheetProperties"]["fields"] for r in disjoint.requests],
+                         ["locale", "timeZone"])
+        with self.assertRaises(ReviewError):
+            compile_changes(plan(op("spreadsheetProperties", locale="en_US"),
+                                 op("spreadsheetProperties", locale="ja_JP")), meta)
+
+    def test_chart_position_change_stops_before_send(self):
+        import copy
+        meta = self.meta_with_objects()
+        proposal = plan(op("chartPosition", id=7, anchor="F2"))
+        http = Mock()
+        http.fetch_sheet_metadata.side_effect = [copy.deepcopy(meta)]
+        reviewed = cli.target(http, proposal)
+        changed = copy.deepcopy(meta)
+        changed["sheets"][0]["charts"][0]["position"]["overlayPosition"]["widthPixels"] = 999
+        http.fetch_sheet_metadata.side_effect = [changed]
+        with self.assertRaises(ReviewError) as stopped:
+            cli.apply_once(http, proposal, reviewed)
+        self.assertEqual(stopped.exception.reason, "observation_changed")
+        http.batch_update.assert_not_called()
+
+    def test_spreadsheet_properties_only_specified_fields(self):
+        from spsheet_write import engine
+        from spsheet_write.changes import review_rows
+        meta = self.meta_with_objects()
+        meta["properties"] = {"title": "合成データ", "locale": "ja_JP", "timeZone": "Asia/Tokyo"}
+        proposal = plan(op("spreadsheetProperties", locale="en_US"))
+        batch = compile_changes(proposal, meta)
+        self.assertEqual(batch.requests[0], {"updateSpreadsheetProperties": {
+            "properties": {"locale": "en_US"}, "fields": "locale"}})
+        text = "\n".join(batch.lines)
+        self.assertIn("地域 ja_JP → en_US", text)
+        self.assertIn("ブック全体の日付・数値の解釈が変わります", text)
+        rows = [row.text for row in review_rows(proposal, batch, {})]
+        self.assertTrue(any("スプレッドシート全体の地域・時刻の設定が変わります" in row for row in rows))
+        self.assertEqual(engine.classify(proposal, set()), ({"edit"}, True))
+        self.assertFalse(cli.destructive(proposal.changes[0]))
+
+        both = compile_changes(plan(op("spreadsheetProperties", locale="en_US", timeZone="UTC")), meta)
+        self.assertEqual(both.requests[0]["updateSpreadsheetProperties"]["fields"], "locale,timeZone")
+        for bad in (op("spreadsheetProperties"), op("spreadsheetProperties", locale="ja-JP!"),
+                    op("spreadsheetProperties", timeZone="Asia Tokyo"),
+                    op("spreadsheetProperties", locale="en_US", title="x")):
+            with self.subTest(bad=bad), self.assertRaises(ReviewError):
+                plan(bad)
+
+    def test_spreadsheet_properties_change_stops_before_send(self):
+        import copy
+        meta = self.meta_with_objects()
+        meta["properties"] = {"title": "合成データ", "locale": "ja_JP", "timeZone": "Asia/Tokyo"}
+        proposal = plan(op("spreadsheetProperties", timeZone="UTC"))
+        http = Mock()
+        http.fetch_sheet_metadata.side_effect = [copy.deepcopy(meta)]
+        reviewed = cli.target(http, proposal)
+        changed = copy.deepcopy(meta)
+        changed["properties"]["locale"] = "en_US"
+        http.fetch_sheet_metadata.side_effect = [changed]
+        with self.assertRaises(ReviewError) as stopped:
+            cli.apply_once(http, proposal, reviewed)
+        self.assertEqual(stopped.exception.reason, "observation_changed")
+        http.batch_update.assert_not_called()
+
+    def _runs_http(self, holder):
+        def fetch(_book, *, params):
+            if "ranges" not in params:
+                return metadata()
+            return {"spreadsheetId": SID, "sheets": [{
+                "properties": {"sheetId": 0, "title": "明細", "sheetType": "GRID"},
+                "data": [{"startRow": 0, "startColumn": 0,
+                          "rowData": [{"values": [holder[0]]}]}]}]}
+        http = Mock()
+        http.fetch_sheet_metadata.side_effect = fetch
+        return http
+
+    def test_text_format_runs_apply_to_existing_string(self):
+        from spsheet_write import engine
+        cell = {"userEnteredValue": {"stringValue": "あいうABC"},
+                "textFormatRuns": [{"startIndex": 0, "format": {"bold": True}, "text": "あい"}]}
+        proposal = plan(op("textFormatRuns", range="A1", runs=[
+            {"startIndex": 0, "style": {"bold": True}},
+            {"startIndex": 3, "style": {"italic": True, "textColor": "#ff0000"}}]))
+        batch = compile_changes(proposal)
+        update = batch.requests[0]["updateCells"]
+        self.assertEqual(update["fields"], "textFormatRuns")
+        runs = update["rows"][0]["values"][0]["textFormatRuns"]
+        self.assertEqual(runs[1]["format"]["foregroundColorStyle"],
+                         {"rgbColor": {"red": 1.0, "green": 0.0, "blue": 0.0}})
+        self.assertEqual(engine.classify(proposal, set()), ({"edit"}, True))
+
+        reviewed = cli.target(self._runs_http([cell]), proposal)
+        self.assertEqual(reviewed.previous[(0, 0, 0)]["textFormatRuns"], cell["textFormatRuns"])
+        self.assertEqual(reviewed.batch.rich, ['"明細"!A1'])
+        rendered = "\n".join(row.text for row in reviewed.ticket.render_model)
+        self.assertIn("部分書式の変更", rendered)
+        self.assertIn("あいう", rendered)
+        self.assertIn("ABC", rendered)
+
+    def test_text_format_runs_fetches_entered_value_and_warns_on_smart_chip(self):
+        seen = []
+        holder = [{"userEnteredValue": {"stringValue": "保持"},
+                   "chipRuns": [{"startIndex": 0, "chip": {"richTextId": "x"}}]}]
+
+        def fetch(_book, *, params):
+            seen.append(params)
+            if "ranges" not in params:
+                return metadata()
+            return {"spreadsheetId": SID, "sheets": [{
+                "properties": {"sheetId": 0, "title": "明細", "sheetType": "GRID"},
+                "data": [{"startRow": 0, "startColumn": 0,
+                          "rowData": [{"values": [holder[0]]}]}]}]}
+
+        http = Mock()
+        http.fetch_sheet_metadata.side_effect = fetch
+        proposal = plan(op("textFormatRuns", range="A1", runs=[
+            {"startIndex": 0, "style": {"bold": True}}]))
+        reviewed = cli.target(http, proposal)
+        ranged = [params for params in seen if "ranges" in params]
+        self.assertTrue(ranged)
+        # The entered string drives boundary checks and the before/after
+        # display, so a runs-only plan must request it alongside the runs.
+        for field in ("userEnteredValue", "textFormatRuns", "chipRuns"):
+            self.assertIn(field, ranged[0]["fields"])
+        self.assertEqual(reviewed.batch.rich, ['"明細"!A1'])
+        rendered = "\n".join(row.text for row in reviewed.ticket.render_model)
+        self.assertIn("スマートチップがあります", rendered)
+        self.assertIn("部分書式やリンク，スマートチップが失われる可能性があります", rendered)
+        holder[0] = {"userEnteredValue": {"stringValue": "保持"},
+                     "chipRuns": [{"startIndex": 0, "chip": {"richTextId": "別"}}]}
+        with self.assertRaises(ReviewError) as stopped:
+            cli.apply_once(http, proposal, reviewed)
+        self.assertEqual(stopped.exception.reason, "observation_changed")
+        http.batch_update.assert_not_called()
+
+    def test_text_format_runs_reject_bad_boundaries_and_conflicts(self):
+        holder = [{"userEnteredValue": {"stringValue": "😀ab"}}]
+        ok = plan(op("textFormatRuns", range="A1", runs=[
+            {"startIndex": 0, "style": {"bold": True}},
+            {"startIndex": 2, "style": {"italic": True}}]))
+        cli.target(self._runs_http(holder), ok)  # 😀 occupies UTF-16 units 0-1
+        split = plan(op("textFormatRuns", range="A1", runs=[
+            {"startIndex": 0, "style": {"bold": True}},
+            {"startIndex": 1, "style": {"italic": True}}]))
+        with self.assertRaises(ReviewError):
+            cli.target(self._runs_http(holder), split)
+        beyond = plan(op("textFormatRuns", range="A1", runs=[
+            {"startIndex": 0, "style": {"bold": True}},
+            {"startIndex": 99, "style": {"italic": True}}]))
+        with self.assertRaises(ReviewError):
+            cli.target(self._runs_http(holder), beyond)
+        for bad_cell in ({"userEnteredValue": {"numberValue": 3}}, {}):
+            with self.subTest(bad_cell=bad_cell), self.assertRaises(ReviewError):
+                cli.target(self._runs_http([bad_cell]), ok)
+        for bad in (
+                op("textFormatRuns", range="A1", runs=[{"startIndex": 1, "style": {"bold": True}}]),
+                op("textFormatRuns", range="A1", runs=[
+                    {"startIndex": 2, "style": {"bold": True}},
+                    {"startIndex": 2, "style": {"italic": True}}]),
+                op("textFormatRuns", range="A1", runs=[
+                    {"startIndex": 0, "style": {"background": "#ffffff"}}])):
+            with self.subTest(bad=bad), self.assertRaises(ReviewError):
+                plan(bad)
+        with self.assertRaises(ReviewError):
+            plan(op("write", range="A1", values=[["置換"]]),
+                 op("textFormatRuns", range="A1", runs=[{"startIndex": 0, "style": {"bold": True}}]))
+        with self.assertRaises(ReviewError):
+            plan(op("textFormatRuns", range="A1", runs=[{"startIndex": 0, "style": {"bold": True}}]),
+                 op("format", range="A1", style={"bold": True}))
+        with self.assertRaises(ReviewError):
+            plan(op("textFormatRuns", range="A1", runs=[{"startIndex": 0, "style": {"bold": True}}]),
+                 op("textFormatRuns", range="A1", runs=[{"startIndex": 0, "style": {"italic": True}}]))
+
+    def test_text_format_runs_clear_is_destructive_and_change_stops_send(self):
+        cell = {"userEnteredValue": {"stringValue": "保持"},
+                "textFormatRuns": [{"startIndex": 0, "format": {"bold": True}, "text": "保持"}]}
+        clearing = plan(op("textFormatRuns", range="A1", runs=[]))
+        self.assertTrue(cli.destructive(clearing.changes[0]))
+        self.assertEqual(cli.default_choices(clearing, cli.approval_groups(clearing)), [False])
+        holder = [cell]
+        http = self._runs_http(holder)
+        reviewed = cli.target(http, clearing)
+        self.assertEqual(reviewed.batch.requests[0]["updateCells"]["rows"][0]["values"][0],
+                         {"textFormatRuns": []})
+        holder[0] = {"userEnteredValue": {"stringValue": "別人"}}
+        with self.assertRaises(ReviewError) as stopped:
+            cli.apply_once(http, clearing, reviewed)
         self.assertEqual(stopped.exception.reason, "observation_changed")
         http.batch_update.assert_not_called()
 

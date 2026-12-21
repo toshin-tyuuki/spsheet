@@ -1225,8 +1225,7 @@ class GasReview:
         outer.pack(fill="both", expand=True)
         layout = review_frame.build(outer, "AIに渡すGASソースを確認")
         frame, top_card = layout.body, layout.card
-        header_children = layout.header.winfo_children()
-        self._header_title = header_children[0] if header_children else None
+        self._header_title = layout.title_widget
         self._top_card = top_card
         self._short = False
         top_card.pack_configure(pady=(2, 4))

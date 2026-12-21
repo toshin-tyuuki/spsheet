@@ -507,8 +507,7 @@ class CellReview:
                                         [(f"案件　{self.project.name}", "CardStrong.TLabel")] if self.project else ())
             outer, strong = layout.body, "CardStrong.TLabel"
             self._layout_card = layout.card
-            header_children = layout.header.winfo_children()
-            self._header_title = header_children[0] if header_children else None
+            self._header_title = layout.title_widget
             self._compact_id_var = tk.StringVar(root, value="")
             self._compact_id_label = ttk.Label(layout.header, textvariable=self._compact_id_var,
                                                style="CardStrong.TLabel", cursor="hand2")

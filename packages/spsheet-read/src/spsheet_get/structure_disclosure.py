@@ -41,8 +41,7 @@ def _choose_structure_disclosure(project, spreadsheet_id, *, auto_level=None, ti
     footer, frame, card, options, toggles = (
         layout.footer, layout.body, layout.card, layout.options, layout.toggles
     )
-    header_children = layout.header.winfo_children()
-    header_title = header_children[0] if header_children else None
+    header_title = layout.title_widget
     compact_state = {"short": False}
 
     def sync_compact_header(_event=None):

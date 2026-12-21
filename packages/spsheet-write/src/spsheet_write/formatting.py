@@ -287,6 +287,45 @@ def compile_format(grid, options):
     return {"repeatCell": {"range": grid, "cell": {"userEnteredFormat": fmt}, "fields": fields}}
 
 
+TEXT_FORMAT_KEYS = frozenset((
+    "bold", "italic", "underline", "strikethrough", "fontFamily", "fontSize", "textColor",
+))
+
+
+def compile_text_runs(runs):
+    """Compile textFormatRuns runs into API TextFormatRun dicts (startIndex, format).
+
+    Each run is {"startIndex": int, "style": {...}} where startIndex is a
+    UTF-16 code-unit offset into the cell text. An empty list clears all runs.
+    Boundary checks against the actual text happen in changes.snapshot,
+    which is the first place the existing string is observed.
+    """
+    check(isinstance(runs, list), "runs は配列で指定してください．")
+    compiled = []
+    starts = []
+    for run in runs:
+        check(isinstance(run, dict) and set(run) == {"startIndex", "style"},
+              "runs の各要素には startIndex と style を指定してください．")
+        start = run["startIndex"]
+        check(type(start) is int and start >= 0,
+              "runs の startIndex は0以上の整数（UTF-16の位置）で指定してください．")
+        options = run["style"]
+        check(isinstance(options, dict) and set(options) <= TEXT_FORMAT_KEYS,
+              "部分書式の style には文字の書式だけを指定してください．")
+        if options:
+            fmt, _ = style(options)
+            text_format = fmt.get("textFormat", {})
+        else:
+            text_format = {}
+        compiled.append({"startIndex": start, "format": text_format})
+        starts.append(start)
+    check(starts == sorted(starts) and len(set(starts)) == len(starts),
+          "runs の startIndex は重複なく昇順に指定してください．")
+    if compiled:
+        check(compiled[0]["startIndex"] == 0, "runs の先頭は startIndex 0 から指定してください．")
+    return compiled
+
+
 def check_item_keys(op, item, keys):
     """Validate allowed keys for op, supporting variant schemas on validation and conditional."""
     provided = set(item) - {"op", "sheet", "group"}
@@ -294,6 +333,19 @@ def check_item_keys(op, item, keys):
         provided.discard("position")
         if op == "duplicate":
             provided.discard("hidden")
+    if op == "chartPosition":
+        check({"id"} <= provided <= {"id", "anchor", "width", "height"}
+              and provided & {"anchor", "width", "height"},
+              "必須項目の欠落または未知の項目があります．anchor・width・height のいずれかを指定してください．")
+        return [k for k in ("id", "anchor", "width", "height") if k in item]
+    if op == "spreadsheetProperties":
+        check(provided and provided <= {"locale", "timeZone"},
+              "必須項目の欠落または未知の項目があります．locale・timeZone のいずれかを指定してください．")
+        return [k for k in ("locale", "timeZone") if k in item]
+    if op == "textFormatRuns":
+        check(provided == {"range", "runs"},
+              "必須項目の欠落または未知の項目があります．")
+        return ["range", "runs"]
     if op == "dimension":
         check({"axis", "start", "count"} <= provided <= {"axis", "start", "count", "size", "hidden"}
               and not {"size", "hidden"} <= provided,

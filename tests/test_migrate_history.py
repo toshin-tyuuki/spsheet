@@ -201,6 +201,7 @@ class HistoryMigrationTest(unittest.TestCase):
             names = {n for n, in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
             self.assertIn("write_vetoes", names)
             self.assertIn("write_attempt_pre_values", names)
+            self.assertIn("write_attempt_undo_snapshots", names)
             self.assertNotIn("legacy_job_aliases", names)
             self.assertNotIn("disclosures", names)
             self.assertIsNone(db.execute(
@@ -350,6 +351,27 @@ class HistoryMigrationTest(unittest.TestCase):
             labels = {d for d, in db.execute("SELECT digest FROM write_veto_labels WHERE book=?", (BOOK,))}
         self.assertEqual(kept, {gas_digest, "read:structure", "memberful"})
         self.assertEqual(labels, {gas_digest, "read:structure"})
+
+    def test_legacy_veto_check_matches_access_body_check(self):
+        # The migration mirror and the body check must agree on every
+        # (digest, label) pair; changing either side alone fails here.
+        self.assertEqual(migration.MIGRATED_MARKER, access.MIGRATED_MARKER)
+        valid = "a" * 64
+        digests = [valid, "A" * 64, "a" * 63, "a" * 65, "g" * 64, "", None]
+        labels = [None, "", "明細：write", "GAS：Code.gs", "GAS：Code", "GAS：a.b：c",
+                  "gas：Code.gs", *access.Store.READ_VETOES.values()]
+        for digest in digests:
+            for label in labels:
+                with self.subTest(digest=digest, label=label):
+                    self.assertEqual(access._is_legacy_veto(digest, label),
+                                       migration._is_legacy_sheets_veto(digest, label))
+        # Pin the shared semantics, not only the agreement between the two.
+        self.assertTrue(migration._is_legacy_sheets_veto(valid, "明細：write"))
+        self.assertTrue(migration._is_legacy_sheets_veto(valid, None))
+        self.assertFalse(migration._is_legacy_sheets_veto(valid.upper(), "明細：write"))
+        for label in access.Store.READ_VETOES.values():
+            self.assertFalse(migration._is_legacy_sheets_veto(valid, label))
+        self.assertFalse(migration._is_legacy_sheets_veto(valid, "GAS：Code.gs"))
 
     def test_unsupported_version_and_hard_link_are_untouched(self):
         _legacy_v7(self.path)

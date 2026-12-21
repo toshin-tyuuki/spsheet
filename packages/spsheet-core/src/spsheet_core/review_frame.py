@@ -24,6 +24,7 @@ class ReviewFrame:
     footer: object
     toggles: object = None
     buttons: dict = field(default_factory=dict)
+    title_widget: object = None
 
 
 def build(parent, title, rows=(), *, scroll=False):
@@ -37,7 +38,8 @@ def build(parent, title, rows=(), *, scroll=False):
     divider = ui.divider(parent, side="bottom", pady=(8, 0))
     header = ttk.Frame(parent)
     header.pack(side="top", fill="x")
-    ttk.Label(header, text=title, style="Title.TLabel").pack(anchor="w")
+    title_label = ttk.Label(header, text=title, style="Title.TLabel")
+    title_label.pack(anchor="w")
     card = ttk.Frame(header, style="Card.TFrame", padding=(12, 10))
     card.pack(fill="x", pady=(10, 12))
     for text, style in rows:
@@ -151,7 +153,7 @@ def build(parent, title, rows=(), *, scroll=False):
 
     options_box.bind("<Destroy>", _unfit_options, add="+")
     options = options_box.inner
-    return ReviewFrame(header, card, body, options, footer, toggles)
+    return ReviewFrame(header, card, body, options, footer, toggles, title_widget=title_label)
 
 
 def reason_block(parent, text, *, heading="AIからの依頼（理由）", badge="",
