@@ -52,7 +52,9 @@ def run(screen):
 
         if screen == "cells":
             from test_review_cells import SID, SheetInfo, fake_client
-            from spsheet_get.review_cells import CellReview, Suggestion, parse_range
+            from spsheet_get.cell_args import Suggestion
+            from spsheet_get.cell_selection import parse_range
+            from spsheet_get.review_cells import CellReview
             sheets = [SheetInfo("名簿", 100, 26), SheetInfo("評価", 30, 5)]
             suggestion = Suggestion(
                 SID, (parse_range("'名簿'!A2:B10"),), purpose="氏名を仮名にして点数を確認する",
@@ -63,7 +65,7 @@ def run(screen):
             root.mainloop()
         elif screen == "structure":
             from spsheet_get.execution import _choose_structure_disclosure
-            _choose_structure_disclosure("demo", "1SyntheticSpreadsheetId0123456789AB", "limited",
+            _choose_structure_disclosure("demo", "1SyntheticSpreadsheetId0123456789AB",
                                          title="合成台帳", allow_manage=True, auto_fetch_title=False)
         elif screen == "gas":
             from spsheet_get import cell_exports, gas
@@ -73,7 +75,7 @@ def run(screen):
                 "function onEdit(e) {\n  const sheet = e.source.getActiveSheet();\n"
                 "  sheet.getRange('A1').setValue('確認用');\n}\n", encoding="utf-8")
             root = tk.Tk()
-            app = gas.GasReview(root, project.project, BOUND, "limited",
+            app = gas.GasReview(root, project.project, BOUND,
                                 cell_exports.project_pseudonyms(project.project))
             app.reload()
             root.mainloop()
@@ -94,9 +96,9 @@ def run(screen):
             first = "synthetic-ledger-0123456789"
             store.register_book(first, "合成 経理台帳")
             store.update(first, {"structure": ("許可", 0), "delete": ("禁止", 0)},
-                         disclosure="full", auto_disclosure="limited")
+                         auto_disclosure="limited")
             store.log(first, "取得", "構造")
-            store.create_attempt(first, "write", request_ref="R-" + "a" * 32,
+            store.create_attempt(first, "sheets_write", request_ref="R-" + "a" * 32,
                                  proposal_ref="b" * 64, state="UNKNOWN", selected_count=3,
                                  unselected_count=1)
             store.register_book("synthetic-ledger-9876543210", "合成 入金台帳")

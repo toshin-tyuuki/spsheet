@@ -10,7 +10,7 @@ from pathlib import Path
 from tkinter import ttk
 from unittest.mock import Mock, patch
 
-from spsheet_auto import cli, diagnostics
+from spsheet_auto import cli, dashboard_data, diagnostics
 from spsheet_core import access, access_scopes, management_reads, outcome, permissions, review_style
 from spsheet_write.engine import Store as WriteStore
 from spsheet_write import engine
@@ -35,10 +35,10 @@ class ManageTest(unittest.TestCase):
             old = self.store.create_attempt("older-book", "read", state="PUBLISHED", in_transaction=True)
             self.store.db.execute("UPDATE attempts SET created=0 WHERE attempt_id=?", (old,))
         for query in ("STRASSE", "OLDER-BOOK", old):
-            self.assertEqual([row[0] for row in cli.search_history(self.store, query)], [old])
-        page = cli.search_history(self.store, "適用済み", status_class="applied", limit=1)
+            self.assertEqual([row[0] for row in dashboard_data.search_history(self.store, query)], [old])
+        page = dashboard_data.search_history(self.store, "適用済み", status_class="applied", limit=1)
         self.assertEqual([row[0] for row in page], [recent])
-        page = cli.search_history(self.store, "適用済み", status_class="applied",
+        page = dashboard_data.search_history(self.store, "適用済み", status_class="applied",
                                   cursor=(page[0][4], page[0][0]), limit=1)
         self.assertEqual([row[0] for row in page], [old])
 
@@ -46,13 +46,13 @@ class ManageTest(unittest.TestCase):
         attempt = self.store.create_attempt("book", "gas", state="DISPATCHING")
         self.store.db.execute("INSERT INTO gas_candidate_intents VALUES(?,?,?,?,?,?)",
                               (attempt, "candidate", "a" * 64, "rel-base", "INTENT", 1))
-        text = cli.attempt_evidence(self.store, attempt, "DISPATCHING")
+        text = dashboard_data.attempt_evidence(self.store, attempt, "DISPATCHING")
         for value in ("candidate", "a" * 64, "rel-base", "再出力しない"):
             self.assertIn(value, text)
         pending = self.store.create_attempt("book", "read", state="VISIBLE_UNCONFIRMED")
         self.store.db.execute("INSERT INTO publication_intents VALUES(?,?,?,?,?,?,?,?)",
                               (pending, "id", "demo", "gas", "sources/X/releases/rel-x", "b" * 64, "{}", "PENDING"))
-        text = cli.attempt_evidence(self.store, pending, "VISIBLE_UNCONFIRMED")
+        text = dashboard_data.attempt_evidence(self.store, pending, "VISIBLE_UNCONFIRMED")
         self.assertIn("共有の結果不明", text)
         self.assertNotIn("共有の記録", text)
 
@@ -60,16 +60,16 @@ class ManageTest(unittest.TestCase):
         attempt = self.store.create_attempt("book", "read", state="ABORTED_PRE_SEND")
         self.store.log("book", "取得中止", "GAS共有記録の照合", attempt_id=attempt)
         self.store.set_attempt_reason(attempt, "gas_release_acl")
-        text = cli.attempt_notes(self.store, attempt)
+        text = dashboard_data.attempt_notes(self.store, attempt)
         self.assertIn("GAS共有記録の照合", text)
         self.assertIn("アクセス制限", text)
         self.assertIn("gas_release_acl", text)
-        self.assertEqual(cli.attempt_notes(self.store, self.store.create_attempt("book", "read")), "")
+        self.assertEqual(dashboard_data.attempt_notes(self.store, self.store.create_attempt("book", "read")), "")
         # Unknown historical reason codes are omitted from the management display.
         old = self.store.create_attempt("book", "write", state="ABORTED_PRE_SEND")
         with self.store.db:
             self.store.db.execute("INSERT INTO attempt_reasons VALUES(?,?)", (old, "precheck"))
-        self.assertNotIn("理由", cli.attempt_notes(self.store, old))
+        self.assertNotIn("理由", dashboard_data.attempt_notes(self.store, old))
         self.assertNotIn("precheck", outcome.REASONS)
 
     def test_diagnostic_copy_contains_only_minimal_attempt_metadata(self):
@@ -77,13 +77,13 @@ class ManageTest(unittest.TestCase):
                                                request_ref="R-" + "a" * 32,
                                                proposal_ref="b" * 64)
         row = self.store.attempt(attempt_id)
-        text = cli.diagnostic_text(row, version="0.7.0", platform_name="win32")
+        text = dashboard_data.diagnostic_text(row, version="0.7.0", platform_name="win32")
         self.assertIn("spsheet-auto 0.7.0", text)
         self.assertIn("state=UNKNOWN", text)
         self.assertNotIn("sensitive-book-id", text)
         self.assertNotIn("R-" + "a" * 32, text)
         self.assertNotIn("b" * 64, text)
-        text = cli.diagnostic_text(row, version="0.7.0", platform_name="win32", stage="dispatch", reason="connection")
+        text = dashboard_data.diagnostic_text(row, version="0.7.0", platform_name="win32", stage="dispatch", reason="connection")
         self.assertIn("stage=dispatch", text)
         self.assertIn("reason=connection", text)
 
@@ -95,8 +95,8 @@ class ManageTest(unittest.TestCase):
             (root / "demo" / "changes").mkdir(parents=True)
             (root / "demo" / "changes" / "draft.json").write_text("{}", encoding="utf-8")
             plan.save(root / "demo" / "changes" / "change.plan.json")
-            self.assertEqual(cli.find_proposal(fingerprint(plan), root).name, "change.plan.json")
-            self.assertIsNone(cli.find_proposal("0" * 64, root))
+            self.assertEqual(dashboard_data.find_proposal(fingerprint(plan), root).name, "change.plan.json")
+            self.assertIsNone(dashboard_data.find_proposal("0" * 64, root))
 
     def test_retry_checks_loaded_proposal_before_send(self):
         from spsheet_write import cli as write_cli
@@ -123,19 +123,19 @@ class ManageTest(unittest.TestCase):
             self.store.transition_attempt(attempt_id, "PREPARED", "REVIEW")
             self.store.start_send(digest, plan, attempt_id=attempt_id)
             with access.exclusive(Path(folder)), self.assertRaises(access.Busy):
-                cli.record_resolution(self.store, attempt_id, "DISPATCHING", applied=False)
+                dashboard_data.record_resolution(self.store, attempt_id, "DISPATCHING", applied=False)
             self.assertTrue(self.store.close_attempt(digest, attempt_id, "結果未確認", "UNKNOWN"))
             with self.store.db:
                 self.store.db.execute("UPDATE jobs SET status='確認中' WHERE digest=?", (digest,))
-            self.assertFalse(cli.record_resolution(self.store, attempt_id, "UNKNOWN", applied=applied))
+            self.assertFalse(dashboard_data.record_resolution(self.store, attempt_id, "UNKNOWN", applied=applied))
             self.assertEqual(self.store.attempt(attempt_id)[6], "UNKNOWN")
             with self.store.db:
                 self.store.db.execute("UPDATE jobs SET status='結果未確認' WHERE digest=?", (digest,))
-            self.assertTrue(cli.record_resolution(self.store, attempt_id, "UNKNOWN", applied=applied))
+            self.assertTrue(dashboard_data.record_resolution(self.store, attempt_id, "UNKNOWN", applied=applied))
             row = self.store.attempt(attempt_id)
-            self.assertEqual((row[6], cli.retry_offered(row[5], row[6])), (state, retry))
+            self.assertEqual((row[6], dashboard_data.retry_offered(row[5], row[6])), (state, retry))
             # A stale state is not overwritten.
-            self.assertFalse(cli.record_resolution(self.store, attempt_id, "UNKNOWN", applied=applied))
+            self.assertFalse(dashboard_data.record_resolution(self.store, attempt_id, "UNKNOWN", applied=applied))
             self.assertEqual(bool(self.store.claim_retry(plan)), retry)
 
     def test_partial_resolution_preserves_prior_jobs_and_releases_only_unsent_selection(self):
@@ -185,7 +185,7 @@ class ManageTest(unittest.TestCase):
                 ]}],
             }]}]}
         with patch("spsheet_write.changes.observe", side_effect=[metadata, response, second_response]) as observe:
-            result = cli.compare_unresolved_write(self.store, attempt_id, plan, object())
+            result = dashboard_data.compare_unresolved_write(self.store, attempt_id, plan, object())
         self.assertEqual(result, [(1, "B2:C2", "現在値と提案値が一致"), (2, "D2", "現在値と提案値が一致")])
         self.assertEqual(observe.call_count, 3)
         self.assertEqual(observe.call_args_list[1].kwargs["ranges"], ["'明細'!B2:C2"])
@@ -199,19 +199,19 @@ class ManageTest(unittest.TestCase):
                 ]}],
             }]}]}
         with patch("spsheet_write.changes.observe", side_effect=[metadata, different, second_response]):
-            self.assertEqual(cli.compare_unresolved_write(self.store, attempt_id, plan, object())[0][2],
+            self.assertEqual(dashboard_data.compare_unresolved_write(self.store, attempt_id, plan, object())[0][2],
                              "現在値と提案値が異なる")
         with patch("spsheet_write.changes.observe", side_effect=[metadata, OSError, second_response]):
-            result = cli.compare_unresolved_write(self.store, attempt_id, plan, object())
+            result = dashboard_data.compare_unresolved_write(self.store, attempt_id, plan, object())
             self.assertEqual([row[2] for row in result], ["判定不能（取得失敗）", "現在値と提案値が一致"])
         with patch("spsheet_write.changes.observe", side_effect=OSError) as observe:
-            result = cli.compare_unresolved_write(self.store, attempt_id, plan, object())
+            result = dashboard_data.compare_unresolved_write(self.store, attempt_id, plan, object())
             self.assertEqual([row[2] for row in result], ["判定不能（取得失敗）"] * 2)
             observe.assert_called_once()
         bad = ChangePlan(SID, "変更済み", plan.tabs, [plan.changes[0] | {"values": [["別", {"formula": "=1+1"}]]}, plan.changes[1]])
         reader = Mock()
         with self.assertRaises(ValueError):
-            cli.compare_unresolved_write(self.store, attempt_id, bad, reader)
+            dashboard_data.compare_unresolved_write(self.store, attempt_id, bad, reader)
         reader.assert_not_called()
 
     def test_compare_preparation_does_not_open_a_google_client(self):
@@ -223,10 +223,10 @@ class ManageTest(unittest.TestCase):
         self.store.db.execute("INSERT INTO reservation_owners VALUES(?,?,?,?)",
                               ("reservation-digest", attempt_id, ref, json.dumps(engine.selected_op_ids(plan))))
         with patch("spsheet_core.google.reader", side_effect=AssertionError("network must stay in the worker")):
-            selected = cli.prepare_unresolved_write(self.store, attempt_id, plan)
+            selected = dashboard_data.prepare_unresolved_write(self.store, attempt_id, plan)
         self.assertEqual(selected, (0,))
         factory = Mock()
-        self.assertEqual(cli.compare_prepared_write(plan, (), factory), [])
+        self.assertEqual(dashboard_data.compare_prepared_write(plan, (), factory), [])
         factory.assert_called_once_with()
 
     def test_read_only_comparison_accepts_original_reservation_and_exact_subset(self):
@@ -240,13 +240,13 @@ class ManageTest(unittest.TestCase):
         self.store.db.executemany("INSERT INTO reservation_owners VALUES(?,?,?,?)",
                                   [("whole", attempt_id, ref, '["0","1"]'), ("chosen", attempt_id, ref, '["1"]')])
         http = Mock()
-        self.assertEqual(cli.compare_unresolved_write(self.store, attempt_id, plan, http),
+        self.assertEqual(dashboard_data.compare_unresolved_write(self.store, attempt_id, plan, http),
                          [(2, "対象外の操作", "判定不能")])
         self.store.db.execute("INSERT INTO reservation_owners VALUES(?,?,?,?)",
                               ("ambiguous", attempt_id, ref, '["0"]'))
         http.reset_mock()
         with self.assertRaises(ValueError):
-            cli.compare_unresolved_write(self.store, attempt_id, plan, http)
+            dashboard_data.compare_unresolved_write(self.store, attempt_id, plan, http)
         http.assert_not_called()
 
     def test_store_lists_books_from_history_and_rules(self):
@@ -254,7 +254,7 @@ class ManageTest(unittest.TestCase):
         self.store.update("book-from-rules", {"structure": ("禁止", 0)})
         self.store.register_book("book-registered", "合成台帳")
         self.assertEqual(
-            cli.managed_books(self.store),
+            sorted({row[0] for row in self.store.db.execute(management_reads.BOOKS)}),
             ["book-from-history", "book-from-rules", "book-registered"],
         )
         self.assertEqual(self.store.book_title("book-registered"), "合成台帳")
@@ -262,8 +262,8 @@ class ManageTest(unittest.TestCase):
     def test_management_overview_batches_policy_queries_and_matches_snapshots(self):
         now = int(time.time())
         self.store.update("book-a", {"structure": ("許可", now + 3600), "delete": ("禁止", 0)},
-                          disclosure="full", auto_disclosure="full", title="合成表A")
-        self.store.update("book-b", {"structure": ("許可", now - 1)}, disclosure="limited")
+                          auto_disclosure="full", title="合成表A")
+        self.store.update("book-b", {"structure": ("許可", now - 1)})
         self.store.set_paused(True)
         self.store.log("book-c", "取得", "構造")
         statements = []
@@ -273,16 +273,39 @@ class ManageTest(unittest.TestCase):
         finally:
             self.store.db.set_trace_callback(None)
         self.assertEqual(len(statements), 4)
-        self.assertEqual(snapshot.books, tuple(cli.managed_books(self.store)))
+        self.assertEqual(snapshot.books, tuple(sorted(
+            {row[0] for row in self.store.db.execute(management_reads.BOOKS)})))
         self.assertEqual(snapshot.titles, {"book-a": "合成表A"})
         self.assertTrue(snapshot.paused)
         for book in snapshot.books:
             expected = self.store.snapshot_policy(book)
             got = snapshot.policies[book]
-            self.assertEqual((got.ceiling, got.auto, got.rule_map()),
-                             (expected.ceiling, expected.auto, expected.rule_map()))
-            self.assertEqual(cli._summary_from_snapshot(book, snapshot.titles.get(book, ""), got),
-                             cli._book_summary(self.store, book, snapshot.titles))
+            self.assertEqual((got.auto, got.rule_map()),
+                             (expected.auto, expected.rule_map()))
+            self.assertEqual(dashboard_data._summary_from_snapshot(book, snapshot.titles.get(book, ""), got),
+                             dashboard_data._book_summary(self.store, book, snapshot.titles))
+
+    def test_structure_summary_uses_effective_mode_and_auto(self):
+        now = int(time.time())
+        future = now + 3600
+        self.store.update("book-full", {"structure": ("許可", future)},
+                          auto_disclosure="full")
+        self.store.update("book-limited", {"structure": ("許可", future)},
+                          auto_disclosure="limited")
+        self.store.update("book-expired", {"structure": ("許可", now - 1)},
+                          auto_disclosure="full")
+        self.store.update("book-denied", {"structure": ("禁止", 0)},
+                          auto_disclosure="full")
+        expected = {"book-full": "自動・含める", "book-limited": "自動・伏せる",
+                    "book-expired": "確認", "book-denied": "禁止", "book-default": "確認"}
+        for book, label in expected.items():
+            with self.subTest(book=book):
+                summary = dashboard_data._summary_from_snapshot(book, "", self.store.snapshot_policy(book))
+                self.assertEqual(summary["structure"], label)
+                self.assertNotIn("limit", summary)
+        self.store.set_paused(True)
+        summary = dashboard_data._summary_from_snapshot("book-full", "", self.store.snapshot_policy("book-full"))
+        self.assertEqual(summary["structure"], "確認")
 
     def test_history_search_preloads_vetoed_reasons_without_per_row_queries(self):
         attempts = [self.store.create_attempt("book", "sheets_write", state="DECLINED")
@@ -292,18 +315,102 @@ class ManageTest(unittest.TestCase):
         statements = []
         self.store.db.set_trace_callback(statements.append)
         try:
-            rows = cli.search_history(self.store, "却下")
+            rows = dashboard_data.search_history(self.store, "却下")
         finally:
             self.store.db.set_trace_callback(None)
         self.assertEqual(len(rows), 10)
         self.assertEqual(len(statements), 3)
 
+    def test_history_search_treats_only_complete_generated_ids_as_exact(self):
+        request = "R-" + "a" * 32
+        proposal = "b" * 64
+        exact = self.store.create_attempt(
+            "book-exact", "sheets_write", request_ref=request, proposal_ref=proposal, state="APPLIED")
+        partial = self.store.create_attempt(
+            "book-partial", "sheets_write", request_ref="R-" + "c" * 32,
+            proposal_ref="d" * 64, state="APPLIED")
+        self.store.register_book("book-other", f"見出し {exact}")
+        other = self.store.create_attempt(
+            "book-other", "read", request_ref="R-" + "e" * 32, state="APPLIED")
+
+        self.assertEqual(dashboard_data.history_exact_ref(request), request)
+        self.assertEqual(dashboard_data.history_exact_ref(exact), exact)
+        self.assertEqual(dashboard_data.history_exact_ref(proposal.upper()), proposal)
+        for partial_ref in (request[:20], exact[:20], proposal[:32], "R-" + "g" * 32):
+            self.assertIsNone(dashboard_data.history_exact_ref(partial_ref), partial_ref)
+        # A complete ID matches the exact field only, even when another row shows it as text.
+        self.assertEqual([row[0] for row in dashboard_data.search_history(self.store, exact)], [exact])
+        self.assertEqual([row[0] for row in dashboard_data.search_history(self.store, exact.upper())], [exact])
+        for query in (request, request.upper(), request[:8], exact[:8], "ATT-" + exact[4:].upper(),
+                      proposal, proposal.upper(), proposal[:16]):
+            with self.subTest(query=query):
+                self.assertIn(exact, {row[0] for row in dashboard_data.search_history(self.store, query)})
+        self.assertEqual({row[0] for row in dashboard_data.search_history(self.store, "R-")},
+                         {exact, partial, other})
+        self.assertEqual({row[0] for row in dashboard_data.search_history(self.store, "att-")},
+                         {exact, partial, other})
+        self.assertEqual([row[0] for row in dashboard_data.search_history(self.store, "r-" + "c" * 8)], [partial])
+
+    def test_history_status_filter_extracts_only_unresolved_and_keeps_failure_separate(self):
+        applied = self.store.create_attempt("book", "sheets_write", state="APPLIED")
+        declined = self.store.create_attempt("book", "sheets_write", state="DECLINED")
+        unknown = self.store.create_attempt("book", "sheets_write", state="UNKNOWN")
+        expected = {
+            "すべて": {applied, declined, unknown},
+            "取得・適用": {applied},
+            "見送り・禁止・停止": {declined},
+            "結果不明": {unknown},
+        }
+        self.assertEqual(set(dashboard_data.HISTORY_FILTERS), set(expected))
+        for label, category in dashboard_data.HISTORY_FILTERS.items():
+            with self.subTest(label=label):
+                rows = dashboard_data.search_history(self.store, "", status_class=category)
+                self.assertEqual({row[0] for row in rows}, expected[label])
+
+    def test_history_pages_prefetch_one_extra_row_at_each_boundary(self):
+        for total in (99, 100, 101, 200):
+            with self.subTest(total=total):
+                store = WriteStore(":memory:")
+                self.addCleanup(store.db.close)
+                attempt_ids = []
+                with store.db:
+                    for _ in range(total):
+                        attempt_ids.append(store.create_attempt(
+                            "book", "sheets_write", state="APPLIED", in_transaction=True))
+                first, more = dashboard_data.history_page(store, "")
+                displayed = list(first)
+                self.assertEqual(len(displayed), min(total, 100))
+                self.assertEqual(more, total > 100)
+                if more:
+                    second, more_after = dashboard_data.history_page(
+                        store, "", cursor=(displayed[-1][4], displayed[-1][0]))
+                    self.assertEqual(len(second), min(total - 100, 100))
+                    self.assertEqual(more_after, total > 200)
+                    displayed.extend(second)
+                self.assertEqual(len(displayed), len({row[0] for row in displayed}))
+                self.assertEqual({row[0] for row in displayed}, set(attempt_ids))
+
+    def test_history_page_reuses_preloaded_context_without_repeated_lookups(self):
+        self.store.register_book("book", "合成台帳")
+        self.store.create_attempt("book", "sheets_write", state="DECLINED")
+        self.store.create_attempt("book", "sheets_write", state="UNKNOWN")
+        context = dashboard_data.load_history_context(self.store)
+        statements = []
+        self.store.db.set_trace_callback(statements.append)
+        try:
+            rows, more = dashboard_data.history_page(self.store, "合成", context=context)
+        finally:
+            self.store.db.set_trace_callback(None)
+        self.assertEqual({row[6] for row in rows}, {"DECLINED", "UNKNOWN"})
+        self.assertFalse(more)
+        self.assertEqual(len(statements), 1)
+
     def test_history_title_updates_keep_existing_rows_and_selection_mapping(self):
         rows = [("att-a", None, None, "book-a"), ("att-b", None, None, "book-b")]
         actions = {"i1": ("att-a", ("att-a",)), "i2": ("att-b", ("att-b",))}
-        self.assertEqual(cli.history_title_updates(rows, actions, {"book-b": "合成表B"}),
+        self.assertEqual(dashboard_data.history_title_updates(rows, actions, {"book-b": "合成表B"}),
                          [("i1", "—"), ("i2", "合成表B")])
-        self.assertEqual(cli.history_title_updates(rows, actions, {}),
+        self.assertEqual(dashboard_data.history_title_updates(rows, actions, {}),
                          [("i1", "—"), ("i2", "—")])
 
     def test_export_pseudonyms_generates_before_atomic_private_creation(self):
@@ -319,7 +426,7 @@ class ManageTest(unittest.TestCase):
                 project = projects.project("demo", create=True)
                 cell_exports.project_pseudonyms(project)
                 target = root / "names.json"
-                cli.save_project_pseudonyms("demo", target)
+                dashboard_data.save_project_pseudonyms("demo", target)
                 payload = json.loads(target.read_text(encoding="utf-8"))
                 self.assertEqual(payload["format_version"], 1)
                 if os.name != "nt":
@@ -327,26 +434,26 @@ class ManageTest(unittest.TestCase):
 
                 missing = root / "missing.json"
                 with self.assertRaises(ValueError):
-                    cli.save_project_pseudonyms("../bad", missing)
+                    dashboard_data.save_project_pseudonyms("../bad", missing)
                 self.assertFalse(missing.exists())
 
                 projects.project("plain", create=True)
                 failed = root / "failed.json"
                 with self.assertRaises(ValueError):
-                    cli.save_project_pseudonyms("plain", failed)
+                    dashboard_data.save_project_pseudonyms("plain", failed)
                 self.assertFalse(failed.exists())
 
                 failed_stage = root / "stage-fail.json"
                 with patch.object(projects.os, "fsync", side_effect=OSError("synthetic")):
                     with self.assertRaises(OSError):
-                        cli.save_project_pseudonyms("demo", failed_stage)
+                        dashboard_data.save_project_pseudonyms("demo", failed_stage)
                 self.assertFalse(failed_stage.exists())
                 self.assertEqual([p.name for p in root.iterdir() if p.name.startswith(".spsheet-save-")], [])
 
                 existing = root / "existing.json"
                 existing.write_bytes(b"keep")
                 with self.assertRaises(FileExistsError):
-                    cli.save_project_pseudonyms("demo", existing)
+                    dashboard_data.save_project_pseudonyms("demo", existing)
                 self.assertEqual(existing.read_bytes(), b"keep")
 
     def test_manage_uses_the_shared_store_without_starting_a_receiver(self):
@@ -414,7 +521,7 @@ class ManageTest(unittest.TestCase):
             window.update()
             self.assertTrue(find_button(window, "変更案を人が再確認").instate(["!disabled"]))
             path = Path("synthetic/proposal.json")
-            with patch.object(cli, "find_proposal", return_value=path), \
+            with patch.object(dashboard_data, "find_proposal", return_value=path), \
                  patch("spsheet_write.cli.main", return_value=0) as retry:
                 find_button(window, "変更案を人が再確認").invoke()
                 retry.assert_called_once_with(["retry", str(path)], expected_ref="d" * 64)
@@ -439,13 +546,13 @@ class ManageTest(unittest.TestCase):
     def test_retry_is_offered_only_for_unsent_sheets_and_gas_outcomes(self):
         for state in ("DECLINED", "ABORTED_PRE_SEND", "REVIEW"):
             for action in ("sheets_write", "gas"):
-                self.assertTrue(cli.retry_offered(action, state), (action, state))
-        self.assertTrue(cli.retry_offered("sheets_write", "REJECTED_NOT_APPLIED"))
+                self.assertTrue(dashboard_data.retry_offered(action, state), (action, state))
+        self.assertTrue(dashboard_data.retry_offered("sheets_write", "REJECTED_NOT_APPLIED"))
         for state in ("APPLIED", "UNKNOWN", "DISPATCHING", "HISTORY_PENDING", "EXPORTED"):
-            self.assertFalse(cli.retry_offered("sheets_write", state), state)
-            self.assertFalse(cli.retry_offered("gas", state), state)
-        self.assertFalse(cli.retry_offered("read", "DECLINED"))
-        self.assertFalse(cli.retry_offered("release", "READY"))
+            self.assertFalse(dashboard_data.retry_offered("sheets_write", state), state)
+            self.assertFalse(dashboard_data.retry_offered("gas", state), state)
+        self.assertFalse(dashboard_data.retry_offered("read", "DECLINED"))
+        self.assertFalse(dashboard_data.retry_offered("release", "READY"))
 
     def test_a1_header_ranges_resolve_to_stable_column_numbers(self):
         self.assertEqual(access_scopes.parse_header_range("B1:D1"), (1, 2, 4))
@@ -502,20 +609,28 @@ class ManageTest(unittest.TestCase):
                 entry = find_named(window, "scope_range")
                 self.assertEqual(entry.get(), "")
                 entry.insert(0, "B1:D1")
-                find_button(window, "見出し範囲を追加").invoke()
+                find_button(window, "行範囲を追加").invoke()
                 find_button(window, "このタブへの追記を許可").invoke()
                 tree = find_named(window, "scope_tree")
                 self.assertIn("受付", tree_row(tree, tree.get_children()[0])["target"])
                 tree.selection_set(*tree.get_children())
                 find_button(window, "選択した許可を削除").invoke()
                 self.assertEqual(tree.get_children(), ())
-                find_button(window, "見出し範囲を追加").invoke()
+                find_button(window, "行範囲を追加").invoke()
                 find_button(window, "このタブへの追記を許可").invoke()
-                find_button(window, "保存").invoke()
+                find_button(window, "下書きに反映").invoke()
             else:
                 find_button(window, "取得・追記できる範囲を設定").invoke()
                 find_button(window, "設定を確認").invoke()
-                find_button(window, "キャンセル").invoke()
+                # Closing with an applied but unsaved scope draft asks once and keeps state on cancel.
+                with patch("tkinter.messagebox.askokcancel", return_value=False) as discard_cancel:
+                    find_button(window, "キャンセル").invoke()
+                discard_cancel.assert_called_once()
+                self.assertEqual(discard_cancel.call_args.kwargs["default"], "cancel")
+                self.assertTrue(window.winfo_exists())
+                with patch("tkinter.messagebox.askokcancel", return_value=True) as discard_ok:
+                    find_button(window, "キャンセル").invoke()
+                discard_ok.assert_called_once()
 
         with patch.object(access_scopes, "fetch_tabs", return_value=[
                 {"id": 21, "name": "受付", "rows": 10, "columns": 8}]), \
@@ -536,7 +651,12 @@ class ManageTest(unittest.TestCase):
 
         def close(_parent, window):
             for action in ("header", "append", "gas"):
-                self.assertNotIn("許可", find_named(window, f"rule_{action}").cget("values"))
+                group = find_named(window, f"rule_{action}")
+                values = [str(w.cget("value")) for w in widgets(group) if isinstance(w, ttk.Radiobutton)]
+                self.assertNotIn("許可", values)
+                if action in permissions.ALWAYS_REVIEWED:
+                    checks = [w for w in widgets(group) if isinstance(w, ttk.Checkbutton)]
+                    self.assertEqual(len(checks), 1)
             find_button(window, "キャンセル").invoke()
 
         with patch.object(tk.Misc, "wait_window", close):
@@ -575,15 +695,16 @@ class ManageTest(unittest.TestCase):
             add_entry.insert(0, f"https://docs.google.com/spreadsheets/d/{new_id}/edit")
             find_button(root, "追加して開く").invoke()
             root.update()
-            self.assertIn(new_id, cli.managed_books(self.store))
+            self.assertIn(new_id, {row[0] for row in self.store.db.execute(management_reads.BOOKS)})
             # Switch to independent History tab and verify its button is mapped.
             select_tab(notebook, "tab_history")
             root.update()
-            hist_btn = find_button(root, "選択したファイルの権限を開く")
+            hist_pane = find_named(notebook, "tab_history")
+            hist_btn = find_button(hist_pane, "選択したファイルの権限を開く")
             self.assertTrue(hist_btn.winfo_ismapped())
             for label in ("依頼番号をコピー", "依頼の詳細", "診断情報をコピー", "IDをコピー",
                           "シートを開く", "変更案を人が再確認", "現在値と提案を照合", "却下を解除"):
-                control = find_button(root, label)
+                control = find_button(hist_pane, label)
                 self.assertTrue(control.winfo_ismapped(), label)
                 self.assertGreaterEqual(control.winfo_width(), control.winfo_reqwidth(), label)
             table = find_named(root, "history_table")
@@ -595,7 +716,7 @@ class ManageTest(unittest.TestCase):
             hist_filter = find_named(root, "history_filter")
             for reference, label in ((proposal_ref, "結果不明"), (applied_ref, "適用済み")):
                 hist_filter.insert(0, reference.upper())
-                root.update()
+                wait_until(root, lambda: [tree_row(table, i)["status"] for i in table.get_children()] == [label])
                 matches = table.get_children()
                 self.assertEqual([tree_row(table, i)["status"] for i in matches], [label])
                 table.selection_set(matches[0])
@@ -603,7 +724,7 @@ class ManageTest(unittest.TestCase):
                 find_button(root, "依頼番号をコピー").invoke()
                 copied.assert_called_with(reference)
                 hist_filter.delete(0, "end")
-                root.update()
+            wait_until(root, lambda: find_button(root, "依頼の詳細").instate(["disabled"]))
             # Redrawing the list clears the selection, so row actions must be disabled too.
             for label in ("依頼の詳細", "依頼番号をコピー", "選択したファイルの権限を開く"):
                 self.assertTrue(find_button(root, label).instate(["disabled"]), label)
@@ -626,9 +747,9 @@ class ManageTest(unittest.TestCase):
             root.update()
             with patch.object(root, "clipboard_clear"), patch.object(root, "clipboard_append") as copied_id, \
                  patch.object(cli.webbrowser, "open") as open_url:
-                find_button(root, "IDをコピー").invoke()
+                find_button(hist_pane, "IDをコピー").invoke()
                 copied_id.assert_called_with("synthetic-id")
-                find_button(root, "シートを開く").invoke()
+                find_button(hist_pane, "シートを開く").invoke()
                 open_url.assert_called_with("https://docs.google.com/spreadsheets/d/synthetic-id/edit")
             with patch.object(root, "clipboard_clear"), patch.object(root, "clipboard_append") as copied_diag:
                 find_button(root, "診断情報をコピー").invoke()
@@ -637,10 +758,21 @@ class ManageTest(unittest.TestCase):
                 self.assertNotIn("synthetic-id", diagnostic)
             select_tab(notebook, "tab_permissions")
             root.update()
+            def select_rule(action, mode):
+                group = find_named(root, f"rule_{action}")
+                if action in permissions.ALWAYS_REVIEWED:
+                    checkbox = next(w for w in widgets(group) if isinstance(w, ttk.Checkbutton))
+                    want_denied = mode == "禁止"
+                    current_denied = bool(root.tk.getboolean(root.getvar(str(checkbox.cget("variable")))))
+                    if current_denied != want_denied:
+                        checkbox.invoke()
+                    return
+                button = next(w for w in widgets(group)
+                              if isinstance(w, ttk.Radiobutton) and str(w.cget("value")) == mode)
+                button.invoke()
+
             control = find_button(root, "自動実行を一時停止")
-            cells = find_named(root, "rule_cells")
-            cells.set("禁止")
-            cells.event_generate("<<ComboboxSelected>>")
+            select_rule("cells", "禁止")
             root.update()
 
             def choose_draft(label):
@@ -653,8 +785,7 @@ class ManageTest(unittest.TestCase):
                 self.assertFalse(self.store.paused())
                 confirm_pause.assert_not_called()
 
-            cells.set("禁止")
-            cells.event_generate("<<ComboboxSelected>>")
+            select_rule("cells", "禁止")
             root.update()
             root.after(20, lambda: choose_draft("保存"))
             observed_before_pause = []
@@ -670,17 +801,23 @@ class ManageTest(unittest.TestCase):
             self.assertTrue(self.store.paused())
             control = find_button(root, "自動実行を再開")
             self.assertTrue(control.instate(["!disabled"]))
-            # Touched then restored, unchanged, then both actual state transitions.
-            for edits in (("確認", "禁止"), ("禁止",), ("確認",), ("禁止",)):
+            # Touched then restored, already-selected (no click for a checkbox), then both transitions.
+            for edits, expect_prompt in (
+                (("確認", "禁止"), True),
+                (("禁止",), False),
+                (("確認",), True),
+                (("禁止",), True),
+            ):
                 paused = self.store.paused()
-                cells = find_named(root, "rule_cells")
                 for mode in edits:
-                    cells.set(mode)
-                    cells.event_generate("<<ComboboxSelected>>")
+                    select_rule("cells", mode)
                 root.update()
                 with patch.object(tk.Toplevel, "wait_window", side_effect=lambda: choose_draft("保存")) as prompt:
                     control.invoke()
-                    prompt.assert_called_once()
+                    if expect_prompt:
+                        prompt.assert_called_once()
+                    else:
+                        prompt.assert_not_called()
                 root.update()
                 self.assertEqual(self.store.paused(), not paused)
                 self.assertEqual(control.cget("text"), "自動実行を一時停止" if paused else "自動実行を再開")
@@ -690,11 +827,11 @@ class ManageTest(unittest.TestCase):
         with patch.object(access_scopes, "fetch_book_info", return_value=("合成ブック", [
                 {"id": 0, "name": "明細", "rows": 50, "columns": 10}])), \
              patch("tkinter.messagebox.askyesno", return_value=True):
-            run_with_driver(mainloop, lambda: cli.dashboard(self.store))
+            run_with_driver(mainloop, lambda: cli.dashboard(self.store), timeout_ms=30000)
         self.assertTrue(self.store.paused())
 
     def test_environment_check_summary_reports_status_guidance_and_boundary(self):
-        ok_badge, ok_report, ok_state = cli.environment_check_summary([
+        ok_badge, ok_report, ok_state = dashboard_data.environment_check_summary([
             ("作業フォルダ", True, "unused-guidance"),
             ("確認画面", True, "unused-tk-guidance"),
         ])
@@ -704,7 +841,7 @@ class ManageTest(unittest.TestCase):
         self.assertNotIn("unused-guidance", ok_report)
         self.assertIn("鍵，ユーザー設定，許可履歴，実シートへの接続は検査していません．", ok_report)
 
-        warn_badge, warn_report, warn_state = cli.environment_check_summary([
+        warn_badge, warn_report, warn_state = dashboard_data.environment_check_summary([
             ("作業フォルダ", True, "unused-guidance"),
             ("実行前フックの保護対象", False, "保護対象を確認してください．"),
         ])
@@ -714,7 +851,7 @@ class ManageTest(unittest.TestCase):
         self.assertIn("保護対象を確認してください．", warn_report)
         self.assertIn("鍵，ユーザー設定，許可履歴，実シートへの接続は検査していません．", warn_report)
 
-        empty_badge, empty_report, empty_state = cli.environment_check_summary([])
+        empty_badge, empty_report, empty_state = dashboard_data.environment_check_summary([])
         self.assertFalse(empty_state)
         self.assertIn("確認項目なし", empty_badge)
         self.assertIn("実シートへの接続は検査していません", empty_report)
@@ -844,8 +981,8 @@ class ManageTest(unittest.TestCase):
         from spsheet_core import outcome
 
         self.assertEqual(outcome.REASONS["vetoed"], "却下された操作または取得が含まれています")
-        self.assertEqual(cli.attempt_state("DECLINED", "none", "sheets_write"), "見送り")
-        self.assertEqual(cli.attempt_state("DECLINED", "none", "sheets_write", "vetoed"), "却下")
+        self.assertEqual(dashboard_data.attempt_state("DECLINED", "none", "sheets_write"), "見送り")
+        self.assertEqual(dashboard_data.attempt_state("DECLINED", "none", "sheets_write", "vetoed"), "却下")
         root = tk_root()
         self.addCleanup(root.destroy)
         book = "synthetic-book"
@@ -863,8 +1000,8 @@ class ManageTest(unittest.TestCase):
             for iid in history.get_children():
                 row = tree_row(history, iid)
                 rows[row["reference"]] = row["status"]
-            self.assertEqual(rows[cli._short_id(vetoed_id)], "却下")
-            self.assertEqual(rows[cli._short_id(plain_id)], "見送り")
+            self.assertEqual(rows[dashboard_data._short_id(vetoed_id)], "却下")
+            self.assertEqual(rows[dashboard_data._short_id(plain_id)], "見送り")
             window.destroy()
 
         run_with_driver(mainloop, lambda: cli.dashboard(self.store, auto_fetch=False))

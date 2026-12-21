@@ -70,7 +70,7 @@ class PolicyEditorTest(unittest.TestCase):
             editor.rule_touched.add("edit")
             controls["edit"].get.return_value = "確認"
             self.assertTrue(editor.save())
-        self.assertEqual(saved, [{"__changes__": {"edit": ("確認", 0)}}])
+        self.assertEqual(saved, [{"rules": {"edit": ("確認", 0)}}])
 
     def test_expiry_after_open_is_not_renewed_by_an_unrelated_save(self):
         now = int(time.time())
@@ -84,14 +84,13 @@ class PolicyEditorTest(unittest.TestCase):
                 capture_tk_window(root, "policy-expired-permission.png")
             self.assertEqual(editor.controls["structure"].get(), "許可")
             editor.duration.set("7日")
-            editor.disclosure_choice.set(permissions.DISCLOSURE_FULL)
+            editor.auto_disclosure_choice.set(permissions.DISCLOSURE_FULL)
             self.assertTrue(editor.save())
-        self.assertEqual(saved["__dirty_fields__"], ("ceiling",))
-        self.assertEqual(saved["__changes__"], {})
-        result = self.store.compare_update(
-            "synthetic-book", saved["__policy_snapshot__"], saved["__dirty_fields__"],
-            saved["__changes__"], disclosure=saved["__disclosure__"],
-        )
+        # Only the snapshot and the one changed value travel; no rules key
+        # means no rule is touched (the expired grant is not renewed).
+        self.assertEqual(set(saved), {"base", "auto_disclosure"})
+        self.assertEqual(saved["auto_disclosure"], "full")
+        result = self.store.apply_draft("synthetic-book", saved)
         self.assertIsInstance(result, access.PolicyUpdated)
         self.assertEqual(self.store.rules("synthetic-book")["structure"], ("許可", expires))
         self.assertEqual(self.store.snapshot_policy("synthetic-book", now=expires + 1).mode("structure"), "確認")
@@ -102,17 +101,16 @@ class PolicyEditorTest(unittest.TestCase):
         self.assertEqual(editor.controls["structure"].get(), "確認")
         with patch("spsheet_core.permissions.messagebox.askyesno", return_value=True):
             self.assertTrue(editor.save(revoke=True))
-        self.assertEqual(editor.result["__changes__"], {"structure": ("確認", 0)})
+        self.assertEqual(editor.result["rules"], {"structure": ("確認", 0)})
 
     def test_user_reselecting_a_permission_explicitly_sets_a_new_expiry(self):
         self.store.update("synthetic-book", {"structure": ("許可", int(time.time()) - 1)})
         editor, _root = self.editor(lambda payload: True)
         control = editor.controls["structure"]
         self.assertEqual(control.get(), "確認")
-        control.set("許可")
-        control.event_generate("<<ComboboxSelected>>")
+        editor.rule_buttons["structure"]["許可"].invoke()
         self.assertTrue(editor.save())
-        mode, expiry = editor.result["__changes__"]["structure"]
+        mode, expiry = editor.result["rules"]["structure"]
         self.assertEqual(mode, "許可")
         self.assertGreater(expiry, int(time.time()))
 
@@ -124,16 +122,11 @@ class PolicyEditorTest(unittest.TestCase):
         editor, _root = self.editor(lambda payload: saved.update(payload) or True)
         label = editor.expiry_labels["structure"]
         self.assertIn("期限切れ", label.cget("text"))
-        control = editor.controls["structure"]
-        control.set("許可")
-        control.event_generate("<<ComboboxSelected>>")
+        editor.rule_buttons["structure"]["許可"].invoke()
         editor.duration.set("無期限")
         self.assertTrue(editor.save())
-        self.assertEqual(saved["__changes__"], {"structure": ("許可", 0)})
-        result = self.store.compare_update(
-            "synthetic-book", saved["__policy_snapshot__"], saved["__dirty_fields__"],
-            saved["__changes__"],
-        )
+        self.assertEqual(saved["rules"], {"structure": ("許可", 0)})
+        result = self.store.apply_draft("synthetic-book", saved)
         self.assertIsInstance(result, access.PolicyUpdated)
         self.assertEqual(result.snapshot.mode("structure"), "許可")
 
@@ -149,11 +142,8 @@ class PolicyEditorTest(unittest.TestCase):
 
     def test_zero_difference_embedded_save_clears_touched_draft_once(self):
         editor, _root = self.editor(lambda payload: True, embedded=True)
-        control = editor.controls["structure"]
-        control.set("許可")
-        control.event_generate("<<ComboboxSelected>>")
-        control.set("確認")
-        control.event_generate("<<ComboboxSelected>>")
+        editor.rule_buttons["structure"]["許可"].invoke()
+        editor.rule_buttons["structure"]["確認"].invoke()
         self.assertTrue(editor.is_dirty())
         with patch.object(editor, "reset_draft", wraps=editor.reset_draft) as reset:
             self.assertTrue(editor.save())
@@ -183,6 +173,121 @@ class PolicyEditorTest(unittest.TestCase):
         editor.show_conflict(self.store.snapshot_policy("synthetic-book"), expired=True)
         self.assertIn("期限が切れた許可", editor.status_var.get())
 
+    def test_auto_disclosure_editable_only_when_structure_is_auto_approved(self):
+        saved = []
+        editor, _root = self.editor(lambda payload: saved.append(payload) or True)
+        buttons = editor.auto_disclosure_buttons
+        structure = editor.controls["structure"]
+        self.assertEqual(structure.get(), "確認")
+        self.assertTrue(all(b.instate(["disabled"]) for b in buttons.values()))
+        editor.auto_disclosure_choice.set(permissions.DISCLOSURE_FULL)
+        self.assertEqual(editor._changed_settings(), {})
+        self.assertFalse(editor.is_dirty())
+
+        editor.rule_buttons["structure"]["許可"].invoke()
+        self.assertTrue(all(b.instate(["!disabled"]) for b in buttons.values()))
+        self.assertEqual(editor._changed_settings(), {"auto_disclosure": "full"})
+        self.assertTrue(editor.save())
+        payload = saved[-1]
+        self.assertEqual(payload["auto_disclosure"], "full")
+        self.assertNotIn("disclosure", payload)
+
+        editor.rule_buttons["structure"]["禁止"].invoke()
+        self.assertTrue(all(b.instate(["disabled"]) for b in buttons.values()))
+        self.assertNotIn("auto_disclosure", editor._changed_settings())
+
+    def test_auto_disclosure_shows_effective_snapshot_auto(self):
+        self.store.update("synthetic-book", {"structure": ("許可", int(time.time()) + 3600)},
+                          auto_disclosure="full")
+        editor, _root = self.editor(lambda payload: True)
+        self.assertEqual(editor.auto_disclosure_choice.get(), permissions.DISCLOSURE_FULL)
+        self.store.update("synthetic-book", {}, auto_disclosure="limited")
+        editor.reset_draft()
+        self.assertEqual(editor.auto_disclosure_choice.get(), permissions.DISCLOSURE_LIMITED)
+
+    def test_registered_row_range_shows_its_range_in_scope_summary(self):
+        self.store.update("synthetic-book", {}, headers={(21, 42, 2, 4)})
+        editor, _root = self.editor(lambda payload: True)
+        detail = editor.scope_detail_var.get()
+        self.assertIn("B42:D42", detail)
+        self.assertIn("21", detail)
+
+    def test_registered_tab_name_follows_structure_auto(self):
+        # The scope summary reports the structure auto approval, and the
+        # editor saves no tab-name setting of its own.
+        self.store.update("synthetic-book", {"header": ("許可", 0), "structure": ("許可", 0)},
+                          headers={(0, 1, 1, 2)}, auto_disclosure="full")
+        saved = {}
+        editor, _root = self.editor(lambda payload: saved.update(payload) or True)
+        self.assertTrue(editor._structure_auto_full())
+        self.assertNotIn("header_tab_names", editor._changed_settings())
+        self.assertIn("構造の自動承認に従う", editor.scope_detail_var.get())
+        editor.rule_buttons["structure"]["確認"].invoke()
+        self.assertFalse(editor._structure_auto_full())
+        self.store.update("synthetic-book", {}, auto_disclosure="limited")
+        editor.reset_draft()
+        self.assertFalse(editor._structure_auto_full())
+
+    def test_header_tab_names_confirmation_names_the_tab_name_choice(self):
+        self.store.update("synthetic-book", {"structure": ("許可", 0)},
+                          headers={(0, 1, 1, 2)}, auto_disclosure="full")
+        editor, _root = self.editor(lambda payload: True)
+        editor.confirm_before_save = True
+        editor.header_values = {(0, 2, 1, 3)}
+        with patch("spsheet_core.permissions.messagebox.askyesno", return_value=True) as confirm:
+            self.assertTrue(editor.save())
+        prompt = confirm.call_args.args[1]
+        self.assertIn("タブ名", prompt)
+        self.assertIn("構造の自動承認に従う", prompt)
+        self.assertIn("含める", prompt)
+        self.assertNotIn("header_tab_names", editor.result)
+
+    def test_one_sided_scope_edit_saves_only_the_edited_scope(self):
+        self.store.update("synthetic-book", {}, headers={(0, 1, 1, 2)}, append_ids={7})
+        saved = {}
+        editor, _root = self.editor(lambda payload: saved.update(payload) or True)
+        editor.header_values = {(0, 2, 1, 3)}
+        self.assertTrue(editor.save())
+        self.assertEqual(saved["headers"], {(0, 2, 1, 3)})
+        self.assertNotIn("append_ids", saved)
+        result = self.store.apply_draft("synthetic-book", saved)
+        self.assertIsInstance(result, access.PolicyUpdated)
+        self.assertEqual(self.store.headers("synthetic-book"), {(0, 2, 1, 3)})
+        self.assertEqual(self.store.append_ids("synthetic-book"), {7})
+
+    def test_clearing_one_scope_saves_an_empty_set_not_an_absent_key(self):
+        self.store.update("synthetic-book", {}, headers={(0, 1, 1, 2)}, append_ids={7})
+        saved = {}
+        editor, _root = self.editor(lambda payload: saved.update(payload) or True)
+        editor.header_values = set()
+        self.assertTrue(editor.save())
+        self.assertEqual(saved["headers"], set())
+        self.assertNotIn("append_ids", saved)
+        result = self.store.apply_draft("synthetic-book", saved)
+        self.assertIsInstance(result, access.PolicyUpdated)
+        self.assertEqual(self.store.headers("synthetic-book"), set())
+        self.assertEqual(self.store.append_ids("synthetic-book"), {7})
+
+    def test_prior_save_from_another_screen_conflicts_and_keeps_stored_value(self):
+        editor, _root = self.editor(lambda payload: True)
+        editor.rule_buttons["structure"]["禁止"].invoke()
+        self.assertTrue(editor.save())
+        self.store.update("synthetic-book", {"cells": ("禁止", 0)})
+        result = self.store.apply_draft("synthetic-book", editor.result)
+        self.assertIsInstance(result, access.PolicyConflict)
+        self.assertEqual(self.store.mode("synthetic-book", "structure"), "確認")
+
+    def test_reset_draft_cancels_scope_edits_back_to_the_snapshot(self):
+        self.store.update("synthetic-book", {}, headers={(0, 1, 1, 2)}, append_ids={7})
+        editor, _root = self.editor(lambda payload: True)
+        editor.header_values = set()
+        editor.append_values = set()
+        self.assertTrue(editor.is_dirty())
+        editor.reset_draft()
+        self.assertEqual(editor.header_values, {(0, 1, 1, 2)})
+        self.assertEqual(editor.append_values, {7})
+        self.assertFalse(editor.is_dirty())
+
     def test_zero_difference_modal_save_returns_empty_result_without_policy_write(self):
         saved = []
         editor, _root = self.editor(lambda payload: saved.append(payload) or True)
@@ -190,6 +295,178 @@ class PolicyEditorTest(unittest.TestCase):
         self.assertTrue(editor.save())
         self.assertEqual(saved, [{}])
         self.assertEqual(self.store.policy_revision("synthetic-book"), revision)
+
+    def test_scope_and_permissions_dialog_unsaved_helpers(self):
+        h1 = {(0, 1, 1, 2)}
+        h2 = {(0, 2, 1, 3)}
+        a1 = {7}
+        a2 = {7, 8}
+        self.assertEqual(
+            permissions.scope_dialog_unsaved_items(
+                h1, set(h1), a1, set(a1), range_text="  ",
+            ),
+            (),
+        )
+        self.assertEqual(
+            permissions.scope_dialog_unsaved_items(
+                h1, h2, a1, set(a1),
+            ),
+            ("選択の変更",),
+        )
+        self.assertEqual(
+            permissions.scope_dialog_unsaved_items(
+                h1, set(h1), a1, a2,
+            ),
+            ("選択の変更",),
+        )
+        self.assertEqual(
+            permissions.scope_dialog_unsaved_items(
+                h1, set(h1), a1, set(a1), range_text="B42:D42",
+            ),
+            ("入力した内容",),
+        )
+        self.assertEqual(
+            permissions.scope_dialog_unsaved_items(
+                h1, h2, a1, set(a1), range_text="B42:D42",
+            ),
+            ("選択の変更", "入力した内容"),
+        )
+        self.assertEqual(permissions.permissions_dialog_unsaved_items(False), ())
+        self.assertEqual(permissions.permissions_dialog_unsaved_items(True), ("選択の変更",))
+
+    def test_scope_dialog_escape_and_apply_discard_guards(self):
+        import tkinter as tk
+        from tkinter import ttk
+        from tk_support import find_button, find_named, pump, widgets
+
+        root = tk_root()
+        self.addCleanup(lambda: root.destroy() if root.winfo_exists() else None)
+        review_style.configure(root)
+        root.update()
+
+        def send_escape(window):
+            if not window.winfo_viewable():
+                window.wait_visibility()
+            window.focus_force()
+            pump(window, 2)
+            window.event_generate("<Escape>", when="tail")
+            pump(window, 2)
+
+        def wait_window_cancel(_parent, window):
+            pump(window, 3)
+            # Clean dialog closes without prompting.
+            with patch("tkinter.messagebox.askokcancel") as ask:
+                send_escape(window)
+            ask.assert_not_called()
+            self.assertFalse(window.winfo_exists())
+
+        with patch.object(tk.Misc, "wait_window", wait_window_cancel):
+            result = permissions.edit_scopes_dialog(root, "synthetic-book", set(), set(), auto_load=False)
+        self.assertIsNone(result)
+
+        def wait_window_dirty(_parent, window):
+            pump(window, 3)
+            entry = find_named(window, "scope_range")
+            entry.insert(0, "B42:D42")
+            with self.assertRaises(LookupError):
+                find_named(window, "scope_tab_names")
+            # Modal child open: Esc yields to the child without prompting on parent.
+            child = tk.Toplevel(window)
+            with patch("tkinter.messagebox.askokcancel") as ask:
+                send_escape(window)
+            ask.assert_not_called()
+            self.assertTrue(window.winfo_exists())
+            child.destroy()
+            pump(window, 2)
+            # Cancelling discard keeps dialog open and preserves the text.
+            with patch("tkinter.messagebox.askokcancel", return_value=False) as ask:
+                send_escape(window)
+            ask.assert_called_once()
+            self.assertEqual(ask.call_args.kwargs["default"], "cancel")
+            self.assertTrue(window.winfo_exists())
+            self.assertEqual(entry.get(), "B42:D42")
+            # Applying to draft skips discard prompt.
+            with patch("tkinter.messagebox.askokcancel") as ask:
+                find_button(window, "下書きに反映").invoke()
+            ask.assert_not_called()
+
+        with patch.object(tk.Misc, "wait_window", wait_window_dirty):
+            result = permissions.edit_scopes_dialog(
+                root, "synthetic-book", set(), set(), auto_load=False,
+            )
+        self.assertIsNotNone(result)
+        self.assertEqual(len(result), 3)
+
+    def test_permissions_dialog_escape_and_save_discard_guards(self):
+        import tkinter as tk
+        from tkinter import ttk
+        from tk_support import find_button, find_named, pump, widgets
+
+        root = tk_root()
+        self.addCleanup(lambda: root.destroy() if root.winfo_exists() else None)
+        review_style.configure(root)
+        root.update()
+
+        def send_escape(window):
+            if not window.winfo_viewable():
+                window.wait_visibility()
+            window.focus_force()
+            pump(window, 2)
+            window.event_generate("<Escape>", when="tail")
+            pump(window, 2)
+
+        def wait_window_escape(_parent, window):
+            pump(window, 3)
+            group = find_named(window, "rule_structure")
+            next(w for w in widgets(group)
+                 if isinstance(w, ttk.Radiobutton) and str(w.cget("value")) == "禁止").invoke()
+            # Nested modal child owns Esc.
+            child = tk.Toplevel(window)
+            with patch("tkinter.messagebox.askokcancel") as ask:
+                send_escape(window)
+            ask.assert_not_called()
+            child.destroy()
+            pump(window, 2)
+            # Cancelling discard keeps the dialog open.
+            with patch("tkinter.messagebox.askokcancel", return_value=False) as ask:
+                send_escape(window)
+            ask.assert_called_once()
+            self.assertEqual(ask.call_args.kwargs["default"], "cancel")
+            self.assertTrue(window.winfo_exists())
+            # Confirming save closes without a discard prompt.
+            with patch("tkinter.messagebox.askyesno", return_value=True), \
+                 patch("tkinter.messagebox.askokcancel") as ask:
+                find_button(window, "設定を確認").invoke()
+            ask.assert_not_called()
+
+        with patch.object(tk.Misc, "wait_window", wait_window_escape):
+            permissions.permissions(root, "synthetic-book", {}, store=self.store, auto_load_scopes=False)
+        self.assertEqual(self.store.mode("synthetic-book", "structure"), "確認")
+
+    def test_always_reviewed_rows_use_single_deny_checkbox(self):
+        saved = {}
+        editor, _root = self.editor(lambda payload: saved.update(payload) or True)
+        for action in access.ALWAYS_REVIEWED:
+            self.assertIn(action, editor.rule_checks)
+            self.assertNotIn(action, editor.rule_buttons)
+            self.assertEqual(editor.controls[action].get(), "確認")
+            self.assertEqual(editor.always_reviewed_labels[action].cget("text"), "毎回確認")
+        # Toggling writes the standard "禁止" / "確認" values and updates the inline hint.
+        editor.rule_checks["cells"].invoke()
+        self.assertEqual(editor.controls["cells"].get(), "禁止")
+        self.assertEqual(editor.always_reviewed_labels["cells"].cget("text"), "受け付けない")
+        self.assertTrue(editor.is_dirty())
+        self.assertTrue(editor.save())
+        self.assertEqual(saved["rules"], {"cells": ("禁止", 0)})
+        # Reset restores both checkbox state and hint text from the snapshot.
+        self.store.update("synthetic-book", {"cells": ("禁止", 0)})
+        editor.reset_draft()
+        self.assertTrue(editor.always_reviewed_vars["cells"].get())
+        self.assertEqual(editor.always_reviewed_labels["cells"].cget("text"), "受け付けない")
+        editor.rule_checks["cells"].invoke()
+        self.assertEqual(editor.controls["cells"].get(), "確認")
+        self.assertEqual(editor.always_reviewed_labels["cells"].cget("text"), "毎回確認")
+        self.assertFalse(editor.always_reviewed_vars["cells"].get())
 
 
 if __name__ == "__main__":

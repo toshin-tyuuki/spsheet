@@ -30,9 +30,9 @@ def probe():
     book = "synthetic-ledger-0123456789"
     store.register_book(book, "合成 経理台帳")
     store.update(book, {"structure": ("許可", 0), "delete": ("禁止", 0)},
-                 disclosure="full", auto_disclosure="limited")
+                 auto_disclosure="limited")
     store.log(book, "取得", "構造")
-    store.create_attempt(book, "write", request_ref="R-" + "a" * 32,
+    store.create_attempt(book, "sheets_write", request_ref="R-" + "a" * 32,
                          proposal_ref="b" * 64, state="UNKNOWN", selected_count=3,
                          unselected_count=1)
     second = "synthetic-ledger-9876543210"
@@ -43,7 +43,7 @@ def probe():
     def mainloop(root, *args, **kwargs):
         root.geometry("1280x800")
         root.update()
-        capture_tk_window(root, "v070-synthetic-permissions-overview.png")
+        capture_tk_window(root, "synthetic-permissions-overview.png")
 
         def dirty_refresh():
             editor = next(item for item in widgets(root) if isinstance(item, PermissionEditor))
@@ -51,7 +51,7 @@ def probe():
 
             def continue_dialog():
                 dialog = find_named(root, "unsaved_dialog")
-                capture_tk_window(dialog, "v070-synthetic-permissions-dirty-refresh.png")
+                capture_tk_window(dialog, "synthetic-permissions-dirty-refresh.png")
                 find_button(dialog, "編集に戻る").invoke()
 
             root.after(150, continue_dialog)
@@ -88,7 +88,7 @@ def probe():
                     f"conflict={editor.conflict_snapshot is not None}, book={editor.book}, "
                     f"revision={editor.policy_snapshot.book_rev}, current={store.policy_revision(editor.book)}"
                 )
-            capture_tk_window(root, "v070-synthetic-permissions-conflict-draft.png")
+            capture_tk_window(root, "synthetic-permissions-conflict-draft.png")
             editor.conflict_button.invoke()
             editor.reset_draft()
             notebook = find_named(root, "dashboard_tabs")
@@ -96,11 +96,11 @@ def probe():
             root.update()
             if len(store.attempt_history_page(status_class="unresolved")) != 1:
                 raise AssertionError("synthetic unresolved attempt missing from management history")
-            capture_tk_window(root, "v070-synthetic-permissions-unresolved-history.png")
+            capture_tk_window(root, "synthetic-permissions-unresolved-history.png")
             history = find_named(root, "history_table")
             history.selection_set(history.get_children()[0])
             root.update()
-            capture_tk_window(root, Path(__file__).resolve().parents[1] / "docs" / "_build" / "screenshots" / "manage-review-v070.png")
+            capture_tk_window(root, Path(__file__).resolve().parents[1] / "docs" / "_build" / "screenshots" / "manage-review.png")
             for label in ("診断情報をコピー", "IDをコピー", "シートを開く"):
                 action = find_button(root, label)
                 if action.instate(["disabled"]):
@@ -113,7 +113,7 @@ def probe():
 
             def discard_on_close():
                 dialog = find_named(root, "unsaved_dialog")
-                capture_tk_window(dialog, "v070-synthetic-permissions-dirty-close.png")
+                capture_tk_window(dialog, "synthetic-permissions-dirty-close.png")
                 find_button(dialog, "変更を破棄").invoke()
 
             root.after(120, discard_on_close)

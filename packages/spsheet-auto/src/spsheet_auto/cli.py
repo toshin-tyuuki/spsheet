@@ -1,226 +1,14 @@
 """Permission-first management UI and CLI entry points for spsheet-auto."""
 import argparse
-import json
-from pathlib import Path
 import sqlite3
 import sys
 import time
 import webbrowser
+from pathlib import Path
 
-from spsheet_core import access, extract_id, management_reads, outcome
+from spsheet_core import access, extract_id, management_reads, utf8_stdio
 
-
-RECOVERY = {
-    "DISPATCHING": "処理が続いている可能性があります．再送せず，実行側で処理が終わったかを確認し，対象の状態を調べてください．",
-    "UNKNOWN": "再送せず，依頼番号で特定し，対象の変更履歴を確認してください．",
-    "HISTORY_PENDING": "履歴が確定していません．再実行せず，処理結果と保存先，履歴DBの状態を確認してください．",
-    "VISIBLE_UNCONFIRMED": "すでに共有された可能性があります．再共有せず，共有先のファイルと共有記録を照合してください．",
-}
-# Display names for recorded codes. The code itself stays visible where people reconcile records.
-ATTEMPT_STATES = {
-    "DISPATCHING": "送信中・要照合", "UNKNOWN": "結果不明", "VISIBLE_UNCONFIRMED": "共有の結果不明",
-    "APPLIED": "適用済み", "REJECTED_NOT_APPLIED": "送信拒否", "ABORTED_PRE_SEND": "適用前に停止",
-    "NOOP": "変更なし", "DECLINED": "見送り", "EXPORTED": "候補出力済み",
-    "PRIVATE_STAGE": "非公開で準備中", "READY": "共有準備済み", "PUBLISHED": "共有済み",
-    "PREPARED": "準備中", "REVIEW": "確認中",
-}
-STANDALONE_GAS = "gas-standalone:"  # History key of a standalone script, not a spreadsheet ID.
-# Unsent outcomes that `spsheet-write retry` may reopen; the engine decides again under the execution lock.
-RETRYABLE_STATES = frozenset({"DECLINED", "ABORTED_PRE_SEND", "REJECTED_NOT_APPLIED", "PREPARED", "REVIEW", "READY"})
-
-
-def retry_offered(action, state):
-    return action in ("sheets_write", "gas") and state in RETRYABLE_STATES
-
-
-ATTEMPT_ACTIONS = {"sheets_write": "Sheets変更", "pivot_create": "ピボット作成",
-                   "read": "データ取得", "gas": "GAS候補", "release": "共有"}
-EFFECTS = {"none": "反映なし", "applied": "適用済み", "unknown": "不明", "exported": "候補出力済み",
-           "published": "共有済み", "possibly_visible": "共有された可能性あり"}
-RESOLUTIONS = {"unresolved": "未照合", "verified_applied": "適用を確認済み",
-               "verified_not_applied": "未適用を確認済み", "manual_review": "人が照合中"}
-PHASES = {"INTENT": "出力前の記録", "EXPORTED": "出力済み", "ABORTED": "中止",
-          "PENDING": "確定待ち", "CONFIRMED": "確定"}
-
-
-def labelled(names, code):
-    return f"{names[code]}（{code}）" if code in names else code
-
-
-def attempt_state(state, effect, action=None, reason=None):
-    if state == "DECLINED" and reason == "vetoed":
-        return "却下"
-    if state == "HISTORY_PENDING":
-        if effect == "exported":
-            return "候補出力済み・履歴未確定"
-        return "未適用・履歴未確定" if effect == "none" else "処理済み・履歴未確定"
-    if action == "gas":
-        if state in ("ABORTED_PRE_SEND", "REJECTED_NOT_APPLIED"):
-            return "候補出力前に停止"
-        if state == "READY":
-            return "候補出力の準備済み"
-        if state == "DISPATCHING":
-            return "候補出力中・要照合"
-    if action == "read" and state == "NOOP":
-        return "照合済み"
-    return ATTEMPT_STATES.get(state, "状態確認が必要")
-
-
-def attempt_counts(selected, unselected, *, detail=False):
-    if not selected and not unselected:
-        return ""
-    if not selected:
-        # The pre-approval reservation stores (0, N), not a decision to exclude N operations.
-        text = f"提案 {unselected}件・承認記録なし"
-    elif detail:
-        text = f"提案　{selected + unselected}件\n選択　{selected}件\n未選択　{unselected}件"
-    else:
-        text = f"選択{selected}件・未選択{unselected}件"
-    return text + ("\n" if detail else "")
-
-
-def history_labels(store, row, *, vetoed=None):
-    attempt_id, _, _, _, _, action, state, selected, unselected, effect, _ = row
-    if state == "DECLINED":
-        if vetoed is None:
-            reason = store.attempt_reason(attempt_id)
-        else:
-            reason = "vetoed" if attempt_id in vetoed else None
-    else:
-        reason = None
-    count = attempt_counts(selected, unselected)
-    operation = ATTEMPT_ACTIONS.get(action, "内容")
-    return attempt_state(state, effect, action, reason), f"{operation}（{count}）" if count else operation
-
-
-def search_history(store, query, *, status_class=None, cursor=None, limit=100):
-    query = query.strip()
-    folded = query.casefold()
-    ref = query if query.startswith(("R-", "att-")) else (
-        folded if len(folded) == 64 and all(char in "0123456789abcdef" for char in folded) else None
-    )
-    if ref is not None or not query:
-        return store.attempt_history_page(status_class=status_class, ref=ref, cursor=cursor, limit=limit)
-
-    titles = store.book_titles()
-    vetoed = management_reads.vetoed_attempt_ids(store)
-
-    def matches(row):
-        attempt_id, request_ref, proposal, book, *_ = row
-        status, operation = history_labels(store, row, vetoed=vetoed)
-        text = f"{status} {operation} {titles.get(book, '')} {book} {attempt_id} {request_ref or ''} {proposal or ''}"
-        return folded in text.casefold()
-
-    return store.attempt_history_page(status_class=status_class, cursor=cursor, limit=limit, matches=matches)
-
-
-def attempt_notes(store, attempt_id):
-    """What a read attempt fetched and why an attempt stopped, as detail lines."""
-    lines = ""
-    row = store.db.execute("SELECT basis FROM publication_intents WHERE attempt_id=? AND scope='structure'",
-                           (attempt_id,)).fetchone()
-    if row:
-        try:
-            basis = json.loads(row[0])
-        except (ValueError, TypeError):
-            basis = None
-        if isinstance(basis, dict) and basis.get("disclosure") in ("full", "limited") and type(basis.get("confirmed")) is bool:
-            level = "渡す" if basis["disclosure"] == "full" else "伏せる"
-            decision = "人が確認" if basis["confirmed"] else "確認なしで取得"
-            if basis.get("detail_requested") is True:
-                decision += "・シート名や文字も渡すよう依頼あり"
-            lines += f"\n共有前のAIに渡す範囲の判断　{level}（{decision}）"
-        else:
-            lines += "\n共有前のAIに渡す範囲の判断　記録なし／判定不能"
-    job = store.db.execute("SELECT operations FROM jobs WHERE digest=?", (attempt_id,)).fetchone()
-    if job and job[0]:
-        lines += f"\n内容　{job[0]}"
-    selection = store.db.execute(
-        "SELECT o.selected_op_ids, a.selected_count, a.state FROM attempts a "
-        "JOIN reservation_owners o ON o.owner_attempt=a.attempt_id "
-        "WHERE a.attempt_id=? AND a.action='sheets_write' AND a.selected_count>0", (attempt_id,))
-    for encoded, count, state in selection:
-        ids = json.loads(encoded)
-        if len(ids) == count:
-            lines += f"\n送信対象（原案番号）　{', '.join(str(int(i)+1) for i in ids)}　状態 {state}"
-            break
-    reason = store.attempt_reason(attempt_id)
-    if reason:
-        stage = store.attempt_stage(attempt_id)
-        if stage in outcome.STAGES:
-            lines += f"\n段階　{labelled(outcome.STAGES, stage)}"
-        if reason in outcome.REASONS:
-            lines += f"\n理由　{labelled(outcome.REASONS, reason)}"
-    return lines
-
-
-def attempt_evidence(store, attempt_id, state):
-    candidate = store.gas_candidate_intent(attempt_id)
-    if candidate:
-        ident, digest, base, phase = candidate
-        return (f"\n\nGAS候補の記録　{labelled(PHASES, phase)}\n候補ID　{ident}\n元にした版　{base}\nSHA-256　{digest}"
-                + ("\n出力の有無と内容を照合し，再出力しないでください．" if phase == "INTENT" else ""))
-    receipt = store.publication_receipt(attempt_id)
-    if not receipt:
-        return ""
-    project, scope, locator, digest, phase = receipt
-    if state == "PUBLISHED" and phase == "CONFIRMED":
-        return (f"\n\n共有の記録　{labelled(PHASES, phase)}\n案件　{project}\n範囲　{scope}\n"
-                f"保存先　{locator}\nSHA-256　{digest}")
-    if phase == "PENDING":
-        return f"\n\n共有の結果不明\n案件　{project}\n範囲　{scope}\n照合先　{locator}\nSHA-256　{digest}"
-    return ""
-
-
-def find_proposal(proposal_ref, root=Path("projects")):
-    """The proposal file the AI saved under projects/*/changes whose fingerprint matches the attempt."""
-    if not proposal_ref:
-        return None
-    from spsheet_write.changes import load_plan
-    from spsheet_write.engine import fingerprint
-    for path in sorted(root.glob("*/changes/*.json")):
-        try:
-            if fingerprint(load_plan(path)) == proposal_ref:
-                return path
-        except Exception:  # Drafts and unrelated JSON are simply not the proposal.
-            continue
-    return None
-
-
-def record_resolution(store, attempt_id, current, *, applied):
-    """Record what the person verified for an unknown result. Never sends anything.
-
-    Applied keeps duplicate prevention; not applied makes the proposal re-reviewable by a person.
-    """
-    with access.exclusive(access.home()):
-        return store.resolve_write(attempt_id, current, applied=applied)
-
-
-def save_project_pseudonyms(project_name, path):
-    """Generate the bundle before publishing it as a new private file."""
-    from spsheet_core import projects
-    from spsheet_get import cell_exports
-
-    data = cell_exports.export_project_pseudonyms(projects.project(project_name))
-    projects.write_new(Path(path), data, mode=0o600)
-
-
-def history_title_updates(history_rows, row_actions, titles):
-    """Only the displayed book-name column changes when metadata refreshes."""
-    books = {row[0]: row[3] for row in history_rows}
-    return [(iid, titles.get(books[attempt_id], "") or "—")
-            for iid, (attempt_id, _refs) in row_actions.items() if attempt_id in books]
-
-
-def diagnostic_text(attempt, *, version, platform_name, stage=None, reason=None):
-    """Return a deliberately small diagnostic without workbook or user data."""
-    if not attempt:
-        return f"spsheet-auto {version}\nOS {platform_name}"
-    # stage and reason are fixed codes (outcome.STAGES / REASONS), never free text.
-    return (f"spsheet-auto {version}\nOS {platform_name}\n"
-            f"attempt={attempt[0]}\naction={attempt[5]}\nstate={attempt[6]}\n"
-            f"stage={stage or '-'}\nreason={reason or '-'}\n"
-            f"effect={attempt[9] or '結果不明'}\nresolution={attempt[10] or 'unresolved'}")
+from . import dashboard_data
 
 
 class _ActiveTkProbe:
@@ -250,208 +38,6 @@ def run_local_environment_checks(root=None, *, checks_fn=None):
         checks_fn = diagnostics.checks
     kwargs = {"tk": _ActiveTkProbe(root)} if root is not None else {}
     return checks_fn(**kwargs)
-
-
-def environment_check_summary(rows):
-    """Format local environment diagnostics into a short badge, report text, and status."""
-    items = list(rows)
-    notice = "鍵，ユーザー設定，許可履歴，実シートへの接続は検査していません．"
-    if not items:
-        return (
-            "環境: 確認項目なし",
-            f"確認項目を取得できませんでした．\n\n{notice}",
-            False,
-        )
-    passed = sum(1 for _, ok, _ in items if ok)
-    total = len(items)
-    failed = total - passed
-    all_ok = failed == 0
-    badge = f"環境: OK（{passed}/{total}）" if all_ok else f"環境: 要対応 {failed}件（{passed}/{total}）"
-    header = f"結果　すべてOK（{passed}/{total}）" if all_ok else f"結果　要対応 {failed}件（{passed}/{total}）"
-    lines = [header, ""]
-    for label, ok, guidance in items:
-        lines.append(f"{'OK' if ok else '要対応'}　{label}")
-        if not ok and guidance:
-            lines.append(f"  {guidance}")
-    lines.extend(("", notice))
-    return badge, "\n".join(lines), all_ok
-
-
-def prepare_unresolved_write(store, attempt_id, plan):
-    """Verify the attempt, proposal and selected operations before any network read."""
-    from spsheet_write import engine
-    from spsheet_write.changes import ChangePlan
-
-    attempt = store.attempt(attempt_id)
-    if (not attempt or attempt[5] != "sheets_write" or attempt[6] not in ("UNKNOWN", "DISPATCHING")
-            or not isinstance(plan, ChangePlan) or plan.spreadsheet_id != attempt[3] or not attempt[2]):
-        raise ValueError("依頼と変更案が一致しないため，比較しません．")
-    # A partial-send reservation keeps the original proposal digest and operation IDs.
-    owners = store.db.execute(
-        "SELECT DISTINCT selected_op_ids FROM reservation_owners WHERE owner_attempt=? AND proposal_ref=?",
-        (attempt_id, engine.fingerprint(plan)),
-    )
-    original_ids = {operation_id: index for index, operation_id in enumerate(engine.selected_op_ids(plan))}
-    selections = set()
-    for encoded, in owners:
-        try:
-            ids = json.loads(encoded)
-        except (TypeError, ValueError):
-            raise ValueError("送信対象を特定できないため，比較しません．") from None
-        if not isinstance(ids, list) or any(type(i) is not str or i not in original_ids for i in ids):
-            raise ValueError("送信対象を特定できないため，比較しません．")
-        if ids and len(ids) == attempt[7] == len(set(ids)):
-            selections.add(tuple(sorted(original_ids[i] for i in ids)))
-    if len(selections) != 1:
-        raise ValueError("送信対象を特定できないため，比較しません．")
-    selected, = selections
-    return selected
-
-
-def compare_prepared_write(plan, selected, http):
-    """Compare verified selected operations with a fetched userEnteredValue grid; never infer success."""
-    import re
-
-    from spsheet_core import column_number
-    from spsheet_get.grid_read import GridReadSpec, validate_grid_response
-    from spsheet_write.changes import entered, observe
-    from spsheet_write.plan import ReviewError
-
-    if callable(http):
-        http = http()
-
-    sheets_by_id = None
-    catalog_failed = False
-    results = []
-    for index in selected:
-        item = plan.changes[index]
-        number = index + 1
-        if item.get("op") != "write" or item.get("sheet") not in plan.tabs:
-            results.append((number, "対象外の操作", "判定不能"))
-            continue
-        rows = item.get("values")
-        match = re.fullmatch(
-            r"([A-Z]{1,3})([1-9][0-9]*)(?::([A-Z]{1,3})([1-9][0-9]*))?",
-            item.get("range", ""),
-        )
-        if not match or not isinstance(rows, list) or not rows or any(not isinstance(r, list) for r in rows):
-            results.append((number, "値の範囲を解釈できない", "判定不能"))
-            continue
-        left, top, right, bottom = match.groups()
-        width = column_number(right or left) - column_number(left) + 1
-        height = int(bottom or top) - int(top) + 1
-        if (len(rows) != height or any(len(r) != width for r in rows)
-                or height * width > 5000
-                or any(v is not None and type(v) not in (str, int, float, bool)
-                       and not (isinstance(v, dict) and set(v) == {"formula"})
-                       for r in rows for v in r)):
-            results.append((number, item["range"], "判定不能（値または範囲が比較対象外）"))
-            continue
-        tab = item["sheet"]
-        if sheets_by_id is None:
-            try:
-                catalog = observe(http, plan.spreadsheet_id)
-                sheets_by_id = {sheet["properties"]["sheetId"]: sheet["properties"]
-                                for sheet in catalog["sheets"]}
-            except Exception:
-                sheets_by_id = {}
-                catalog_failed = True
-        if catalog_failed:
-            results.append((number, item["range"], "判定不能（取得失敗）"))
-            continue
-        props = sheets_by_id.get(plan.tabs[tab], {})
-        if props.get("sheetType") != "GRID":
-            results.append((number, item["range"], "判定不能（タブを確認できない）"))
-            continue
-        title = props["title"]
-        try:
-            escaped_tab = title.replace("'", "''")
-            observed = observe(http, plan.spreadsheet_id,
-                               ranges=[f"'{escaped_tab}'!{item['range']}"],
-                               cell_fields="userEnteredValue")
-        except Exception:
-            results.append((number, item["range"], "判定不能（取得失敗）"))
-            continue
-        sheets = observed.get("sheets", [])
-        if len(sheets) != 1 or sheets[0].get("properties", {}).get("sheetId") != plan.tabs[tab]:
-            results.append((number, item["range"], "判定不能（タブを確認できない）"))
-            continue
-        blocks = sheets[0].get("data", [])
-        if len(blocks) != 1:
-            results.append((number, item["range"], "判定不能（範囲を確認できない）"))
-            continue
-        block = blocks[0]
-        start_row, start_col = block.get("startRow", 0), block.get("startColumn", 0)
-        origin_row, origin_col = int(top) - 1, column_number(left) - 1
-        try:
-            validate_grid_response(
-                GridReadSpec(plan.spreadsheet_id, plan.tabs[tab], title,
-                             (origin_row, origin_col, origin_row + height, origin_col + width),
-                             ("userEnteredValue",), "management-compare"),
-                observed,
-            )
-        except ValueError:
-            results.append((number, item["range"], "判定不能（取得範囲を確認できない）"))
-            continue
-        row_data = block.get("rowData", [])
-        equal, invalid = True, False
-        for r in range(height):
-            response_row = r + origin_row - start_row
-            response_values = (row_data[response_row].get("values", [])
-                               if 0 <= response_row < len(row_data) else [])
-            for c in range(width):
-                response_col = c + origin_col - start_col
-                current = (response_values[response_col].get("userEnteredValue")
-                           if 0 <= response_col < len(response_values) else None)
-                expected = rows[r][c]
-                if expected is not None:
-                    try:
-                        expected = entered(expected)
-                    except ReviewError:
-                        invalid = True
-                        break
-                if current != expected:
-                    equal = False
-                    break
-            if invalid or not equal:
-                break
-        results.append((number, item["range"],
-                        "判定不能（値または範囲が比較対象外）" if invalid else
-                        "現在値と提案値が一致" if equal else "現在値と提案値が異なる"))
-    return results
-
-
-def compare_unresolved_write(store, attempt_id, plan, http):
-    """Compare selected set-value cells with a fetched userEnteredValue grid; never infer success."""
-    selected = prepare_unresolved_write(store, attempt_id, plan)
-    return compare_prepared_write(plan, selected, http)
-
-
-def managed_books(store):
-    return sorted({row[0] for row in store.db.execute(
-        "SELECT book FROM books UNION SELECT book FROM jobs UNION SELECT book FROM rules "
-        "UNION SELECT book FROM headers UNION SELECT book FROM appends "
-        "UNION SELECT book FROM disclosures UNION SELECT book FROM managed"
-        " UNION SELECT book FROM attempts"
-    )})
-
-
-def _short_id(book):
-    return book if len(book) <= 14 else f"{book[:6]}…{book[-4:]}"
-
-
-def _summary_from_snapshot(book, title, policy):
-    allowed = sum(policy.mode(action) == "許可" for action, _, _ in policy.rules)
-    denied = sum(1 for _action, mode, _until in policy.rules if mode == "禁止")
-    limit = "渡す" if policy.ceiling == "full" else "伏せる"
-    auto = "渡す" if policy.auto == "full" else "伏せる"
-    display = f"{title}（{_short_id(book)}）" if title else book
-    return {"book": book, "title": title, "display": display, "limit": limit,
-            "auto": auto, "grants": f"{allowed} / {denied}"}
-
-
-def _book_summary(store, book, titles):
-    return _summary_from_snapshot(book, titles.get(book, ""), store.snapshot_policy(book))
 
 
 def dashboard(store, *, auto_fetch=True):
@@ -522,7 +108,7 @@ def dashboard(store, *, auto_fetch=True):
                                             defaultextension=".json", filetypes=[("JSON", "*.json")])
         if path:
             try:
-                save_project_pseudonyms(project_name.get(), path)
+                dashboard_data.save_project_pseudonyms(project_name.get(), path)
             except FileExistsError:
                 messagebox.showerror("保存できません", "同名のファイルがあります．別の名前を指定してください．", parent=root)
             except (OSError, ValueError) as exc:
@@ -593,9 +179,8 @@ def dashboard(store, *, auto_fetch=True):
 
     book_table = table(left, (
         ("target", "ファイル名 / ID", 150, True),
-        ("limit", "渡せる範囲の上限", 120, False),
-        ("auto", "確認なしで取得", 105, False),
-        ("grants", "許可/禁止", 72, False),
+        ("structure", "構造の取得", 118, False),
+        ("grants", "許可/禁止", 88, False),
     ), minwidth=44, name="book_table")
 
     # Right pane: inline permission editor for the selected spreadsheet
@@ -603,8 +188,11 @@ def dashboard(store, *, auto_fetch=True):
     meta_bar = ttk.Frame(right)
     meta_bar.pack(fill="x", pady=(0, 6))
     meta_status = tk.StringVar(root, value="左の一覧から対象ファイルを選ぶか，上でURL・IDを追加してください．")
-    ttk.Label(meta_bar, textvariable=meta_status, style="Hint.TLabel").pack(side="left", fill="x", expand=True)
-    fetch_meta_button = ttk.Button(meta_bar, text="ファイル名・タブを再取得", state="disabled")
+    meta_label = ttk.Label(meta_bar, textvariable=meta_status, style="Hint.TLabel", wraplength=520)
+    meta_label.pack(fill="x")
+    meta_actions = ttk.Frame(meta_bar)
+    meta_actions.pack(fill="x", pady=(4, 0))
+    fetch_meta_button = ttk.Button(meta_actions, text="名前・タブを再取得", state="disabled")
     fetch_meta_button.pack(side="right")
 
     def copy_book_of_editor():
@@ -615,13 +203,13 @@ def dashboard(store, *, auto_fetch=True):
 
     def open_book_of_editor():
         book = state["selected_book"]
-        if book and not book.startswith(STANDALONE_GAS):
+        if book and not book.startswith(dashboard_data.STANDALONE_GAS):
             webbrowser.open(f"https://docs.google.com/spreadsheets/d/{book}/edit")
 
-    veto_from_files = ttk.Button(meta_bar, text="このファイルの却下")
+    veto_from_files = ttk.Button(meta_actions, text="このファイルの却下")
     veto_from_files.pack(side="right", padx=(0, 6))
-    ttk.Button(meta_bar, text="ブラウザで開く", command=open_book_of_editor).pack(side="right", padx=(0, 6))
-    ttk.Button(meta_bar, text="ファイルIDをコピー", command=copy_book_of_editor).pack(side="right", padx=(0, 6))
+    ttk.Button(meta_actions, text="ブラウザで開く", command=open_book_of_editor).pack(side="right", padx=(0, 6))
+    ttk.Button(meta_actions, text="IDをコピー", command=copy_book_of_editor).pack(side="right", padx=(0, 6))
 
     editor_host = ttk.Frame(right)
     editor_host.pack(fill="both", expand=True)
@@ -630,12 +218,12 @@ def dashboard(store, *, auto_fetch=True):
 
     def fit_management_panes(event):
         nonlocal compact_panes
-        compact = event.width < 900
+        compact = event.width < 960
         if compact == compact_panes:
             return
         compact_panes = compact
-        paned.columnconfigure(0, weight=1 if compact else 2)
-        paned.columnconfigure(1, weight=0 if compact else 3)
+        paned.columnconfigure(0, weight=1 if compact else 2, uniform="" if compact else "cols")
+        paned.columnconfigure(1, weight=0 if compact else 3, uniform="" if compact else "cols")
         paned.rowconfigure(0, weight=1, uniform="rows" if compact else "")
         paned.rowconfigure(1, weight=2 if compact else 0, uniform="rows" if compact else "")
         left.grid(row=0, column=0, sticky="nsew")
@@ -653,13 +241,15 @@ def dashboard(store, *, auto_fetch=True):
     ttk.Label(hist_bar, text="検索", style="Hint.TLabel").pack(side="left")
     hist_filter = tk.StringVar(root)
     ttk.Entry(hist_bar, name="history_filter", textvariable=hist_filter, width=28).pack(side="left", padx=(6, 10))
-    ttk.Label(hist_bar, text="結果", style="Hint.TLabel").pack(side="left")
+    hist_status_row = ttk.Frame(hist_tab)
+    hist_status_row.pack(fill="x", pady=(0, 6))
+    ttk.Label(hist_status_row, text="結果", style="Hint.TLabel").pack(side="left")
     hist_status_filter = tk.StringVar(root, value="すべて")
-    hist_status_combo = ttk.Combobox(
-        hist_bar, textvariable=hist_status_filter, state="readonly", width=16,
-        values=("すべて", "取得・適用", "見送り・禁止・停止", "結果不明・失敗"),
+    hist_status_group, _hist_status_buttons = ui.segmented_choice(
+        hist_status_row, hist_status_filter, tuple(dashboard_data.HISTORY_FILTERS),
+        command=lambda: load_history_page(reset=True), name="hist_status_filter",
     )
-    hist_status_combo.pack(side="left", padx=(6, 0))
+    hist_status_group.pack(side="left", padx=(6, 0))
     hist_actions = ttk.Frame(hist_tab)
     hist_actions.pack(fill="x", pady=(0, 8))
     hist_refs = ttk.Frame(hist_actions)
@@ -701,7 +291,7 @@ def dashboard(store, *, auto_fetch=True):
     hist_table.tag_configure("attention", foreground=ui.DANGER_FG, background=ui.DANGER_BG)
 
     state = {"selected_book": None, "switching_book": False, "editor": None, "summaries": [],
-             "comparing": False}
+             "comparing": False, "history_context": None, "history_job": None}
     history_rows, row_actions = [], {}
     tabs_cache, fetching, failed = {}, set(), set()
     meta_worker = ThreadWorker(root, interval_ms=80, serialize=False)
@@ -764,7 +354,7 @@ def dashboard(store, *, auto_fetch=True):
             footer_status.set("期限が切れた許可を含むため保存していません．" if expired
                               else "編集中に設定が変わったため保存していません．")
             return False
-        footer_status.set(f"設定を保存しました（{store.book_title(book) or _short_id(book)}）")
+        footer_status.set(f"設定を保存しました（{store.book_title(book) or dashboard_data._short_id(book)}）")
         if editor is not None and editor.book == book:
             editor.reset_draft()
         refresh_lists_only()
@@ -792,8 +382,9 @@ def dashboard(store, *, auto_fetch=True):
                                 command=lambda v=value: (result.__setitem__(0, v), dialog.destroy()))
             button.pack(side=side, padx=(0, 0) if side == "left" else (6, 0))
             back = back or button
+        from spsheet_core.task_shell import modal_child_open
         dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
-        dialog.bind("<Escape>", lambda _e: dialog.destroy())
+        dialog.bind("<Escape>", lambda _e: None if modal_child_open(dialog) else dialog.destroy())
         back.focus_set()
         dialog.grab_set()
         dialog.wait_window()
@@ -856,17 +447,15 @@ def dashboard(store, *, auto_fetch=True):
             meta_status.set("ファイル名・タブ情報は未取得です．")
 
     def render_book_list():
-        query = book_filter.get().strip().casefold()
         selected = state["selected_book"]
         book_table.delete(*book_table.get_children())
         visible_ids = []
         for item in state["summaries"]:
-            haystack = f"{item['title']} {item['book']} {item['limit']} {item['auto']}".casefold()
-            if query and query not in haystack:
+            if not dashboard_data.book_matches(item, book_filter.get()):
                 continue
             book_table.insert(
                 "", "end", iid=item["book"],
-                values=(item["display"], item["limit"], item["auto"], item["grants"]),
+                values=(item["display"], item["structure"], item["grants"]),
             )
             visible_ids.append(item["book"])
         if selected and selected in visible_ids:
@@ -885,26 +474,37 @@ def dashboard(store, *, auto_fetch=True):
                 style="Hint.TLabel", wraplength=480, justify="left",
             ).pack(anchor="nw", pady=16)
 
-    def render_history():
-        titles = store.book_titles()
-        vetoed = management_reads.vetoed_attempt_ids(store)
-        hist_table.delete(*hist_table.get_children())
-        row_actions.clear()
-        for row in history_rows:
-            attempt_id, request_ref, proposal, book, created, _, raw_state, *_ = row
-            status_text, ops = history_labels(store, row, vetoed=vetoed)
-            reference = _short_id(attempt_id) + (f"　{_short_id(request_ref)}" if request_ref else "")
-            copy_refs = tuple(ref for ref in (request_ref, attempt_id, proposal) if ref)
-            title = titles.get(book, "")
-            stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(created))
-            attention = raw_state in access.ATTEMPT_HISTORY["unresolved"]
-            iid = hist_table.insert("", "end", values=(stamp, status_text, ops, reference, title or "—", book),
+    def cancel_history_search():
+        if state["history_job"] is not None:
+            root.after_cancel(state["history_job"])
+            state["history_job"] = None
+
+    def run_history_search():
+        state["history_job"] = None
+        load_history_page(reset=True)
+
+    def schedule_history_search(*_args):
+        cancel_history_search()
+        state["history_job"] = root.after(dashboard_data.HISTORY_SEARCH_DELAY_MS, run_history_search)
+
+    def load_more_history():
+        load_history_page(reset=state["history_job"] is not None)
+
+    def render_history(rows, *, reset, context):
+        titles, vetoed = context
+        if reset:
+            hist_table.delete(*hist_table.get_children())
+            row_actions.clear()
+        for row in rows:
+            attempt_id, copy_refs, values, attention = dashboard_data.history_row_view(
+                store, row, vetoed=vetoed, titles=titles)
+            iid = hist_table.insert("", "end", values=values,
                                     tags=("attention",) if attention else ())
             row_actions[iid] = (attempt_id, copy_refs)
         on_hist_select()
 
     def update_history_titles(titles):
-        for iid, title in history_title_updates(history_rows, row_actions, titles):
+        for iid, title in dashboard_data.history_title_updates(history_rows, row_actions, titles):
             if hist_table.exists(iid):
                 hist_table.set(iid, "name", title)
 
@@ -912,25 +512,32 @@ def dashboard(store, *, auto_fetch=True):
         try:
             snapshot = management_reads.overview(store)
             state["summaries"] = [
-                _summary_from_snapshot(book, snapshot.titles.get(book, ""), snapshot.policies[book])
+                dashboard_data._summary_from_snapshot(book, snapshot.titles.get(book, ""), snapshot.policies[book])
                 for book in snapshot.books
             ]
         except sqlite3.Error:
             return
+        if state["history_context"] is not None:
+            _, vetoed = state["history_context"]
+            state["history_context"] = (snapshot.titles, vetoed)
         render_book_list()
         update_history_titles(snapshot.titles)
 
-    def load_history_page(*, reset=False):
+    def load_history_page(*, reset=False, titles=None):
         if reset:
+            cancel_history_search()
             history_rows.clear()
-        category = {"取得・適用": "applied", "見送り・禁止・停止": "failure",
-                    "結果不明・失敗": "unresolved_or_failure"}.get(hist_status_filter.get())
+            state["history_context"] = dashboard_data.load_history_context(store, titles=titles)
+        elif state["history_context"] is None:
+            state["history_context"] = dashboard_data.load_history_context(store)
+        context = state["history_context"]
+        category = dashboard_data.HISTORY_FILTERS.get(hist_status_filter.get())
         cursor = (history_rows[-1][4], history_rows[-1][0]) if history_rows else None
-        rows = search_history(store, hist_filter.get(), status_class=category, cursor=cursor)
+        rows, more = dashboard_data.history_page(store, hist_filter.get(), status_class=category, cursor=cursor,
+                                  context=context)
         history_rows.extend(rows)
-        more = len(rows) == 100
         history_more.configure(state="normal" if more else "disabled")
-        render_history()
+        render_history(rows, reset=reset, context=context)
 
     def refresh(*, select_book=None):
         if not resolve_editor_draft("最新の状態への更新"):
@@ -942,19 +549,18 @@ def dashboard(store, *, auto_fetch=True):
             return
         ids, titles, is_paused = snapshot.books, snapshot.titles, snapshot.paused
         state["summaries"] = [
-            _summary_from_snapshot(book, titles.get(book, ""), snapshot.policies[book])
+            dashboard_data._summary_from_snapshot(book, titles.get(book, ""), snapshot.policies[book])
             for book in ids
         ]
+        banner_text, pause_text = dashboard_data.pause_banner_text(is_paused)
         if is_paused:
             banner.configure(style="Warn.TFrame")
             pause_label.configure(style="WarnStrong.TLabel")
-            pause_var.set("自動実行は一時停止中です．許可済みの操作も毎回確認します．禁止設定は有効です．")
-            pause_button.configure(text="自動実行を再開")
         else:
             banner.configure(style="Card.TFrame")
             pause_label.configure(style="Card.TLabel")
-            pause_var.set("自動実行は有効です．許可した操作だけを確認なしで実行します．")
-            pause_button.configure(text="自動実行を一時停止")
+        pause_var.set(banner_text)
+        pause_button.configure(text=pause_text)
 
         target = select_book or state["selected_book"]
         if target not in ids:
@@ -963,7 +569,7 @@ def dashboard(store, *, auto_fetch=True):
         render_book_list()
         if target:
             open_book(target, force=True)
-        load_history_page(reset=True)
+        load_history_page(reset=True, titles=titles)
 
     def on_book_select(_event=None):
         if state["switching_book"]:
@@ -992,7 +598,7 @@ def dashboard(store, *, auto_fetch=True):
         add_var.set("")
         book_filter.set("")
         failed.discard(book_id)
-        footer_status.set(f"対象ファイルを登録しました（{_short_id(book_id)}）")
+        footer_status.set(f"対象ファイルを登録しました（{dashboard_data._short_id(book_id)}）")
         refresh(select_book=book_id)
         if auto_fetch:
             fetch_metadata(book_id, force=True)
@@ -1004,19 +610,14 @@ def dashboard(store, *, auto_fetch=True):
     def on_hist_select(_event=None):
         attempt_id, refs = selected_history()
         selected_row = next((row for row in history_rows if row[0] == attempt_id), None)
-        book = selected_row[3] if selected_row else None
-        open_from_hist.configure(state="normal" if refs else "disabled")
-        attempt_details.configure(state="normal" if attempt_id else "disabled")
-        copy_reference.configure(state="normal" if refs else "disabled")
-        sheet = book if book and not book.startswith(STANDALONE_GAS) else None
-        copy_book_id.configure(state="normal" if sheet else "disabled")
-        open_sheet.configure(state="normal" if sheet else "disabled")
-        review_again.configure(state="normal" if attempt_id and selected_row
-                                and retry_offered(selected_row[5], selected_row[6]) else "disabled")
-        compare_result.configure(state="normal" if not state["comparing"] and attempt_id and selected_row
-                                 and selected_row[5] == "sheets_write"
-                                 and selected_row[6] in ("UNKNOWN", "DISPATCHING") else "disabled")
-        restore_veto.configure(state="normal" if book else "disabled")
+        buttons = {"open_from_hist": open_from_hist, "attempt_details": attempt_details,
+                   "copy_reference": copy_reference, "copy_book_id": copy_book_id,
+                   "open_sheet": open_sheet, "review_again": review_again,
+                   "compare_result": compare_result, "restore_veto": restore_veto}
+        states = dashboard_data.history_action_states(attempt_id, selected_row, has_refs=bool(refs),
+                                       comparing=state["comparing"])
+        for name, enabled in states.items():
+            buttons[name].configure(state="normal" if enabled else "disabled")
 
     def copy_selected_book_id():
         attempt_id, _ = selected_history()
@@ -1029,7 +630,7 @@ def dashboard(store, *, auto_fetch=True):
     def open_selected_sheet():
         attempt_id, _ = selected_history()
         row = next((row for row in history_rows if row[0] == attempt_id), None)
-        if row and row[3] and not row[3].startswith(STANDALONE_GAS):
+        if row and row[3] and not row[3].startswith(dashboard_data.STANDALONE_GAS):
             webbrowser.open(f"https://docs.google.com/spreadsheets/d/{row[3]}/edit")
 
     def copy_selected_diagnostic():
@@ -1040,7 +641,7 @@ def dashboard(store, *, auto_fetch=True):
             app_version = version("spsheet-auto")
         except Exception:
             app_version = "unknown"
-        report = diagnostic_text(row, version=app_version, platform_name=sys.platform,
+        report = dashboard_data.diagnostic_text(row, version=app_version, platform_name=sys.platform,
                                  stage=row and store.attempt_stage(attempt_id),
                                  reason=row and store.attempt_reason(attempt_id))
         root.clipboard_clear()
@@ -1052,7 +653,7 @@ def dashboard(store, *, auto_fetch=True):
         row = store.attempt(attempt_id) if attempt_id else None
         if not row:
             return
-        path = find_proposal(row[2]) or filedialog.askopenfilename(
+        path = dashboard_data.find_proposal(row[2]) or filedialog.askopenfilename(
             parent=root, title="人が再確認する変更案を選択",
             filetypes=[("JSON", "*.json"), ("すべてのファイル", "*.*")])
         if not path:
@@ -1084,7 +685,7 @@ def dashboard(store, *, auto_fetch=True):
         if not attempt_id:
             return
         attempt = store.attempt(attempt_id)
-        path = find_proposal(attempt[2] if attempt else None) or filedialog.askopenfilename(
+        path = dashboard_data.find_proposal(attempt[2] if attempt else None) or filedialog.askopenfilename(
             parent=root, title="照合する元の変更案を選択",
             filetypes=[("JSON", "*.json"), ("すべてのファイル", "*.*")])
         if not path:
@@ -1092,7 +693,7 @@ def dashboard(store, *, auto_fetch=True):
         try:
             from spsheet_write.changes import load_plan
             plan = load_plan(Path(path))
-            selected = prepare_unresolved_write(store, attempt_id, plan)
+            selected = dashboard_data.prepare_unresolved_write(store, attempt_id, plan)
         except Exception as exc:
             messagebox.showerror("照合できません", f"変更案を照合できませんでした（{type(exc).__name__}）．", parent=root)
             return
@@ -1108,10 +709,7 @@ def dashboard(store, *, auto_fetch=True):
                     messagebox.showerror("照合できません",
                                          f"変更案を照合できませんでした（{type(error).__name__}）．", parent=root)
                     return
-                lines = [f"操作 {number}　{label}　{status}" for number, label, status in result]
-                lines.extend(("", "現在値と提案値の比較です．元の値を保存していないため，"
-                              "変更が適用されたかは判定できません．自動で再送しません．"))
-                messagebox.showinfo("現在値と提案値の照合", "\n".join(lines), parent=root)
+                messagebox.showinfo("現在値と提案値の照合", dashboard_data.comparison_report(result), parent=root)
                 footer_status.set("現在値と提案の照合が終わりました．")
                 row = store.attempt(attempt_id)
                 if not row or row[6] not in ("UNKNOWN", "DISPATCHING"):
@@ -1124,7 +722,7 @@ def dashboard(store, *, auto_fetch=True):
                 if answer is None:
                     return
                 try:
-                    recorded = record_resolution(store, attempt_id, row[6], applied=answer)
+                    recorded = dashboard_data.record_resolution(store, attempt_id, row[6], applied=answer)
                 except access.Busy:
                     messagebox.showerror("記録できません", "別の依頼を処理中です．終了後に再度照合してください．", parent=root)
                     return
@@ -1139,7 +737,7 @@ def dashboard(store, *, auto_fetch=True):
 
         def work():
             from spsheet_core import google
-            return compare_prepared_write(plan, selected, lambda: google.reader().http_client)
+            return dashboard_data.compare_prepared_write(plan, selected, lambda: google.reader().http_client)
 
         compare_worker.submit(work, finish_comparison)
 
@@ -1213,13 +811,15 @@ def dashboard(store, *, auto_fetch=True):
             else:
                 messagebox.showinfo("解除されていません", "却下の状態が変わったため，一覧を更新してください．", parent=dialog)
 
+        from spsheet_core.task_shell import modal_child_open
         ttk.Button(buttons, text="選択した却下を解除", command=restore).pack(side="right", padx=(0, 6))
+        dialog.bind("<Escape>", lambda _e: None if modal_child_open(dialog) else dialog.destroy())
         dialog.grab_set()
+        dialog.focus_set()
 
     def copy_attempt_reference():
         _, refs = selected_history()
-        query = hist_filter.get().strip().casefold()
-        reference = next((ref for ref in refs if ref.casefold() == query), refs[0] if refs else None)
+        reference = dashboard_data.select_copy_reference(refs, hist_filter.get())
         if reference:
             root.clipboard_clear()
             root.clipboard_append(reference)
@@ -1229,22 +829,7 @@ def dashboard(store, *, auto_fetch=True):
         attempt_id, _ = selected_history()
         row = store.attempt(attempt_id) if attempt_id else None
         if row:
-            evidence = attempt_evidence(store, attempt_id, row[6])
-            reason = store.attempt_reason(attempt_id) if row[6] == "DECLINED" else None
-            messagebox.showinfo(
-                "依頼の詳細",
-                f"状態　{attempt_state(row[6], row[9], row[5], reason)}（{row[6]}）\n依頼番号　{row[1] or '未設定'}\n"
-                f"履歴ID　{row[0]}\n種類　{labelled(ATTEMPT_ACTIONS, row[5])}"
-                f"{attempt_notes(store, attempt_id)}\n"
-                f"{attempt_counts(row[7], row[8], detail=True)}"
-                f"処理結果　{labelled(EFFECTS, row[9]) if row[9] else '結果不明'}"
-                + (f"\n照合結果　{labelled(RESOLUTIONS, row[10])}" if row[10] else "")
-                + ("\n\n送信は拒否されました．再送せず，履歴DBを確認してください．"
-                   if row[6] == "HISTORY_PENDING" and row[9] == "none"
-                   else f"\n\n{RECOVERY[row[6]]}" if row[6] in RECOVERY else "")
-                + evidence,
-                parent=root,
-            )
+            messagebox.showinfo("依頼の詳細", dashboard_data.attempt_detail_text(store, row), parent=root)
 
     def open_selected_history_book(_event=None):
         sel = hist_table.selection()
@@ -1272,7 +857,7 @@ def dashboard(store, *, auto_fetch=True):
                 parent=root,
             )
             return
-        badge, report, all_ok = environment_check_summary(rows)
+        badge, report, all_ok = dashboard_data.environment_check_summary(rows)
         env_status.set(badge)
         env_status_label.configure(style="Ok.TLabel" if all_ok else "Warn.TLabel")
         if not env_status_label.winfo_manager():
@@ -1313,9 +898,8 @@ def dashboard(store, *, auto_fetch=True):
     add_entry.bind("<Return>", add_book)
     fetch_meta_button.configure(command=lambda: fetch_metadata(state["selected_book"], force=True))
 
-    hist_filter.trace_add("write", lambda *_: load_history_page(reset=True))
-    hist_status_combo.bind("<<ComboboxSelected>>", lambda _e: load_history_page(reset=True))
-    history_more.configure(command=load_history_page)
+    hist_filter.trace_add("write", schedule_history_search)
+    history_more.configure(command=load_more_history)
     hist_table.bind("<<TreeviewSelect>>", on_hist_select)
     attempt_details.configure(command=show_attempt_details)
     copy_reference.configure(command=copy_attempt_reference)
@@ -1337,6 +921,7 @@ def dashboard(store, *, auto_fetch=True):
     def cleanup():
         if not resolve_editor_draft("管理画面の終了"):
             return
+        cancel_history_search()
         root.destroy()
 
     close_button.configure(command=cleanup)
@@ -1347,12 +932,20 @@ def dashboard(store, *, auto_fetch=True):
 
 
 def main(argv=None):
-    for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
-            stream.reconfigure(encoding="utf-8")
+    utf8_stdio()
     parser = argparse.ArgumentParser(prog="spsheet-auto", description="依頼を受信し，許可を管理します．動作環境も確認できます．")
-    parser.add_argument("command", choices=["manage", "start", "check", "check-receiver"],
-                        help="manage で許可と履歴を管理し，start で受信を開始します．check で実行環境を，check-receiver で受信側との通信を確認します．")
+    commands = parser.add_subparsers(dest="command", required=True, metavar="<コマンド>")
+    commands.add_parser("manage", help="許可と履歴を管理します．人が実行します．")
+    commands.add_parser("start", help="受信を開始します．人が実行します．")
+    commands.add_parser("check", help="実行環境を確認します．")
+    commands.add_parser("check-receiver", help="受信側との通信を確認します．")
+    from . import inventory, inventory_results
+    inventory_parser = commands.add_parser(
+        "inventory", help="人のGoogleログインでDriveを棚卸しし，非公開フォルダに保存します．人が実行します．")
+    inventory.add_arguments(inventory_parser)
+    results_parser = commands.add_parser(
+        "inventory-results", help="保存した棚卸し結果を一覧・要約・検索します．人が実行します．")
+    inventory_results.add_arguments(results_parser)
     args = parser.parse_args(argv)
     if args.command == "start":
         from .server import start
@@ -1360,6 +953,11 @@ def main(argv=None):
     if args.command == "check":
         from .diagnostics import main as check
         return check()
+    if args.command == "inventory":
+        tail = list(sys.argv[1:] if argv is None else argv)[1:]
+        return inventory.run(args, interactive=not tail and inventory._stdin_isatty())
+    if args.command == "inventory-results":
+        return inventory_results.run(args)
 
     from spsheet_core import receiver
 

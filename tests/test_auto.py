@@ -15,7 +15,7 @@ from spsheet_write import cli
 from spsheet_write.changes import ChangePlan, ReviewError, SendRejected, approval_groups, selected_plan
 from test_changes import ADD, op, plan, existing
 from test_write import PLAN, SID, metadata
-from tk_support import close_on_failure, raise_first, tk_root, widgets
+from tk_support import close_on_failure, find_named, raise_first, tk_root, widgets
 
 
 class AutoTest(unittest.TestCase):
@@ -157,7 +157,7 @@ class AutoTest(unittest.TestCase):
             self.assertIs(allowed, proposal)
             self.assertEqual(denied, [])
         self.assertEqual(groups.call_count, 1)
-        # A GAS edit veto alone must not trigger the legacy fingerprint path either.
+        # A GAS edit veto alone never blocks Sheets groups either.
         gas_book = "gas-book-for-veto-test"
         self.store.reject_gas_edits(gas_book, [{"file": "Code.gs", "old": "f();", "new": "g();"}], [1])
         gas_plan = ChangePlan(gas_book, "説明", {"明細": 0}, [
@@ -169,7 +169,10 @@ class AutoTest(unittest.TestCase):
             self.assertEqual(self.store.blocked_groups(gas_plan), [])
         self.assertEqual(groups.call_count, 1)
 
-    def test_legacy_sheets_veto_without_members_still_blocks(self):
+    def test_memberless_sheets_veto_no_longer_blocks(self):
+        # Pre-members veto rows (no member rows) are legacy format: they no
+        # longer block, so the change goes back to review like any other.
+        # The migration script deletes these rows.
         proposal = plan(op("add", "設定", rows=10, cols=2, group="one"),
                         op("add", "入力", rows=10, cols=2, group="two"))
         legacy_digest = engine.fingerprint(selected_plan(proposal, approval_groups(proposal), [True, False]))
@@ -177,23 +180,12 @@ class AutoTest(unittest.TestCase):
             self.store.db.execute("INSERT INTO write_vetoes VALUES(?,?,1)", (SID, legacy_digest))
             self.store.db.execute("INSERT INTO write_veto_labels VALUES(?,?,?)",
                                   (SID, legacy_digest, "設定：add"))
-        self.assertEqual(self.store.blocked_groups(proposal), [(1, (1,))])
-        # A missing label (oldest records) is still matched by fingerprint.
-        with self.store.db:
-            self.store.db.execute("DELETE FROM write_veto_labels WHERE digest=?", (legacy_digest,))
-        self.assertEqual(self.store.blocked_groups(proposal), [(1, (1,))])
-        self.assertTrue(self.store.restore_veto(SID, legacy_digest))
         self.assertEqual(self.store.blocked_groups(proposal), [])
-        # A sheet literally named GAS keeps its legacy veto: its operation
-        # label is not a GAS file label, so format checks must not drop it.
-        gas_named = plan(op("add", "GAS", rows=10, cols=2, group="one"),
-                         op("add", "入力", rows=10, cols=2, group="two"))
-        gas_digest = engine.fingerprint(selected_plan(gas_named, approval_groups(gas_named), [True, False]))
-        with self.store.db:
-            self.store.db.execute("INSERT INTO write_vetoes VALUES(?,?,1)", (SID, gas_digest))
-            self.store.db.execute("INSERT INTO write_veto_labels VALUES(?,?,?)", (SID, gas_digest, "GAS：add"))
-        self.assertEqual(self.store.blocked_groups(gas_named), [(1, (1,))])
-        self.assertTrue(self.store.restore_veto(SID, gas_digest))
+        allowed, denied = self.store.without_vetoed_groups(proposal)
+        self.assertIs(allowed, proposal)
+        self.assertEqual(denied, [])
+        # The row itself stays listed until the person releases it or migrates.
+        self.assertTrue(self.store.restore_veto(SID, legacy_digest))
 
     def test_mutated_plan_dicts_are_rechecked(self):
         # Acceptance 1: mutating the same plan/dicts in place must not leave a
@@ -677,7 +669,7 @@ class AutoTest(unittest.TestCase):
         changed = engine.append_keys(ChangePlan(SID, "追記", tabs, [last, *items]))
         self.assertEqual(ordered[0], reverse[0])
         self.assertNotEqual(ordered[0], changed[0])
-        self.assertLessEqual(len(reverse), 3)
+        self.assertEqual(len(reverse), 1)  # only the canonical v3 key
 
     def test_append_tab_order_does_not_bypass_reservation(self):
         for value, error, status in [(1, None, "applied"), (3, TimeoutError(), "unknown")]:
@@ -687,37 +679,6 @@ class AutoTest(unittest.TestCase):
             proposal.changes.reverse()
             self.assertEqual(self.process(proposal).status, "rejected")
         self.assertEqual(self.http.batch_update.call_count, 2)
-
-    def test_legacy_append_requires_review_only_for_possible_multi_tab_history(self):
-        proposal = self.multi_append()
-        self.assertEqual(self.process(plan(op("append", values=[[5]]))).status, "applied")
-
-        def mark_legacy():
-            with self.store.db:
-                self.store.db.execute("UPDATE append_attempts SET semantic_key=replace(semantic_key,'v3:', 'v2:')")
-
-        mark_legacy()
-        self.assertEqual(self.process(plan(op("append", values=[[5.0]]))).status, "rejected")
-        first = self.process(proposal)
-        self.assertEqual(first.status, "applied")
-        mark_legacy()
-        with patch.object(cli, "review", side_effect=self.confirm_all) as review:
-            self.assertEqual(self.process(self.multi_append(3)).status, "applied")
-            self.assertTrue(review.call_args.kwargs["session"].legacy_append_review)
-            review.assert_called_once()
-        with self.store.db:
-            self.store.db.execute("UPDATE attempts SET state='UNKNOWN',effect='' WHERE attempt_id=?",
-                                  (first.attempt_id,))
-        self.connect.reset_mock()
-        self.assertEqual(self.process(self.multi_append(4), require_review=True).status, "rejected")
-        self.connect.assert_not_called()
-        self.assertEqual(self.process(plan(op("append", values=[[6]]))).status, "applied")
-        other = ChangePlan("b"*24, "追記", proposal.tabs, proposal.changes)
-        self.assertFalse(self.store.legacy_append_review(other))
-        with self.store.db:
-            self.store.db.execute("UPDATE attempts SET state='REJECTED_NOT_APPLIED',effect='none' WHERE attempt_id=?",
-                                  (first.attempt_id,))
-        self.assertFalse(self.store.legacy_append_review(proposal))
 
     def test_append_semantic_key_normalizes_finite_numbers_and_keeps_value_types(self):
         def key(*values):
@@ -921,8 +882,8 @@ class AutoTest(unittest.TestCase):
         messages = []
         with patch.object(access, "run", side_effect=lambda callback, **kw: callback(self.store)), \
                 patch("spsheet_core.google.writer", self.connect):
-            code = cli.execute_local(PLAN, require_review=False, project=None, report=messages.append)
-        self.assertEqual(code, 3)
+            settled = cli.execute_local(PLAN, require_review=False, project=None, report=messages.append)
+        self.assertEqual(settled.code, 3)
         self.assertIn("適用済み", messages[0])
         self.store.db.close()
         reopened = engine.Store(self.home / "history.sqlite")
@@ -931,6 +892,21 @@ class AutoTest(unittest.TestCase):
         self.assertIsNone(reopened.claim_retry(PLAN))
         self.assertEqual(engine.process(reopened, PLAN, self.connect).status, "duplicate")
         self.http.batch_update.assert_called_once()
+
+    def test_report_failure_after_remote_apply_keeps_the_applied_result(self):
+        self.allow("create")
+
+        def broken_report(_message):
+            raise RuntimeError("private-canary")
+
+        with patch.object(access, "run", side_effect=lambda callback, **kw: callback(self.store)), \
+                patch("spsheet_core.google.writer", self.connect), \
+                patch.object(access, "record_error") as error:
+            settled = cli.execute_local(PLAN, require_review=False, project=None, report=broken_report)
+        self.assertEqual((settled.status, settled.effect, settled.code), ("applied", "applied", 0))
+        self.http.batch_update.assert_called_once()
+        error.assert_called_once()
+        self.assertEqual(error.call_args.kwargs.get("stage"), "execute")
 
     def test_global_pause_turns_grants_into_confirmation(self):
         self.allow("create")
@@ -953,7 +929,7 @@ class AutoTest(unittest.TestCase):
 
     def test_grant_failure_never_reclassifies_full_or_partial_apply(self):
         def review(proposal, http, session, project=None):
-            session.pending = {scope: ("許可", 0)}
+            session.pending = {"rules": {scope: ("許可", 0)}}
             return self.confirm_all(chosen, http, session=session)
 
         mixed = plan(op("append", values=[[1]]), ADD)
@@ -1118,6 +1094,14 @@ class AutoTest(unittest.TestCase):
             return next(w for w in widgets(root) if isinstance(w, ttk.Button)
                         and w.cget("text") == text and not w.instate(["disabled"]))
 
+        def execute_button(root):
+            # The apply button's label carries the selected count (and any
+            # backup count), so identify the operation by its stable name.
+            found = find_named(root, "execute")
+            if not isinstance(found, ttk.Button) or found.instate(["disabled"]):
+                raise AssertionError("実行ボタンが有効な状態で見つかりません")
+            return found
+
         errors = []
 
         def drive(root):
@@ -1125,7 +1109,7 @@ class AutoTest(unittest.TestCase):
                 if clicks == "見送る":
                     button(root, "今回は見送る").invoke()
                 else:
-                    button(root, "適用する").invoke()
+                    execute_button(root).invoke()
                     close_buttons = [w for w in widgets(root)
                                      if isinstance(w, ttk.Button) and w.cget("text") == "閉じる"]
                     # The request is still running until the worker result callback fires.
@@ -1171,13 +1155,13 @@ class AutoTest(unittest.TestCase):
 
                     with patch.object(access, "run", side_effect=lambda callback, **kw: callback(store)), \
                             patch("spsheet_core.google.writer", self.connect):
-                        code = cli.execute_local(PLAN, require_review=True, project=None, report=reports.append)
+                        settled = cli.execute_local(PLAN, require_review=True, project=None, report=reports.append)
                     raise_first(errors)
                     self.assertTrue(shown, "確認画面が操作結果を表示して終了する")
                     self.assertIn(label, reports[-1])
                     self.assertEqual(store.history()[0][2], stored)
                     self.assertEqual(store.db.execute("SELECT state FROM attempts").fetchall(), [(state,)])
-                    self.assertEqual(code, exit_code)
+                    self.assertEqual(settled.code, exit_code)
                     self.assertEqual(self.http.batch_update.call_count, int(send_error is not None))
                     for canary in ("secret-canary", "private-canary"):
                         self.assertNotIn(canary, str(reports + shown))
@@ -1204,7 +1188,7 @@ class AutoTest(unittest.TestCase):
 
     def test_review_permission_save_uses_snapshot_and_keeps_concurrent_prohibition(self):
         def review(proposal, http, session, project=None):
-            session.pending = {"create": ("許可", 0)}
+            session.pending = {"rules": {"create": ("許可", 0)}}
             gid = self.send_selected(proposal, http, session)
             self.store.update(SID, {"create": ("禁止", 0)})
             session.applied(gid)
@@ -1229,7 +1213,10 @@ class AutoTest(unittest.TestCase):
             def apply():
                 buttons = list(widgets(root))
                 next(b for b in buttons if isinstance(b, ttk.Radiobutton) and b.cget("value") == "always").invoke()
-                next(b for b in buttons if isinstance(b, ttk.Button) and b.cget("text") == "適用する").invoke()
+                execute = find_named(root, "execute")
+                if not isinstance(execute, ttk.Button) or execute.instate(["disabled"]):
+                    raise AssertionError("実行ボタンが有効な状態で見つかりません")
+                execute.invoke()
                 applied.append(True)
 
             close_on_failure(root, errors)
