@@ -392,6 +392,64 @@ class InventoryResultsTest(unittest.TestCase):
         self.assertTrue(limited_brief["truncated"])
         self.assertEqual(limited_brief["counts"]["checksOk"], 1)
 
+    def test_trace_includes_unknown_source_unresolved_to_visited(self):
+        unknown_to_b = {"fromKind": "spreadsheet", "fromId": None,
+                        "relation": "IMPORTRANGE", "toKind": "spreadsheet",
+                        "toId": "sheet-b", "resolved": False}
+        data = result_data(relations=[
+            {"fromKind": "spreadsheet", "fromId": "sheet-a",
+             "relation": "IMPORTRANGE", "toKind": "spreadsheet",
+             "toId": "sheet-b", "resolved": True},
+            unknown_to_b,
+            # 追跡範囲の外を指す辺と，両端が無い辺は含めない．
+            {"fromKind": "spreadsheet", "fromId": None, "relation": "IMPORTRANGE",
+             "toKind": "spreadsheet", "toId": "sheet-outside", "resolved": False},
+            {"fromKind": "spreadsheet", "fromId": None, "relation": "reference",
+             "toKind": "spreadsheet", "toId": None, "resolved": False},
+        ])
+        result = inventory_results.trace_result(data, "sheet-a")
+        self.assertTrue(result["found"])
+        self.assertEqual(result["unresolved"], [unknown_to_b])
+        # 辺はhopにも循環判定にも入れず，架空のノードも作らない．
+        self.assertEqual(
+            [(hop["direction"], hop["node"][1], hop["cycle"]) for hop in result["hops"]],
+            [("downstream", "sheet-b", False)])
+        self.assertEqual({node[1] for node in result["visited"]},
+                         {"sheet-a", "sheet-b"})
+        shown = inventory_results.format_trace(data, "sheet-a")
+        self.assertIn("参照元不明・未解決", shown)
+        self.assertIn("sheet-b", shown)
+        self.assertNotIn("sheet-outside", shown)
+        self.assertNotIn("循環のため展開しません", shown)
+
+        brief = inventory_results.build_ai_brief(data, "sheet-a")
+        self.assertEqual(brief["counts"]["nodes"], 2)
+        self.assertEqual(brief["counts"]["edges"], 2)
+        self.assertEqual(brief["counts"]["unresolvedEdges"], 1)
+        unresolved_brief = brief["edges"][-1]
+        self.assertIsNone(unresolved_brief["from"])
+        self.assertEqual(unresolved_brief["to"], brief["edges"][0]["to"])
+        self.assertEqual(unresolved_brief["relation"], "IMPORTRANGE")
+        self.assertEqual(unresolved_brief["traversal"], "unresolved")
+        self.assertEqual(unresolved_brief["depth"], 2)
+        self.assertFalse(unresolved_brief["resolved"])
+        text = inventory_results.format_ai_brief(data, "sheet-a")
+        for raw in ("sheet-a", "sheet-b", "sheet-outside"):
+            self.assertNotIn(raw, text)
+        self.assertIn("unresolved-edges-present", brief["notes"])
+
+        # 参照先が段数上限ちょうどの位置にある場合は含めず，打ち切りを示す．
+        limited = inventory_results.trace_result(data, "sheet-a", max_depth=1)
+        self.assertEqual(limited["unresolved"], [])
+        self.assertTrue(limited["truncated"])
+        limited_brief = inventory_results.build_ai_brief(data, "sheet-a", max_depth=1)
+        self.assertTrue(limited_brief["truncated"])
+        self.assertEqual(limited_brief["counts"]["unresolvedEdges"], 0)
+
+        # 参照先そのものを起点にしても，段数1で含める．
+        direct = inventory_results.trace_result(data, "sheet-b", max_depth=1)
+        self.assertEqual(direct["unresolved"], [unknown_to_b])
+
     def test_trace_preserves_isolated_root_check_status(self):
         for status, ok in (("failed", 0), ("not_processed", 0), ("ok", 1)):
             with self.subTest(status=status):

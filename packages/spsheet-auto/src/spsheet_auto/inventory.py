@@ -107,6 +107,7 @@ def enumerate_drive_files(transport, mime_type, *, progress=None):
     """
     files, by_id, skipped, duplicates, incomplete = [], {}, 0, 0, False
     token = None
+    seen_tokens = set()
     for page_no in range(1, MAX_PAGES + 1):
         params = {
             "q": f"mimeType = '{mime_type}' and trashed = false",
@@ -138,6 +139,9 @@ def enumerate_drive_files(transport, mime_type, *, progress=None):
             progress(page_no, len(files))
         if not token:
             break
+        if token in seen_tokens:
+            raise InventoryError("Driveのページトークンを確認できません．")
+        seen_tokens.add(token)
     else:
         raise InventoryError("Driveのページ数が多すぎます．")
     files.sort(key=lambda entry: (entry["name"].casefold(), entry["id"]))
@@ -647,6 +651,8 @@ def collect_inventory(transport, script_ids, *, executions=True, now=None, progr
                     parent_kind = "form"
                 elif parent_id in sheets_by_id:
                     parent_kind = "spreadsheet"
+                elif parent_id:
+                    parent_kind = "unknown"
         recording = _RecordingTransport(transport)
         fetch_returned = False
         try:
@@ -695,7 +701,7 @@ def collect_inventory(transport, script_ids, *, executions=True, now=None, progr
             raw_edges = _structure_links(path)
             if not isinstance(raw_edges, list):
                 raise ValueError("構造の応答を確認できません．")
-        except (InventoryError, ValueError, OSError) as exc:
+        except (InventoryError, ValueError, OSError, RecursionError) as exc:
             structure_failed += 1
             relation_checks.append({
                 "kind": "structure", "id": str(path), "status": "failed",
@@ -1101,7 +1107,8 @@ def _prepare_interactive(args, ask):
     print("要求する権限:")
     for scope in required_scopes(
             executions,
-            relation_scopes=_relation_scopes_needed(
+            relation_scopes=() if getattr(args, "max_targets", None) == 0 else
+            _relation_scopes_needed(
                 getattr(args, "form_id", []) or [], getattr(args, "sheet_id", []) or [],
                 all_forms=getattr(args, "all_forms", False),
                 all_sheets=getattr(args, "all_sheets", False))):
@@ -1175,9 +1182,12 @@ def run(args, *, credentials_loader=None, transport_factory=None, now=None,
     relations_enabled = bool(getattr(args, "relations", False) or form_ids or sheet_ids
                              or gas_ids or all_forms or all_sheets or all_gas
                              or structure_jsons or max_targets is not None)
+    # --max-targets 0 では詳細取得を一切行わないため，フォーム・シートの
+    # 詳細読み取り権限は同意範囲に含めない．GASの基本権限（script.projects）
+    # はscriptId照合に，実行状況の権限は実行照合に引き続き使うため残す．
     relation_scopes = _relation_scopes_needed(
         form_ids, sheet_ids, all_forms=all_forms, all_sheets=all_sheets) \
-        if relations_enabled else ()
+        if relations_enabled and max_targets != 0 else ()
     explicit_output = args.output is not None
     try:
         output_path = _preflight_output(

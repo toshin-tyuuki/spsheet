@@ -6,6 +6,7 @@ GASソースは構文木を静的に辿る．コードを実行せず，外部�
 
 各リンクは ``fromKind``，``fromId``，``relation``，``toKind``，``toId``，
 ``resolved`` を持つ．種別は ``script``，``form``，``spreadsheet`` のいずれかで，
+種別が確定しないイベント参照だけ ``unknown`` とする．
 確定できない ``toId`` は ``None`` である．``fromId`` が確定できない場合も
 ``None`` とする（構造JSONの未追跡・失敗 import など）．GASのリンクには
 非機密な行番号だけを追加する．
@@ -15,6 +16,8 @@ GASソースは構文木を静的に辿る．コードを実行せず，外部�
 ``e.range`` を解決するためだけに使う．親そのものへのリンクは，ソースに
 参照がなくても追加しない．``parent_kind`` は ``spreadsheet`` / ``form`` /
 ``script`` のほか，棚卸しの ``bound`` といった表記も受け付ける．
+親IDがあっても種別が ``unknown``（または未指定）の場合はシートと
+断定せず，イベント参照は ``unknown`` の未確定リンクにする．
 """
 from __future__ import annotations
 
@@ -106,7 +109,10 @@ def structure_links(path):
     ``resolved=False`` とする．重複するリンクは1件にまとめる．
     証拠文字列，タブ名，範囲，数式は出力しない．
     """
-    _source, entries, _inventory, _keys = load_structure(path)
+    try:
+        _source, entries, _inventory, _keys = load_structure(path)
+    except RecursionError:
+        raise ValueError("構造JSONを確認できません．") from None
     links, seen = [], set()
     for entry in entries:
         if not isinstance(entry, dict):
@@ -133,6 +139,8 @@ def structure_links(path):
 def _parent_kind(parent_id, parent_kind):
     if isinstance(parent_kind, str):
         kind = parent_kind.strip().lower()
+        if kind == "unknown":
+            return "unknown"
         if "form" in kind:
             return "form"
         if "script" in kind:
@@ -140,7 +148,7 @@ def _parent_kind(parent_id, parent_kind):
         if kind in ("spreadsheet", "sheet", "bound") or "sheet" in kind \
                 or "spreadsheet" in kind:
             return "spreadsheet"
-    return "spreadsheet" if parent_id else None
+    return None
 
 
 def _binding_names(node, out=None):
@@ -179,8 +187,48 @@ def _param_names(func):
     return names
 
 
+class _SharedRoot:
+    """プロジェクト全ファイルの最上位スコープだけを共有する表．
+
+    関数スコープは共有しないため，あるファイルの関数内の宣言や引数が
+    他のファイルに漏れることはない．各ファイルの最上位の宣言・代入・
+    メンバー代入・オブジェクトメンバーを1回ずつ集めてまとめる．
+    """
+
+    __slots__ = ("declarators", "assignments", "member_assignments", "object_members",
+                 "root_ids")
+
+    def __init__(self):
+        self.declarators = {}
+        self.assignments = {}
+        self.member_assignments = {}
+        self.object_members = {}
+        self.root_ids = set()
+
+    @classmethod
+    def from_scopes(cls, scopes_list):
+        shared = cls()
+        for scopes in scopes_list:
+            root_id = scopes._root_id
+            shared.root_ids.add(root_id)
+            for name, values in scopes.declarators.get(root_id, {}).items():
+                shared.declarators.setdefault(name, []).extend(values)
+            for name, values in scopes.assignments.get(root_id, {}).items():
+                shared.assignments.setdefault(name, []).extend(values)
+            for key, values in scopes.member_assignments.get(root_id, {}).items():
+                shared.member_assignments.setdefault(key, []).extend(values)
+            for (scope_id, name, member), values in scopes.object_members.items():
+                if scope_id == root_id:
+                    shared.object_members.setdefault((name, member), []).extend(values)
+        return shared
+
+
 class _Scopes:
-    """1ファイル内の宣言を関数スコープごとに集める．"""
+    """1ファイル内の宣言を関数スコープごとに集める．
+
+    最上位スコープの表だけは，プロジェクト共有（``_shared``）が付いた
+    場合に全ファイル分を参照する．関数スコープはファイル内に閉じる．
+    """
 
     def __init__(self, root):
         self.declarators = {}
@@ -188,7 +236,31 @@ class _Scopes:
         self.member_assignments = {}
         self.object_members = {}
         self.params = {root.id: set()}
+        self._root_id = root.id
+        self._shared = None
         self._visit(root, root)
+
+    def _declarators_for(self, scope, name):
+        # 共有時は他ファイルの最上位スコープも共有表で引く．値ノードが
+        # 別ファイルから辿られてきた場合も同様に扱うためである．
+        if self._shared is not None and scope.id in self._shared.root_ids:
+            return self._shared.declarators.get(name)
+        return self.declarators.get(scope.id, {}).get(name)
+
+    def _assignments_for(self, scope, name):
+        if self._shared is not None and scope.id in self._shared.root_ids:
+            return self._shared.assignments.get(name, [])
+        return self.assignments.get(scope.id, {}).get(name, [])
+
+    def _member_assignments_for(self, scope, key):
+        if self._shared is not None and scope.id in self._shared.root_ids:
+            return self._shared.member_assignments.get(key, [])
+        return self.member_assignments.get(scope.id, {}).get(key, [])
+
+    def _object_members_for(self, decl_scope_id, name, member):
+        if self._shared is not None and decl_scope_id in self._shared.root_ids:
+            return self._shared.object_members.get((name, member), [])
+        return self.object_members.get((decl_scope_id, name, member), [])
 
     def _bucket(self, table, scope_id):
         return table.setdefault(scope_id, {})
@@ -280,8 +352,8 @@ class _Scopes:
             if name in self.params.get(scope.id, ()):
                 collected.append(_BAD)
                 break
-            declarators = self.declarators.get(scope.id, {}).get(name)
-            assignments = self.assignments.get(scope.id, {}).get(name, [])
+            declarators = self._declarators_for(scope, name)
+            assignments = self._assignments_for(scope, name)
             if declarators is not None:
                 collected.extend(declarators)
                 collected.extend(assignments)
@@ -354,8 +426,8 @@ class _Scopes:
         for scope in chain:
             if obj_name in self.params.get(scope.id, ()):
                 return None
-            declarators = self.declarators.get(scope.id, {}).get(obj_name)
-            assignments = self.assignments.get(scope.id, {}).get(obj_name, [])
+            declarators = self._declarators_for(scope, obj_name)
+            assignments = self._assignments_for(scope, obj_name)
             if declarators is not None:
                 decl_scope_id = scope.id
                 decl_values = list(declarators) + list(assignments)
@@ -369,7 +441,7 @@ class _Scopes:
             if value is _BAD or value is None:
                 return None
             if value.type == "object":
-                members = self.object_members.get((decl_scope_id, obj_name, member), [])
+                members = self._object_members_for(decl_scope_id, obj_name, member)
                 if not members:
                     return None
                 candidates.extend(members)
@@ -382,7 +454,7 @@ class _Scopes:
                 return None
         for scope in chain:
             candidates.extend(
-                self.member_assignments.get(scope.id, {}).get((obj_name, member), []))
+                self._member_assignments_for(scope, (obj_name, member)))
             if scope.id == decl_scope_id:
                 break
         return self._single_string(candidates, depth)
@@ -410,7 +482,7 @@ class _Scopes:
         for scope in self.chain(node):
             if name in self.params.get(scope.id, ()):
                 return True
-        return not self.declarators.get(self.chain(node)[-1].id, {}).get(name) \
+        return not self._declarators_for(self.chain(node)[-1], name) \
             and not self.name_values(node)
 
 
@@ -421,36 +493,8 @@ def _line(node):
         return None
 
 
-def gas_links(script_id, source, parent_id=None, parent_kind=None):
-    """GAS文字列から静的に参照リンクを抽出する．
-
-    ``SpreadsheetApp`` / ``FormApp`` の ``openById`` / ``openByUrl`` と，
-    コンテナの active 参照，トリガーの ``e.source`` / ``e.range`` を対象にする．
-    さらに，直接チェーン（``openById(...).getSheetByName(...).getRange(...)
-    .getValues()`` など）と，値が定まる単一代入の変数経由の受け手について，
-    ``getValues`` / ``getValue`` とフォームの ``getResponses`` 系を
-    ``readCandidate``，``setValues`` / ``setValue`` / ``appendRow`` を
-    ``writeCandidate`` として追加する（実行されればそれぞれ対象→GAS，
-    GAS→対象へ流れる候補であり，実績や転送は確定しない）．
-    引数は文字列リテラル，文字列連結，および同じスコープで一度だけ値が定まる
-    定数・オブジェクトメンバーから解決する．再代入で値が割れる名前，関数
-    引数などの影になる宣言，コメント・文字列・正規表現リテラル中の記述は
-    参照として扱わない（文字列中にあるものは解決対象の文字列としてだけ読む）．
-    受け手を静的に辿れない読み書き呼び出しは辺にしない．
-    実行も外部接続もしない．
-    """
-    if not isinstance(script_id, str) or not script_id:
-        raise ValueError("scriptIdを確認してください．")
-    if isinstance(source, (bytes, bytearray)):
-        text_source = bytes(source).decode("utf-8-sig")
-    elif isinstance(source, str):
-        text_source = source
-    else:
-        raise TypeError("GASのソースは文字列で渡してください．")
-    parent = parent_id if isinstance(parent_id, str) and parent_id else None
-    effective_kind = _parent_kind(parent, parent_kind)
-    tree = gas_redact.parser().parse(text_source.encode("utf-8"))
-    scopes = _Scopes(tree.root_node)
+def _gas_links_in_tree(script_id, root, scopes, parent, effective_kind):
+    """1ファイルの構文木から参照リンクを出す（行番号はこのファイルのもの）．"""
     links = []
 
     def argument(node):
@@ -475,9 +519,11 @@ def gas_links(script_id, source, parent_id=None, parent_kind=None):
         return to_kind, to_id
 
     def event_target():
-        to_kind = effective_kind if effective_kind in ("spreadsheet", "form") \
-            else "spreadsheet"
-        return to_kind, parent if effective_kind == to_kind else None
+        if effective_kind in ("spreadsheet", "form"):
+            return effective_kind, parent
+        if parent is not None:
+            return "unknown", parent
+        return "spreadsheet", None
 
     def book(node, depth=0):
         """式が属するブックを (種別, ID) の組で返す．辿れない受け手は None．"""
@@ -519,7 +565,12 @@ def gas_links(script_id, source, parent_id=None, parent_kind=None):
             if found is None:
                 return None
             books.add(found)
-        return books.pop() if len(books) == 1 else None
+        if len(books) == 1:
+            return books.pop()
+        # 候補が割れても種別がそろえば，受け手の種別だけは分かる．
+        # IDは一意でないため相手不明として残し，種別まで割れる場合は辿れない．
+        kinds = {kind for kind, _ident in books}
+        return (kinds.pop(), None) if len(kinds) == 1 else None
 
     def visit(node):
         if node.type == "call_expression":
@@ -545,13 +596,15 @@ def gas_links(script_id, source, parent_id=None, parent_kind=None):
                 if target is not None:
                     links.append(_link(
                         "script", script_id, "readCandidate", target[0], target[1],
-                        target[1] is not None, line=_line(node)))
+                        target[0] != "unknown" and target[1] is not None,
+                        line=_line(node)))
             elif receiver is not None and method in _WRITE_METHODS:
                 target = book(receiver)
                 if target is not None:
                     links.append(_link(
                         "script", script_id, "writeCandidate", target[0], target[1],
-                        target[1] is not None, line=_line(node)))
+                        target[0] != "unknown" and target[1] is not None,
+                        line=_line(node)))
         elif node.type == "member_expression":
             obj = node.child_by_field_name("object")
             prop = node.child_by_field_name("property")
@@ -563,9 +616,68 @@ def gas_links(script_id, source, parent_id=None, parent_kind=None):
                 to_kind, to_id = event_target()
                 links.append(_link(
                     "script", script_id, f"event.{gas_redact.text(prop)}", to_kind,
-                    to_id, to_id is not None, line=_line(node)))
+                    to_id, to_kind != "unknown" and to_id is not None,
+                    line=_line(node)))
         for child in node.children:
             visit(child)
 
-    visit(tree.root_node)
+    visit(root)
     return links
+
+
+def _source_text(source):
+    if isinstance(source, (bytes, bytearray)):
+        return bytes(source).decode("utf-8-sig")
+    if isinstance(source, str):
+        return source
+    raise TypeError("GASのソースは文字列で渡してください．")
+
+
+def gas_links_project(script_id, sources, *, parent_id=None, parent_kind=None):
+    """プロジェクト内の複数ファイルから静的に参照リンクを抽出する．
+
+    GASでは全ファイルが同じグローバルスコープを共有するため，最上位の
+    宣言・代入・オブジェクトメンバーはファイル間で共有して解決する．
+    関数内の引数やローカル宣言はファイル内に閉じ，影になる場合はそちらを
+    優先する．同じ名前が複数ファイルで宣言・代入されて値が一意に決まら
+    ない場合は未解決とし，受け手がシートのブックだと分かる読み書きは
+    相手不明の辺として残す．行番号は呼び出し側ファイルのものを保つ．
+    各ファイルの解析は1回だけ行い，実行も外部接続もしない．
+    """
+    if not isinstance(script_id, str) or not script_id:
+        raise ValueError("scriptIdを確認してください．")
+    parent = parent_id if isinstance(parent_id, str) and parent_id else None
+    effective_kind = _parent_kind(parent, parent_kind)
+    parsed = []
+    for source in sources:
+        tree = gas_redact.parser().parse(_source_text(source).encode("utf-8"))
+        parsed.append((tree, _Scopes(tree.root_node)))
+    shared = _SharedRoot.from_scopes([scopes for _tree, scopes in parsed])
+    links = []
+    for tree, scopes in parsed:
+        scopes._shared = shared
+        links.extend(_gas_links_in_tree(
+            script_id, tree.root_node, scopes, parent, effective_kind))
+    return links
+
+
+def gas_links(script_id, source, parent_id=None, parent_kind=None):
+    """GAS文字列から静的に参照リンクを抽出する．
+
+    ``SpreadsheetApp`` / ``FormApp`` の ``openById`` / ``openByUrl`` と，
+    コンテナの active 参照，トリガーの ``e.source`` / ``e.range`` を対象にする．
+    さらに，直接チェーン（``openById(...).getSheetByName(...).getRange(...)
+    .getValues()`` など）と，値が定まる単一代入の変数経由の受け手について，
+    ``getValues`` / ``getValue`` とフォームの ``getResponses`` 系を
+    ``readCandidate``，``setValues`` / ``setValue`` / ``appendRow`` を
+    ``writeCandidate`` として追加する（実行されればそれぞれ対象→GAS，
+    GAS→対象へ流れる候補であり，実績や転送は確定しない）．
+    引数は文字列リテラル，文字列連結，および同じスコープで一度だけ値が定まる
+    定数・オブジェクトメンバーから解決する．再代入で値が割れる名前，関数
+    引数などの影になる宣言，コメント・文字列・正規表現リテラル中の記述は
+    参照として扱わない（文字列中にあるものは解決対象の文字列としてだけ読む）．
+    受け手を静的に辿れない読み書き呼び出しは辺にしない．
+    実行も外部接続もしない．
+    """
+    return gas_links_project(
+        script_id, [source], parent_id=parent_id, parent_kind=parent_kind)

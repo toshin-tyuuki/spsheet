@@ -216,14 +216,15 @@ def _normalize_cell(match: re.Match[str], row: int, col: int) -> str:
     return row_part + col_part
 
 
-def _normalize_token(token, row, col, bound, *, _match=None):
+def _normalize_token(token, row, col, bound, *, _match=None, _preserved=frozenset()):
     """Return the coordinate-relative spelling of one token, or None if unchanged."""
     if token.type == "CELL":
         match = _match if _match is not None else _CELL_RE.fullmatch(token)
         if match is None:
             raise ValueError("unrecognized cell reference")
         return _normalize_cell(match, row, col)
-    if token.type in {"COL", "COL_START", "ROW", "ROW_START"} and token.start_pos not in bound:
+    if token.type in {"COL", "COL_START", "ROW", "ROW_START"} \
+            and token.start_pos not in bound and token.start_pos not in _preserved:
         label = token.lstrip("$")
         if token.type.startswith("COL"):
             axis, value, origin = "C", column_number(label), col
@@ -369,6 +370,10 @@ def bind(source, row=1, col=1, *, sheet_id=None, names=None,
         start: endpoint for start, endpoint in _named_range_endpoints(analysis, index, names).items()
         if role_by_pos.get(start, (None, None, None))[1] != "variable"
     }
+    # A uniquely resolved (or compat-resolved) name endpoint keeps its name in
+    # the normal form; ambiguous endpoints (None) and plain columns do not.
+    preserved_endpoints = frozenset(
+        start for start, endpoint in named_endpoints.items() if endpoint is not None)
     references = []
     sheet_dependencies, dynamic_references, imports = set(), set(), []
     pending_sheet = None
@@ -402,7 +407,8 @@ def bind(source, row=1, col=1, *, sheet_id=None, names=None,
             if token.type == "CELL" and cell_match is None:
                 normalized_failed = True
             else:
-                replacement = _normalize_token(token, row, col, bound, _match=cell_match)
+                replacement = _normalize_token(token, row, col, bound, _match=cell_match,
+                                                 _preserved=preserved_endpoints)
         if replacement is not None:
             normalized_parts.append(source[normalized_cursor:start])
             normalized_parts.append(replacement)

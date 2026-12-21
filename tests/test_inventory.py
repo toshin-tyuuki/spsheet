@@ -647,6 +647,73 @@ class RelationsTest(unittest.TestCase):
         self.assertEqual(result["summary"]["relation_failed"], 3)
         self.assertNotIn("synthetic-secret-canary", json.dumps(result, ensure_ascii=False))
 
+    def test_drive_listing_repeated_page_token_fails_without_rerequest(self):
+        class RepeatTransport:
+            def __init__(self):
+                self.calls = 0
+
+            def get_json(self, _url, _params):
+                self.calls += 1
+                return {"files": [], "nextPageToken": "tok-1"}
+
+        transport = RepeatTransport()
+        with self.assertRaises(inventory.InventoryError):
+            inventory.enumerate_drive_files(
+                transport, inventory.SPREADSHEET_MIME)
+        # 初回と，tok-1で要求した2回目まで．再登場したトークンは再要求しない．
+        self.assertEqual(transport.calls, 2)
+
+    def test_unknown_parent_kind_is_passed_to_fetch(self):
+        calls = []
+
+        def fake_fetch(_transport, kind, ident, *, parent_id=None, parent_kind=None):
+            calls.append((kind, ident, parent_id, parent_kind))
+            return []
+
+        with patch.object(inventory, "_fetch_links", fake_fetch):
+            result = inventory.collect_inventory(
+                FakeTransport(), [], executions=False, now=NOW,
+                gas_ids=["script-bound", "script-form-bound",
+                         "script-bound-outside"])
+        self.assertEqual(calls, [
+            ("script", "script-bound", "sheet-a", "spreadsheet"),
+            ("script", "script-form-bound", "form-a", "form"),
+            ("script", "script-bound-outside", "outside-1", "unknown"),
+        ])
+        bound_to = [e for e in result["relations"] if e["relation"] == "boundTo"]
+        self.assertIn(
+            _edge("script", "script-bound-outside", "boundTo", "unknown",
+                  "outside-1", False),
+            bound_to)
+
+    def test_structure_recursion_error_is_per_file_failure(self):
+        def fake_structure(path):
+            if Path(path).name == "deep.json":
+                raise RecursionError("synthetic-deep-structure")
+            return [_edge("spreadsheet", "sheet-a", "IMPORTRANGE",
+                          "spreadsheet", "sheet-b")]
+
+        with patch.object(inventory, "_structure_links", fake_structure), \
+                patch.object(inventory, "_fetch_links", lambda *a, **k: []):
+            with tempfile.TemporaryDirectory() as folder:
+                deep = Path(folder) / "deep.json"
+                good = Path(folder) / "good.json"
+                deep.write_text("{}", encoding="utf-8")
+                good.write_text("{}", encoding="utf-8")
+                result = inventory.collect_inventory(
+                    FakeTransport(), [], executions=False, now=NOW,
+                    structure_jsons=[deep, good])
+        checks = [c for c in result["relationChecks"] if c["kind"] == "structure"]
+        self.assertEqual([(c["id"], c["status"]) for c in checks],
+                         [(str(deep), "failed"), (str(good), "ok")])
+        self.assertEqual(result["summary"]["structure_failed"], 1)
+        self.assertEqual(result["summary"]["structure_files"], 2)
+        self.assertEqual(result["relations"], [
+            _edge("spreadsheet", "sheet-a", "IMPORTRANGE", "spreadsheet",
+                  "sheet-b")])
+        self.assertNotIn("synthetic-deep-structure",
+                         json.dumps(result, ensure_ascii=False))
+
     def test_structure_json_edges_and_failure(self):
         def fake_structure(path):
             if Path(path).name == "broken.json":
@@ -749,6 +816,50 @@ class RelationsTest(unittest.TestCase):
                         transport_factory=lambda _c: FakeTransport(), now=NOW)
             self.assertEqual(code, 0)
             self.assertEqual(seen["scopes"], inventory.BASE_SCOPES)
+
+    def test_main_zero_max_targets_excludes_form_and_sheet_read_scopes_only(self):
+        seen = {}
+
+        def loader(_credentials, _token, *, scopes):
+            seen["scopes"] = scopes
+            return object()
+
+        def no_fetch(*_a, **_k):
+            raise AssertionError("must not fetch with --max-targets 0")
+
+        with tempfile.TemporaryDirectory() as folder, private_dir(folder):
+            output = Path(folder) / "zero.json"
+            with patch.object(inventory, "_fetch_links", no_fetch):
+                with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+                    code = inventory.main(
+                        ["--form-id", "form-a", "--sheet-id", "sheet-a",
+                         "--gas-id", "script-bound", "--max-targets", "0",
+                         "--without-executions", "--output", str(output)],
+                        credentials_loader=loader,
+                        transport_factory=lambda _c: FakeTransport(), now=NOW)
+            self.assertEqual(code, 1)  # 未処理として部分失敗になる
+            # 詳細取得は行われないためフォーム・シートの読み取り権限は不要だが，
+            # scriptId照合に使うGASの基本権限は残す．
+            self.assertEqual(seen["scopes"], inventory.BASE_SCOPES)
+            self.assertNotIn(inventory.FORM_READONLY_SCOPE, seen["scopes"])
+            self.assertNotIn(inventory.SPREADSHEET_READONLY_SCOPE, seen["scopes"])
+            self.assertIn("https://www.googleapis.com/auth/script.projects.readonly",
+                          seen["scopes"])
+
+        # 上限が0でない場合は従来どおり両方を求める．
+        with tempfile.TemporaryDirectory() as folder, private_dir(folder):
+            output = Path(folder) / "one.json"
+            with patch.object(inventory, "_fetch_links", lambda *a, **k: []):
+                with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+                    code = inventory.main(
+                        ["--form-id", "form-a", "--sheet-id", "sheet-a",
+                         "--max-targets", "2",
+                         "--without-executions", "--output", str(output)],
+                        credentials_loader=loader,
+                        transport_factory=lambda _c: FakeTransport(), now=NOW)
+            self.assertEqual(code, 0)
+            self.assertIn(inventory.FORM_READONLY_SCOPE, seen["scopes"])
+            self.assertIn(inventory.SPREADSHEET_READONLY_SCOPE, seen["scopes"])
 
     def test_main_insufficient_relation_scopes_stops_before_api(self):
         with self.assertRaises(inventory.InventoryError):
@@ -972,6 +1083,15 @@ class DetailedTransport(FakeTransport):
             ])
             return {"scriptId": "script-bound", "files": [
                 {"name": "Code", "type": "SERVER_JS", "source": source}]}
+        if url.endswith("/projects/script-bound-outside/content"):
+            self.calls.append((url, dict(params)))
+            source = "\n".join([
+                "function onEdit(e) { return e.source; }",
+                f"SpreadsheetApp.openById('{self.BOOK}');",
+                "function onEdit2(event) { event.range.getValues(); }",
+            ])
+            return {"scriptId": "script-bound-outside", "files": [
+                {"name": "Code", "type": "SERVER_JS", "source": source}]}
         return super().get_json(url, params)
 
 
@@ -1052,6 +1172,38 @@ class RealExtractionIntegrationTest(unittest.TestCase):
         for secret in (DetailedTransport.SECRET, "=IMPORTRANGE", "SpreadsheetApp",
                        "stringValue"):
             self.assertNotIn(secret, saved)
+
+    def test_unknown_parent_keeps_other_refs_in_same_script(self):
+        # 親種別が確定しないスクリプトでも，取得全体を失敗させず，
+        # 未解決の親への辺と通常の参照を同じスクリプトから残す．
+        transport = DetailedTransport()
+        result = inventory.collect_inventory(
+            transport, [], executions=False, now=NOW,
+            gas_ids=["script-bound-outside"])
+        checks = {c["id"]: c["status"] for c in result["relationChecks"]
+                  if c["kind"] == "script"}
+        self.assertEqual(checks.get("script-bound-outside"), "ok")
+        self.assertTrue(result["source"]["contentFetched"])
+        self.assertTrue(result["source"]["contentParsed"])
+        self.assertEqual(result["summary"]["relation_failed"], 0)
+        expected = [
+            _edge("script", "script-bound-outside", "boundTo", "unknown",
+                  "outside-1", False),
+            _edge("script", "script-bound-outside", "event.source", "unknown",
+                  "outside-1", False, line=1),
+            _edge("script", "script-bound-outside", "openById", "spreadsheet",
+                  DetailedTransport.BOOK, True, line=2),
+            _edge("script", "script-bound-outside", "event.range", "unknown",
+                  "outside-1", False, line=3),
+            _edge("script", "script-bound-outside", "readCandidate", "unknown",
+                  "outside-1", False, line=3),
+        ]
+        for edge in expected:
+            self.assertIn(edge, result["relations"])
+        urls = [url for url, _params in transport.calls]
+        self.assertEqual(
+            sum(url.endswith("/projects/script-bound-outside/content")
+                for url in urls), 1)
 
     def test_relations_script_id_and_structure_never_fetch_source(self):
         transport = DetailedTransport()

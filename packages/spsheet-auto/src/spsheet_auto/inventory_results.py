@@ -404,7 +404,10 @@ def trace_result(data, target_id, *, max_depth=None):
     ブリーフは同じ走査結果を使う．各関係は1回だけ記録する．確定した
     辺が無くても，未解決の関係の起点，一覧にだけある孤立ノード，関係の
     確認記録にだけあるIDを roots と visited に残すため，段数0でも起点
-    は消えない．木を辿った先から戻る逆辺は記録済みとして跳ばす．到達
+    は消えない．参照元が確定しない（fromId が None の）未解決の辺は，
+    隣接辺には入れず，参照先が追跡範囲に入ったものだけを「参照元不明・
+    未解決」として unresolved に残すため，循環判定や向きには影響しない．
+    木を辿った先から戻る逆辺は記録済みとして跳ばす．到達
     済みノードへ向かう未記録の辺を ``repeated`` とする．そのうち辺の
     向きに沿って戻れる場合だけ ``cycle`` とし，同一方向の並行辺や合流，
     同一ブック内の別タブへの参照は循環ではなく到達済みとして扱う．
@@ -422,9 +425,14 @@ def trace_result(data, target_id, *, max_depth=None):
     adjacency = {}
     directed = {}
     unresolved_sources = set()
+    unknown_from = []
     for index, entry in enumerate(relations):
         source, dest = _edge_nodes(entry)
         if source[1] is None:
+            # 参照元不明の未解決辺は隣接辺・循環判定に入れない．参照先が
+            # 追跡範囲に入った場合だけ unresolved として後で残す．
+            if dest[1] is not None and not _is_resolved(entry):
+                unknown_from.append((entry, dest))
             continue
         if dest[1] is None:
             unresolved_sources.add(source)
@@ -503,10 +511,21 @@ def trace_result(data, target_id, *, max_depth=None):
                     following.append(other)
         frontier = following
 
+    if max_depth is not None and any(
+            dest in visited and depth_of.get(dest, 0) + 1 > max_depth
+            for _entry, dest in unknown_from):
+        truncated = True
     unresolved = []
     for entry in relations:
         source, dest = _edge_nodes(entry)
-        if source[1] is None or dest[1] is not None or source not in visited:
+        if source[1] is None:
+            if (dest[1] is not None and not _is_resolved(entry)
+                    and dest in visited
+                    and (max_depth is None
+                         or depth_of.get(dest, 0) + 1 <= max_depth)):
+                unresolved.append(entry)
+            continue
+        if dest[1] is not None or source not in visited:
             continue
         if max_depth is not None and depth_of.get(source, 0) + 1 > max_depth:
             continue
@@ -564,7 +583,17 @@ def format_trace(data, target_id, *, max_depth=None):
         lines.extend(hop_text(hop) for hop in selected)
     if result["unresolved"]:
         lines.append("未確定の関係（辿れません）:")
-        lines.extend(f"- {_relation_text(entry)}" for entry in result["unresolved"])
+
+        def unresolved_text(entry):
+            source, dest = _edge_nodes(entry)
+            if source[1] is None and dest[1] is not None:
+                relation = entry.get("relation") if isinstance(entry.get("relation"), str) else ""
+                label = _RELATION_LABELS.get(relation, relation or "関係不明")
+                return (f"参照元不明・未解決 --{label}({relation or '?'})--> "
+                        f"{_node_text(dest)}（未解決）")
+            return _relation_text(entry)
+
+        lines.extend(f"- {unresolved_text(entry)}" for entry in result["unresolved"])
     if result["truncated"]:
         lines.append("段数の上限で打ち切られています．--depthを大きくすると続きを辿れます．")
     return "\n".join(lines)
@@ -624,8 +653,11 @@ def build_ai_brief(data, target_id, *, max_depth=None):
     for hop in result["hops"]:
         add_edge(hop["edge"], hop["depth"], hop["direction"])
     for entry in result["unresolved"]:
-        source = _edge_nodes(entry)[0]
-        add_edge(entry, result["depth_of"].get(source, 0) + 1, "unresolved")
+        source, dest = _edge_nodes(entry)
+        # 参照元不明の辺は参照先の段数から数える．from は None のまま残し，
+        # 架空のノードは作らない（ref_for はIDが無いノードへ仮名を割り当てない）．
+        base = dest if source[1] is None and dest[1] is not None else source
+        add_edge(entry, result["depth_of"].get(base, 0) + 1, "unresolved")
     counts = {"nodes": len(nodes), "edges": len(edges),
               "unresolvedEdges": sum(1 for edge in edges if not edge["resolved"])}
     if _has_list(data, "relationChecks"):

@@ -627,6 +627,117 @@ ws.update('A2', [['x']])
         refs = by_method(analyze(source), "get_all_values")
         self.assertEqual([(r["book"], r["tab"]) for r in refs], [(None, None)])
 
+    def test_derived_worksheet_from_reassigned_book_stays_unresolved(self):
+        book = "syntheticbook1234567890"
+        source = (
+            f"Alias = gc.open_by_key('{book}')\n"
+            "Alias = make_client()\n"
+            "ws = Alias.worksheet('T')\n"
+            "ws.get_all_values()\n"
+            "ws.get('A1')\n"
+            "ws2 = ws\n"
+            "ws2.get_all_values()\n"
+        )
+        refs = analyze(source)
+        self.assertEqual([(r["book"], r["tab"], r["resolved"])
+                          for r in by_method(refs, "worksheet")],
+                         [(None, "T", False)])
+        self.assertEqual([(r["book"], r["tab"], r["resolved"])
+                          for r in by_method(refs, "get_all_values")],
+                         [(None, None, False), (None, None, False)])
+        self.assertEqual(by_method(refs, "get"), [])
+        reversed_source = (
+            "ws = Alias.worksheet('T')\n"
+            f"Alias = gc.open_by_key('{book}')\n"
+            "Alias = make_client()\n"
+            "ws.get_all_values()\n"
+        )
+        self.assertEqual([(r["book"], r["tab"])
+                          for r in by_method(analyze(reversed_source), "get_all_values")],
+                         [(None, None)])
+        independent = (
+            f"Alias = gc.open_by_key('{book}')\n"
+            "Alias = make_client()\n"
+            "other = Alias.open_by_key('syntheticbook1234567891')\n"
+            "other.worksheet('T').get_all_values()\n"
+        )
+        self.assertEqual([(r["book"], r["tab"])
+                          for r in by_method(analyze(independent), "get_all_values")],
+                         [("syntheticbook1234567891", "T")])
+
+    def test_walrus_binding_resolves_like_a_plain_assignment(self):
+        book = "syntheticbook1234567890"
+        source = (
+            f"if (ws:=gc.open_by_key('{book}').worksheet('T')):\n"
+            "    ws.get_all_values()\n"
+            "    ws.get('A1')\n"
+        )
+        refs = analyze(source)
+        self.assertEqual([(r["book"], r["tab"], r["resolved"])
+                          for r in by_method(refs, "get_all_values")],
+                         [(book, "T", True)])
+        self.assertEqual([(r["book"], r["tab"], r["range"])
+                          for r in by_method(refs, "get")],
+                         [(book, "T", "A1")])
+        literal = by_method(analyze(
+            f"if (BOOK:='{book}'):\n    gc.open_by_key(BOOK)\n"), "open_by_key")
+        self.assertEqual([r["book"] for r in literal], [book])
+        client = by_method(analyze(
+            "import gspread\n"
+            "if (gc:=gspread.authorize(creds)):\n"
+            "    gc.open('Title')\n"), "open")
+        self.assertEqual([r["book_title"] for r in client], ["Title"])
+
+    def test_walrus_reassignment_does_not_settle_stale_or_ambiguous_refs(self):
+        book = "syntheticbook1234567890"
+        ambiguous = (
+            f"wb = gc.open_by_key('{book}')\n"
+            "ws = wb.worksheet('Old')\n"
+            "if (ws:=wb.worksheet('T')):\n"
+            "    ws.get_all_values()\n"
+        )
+        self.assertEqual([(r["book"], r["tab"])
+                          for r in by_method(analyze(ambiguous), "get_all_values")],
+                         [(None, None)])
+        replaced = (
+            f"wb = gc.open_by_key('{book}')\n"
+            "ws = wb.worksheet('Old')\n"
+            "if (ws:=other()):\n"
+            "    ws.get_all_values()\n"
+        )
+        self.assertEqual([(r["book"], r["tab"])
+                          for r in by_method(analyze(replaced), "get_all_values")],
+                         [(None, None)])
+        stale_book = (
+            f"Alias = gc.open_by_key('{book}')\n"
+            "Alias = make_client()\n"
+            "if (ws:=Alias.worksheet('T')):\n"
+            "    ws.get_all_values()\n"
+        )
+        self.assertEqual([(r["book"], r["tab"])
+                          for r in by_method(analyze(stale_book), "get_all_values")],
+                         [(None, None)])
+
+    def test_walrus_in_unknown_scope_stays_unresolved(self):
+        book = "syntheticbook1234567890"
+        comprehension = (
+            f"wb = gc.open_by_key('{book}')\n"
+            "ws = wb.worksheet('Old')\n"
+            "vals = [(ws:=wb.worksheet('T')) for _ in items]\n"
+            "ws.get_all_values()\n"
+        )
+        self.assertEqual([(r["book"], r["tab"])
+                          for r in by_method(analyze(comprehension), "get_all_values")],
+                         [(None, None)])
+        only_in_lambda = (
+            f"wb = gc.open_by_key('{book}')\n"
+            "f = lambda: (ws:=wb.worksheet('T'))\n"
+            "ws.get_all_values()\n"
+        )
+        self.assertEqual([(r["book"], r["tab"])
+                          for r in by_method(analyze(only_in_lambda), "get_all_values")],
+                         [(None, None)])
+
     def test_reverse_environment_alias_chain_keeps_env_name(self):
         lines = ["import os", "e0 = os.getenv('BOOK_ID')"]
         lines += [f"e{i} = e{i - 1}" for i in range(80, 0, -1)]

@@ -290,6 +290,41 @@ class FormulaBindingTest(unittest.TestCase):
                 self.assertEqual(bound.normal_form, expected)
                 self.assertEqual(formula.normalize_formula(source, 2, 3), expected)
 
+    def test_resolved_named_range_endpoints_stay_named_in_bound_normal_form(self):
+        meta = {"sheets": [{"properties": {"sheetId": 0, "title": "Main"}}],
+                "namedRanges": [{"name": "ABC", "namedRangeId": "nr-abc", "range": {"sheetId": 0}}]}
+        catalog, names = formula.workbook_catalog(meta), formula.workbook_names(meta)
+        bound = formula.bind("=SUM(A1:ABC)", 2, 3, sheet_id=0, names=names, catalog=catalog)
+        self.assertEqual(bound.resolution, formula.Resolution.RESOLVED)
+        self.assertEqual(bound.normal_form, "=SUM(R[-1]C[-2]:ABC)")
+        self.assertIn(("named_range", "nr-abc"), [item.identity for item in bound.references])
+        # The name endpoint does not shift with the origin column.
+        shifted = formula.bind("=SUM(A1:ABC)", 2, 4, sheet_id=0, names=names, catalog=catalog)
+        self.assertEqual(shifted.normal_form, "=SUM(R[-1]C[-3]:ABC)")
+        # A resolved name on the left of the range stays a name too.
+        left = formula.bind("=SUM((ABC):A1)", 2, 3, sheet_id=0, names=names, catalog=catalog)
+        self.assertEqual(left.normal_form, "=SUM((ABC):R[-1]C[-2])")
+        # Compat names (names without a catalog) resolve the same way.
+        compat = formula.bind("=SUM(A1:ABC)", 2, 3, sheet_id=0, names=names)
+        self.assertEqual(compat.resolution, formula.Resolution.RESOLVED)
+        self.assertEqual(compat.normal_form, "=SUM(R[-1]C[-2]:ABC)")
+        # Ordinary and absolute columns still normalize as before.
+        for source in ("=SUM(A1:XYZ)", "=SUM(A1:$ABC)", "=SUM(A:A,$A:$B)"):
+            with self.subTest(source=source):
+                plain = formula.bind(source, 2, 3, sheet_id=0, names=names, catalog=catalog)
+                self.assertEqual(plain.normal_form, formula.normalize_formula(source, 2, 3))
+        # A standalone name is unchanged.
+        standalone = formula.bind("=ABC+A1", 2, 3, sheet_id=0, names=names, catalog=catalog)
+        self.assertEqual(standalone.normal_form, "=ABC+R[-1]C[-2]")
+        # An ambiguous name endpoint stays ambiguous with no normal form.
+        ambiguous = formula.workbook_catalog({"sheets": meta["sheets"], "namedRanges": [
+            {"name": "ABC", "namedRangeId": "one", "range": {"sheetId": 0}},
+            {"name": "ABC", "namedRangeId": "two", "range": {"sheetId": 0}},
+        ]})
+        unresolved = formula.bind("=SUM(A1:ABC)", 2, 3, sheet_id=0, catalog=ambiguous)
+        self.assertEqual(unresolved.resolution, formula.Resolution.AMBIGUOUS)
+        self.assertIsNone(unresolved.normal_form)
+
     def test_unparsed_and_unresolved_keep_distinct_normal_form_contracts(self):
         invalid = formula.bind("=SUM(A1+)", 2, 3)
         self.assertEqual(invalid.analysis.status, "invalid")

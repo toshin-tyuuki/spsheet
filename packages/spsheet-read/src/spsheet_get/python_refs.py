@@ -84,6 +84,8 @@ class _Analyzer:
         # One preorder walk shared by every fact collector below; collectors
         # iterate this list instead of re-traversing the tree each time.
         self._nodes = list(_inorder(tree))
+        self._parents = {child: node for node in self._nodes
+                         for child in ast.iter_child_nodes(node)}
         self._env_cache = {}
         self.values = {}          # name -> set of literal strings it may hold
         self.poisoned = set()     # names that no longer resolve to a literal
@@ -114,6 +116,11 @@ class _Analyzer:
                 return None
             values = self.values.get(node.id, ())
             return next(iter(values)) if len(values) == 1 else None
+        if isinstance(node, ast.NamedExpr):
+            if _SENSITIVE.search(node.target.id) or node.target.id in self.shadowed \
+                    or self._scope_unknown(node):
+                return None
+            return self.literal(node.value, depth + 1)
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
             left, right = self.literal(node.left, depth + 1), self.literal(node.right, depth + 1)
             if left is None or right is None or len(left) + len(right) > _MAX_LITERAL:
@@ -180,6 +187,22 @@ class _Analyzer:
         self.poisoned.add(name)
         self.values.pop(name, None)
         self.dicts.pop(name, None)
+
+    def _scope_unknown(self, node):
+        """Whether a walrus target's scope cannot be treated as a plain assign.
+
+        Comprehensions may bind zero or many times and lambdas/classes bind
+        in their own scope, so a name bound only there must not settle a
+        reference (or an earlier binding of the same name) anywhere else.
+        Function bodies keep the analyzer's scope-blind assign treatment.
+        """
+        current = self._parents.get(node)
+        while current is not None:
+            if isinstance(current, (ast.ListComp, ast.SetComp, ast.DictComp,
+                                      ast.GeneratorExp, ast.Lambda, ast.ClassDef)):
+                return True
+            current = self._parents.get(current)
+        return False
 
     def _dict_poison_names(self):
         """Dict names mutated anywhere in the file.
@@ -282,6 +305,9 @@ class _Analyzer:
             elif isinstance(node, ast.ExceptHandler):
                 if node.name:
                     names.add(node.name)
+            elif isinstance(node, ast.NamedExpr):
+                if self._scope_unknown(node):
+                    names.update(self._target_names(node.target))
             elif isinstance(node, (ast.For, ast.AsyncFor)):
                 names.update(self._target_names(node.target))
             elif isinstance(node, ast.comprehension):
@@ -304,6 +330,8 @@ class _Analyzer:
                 for target in node.targets:
                     self._assign_constant(target, node.value)
             elif isinstance(node, ast.AnnAssign) and node.value is not None:
+                self._assign_constant(node.target, node.value)
+            elif isinstance(node, ast.NamedExpr) and not self._scope_unknown(node):
                 self._assign_constant(node.target, node.value)
             elif isinstance(node, ast.Delete):
                 for target in node.targets:
@@ -362,6 +390,11 @@ class _Analyzer:
             return None, None, None, False
         if isinstance(node, ast.Await):
             return self.chain(node.value, depth + 1)
+        if isinstance(node, ast.NamedExpr):
+            if _SENSITIVE.search(node.target.id) or node.target.id in self.shadowed \
+                    or self._scope_unknown(node):
+                return None, None, None, False
+            return self.chain(node.value, depth + 1)
         if isinstance(node, ast.Name):
             values = self.bindings.get(node.id, ())
             return next(iter(values)) if len(values) == 1 else (None, None, None, False)
@@ -396,6 +429,43 @@ class _Analyzer:
             return book, tab, None, created
         return None, None, None, False
 
+    def _inherited_names(self, node):
+        """Names whose chain binding this expression inherits book/tab from.
+
+        Mirrors the receiver walk in ``chain``: open-by-key/url calls take
+        the book from their argument and terminal read/write calls discard
+        the receiver, so neither inherits. Other calls, attributes,
+        subscripts and awaits pass the receiver binding through.
+        """
+        names = set()
+        stack = [(node, 0)]
+        while stack:
+            current, depth = stack.pop()
+            if current is None or depth > 24:
+                continue
+            if isinstance(current, ast.Await):
+                stack.append((current.value, depth + 1))
+            elif isinstance(current, ast.NamedExpr):
+                if not _SENSITIVE.search(current.target.id) \
+                        and current.target.id not in self.shadowed \
+                        and not self._scope_unknown(current):
+                    stack.append((current.value, depth + 1))
+            elif isinstance(current, ast.Name):
+                names.add(current.id)
+            elif isinstance(current, ast.Attribute):
+                stack.append((current.value, depth + 1))
+            elif isinstance(current, ast.Subscript):
+                stack.append((current.value, depth + 1))
+            elif isinstance(current, ast.Call):
+                method = self._method_of(current)
+                if method in _OPEN_BY_KEY or method in _OPEN_BY_URL \
+                        or method in _SHEET_READ or method in _SHEET_WRITE \
+                        or method in _API_WRITE:
+                    continue
+                if isinstance(current.func, ast.Attribute):
+                    stack.append((current.func.value, depth + 1))
+        return names
+
     def _collect_bindings(self):
         assignments = []  # (name, value node) for plain name targets
         poisoned = set()
@@ -405,6 +475,8 @@ class _Analyzer:
                                    if isinstance(t, ast.Name))
             elif isinstance(node, ast.AnnAssign) and node.value is not None \
                     and isinstance(node.target, ast.Name):
+                assignments.append((node.target.id, node.value))
+            elif isinstance(node, ast.NamedExpr) and not self._scope_unknown(node):
                 assignments.append((node.target.id, node.value))
             elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
                 poisoned.add(node.target.id)
@@ -434,6 +506,7 @@ class _Analyzer:
             if ok:
                 for dep in deps:
                     dependents.setdefault(dep, []).append(index)
+        inherited_of = [self._inherited_names(value) for _name, value in assignments]
         known = {}
         self.bindings = known
         versions = {}
@@ -472,13 +545,18 @@ class _Analyzer:
         # once the poisoned binding is filtered out. Bindings only shrink
         # here, so a chain that loses its kind stays lost; re-check only
         # assignments whose right-hand side mentions a newly poisoned name.
+        # A worksheet/spreadsheets/values call keeps its kind even when the
+        # receiver binding is gone, so inheriting book/tab from a poisoned
+        # name is bad too: the entry recorded from the stale binding must
+        # not survive just because the kind does.
         working = {name: values for name, values in known.items()
                    if name not in poisoned}
         self.bindings = working
         bad = [False] * len(assignments)
         newly = deque()
         for index, (name, value) in enumerate(assignments):
-            if not eligible[index] or self.chain(value)[2] is None:
+            if not eligible[index] or self.chain(value)[2] is None \
+                    or inherited_of[index] & poisoned:
                 bad[index] = True
                 if name not in poisoned:
                     poisoned.add(name)
@@ -489,7 +567,8 @@ class _Analyzer:
                 if bad[index]:
                     continue
                 name, value = assignments[index]
-                if self.chain(value)[2] is not None:
+                if self.chain(value)[2] is not None \
+                        and not inherited_of[index] & poisoned:
                     continue
                 bad[index] = True
                 if name not in poisoned:
@@ -545,6 +624,8 @@ class _Analyzer:
             if isinstance(node, ast.Assign):
                 pairs = [(t, node.value) for t in node.targets]
             elif isinstance(node, ast.AnnAssign) and node.value is not None:
+                pairs = [(node.target, node.value)]
+            elif isinstance(node, ast.NamedExpr) and not self._scope_unknown(node):
                 pairs = [(node.target, node.value)]
             elif isinstance(node, ast.AugAssign):
                 key = self._target_key(node.target)
@@ -637,6 +718,8 @@ class _Analyzer:
                 current = current.value
             elif isinstance(current, ast.Await):
                 current = current.value
+            elif isinstance(current, ast.NamedExpr):
+                current = current.value
             else:
                 break
         parts.reverse()
@@ -663,6 +746,8 @@ class _Analyzer:
             if isinstance(node, ast.Assign):
                 assignments.extend((self._target_names(t), node.value) for t in node.targets)
             elif isinstance(node, ast.AnnAssign) and node.value is not None:
+                assignments.append((self._target_names(node.target), node.value))
+            elif isinstance(node, ast.NamedExpr) and not self._scope_unknown(node):
                 assignments.append((self._target_names(node.target), node.value))
         # Extract each assignment's facts once (direct environment reads and
         # referenced names); propagation then runs over these small sets

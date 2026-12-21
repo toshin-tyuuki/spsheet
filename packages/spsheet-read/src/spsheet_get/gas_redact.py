@@ -654,6 +654,34 @@ class Redactor:
                     name = f"{owner}.{member}"
         return list(self.scripts.usages.get(name, [])) if name else []
 
+    def _constant_is_unique(self, node) -> bool:
+        """Whether this literal's named constant has one value everywhere.
+
+        Mirrors Scripts.values: a name (or OBJECT.KEY) resolves only when
+        every declaration/assignment collected for it gives the same string.
+        A literal reached directly (not through such a name) is unique.
+        """
+        parent = node.parent
+        name = None
+        if parent is not None and parent.type in ("variable_declarator", "assignment_expression"):
+            name = key_of(parent.child_by_field_name("name") or parent.child_by_field_name("left"))
+        elif parent is not None and parent.type == "pair" \
+                and parent.child_by_field_name("value") == node:
+            holder = parent.parent.parent if parent.parent is not None else None
+            if holder is not None and holder.type == "variable_declarator":
+                owner, member = key_of(holder.child_by_field_name("name")), pair_key(parent)
+                if owner is not None and member is not None:
+                    name = f"{owner}.{member}"
+        if name is None:
+            return True
+        if "." in name and len(self.scripts.decls.get(name.split(".", 1)[0], [])) != 1:
+            return False
+        values = self.scripts.decls.get(name, [])
+        if not values:
+            return True
+        resolved = {self.scripts.string(item) for item in values}
+        return len(resolved) == 1 and None not in resolved
+
     def string_value(self, node, value: str) -> str:
         # A constant may also be logged or compared; only its structural uses decide what it names.
         roles = []
@@ -681,7 +709,8 @@ class Redactor:
             book = books.pop() if len(books) == 1 else None
             methods = {method for method, _ in roles}
             replaced = self.structural(node, kinds.pop(), value, book,
-                                       methods.pop() if len(methods) == 1 else roles[0][0])
+                                       methods.pop() if len(methods) == 1 else roles[0][0],
+                                       unique=self._constant_is_unique(node))
             if replaced is not None:
                 return replaced
         elif len(kinds) > 1 and not self.limited and (kinds - {"property", "trigger"}):
@@ -694,10 +723,12 @@ class Redactor:
             return value
         return self.plain(value)
 
-    def structural(self, node, kind, value, book, method):
+    def structural(self, node, kind, value, book, method, *, unique=True):
+        # unique=False only downgrades the recorded reference below; the
+        # label/masking returned for this literal stays exactly as before.
         if kind == "file" and ID.fullmatch(value):
             spreadsheet = method == "openById"
-            self.refer(node, method, value if spreadsheet else None)
+            self.refer(node, method, value if spreadsheet and unique else None)
             if spreadsheet:
                 if self.context.reveals(value):
                     return value
@@ -707,12 +738,12 @@ class Redactor:
                 return value
             return self.hidden("id", value, "ファイルID")
         if kind == "url":
-            self.refer(node, method, file_id(value, True))
+            self.refer(node, method, file_id(value, True) if unique else None)
             return self.url(value)
         if kind == "sheet":
             existing = method != "insertSheet"
             label = self.sheet_label(book if existing else None, value)
-            self.refer(node, method, book, label, matched=bool(existing and book and self.names.resolve(book, "sheet", value)))
+            self.refer(node, method, book, label, matched=bool(existing and book and unique and self.names.resolve(book, "sheet", value)))
             return label
         if kind == "named":
             if self.context.reveals(book):
@@ -721,7 +752,7 @@ class Redactor:
                 label = self.hidden("unresolved", value, "未解決名前付き範囲")
             else:
                 label = self.alias(self.names.named_range(book, value), value)
-            self.refer(node, method, book, label, matched=bool(book and self.names.resolve(book, "named", value)))
+            self.refer(node, method, book, label, matched=bool(book and unique and self.names.resolve(book, "named", value)))
             return label
         if kind == "range":
             sheet, sep, coord = value.rpartition("!")
@@ -733,7 +764,7 @@ class Redactor:
                 return self.free_text(value) if self.context.reveals(book) else self.hidden("text", value)
             title, quoted = parsed
             label = self.sheet_label(book, title)
-            self.refer(node, method, book, label, matched=bool(book and self.names.resolve(book, "sheet", title)))
+            self.refer(node, method, book, label, matched=bool(book and unique and self.names.resolve(book, "sheet", title)))
             return value if self.context.reveals(book) else syntax.format_sheet_prefix(label, quoted) + coord
         if kind == "formula":
             if self.context.reveals(book):
@@ -772,6 +803,56 @@ class Redactor:
     def put(self, node, value):
         self.gap(node.start_byte)
         self.piece(node.end_byte, value)
+
+    def _literal_will_record(self, node, method) -> bool:
+        """このリテラルが openById/openByUrl の構造参照として記録されるか．"""
+        if node.type == "string":
+            value = unescape(text(node)[1:-1])
+        elif node.type == "template_string" and not any(
+                child.type == "template_substitution" for child in node.children):
+            value = unescape(text(node)[1:-1])
+        else:
+            return False
+        if method == "openById" and not ID.fullmatch(value):
+            return False
+        if method == "openByUrl" and file_id(value, True) is None:
+            return False
+        if self.sensitive_context(node) or self.split_secret(node):
+            return False
+        parent = node.parent
+        if parent is not None and parent.type == "pair" \
+                and parent.child_by_field_name("value") == node:
+            # roles が数えるのは変数宣言のオブジェクトメンバーのみである．
+            holder = parent.parent.parent if parent.parent is not None else None
+            return holder is not None and holder.type == "variable_declarator"
+        return parent is not None and parent.type in (
+            "variable_declarator", "assignment_expression", "arguments")
+
+    def _open_call_recorded_here(self, arg, method) -> bool:
+        """呼び出し側ファイル内で，この引数のリテラル参照が記録されるか．
+
+        定義が別ファイルにある場合は追跡を広げず記録されないとみなす
+        （定義側ファイルでの記録は従来どおりに残る）．
+        """
+        if arg is None:
+            return False
+        if arg.type in ("string", "template_string"):
+            return self._literal_will_record(arg, method)
+        name = key_of(arg)
+        if name is None:
+            return False
+        arg_root = arg
+        while arg_root.parent is not None:
+            arg_root = arg_root.parent
+        for value in self.scripts.decls.get(name, []):
+            if value is None:
+                continue
+            root = value
+            while root.parent is not None:
+                root = root.parent
+            if root == arg_root and self._literal_will_record(value, method):
+                return True
+        return False
 
     def emit(self, node):
         if node.type == "string":
@@ -812,9 +893,15 @@ class Redactor:
             for child in node.children:
                 self.emit(child)
             if node.type == "call_expression":
-                method, receiver, _ = call_parts(node)
+                method, receiver, args = call_parts(node)
                 if text(receiver) == "SpreadsheetApp" and method in ("getActiveSpreadsheet", "getActive"):
                     self.refer(node, method, self.context.bound)
+                elif receiver is not None and method in ("openById", "openByUrl") \
+                        and args and not self._open_call_recorded_here(args[0], method):
+                    # 別ファイルや判定できない値を渡す呼び出しは，このファイルの
+                    # 参照に残らないため，呼び出し行に未解決として記録する．
+                    # 値の追跡範囲と伏せ字の判定は変えない．
+                    self.refer(node, method, None)
 
     def template(self, node):
         statics = [unescape(text(c)) for c in node.children if c.type in ("string_fragment", "escape_sequence")]

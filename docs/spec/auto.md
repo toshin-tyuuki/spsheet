@@ -29,9 +29,9 @@ spsheet の `spsheet-auto` は人が用途別に起動する．管理画面と�
 | `inventory` | 人のGoogleログインでDriveを列挙し，非公開フォルダへ保存する．オプション省略時は対話的に案内する | 既定はメタデータと実行状況のみ．人の明示指定でフォーム回答先，数式，GASソース，構造JSONを解析し，本文を保存せず関係と処理状況を記録する |
 | `inventory-results` | 保存した棚卸し結果の一覧・要約・検索を表示する | 関係をたどり，人の指定で匿名化した分析用要約を表示する．外部へ送信しない．非公開フォルダ内の結果だけを対象とする |
 
-[棚卸し](../user/inventory.md)では，フォームの回答先（`forms.body.readonly`）とスプレッドシートの数式（`spreadsheets.readonly`）を対象指定時だけ読み取る．GASの親は `parentId` で照合する．実行履歴の候補名から親やIDを推定しない．`--script-id` だけではソースを取得しない．
+[棚卸し](../user/inventory.md)では，フォームの回答先（`forms.body.readonly`）とスプレッドシートの数式（`spreadsheets.readonly`）を対象指定時だけ読み取る（`--max-targets 0` ではどちらの権限も要求しない）．GASの親は `parentId` で照合する．実行履歴の候補名から親やIDを推定しない．`--script-id` だけではソースを取得しない．
 
-`relations` に参照元と参照先の種別・ID，関係の種類，解決状態を記録する．`relationChecks` は対象ごとの受信（`received`），解析（`parsed`），未処理の理由を示す．`source.contentFetched` はGoogleから詳細応答を1件以上受信したこと，`source.contentParsed` はそのうち1件以上の解析に成功したことを示す．ローカルの構造JSONはこの集計に含めない．`--trace` は両方向に関係をたどる．確定した関係がない既知の起点も残し，同方向の複数の参照や経路の合流だけでは循環と判定しない．`--ai-brief` の出力ではIDをその出力内だけの連番に置き換え，名前，保存先，生の数式やソース，エラー詳細を含めない．人が確認した範囲だけを別途共有する．〔コード: auto/inventory.py，auto/inventory_fetch.py，auto/inventory_links.py，auto/inventory_candidates.py，auto/inventory_results.py〕
+`relations` に参照元と参照先の種別・ID，関係の種類，解決状態を記録する．`relationChecks` は対象ごとの受信（`received`），解析（`parsed`），未処理の理由を示す．`source.contentFetched` はGoogleから詳細応答を1件以上受信したこと，`source.contentParsed` はそのうち1件以上の解析に成功したことを示す．ローカルの構造JSONはこの集計に含めない．`--trace` は両方向に関係をたどる．確定した関係がない既知の起点も残し，同方向の複数の参照や経路の合流だけでは循環と判定しない．参照元のIDがない未解決の関係は，参照先が追跡範囲にある場合だけ未確定として示し，経路や循環の判定には使わない．GASは全ファイルの最上位スコープを共有して解析し（`gas_links_project`），値が一意に決まらない名前は未解決とする．表名は参照先のタブIDを決めるためだけに取得し，保存しない．`--ai-brief` の出力ではIDをその出力内だけの連番に置き換え，名前，保存先，生の数式やソース，エラー詳細を含めない．人が確認した範囲だけを別途共有する．〔コード: auto/inventory.py，auto/inventory_fetch.py，auto/inventory_links.py，auto/inventory_candidates.py，auto/inventory_results.py〕
 
 管理画面の補助機能はいずれも自動送信や自動確定を行わない．〔コード: auto/cli.py の run_local_environment_checks・dashboard，auto/dashboard_data.py の diagnostic_text・compare_unresolved_write，auto/diagnostics.py，core/receiver.py，auto/server.py〕
 
@@ -102,5 +102,5 @@ spsheet の受信側は，依頼ごとに照合番号と結果を管理し，人
 spsheet の受信機能では，入力を受信側でも検査することと，通信が切れた時点に応じて結果を区別できることを確認する．〔コード: tests/test_receiver.py，tests/test_manage.py，tests/test_diagnostics.py〕
 
 - [test_receiver.py](../../tests/test_receiver.py) で直接実行への切替防止，再確認の転送拒否，送信後切断を確認する．あわせて，結果確定後の例外・`SystemExit`・`KeyboardInterrupt` で確定済みの結果を保持すること，確定前の停止が伝播すること，不正なAIへのメッセージを除いて結果を保つこと，セッション一時ファイルの排他作成と失敗時の後処理を確認する．
-- [test_manage.py](../../tests/test_manage.py) で管理画面の単独起動，履歴未確定の場合の表示，結果不明の書き込みの照合（準備ではGoogle接続を開かないこと），却下の解除，診断情報の出力を確認する．あわせて，一覧のタイトル更新で履歴行と選択対応を保つこと，仮名生成情報の移出で既存ファイルを上書きしないこと，`management_reads` の一括取得を確認する．履歴については，完全な生成IDだけが完全一致検索になること，大文字・小文字を区別しないこと，「結果不明」の絞り込みが結果不明だけを示すこと，100件境界で次の1件を先読みして続きを判定すること，読み直した文脈を使い回すことを確認する．
+- [test_manage.py](../../tests/test_manage.py) で管理画面の単独起動，履歴未確定の場合の表示，結果不明の書き込みの照合（準備ではGoogle接続を開かないこと．取り消しは [test_manage_undo_compare.py](../../tests/test_manage_undo_compare.py)，履歴未確定の確定は [test_history_settlement.py](../../tests/test_history_settlement.py)），却下の解除，診断情報の出力を確認する．あわせて，一覧のタイトル更新で履歴行と選択対応を保つこと，仮名生成情報の移出で既存ファイルを上書きしないこと，`management_reads` の一括取得を確認する．履歴については，完全な生成IDだけが完全一致検索になること，大文字・小文字を区別しないこと，「結果不明」の絞り込みが結果不明だけを示すこと，100件境界で次の1件を先読みして続きを判定すること，読み直した文脈を使い回すことを確認する．
 - [test_diagnostics.py](../../tests/test_diagnostics.py) と [test_formatting_and_diagnostics.py](../../tests/test_formatting_and_diagnostics.py) で環境診断と管理画面からのローカル動作環境確認を検証する．OSユーザーが異なる構成では，本編 Q-001 の確認が別途必要になる．

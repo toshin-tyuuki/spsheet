@@ -284,6 +284,28 @@ class GasLinksTest(unittest.TestCase):
             (SCRIPT_ID, "getActiveForm", "form", FORM_ID, True),
         ])
 
+    def test_unknown_parent_event_is_unresolved_not_spreadsheet(self):
+        source = "\n".join([
+            "function onEdit(e) { return e.source; }",
+            "function onEdit2(event) { event.range.getValues(); }",
+            "SpreadsheetApp.getActiveSpreadsheet();",
+        ])
+        for parent_kind in ("unknown", None):
+            links = gas_links(SCRIPT_ID, source, parent_id=PARENT_ID,
+                              parent_kind=parent_kind)
+            self.assertEqual(tuples(links), [
+                (SCRIPT_ID, "event.source", "unknown", PARENT_ID, False),
+                (SCRIPT_ID, "readCandidate", "unknown", PARENT_ID, False),
+                (SCRIPT_ID, "event.range", "unknown", PARENT_ID, False),
+                (SCRIPT_ID, "getActiveSpreadsheet", "spreadsheet", None, False),
+            ])
+        # 明示bound互換と既知種別は従来どおり解決する．
+        bound = gas_links(SCRIPT_ID, "function onEdit(e) { return e.source; }",
+                          parent_id=PARENT_ID, parent_kind="bound")
+        self.assertEqual(tuples(bound), [
+            (SCRIPT_ID, "event.source", "spreadsheet", PARENT_ID, True),
+        ])
+
     def test_direct_and_variable_chains_become_read_write_candidates(self):
         source = "\n".join([
             f"SpreadsheetApp.openById('{BOOK_A}')"
@@ -367,10 +389,94 @@ class GasLinksTest(unittest.TestCase):
             (SCRIPT_ID, "readCandidate", "spreadsheet", BOOK_A, True),
             (SCRIPT_ID, "openById", "spreadsheet", BOOK_A, True),
             (SCRIPT_ID, "openById", "spreadsheet", BOOK_B, True),
+            # 受け手changedは両候補ともシートのブックのため，相手不明の辺として残す．
+            (SCRIPT_ID, "readCandidate", "spreadsheet", None, False),
             (SCRIPT_ID, "openById", "spreadsheet", IMPORTED, True),
             (SCRIPT_ID, "writeCandidate", "spreadsheet", IMPORTED, True),
         ])
-        self.assertEqual([link["line"] for link in links], [1, 2, 4, 5, 10, 10])
+        self.assertEqual([link["line"] for link in links], [1, 2, 4, 5, 6, 10, 10])
+
+    def test_project_shares_top_level_across_files_but_not_function_locals(self):
+        from spsheet_auto.inventory_links import gas_links_project
+
+        config = "\n".join([
+            f"const TARGET_ID = '{BOOK_A}';",
+            f"const ss = SpreadsheetApp.openById(TARGET_ID);",
+            f"const CFG = {{ id: '{BOOK_B}' }};",
+            "function localOnly() {",
+            f"  const LOCAL_ONLY = '{IMPORTED}';",
+            "  SpreadsheetApp.openById(LOCAL_ONLY);",
+            "}",
+        ])
+        main = "\n".join([
+            "SpreadsheetApp.openById(TARGET_ID);",
+            "SpreadsheetApp.openById(CFG.id);",
+            "ss.getSheetByName('SecretSheet').getRange('A1').getValues();",
+            "ss.getSheetByName('SecretSheet').getRange('A1').setValue(1);",
+            "function shadow(TARGET_ID) { SpreadsheetApp.openById(TARGET_ID); }",
+            "function localShadow() {",
+            f"  const TARGET_ID = '{IMPORTED}';",
+            "  SpreadsheetApp.openById(TARGET_ID);",
+            "}",
+            "SpreadsheetApp.openById(LOCAL_ONLY);",
+        ])
+        links = gas_links_project(SCRIPT_ID, [config, main])
+        self.assert_link_keys(links)
+        self.assertEqual(tuples(links), [
+            (SCRIPT_ID, "openById", "spreadsheet", BOOK_A, True),       # config:2
+            (SCRIPT_ID, "openById", "spreadsheet", IMPORTED, True),     # config:6
+            (SCRIPT_ID, "openById", "spreadsheet", BOOK_A, True),       # main:1
+            (SCRIPT_ID, "openById", "spreadsheet", BOOK_B, True),       # main:2
+            (SCRIPT_ID, "readCandidate", "spreadsheet", BOOK_A, True),  # main:3
+            (SCRIPT_ID, "writeCandidate", "spreadsheet", BOOK_A, True), # main:4
+            (SCRIPT_ID, "openById", "spreadsheet", None, False),        # main:5 引数の影
+            (SCRIPT_ID, "openById", "spreadsheet", IMPORTED, True),     # main:8 ローカル宣言の影
+            (SCRIPT_ID, "openById", "spreadsheet", None, False),        # main:10 他ファイルの関数は閉じる
+        ])
+        # 行番号は呼び出し側ファイルのもの（config の定義行ではない）．
+        self.assertEqual([link["line"] for link in links],
+                         [2, 6, 1, 2, 3, 4, 5, 8, 10])
+        shown = json.dumps(links, ensure_ascii=False)
+        for secret in ("TARGET_ID", "CFG", "LOCAL_ONLY", "SecretSheet"):
+            self.assertNotIn(secret, shown)
+
+    def test_project_conflicting_top_level_values_become_unresolved(self):
+        from spsheet_auto.inventory_links import gas_links_project
+
+        config = "\n".join([
+            f"const TARGET_ID = '{BOOK_A}';",
+            f"const ss = SpreadsheetApp.openById(TARGET_ID);",
+            f"const CFG = {{ id: '{BOOK_A}' }};",
+        ])
+        main = "\n".join([
+            f"const TARGET_ID = '{BOOK_B}';",
+            "CFG.id = '" + BOOK_B + "';",
+            "SpreadsheetApp.openById(TARGET_ID);",
+            "SpreadsheetApp.openById(CFG.id);",
+            "ss.getSheetByName('SecretSheet').getRange('A1').getValues();",
+        ])
+        links = gas_links_project(SCRIPT_ID, [config, main])
+        self.assert_link_keys(links)
+        self.assertEqual(tuples(links), [
+            # 同名の最上位宣言が競合するため，単一ファイル内でも解決済みにしない．
+            (SCRIPT_ID, "openById", "spreadsheet", None, False),        # config:2
+            (SCRIPT_ID, "openById", "spreadsheet", None, False),        # main:3
+            (SCRIPT_ID, "openById", "spreadsheet", None, False),        # main:4
+            # 受け手はシートのブックだと分かるため，未解決でも辺を残す．
+            (SCRIPT_ID, "readCandidate", "spreadsheet", None, False),   # main:5
+        ])
+        self.assertEqual([link["line"] for link in links], [2, 3, 4, 5])
+
+    def test_project_broken_file_still_resolves_other_files(self):
+        from spsheet_auto.inventory_links import gas_links_project
+
+        links = gas_links_project(SCRIPT_ID, [
+            "const BROKEN = ;",
+            f"SpreadsheetApp.openById('{BOOK_A}');",
+        ])
+        self.assertEqual(tuples(links), [
+            (SCRIPT_ID, "openById", "spreadsheet", BOOK_A, True)])
+        self.assertEqual(links[0]["line"], 1)
 
     def test_source_is_never_executed(self):
         source = "\n".join([

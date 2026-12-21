@@ -70,6 +70,28 @@ def _field(name, *children):
     return (name, list(children))
 
 
+def _prune_by_fields(value, items):
+    """fieldsセレクタに従って応答を絞る（実APIの省略を模す）．"""
+    if not items:
+        return value
+    if isinstance(value, list):
+        return [_prune_by_fields(item, items) for item in value]
+    if isinstance(value, dict):
+        return {name: _prune_by_fields(value[name], children)
+                for name, children in items if name in value}
+    return value
+
+
+class FilteringTransport(FakeTransport):
+    """fieldsを無視せず，指定された項目だけを返して応答を絞る偽通信．"""
+
+    def get_json(self, url, params):
+        self.calls.append((url, dict(params)))
+        if self.error is not None:
+            raise self.error
+        return _prune_by_fields(self.response, _fields_tree(params["fields"]))
+
+
 class FormLinksTest(unittest.TestCase):
     def test_linked_sheet(self):
         transport = FakeTransport(
@@ -222,6 +244,7 @@ class SpreadsheetLinksTest(unittest.TestCase):
             _field("sheets",
                    _field("properties", _field("sheetId"), _field("title"),
                           _field("sheetType")),
+                   _field("tables", _field("name")),
                    _field("data",
                           _field("startRow"), _field("startColumn"),
                           _field("rowData", _field("values",
@@ -235,6 +258,19 @@ class SpreadsheetLinksTest(unittest.TestCase):
                           _field("filterSpecs", _field("filterCriteria", condition)))),
         ]
         self.assertEqual(_fields_tree(fields), expected)
+
+    def test_table_reference_resolves_with_fields_filtered_response(self):
+        # fieldsで絞った応答でも解決できること．通常の偽通信はfieldsを無視するため，
+        # 表名が応答に残らなければ表参照は解決できない．
+        response = multi_sheet_response(
+            ["=SUM(OtherTable[Amount])"], tables_by_sheet={9: ["OtherTable"]})
+        transport = FilteringTransport(response)
+        rows = inventory_fetch.fetch_links(transport, "spreadsheet", "sheet-self")
+        self.assertEqual(
+            [(row["location"].get("cell"), row["location"].get("targetSheetId"))
+             for row in rows],
+            [("A1", 9)])
+        self.assertNotIn("OtherTable", json.dumps(rows))
 
     def test_id_mismatch_and_bad_response(self):
         for response in ({"spreadsheetId": "nope", "sheets": []},
@@ -385,7 +421,13 @@ class SpreadsheetLinksTest(unittest.TestCase):
 class ScriptLinksTest(unittest.TestCase):
     def _install_gas_links(self, behavior):
         module = types.ModuleType("spsheet_auto.inventory_links")
-        module.gas_links = behavior
+
+        def gas_links_project(ident, sources, **parent):
+            rows = [behavior(ident, source, **parent) for source in sources]
+            return [row for found in rows for row in found] if all(
+                isinstance(found, list) for found in rows) else None
+
+        module.gas_links_project = gas_links_project
         return patch.dict(sys.modules, {"spsheet_auto.inventory_links": module})
 
     def test_calls_gas_links_per_source_and_normalizes(self):
@@ -422,6 +464,33 @@ class ScriptLinksTest(unittest.TestCase):
              "toKind": "spreadsheet", "toId": None, "resolved": False},
         ])
         self.assertNotIn(SECRET, json.dumps(rows))
+
+    def test_calls_gas_project_once_with_all_sources(self):
+        calls = []
+
+        def gas_links_project(ident, sources, *, parent_id=None, parent_kind=None):
+            calls.append((ident, list(sources), parent_id, parent_kind))
+            return [{"fromKind": "script", "fromId": ident, "relation": "openById",
+                     "toKind": "spreadsheet", "toId": OTHER, "resolved": True,
+                     "line": 4}]
+
+        module = types.ModuleType("spsheet_auto.inventory_links")
+        module.gas_links_project = gas_links_project
+        response = {"scriptId": "script-1", "files": [
+            {"source": f"const A = '{OTHER}';"},
+            {"source": "SpreadsheetApp.openById(A);"},
+        ]}
+        with patch.dict(sys.modules, {"spsheet_auto.inventory_links": module}):
+            rows = inventory_fetch.fetch_links(
+                FakeTransport(response), "script", "script-1",
+                parent_id="sheet-self", parent_kind="spreadsheet")
+        self.assertEqual(calls, [(
+            "script-1",
+            [f"const A = '{OTHER}';", "SpreadsheetApp.openById(A);"],
+            "sheet-self", "spreadsheet")])
+        self.assertEqual([common(row) for row in rows], [{
+            "fromKind": "script", "fromId": "script-1", "relation": "openById",
+            "toKind": "spreadsheet", "toId": OTHER, "resolved": True}])
 
     def test_manifest_libraries(self):
         def gas_links(*_args, **_kwargs):
@@ -473,6 +542,54 @@ class ScriptLinksTest(unittest.TestCase):
                 inventory_fetch.fetch_links(FakeTransport(response), "script", "script-1")
         self.assertNotIn(SECRET, str(caught.exception))
 
+    def test_unknown_parent_edge_kept_with_other_rows(self):
+        def gas_links(ident, source, *, parent_id=None, parent_kind=None):
+            return [
+                {"fromKind": "script", "fromId": ident, "relation": "event.source",
+                 "toKind": "unknown", "toId": parent_id, "resolved": False, "line": 2},
+                {"fromKind": "script", "fromId": ident, "relation": "openById",
+                 "toKind": "spreadsheet", "toId": OTHER, "resolved": True, "line": 5},
+            ]
+
+        response = {"scriptId": "script-1", "files": [{"source": SECRET}]}
+        with self._install_gas_links(gas_links):
+            rows = inventory_fetch.fetch_links(
+                FakeTransport(response), "script", "script-1",
+                parent_id="outside-1", parent_kind="unknown")
+        self.assertEqual([common(row) for row in rows], [
+            {"fromKind": "script", "fromId": "script-1", "relation": "event.source",
+             "toKind": "unknown", "toId": "outside-1", "resolved": False},
+            {"fromKind": "script", "fromId": "script-1", "relation": "openById",
+             "toKind": "spreadsheet", "toId": OTHER, "resolved": True},
+        ])
+        self.assertEqual(rows[0]["line"], 2)
+
+    def test_unknown_row_outside_unresolved_parent_is_rejected(self):
+        cases = [
+            # 既知の親では unknown 辺を作らない．
+            ("spreadsheet", "sheet-self", "sheet-self", False),
+            ("form", "form-1", "form-1", False),
+            # 未解決でも，解決済み・親以外・IDなしの unknown は受け付けない．
+            ("unknown", "outside-1", "outside-1", True),
+            ("unknown", "outside-1", OTHER, False),
+            ("unknown", "outside-1", None, False),
+            ("unknown", None, None, False),
+        ]
+        for parent_kind, parent_id, to_id, resolved in cases:
+            with self.subTest(parent_kind=parent_kind, to_id=to_id, resolved=resolved):
+                def gas_links(ident, source, *, parent_id=None, parent_kind=None):
+                    return [{"fromKind": "script", "fromId": ident,
+                             "relation": "event.source", "toKind": "unknown",
+                             "toId": to_id, "resolved": resolved}]
+
+                response = {"scriptId": "script-1", "files": [{"source": SECRET}]}
+                with self._install_gas_links(gas_links):
+                    with self.assertRaises(inventory.InventoryError) as caught:
+                        inventory_fetch.fetch_links(
+                            FakeTransport(response), "script", "script-1",
+                            parent_id=parent_id, parent_kind=parent_kind)
+                self.assertNotIn(SECRET, str(caught.exception))
+
 
 class RealGasLinksTest(unittest.TestCase):
     def test_real_gas_links_when_available(self):
@@ -489,6 +606,58 @@ class RealGasLinksTest(unittest.TestCase):
             "toKind": "spreadsheet", "toId": target, "resolved": True})
         self.assertEqual(rows[0].get("line"), 1)
         self.assertNotIn("SpreadsheetApp", json.dumps(rows))
+
+    def test_real_gas_links_project_across_files(self):
+        import importlib.util
+        if importlib.util.find_spec("spsheet_auto.inventory_links") is None:
+            self.skipTest("inventory_links は別担当のため未配置")
+        config = "\n".join([
+            f"const TARGET_ID = '{OTHER}';",
+            "const ss = SpreadsheetApp.openById(TARGET_ID);",
+        ])
+        main = "\n".join([
+            "SpreadsheetApp.openById(TARGET_ID);",
+            "ss.getSheetByName('SecretSheet').getRange('A1').getValues();",
+        ])
+        response = {"scriptId": "script-1", "files": [
+            {"source": config}, {"source": main}]}
+        rows = inventory_fetch.fetch_links(FakeTransport(response), "script", "script-1")
+        self.assertEqual([common(row) for row in rows], [
+            {"fromKind": "script", "fromId": "script-1", "relation": "openById",
+             "toKind": "spreadsheet", "toId": OTHER, "resolved": True},
+            {"fromKind": "script", "fromId": "script-1", "relation": "openById",
+             "toKind": "spreadsheet", "toId": OTHER, "resolved": True},
+            {"fromKind": "script", "fromId": "script-1", "relation": "readCandidate",
+             "toKind": "spreadsheet", "toId": OTHER, "resolved": True},
+        ])
+        self.assertEqual([row["line"] for row in rows], [2, 1, 2])
+        dumped = json.dumps(rows)
+        for secret in ("TARGET_ID", "SecretSheet"):
+            self.assertNotIn(secret, dumped)
+
+    def test_real_gas_links_with_unknown_parent(self):
+        import importlib.util
+        if importlib.util.find_spec("spsheet_auto.inventory_links") is None:
+            self.skipTest("inventory_links は別担当のため未配置")
+        target = "synthetic-other-spreadsheet-123456"
+        source = "\n".join([
+            "function onEdit(e) { return e.source; }",
+            f"SpreadsheetApp.openById('{target}');",
+        ])
+        response = {"scriptId": "script-1", "files": [{"source": source}]}
+        for parent_kind in ("unknown", None):
+            with self.subTest(parent_kind=parent_kind):
+                rows = inventory_fetch.fetch_links(
+                    FakeTransport(response), "script", "script-1",
+                    parent_id="outside-1", parent_kind=parent_kind)
+                self.assertEqual([common(row) for row in rows], [
+                    {"fromKind": "script", "fromId": "script-1",
+                     "relation": "event.source", "toKind": "unknown",
+                     "toId": "outside-1", "resolved": False},
+                    {"fromKind": "script", "fromId": "script-1",
+                     "relation": "openById", "toKind": "spreadsheet",
+                     "toId": target, "resolved": True},
+                ])
 
 
 class ReceivedVsParseFailureTest(unittest.TestCase):
@@ -514,7 +683,7 @@ class ReceivedVsParseFailureTest(unittest.TestCase):
         def boom(*_args, **_kwargs):
             raise RuntimeError(SECRET)
 
-        module.gas_links = boom
+        module.gas_links_project = boom
         response = {"scriptId": "script-1", "files": [{"source": SECRET}]}
         with patch.dict(sys.modules, {"spsheet_auto.inventory_links": module}):
             with self.assertRaises(inventory.InventoryError) as caught:
@@ -532,8 +701,8 @@ class ReceivedVsParseFailureTest(unittest.TestCase):
 class ValidationTest(unittest.TestCase):
     def test_bad_kind_and_id_raise_value_error_without_call(self):
         transport = FakeTransport({})
-        for kind, ident in (("folder", "x-1"), ("form", ""), ("form", "a/b"),
-                            ("form", None), ("script", "a b")):
+        for kind, ident in (("folder", "x-1"), ("unknown", "x-1"), ("form", ""),
+                            ("form", "a/b"), ("form", None), ("script", "a b")):
             with self.subTest(kind=kind, ident=ident):
                 with self.assertRaises(ValueError):
                     inventory_fetch.fetch_links(transport, kind, ident)

@@ -433,6 +433,69 @@ class RedactionTest(unittest.TestCase):
         self.assertIn(BOUND, context.seen)
         self.assertEqual(context.revealed, set())
 
+    def test_reassigned_constant_is_recorded_unresolved_but_masking_unchanged(self):
+        names = Pseudonyms(b"k" * 32)
+        cases = {
+            "object member": (
+                f"const C = {{id: '{BOUND}'}}\nC.id = '{MASTER}';\n"
+                "SpreadsheetApp.openById(C.id);\n"),
+            "plain name": (
+                f"let X = '{BOUND}';\nX = '{MASTER}';\n"
+                "SpreadsheetApp.openById(X);\n"),
+        }
+        for label, source in cases.items():
+            with self.subTest(label=label):
+                result = gas_redact.process(
+                    {"Code.gs": source},
+                    gas_redact.Context(names, "limited", BOUND))[0]
+                refs = [r for r in result.references if r["api"] == "openById"]
+                self.assertEqual(len(refs), 2, result.references)
+                self.assertEqual([r["resolved"] for r in refs], [False, False])
+                self.assertEqual([r["spreadsheet"] for r in refs], [None, None])
+                # 伏せ字の判定は変えない: 実IDは本文にも残さない．
+                self.assertNotIn(BOUND, result.text)
+                self.assertNotIn(MASTER, result.text)
+
+        # 一意に決まる定数と直接リテラルは，従来どおり解決済みとして記録する．
+        unique = (
+            f"const C = {{id: '{BOUND}'}}\nSpreadsheetApp.openById(C.id);\n"
+            f"SpreadsheetApp.openById('{MASTER}');\n")
+        result = gas_redact.process(
+            {"Code.gs": unique}, gas_redact.Context(names, "limited", BOUND))[0]
+        refs = [r for r in result.references if r["api"] == "openById"]
+        self.assertEqual([r["resolved"] for r in refs], [True, True])
+        self.assertEqual([r["spreadsheet"] for r in refs],
+                         [names.spreadsheet(BOUND), names.spreadsheet(MASTER)])
+
+    def test_open_calls_without_same_file_literal_record_unresolved_at_call(self):
+        names = Pseudonyms(b"k" * 32)
+        files = {
+            "Defs.gs": f"const SHARED_ID = '{MASTER}';\n",
+            "Main.gs": "\n".join([
+                "SpreadsheetApp.openById(SHARED_ID);",
+                "function byParam(id) { SpreadsheetApp.openById(id); }",
+                "function byCall() { return SpreadsheetApp.openById(makeId()); }",
+                "function byUrl(url) { return SpreadsheetApp.openByUrl(url); }",
+                "SpreadsheetApp.openById('short');",
+            ]) + "\n",
+        }
+        results = {r.name: r for r in gas_redact.process(
+            files, gas_redact.Context(names, "limited", BOUND))}
+        main_refs = [r for r in results["Main.gs"].references
+                     if r["api"] in ("openById", "openByUrl")]
+        self.assertEqual(
+            [(r["api"], r["line"], r["spreadsheet"], r["resolved"]) for r in main_refs],
+            [("openById", 1, None, False),
+             ("openById", 2, None, False),
+             ("openById", 3, None, False),
+             ("openByUrl", 4, None, False),
+             ("openById", 5, None, False)])
+        # 定義側ファイルでは既存どおり解決済みとして記録する（追跡範囲は広げない）．
+        defs_refs = [r for r in results["Defs.gs"].references if r["api"] == "openById"]
+        self.assertEqual([(r["line"], r["spreadsheet"], r["resolved"]) for r in defs_refs],
+                         [(1, names.spreadsheet(MASTER), True)])
+        self.assertNotIn(MASTER, results["Main.gs"].text)
+
     def test_each_file_records_the_books_it_reveals_whatever_their_order(self):
         # Two files show the same referenced book in detail. Each file records that book
         # independently, so excluding the first file from a share cannot drop the book
@@ -965,6 +1028,117 @@ class FolderTest(OfflineProject):
         self.assertIn(exposed.name, str(failure.exception))
         self.assertEqual((exposed / "Code.gs").read_bytes(), b"tampered synthetic\n")
         self.assertEqual([path.name for path in releases.iterdir()], [exposed.name])
+
+    def _first_active_then_exposed(self):
+        bundle, pseudonyms = self._publish_bundle()
+        label = pseudonyms.spreadsheet(BOUND)[1:-1]
+        first = gas.publish(self.project, bundle, pseudonyms,
+                            publisher=lambda path, digest, expose: expose())
+
+        def expose_then_fail(path, digest, expose):
+            expose()
+            raise RuntimeError("synthetic failure after exposure")
+
+        with self.assertRaises(gas.PublicationUncertain):
+            gas.publish(self.project, bundle, pseudonyms, publisher=expose_then_fail)
+        releases = self.project / "sources" / label / "releases"
+        exposed = next(path for path in releases.iterdir() if path.name != first.name)
+        return bundle, pseudonyms, label, first, exposed
+
+    def test_second_publish_blocks_when_retained_copy_missing_and_keeps_active(self):
+        bundle, _pseudonyms, label, first, exposed = self._first_active_then_exposed()
+        exposed_bytes = (exposed / "Code.gs").read_bytes()
+        shutil.rmtree(gas.private_root(self.project) / "archive" / exposed.name)
+        with self.assertRaises(gas.PublicationRejected) as failure:
+            gas.publish(self.project, bundle, _pseudonyms,
+                        publisher=lambda path, digest, expose: expose())
+        self.assertEqual(failure.exception.reason, "gas_release_mismatch")
+        self.assertIn(exposed.name, str(failure.exception))
+        self.assertEqual((exposed / "Code.gs").read_bytes(), exposed_bytes)
+        releases = self.project / "sources" / label / "releases"
+        self.assertEqual({path.name for path in releases.iterdir()}, {first.name, exposed.name})
+        self.assertEqual(gas_records.active_gas_release(self.project, label)[0].name, first.name)
+        unresolved = gas_records.unresolved_gas_generations(self.project, label)
+        self.assertEqual([(row[0], row[3]) for row in unresolved], [(exposed.name, "READY")])
+
+    def test_second_publish_blocks_when_retained_copy_mismatches_and_keeps_active(self):
+        bundle, pseudonyms, label, first, exposed = self._first_active_then_exposed()
+        retained = gas.private_root(self.project) / "archive" / exposed.name
+        (retained / "Code.gs").write_bytes(b"tampered synthetic\n")
+        with self.assertRaises(gas.PublicationRejected) as failure:
+            gas.publish(self.project, bundle, pseudonyms,
+                        publisher=lambda path, digest, expose: expose())
+        self.assertEqual(failure.exception.reason, "gas_release_mismatch")
+        self.assertIn(exposed.name, str(failure.exception))
+        releases = self.project / "sources" / label / "releases"
+        self.assertEqual({path.name for path in releases.iterdir()}, {first.name, exposed.name})
+        self.assertEqual(gas_records.active_gas_release(self.project, label)[0].name, first.name)
+
+    def _receipt_fixture(self, generation_digest=None, *, damage_originals=False, drop_generation=False):
+        pseudonyms = cell_exports.project_pseudonyms(self.project)
+        label = pseudonyms.spreadsheet(BOUND)[1:-1]
+        sequence = getattr(self, "_fixture_sequence", 0) + 1
+        self._fixture_sequence = sequence
+        release_id = f"rel-{sequence:032x}"
+        folder = self.project / "sources" / label / "releases" / release_id
+        folder.mkdir(parents=True)
+        digest = "a" * 64
+        originals = {"Code.gs": "c" * 64}
+        gas_records.gas_receipt(folder, digest, originals, [MASTER])
+        with gas_records._registry() as db, db:
+            db.execute("""CREATE TABLE IF NOT EXISTS gas_release_generations (
+                project TEXT NOT NULL, label TEXT NOT NULL, release_id TEXT NOT NULL,
+                path TEXT NOT NULL, digest TEXT NOT NULL, state TEXT NOT NULL,
+                PRIMARY KEY(project,label,release_id))""")
+            db.execute("INSERT INTO gas_release_generations VALUES (?,?,?,?,?,?)",
+                       (gas_records.gas_project_id(self.project), label, release_id,
+                        (Path("sources") / label / "releases" / release_id).as_posix(),
+                        generation_digest or digest, "READY"))
+        if drop_generation:
+            with gas_records._registry() as db, db:
+                db.execute("DELETE FROM gas_release_generations WHERE release_id=?", (release_id,))
+        if damage_originals:
+            with gas_records._registry() as db, db:
+                db.execute("UPDATE gas_originals SET files='not json' WHERE path=?", (release_id,))
+        with gas_records._registry() as db:
+            recorded = db.execute("SELECT files FROM gas_originals WHERE path=?", (release_id,)).fetchone()[0]
+        with gas_records._registry() as db, db:
+            db.execute("DELETE FROM gas_releases WHERE path=?", (release_id,))
+        return folder, release_id, digest, originals, recorded
+
+    def test_ensure_gas_receipt_preserves_originals_for_confirmed_generation(self):
+        folder, _release_id, digest, originals, recorded = self._receipt_fixture()
+        self.assertTrue(gas_records.ensure_gas_receipt(folder, digest))
+        self.assertEqual(gas_records.gas_receipt(folder), digest)
+        self.assertEqual(gas_records.gas_originals_and_books(folder), (originals, [MASTER]))
+        with gas_records._registry() as db:
+            self.assertEqual(
+                db.execute("SELECT files FROM gas_originals WHERE path=?", (folder.name,)).fetchone()[0],
+                recorded)
+
+    def test_ensure_gas_receipt_refuses_unconfirmed_originals_without_overwriting(self):
+        for label, kwargs in (("generation digest mismatch", {"generation_digest": "b" * 64}),
+                              ("no generation", {"drop_generation": True}),
+                              ("damaged record", {"damage_originals": True})):
+            with self.subTest(label=label):
+                folder, _release_id, digest, _originals, recorded = self._receipt_fixture(**kwargs)
+                self.assertFalse(gas_records.ensure_gas_receipt(folder, digest))
+                self.assertIsNone(gas_records.gas_receipt(folder))
+                with gas_records._registry() as db:
+                    self.assertEqual(
+                        db.execute("SELECT files FROM gas_originals WHERE path=?",
+                                   (folder.name,)).fetchone()[0],
+                        recorded)
+
+    def test_ensure_gas_receipt_without_originals_completes_receipt(self):
+        pseudonyms = cell_exports.project_pseudonyms(self.project)
+        label = pseudonyms.spreadsheet(BOUND)[1:-1]
+        folder = self.project / "sources" / label / "releases" / ("rel-" + "cd" * 16)
+        folder.mkdir(parents=True)
+        digest = "a" * 64
+        self.assertTrue(gas_records.ensure_gas_receipt(folder, digest))
+        self.assertEqual(gas_records.gas_receipt(folder), digest)
+        self.assertIsNone(gas_records.gas_originals(folder))
 
     def _history_pending_after_releases_published(self):
         """A published generation whose history completion never landed.

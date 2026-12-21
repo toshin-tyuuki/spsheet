@@ -26,7 +26,7 @@ _DYNAMIC_REFERENCE_NAMES = frozenset(
 _SPREADSHEET_FIELDS = (
     "spreadsheetId,properties(locale),"
     "namedRanges(namedRangeId,name,range(sheetId,startRowIndex,endRowIndex,startColumnIndex,endColumnIndex)),"
-    "sheets(properties(sheetId,title,sheetType),"
+    "sheets(properties(sheetId,title,sheetType),tables(name),"
     "data(startRow,startColumn,rowData(values(userEnteredValue(formulaValue),"
     "dataValidation(condition(type,values(userEnteredValue,relativeDate)))))),"
     "conditionalFormats(booleanRule(condition(type,values(userEnteredValue,relativeDate)))),"
@@ -329,19 +329,37 @@ def _spreadsheet_links(transport, ident):
     return rows
 
 
-def _normalize_script_row(row, ident):
+def _is_unresolved_parent(parent_id, parent_kind):
+    """親IDはあるが種別が確定しない（未指定または ``unknown``）場合だけ真．"""
+    if parent_id is None:
+        return False
+    if parent_kind is None:
+        return True
+    return isinstance(parent_kind, str) and parent_kind.strip().lower() == "unknown"
+
+
+def _normalize_script_row(row, ident, *, parent_id=None, parent_kind=None):
     if not isinstance(row, dict):
         raise _bad_response()
     to_kind = row.get("toKind")
     relation = row.get("relation")
     to_id = row.get("toId")
     resolved = row.get("resolved")
-    if to_kind not in _KINDS or not isinstance(relation, str) or not relation:
+    if to_kind == "unknown":
+        # 未解決の親そのものへの未確定辺だけを残す．それ以外は不正な応答として拒否する．
+        if (not _is_unresolved_parent(parent_id, parent_kind)
+                or resolved is not False or to_id != parent_id):
+            raise _bad_response()
+    elif to_kind not in _KINDS:
+        raise _bad_response()
+    if not isinstance(relation, str) or not relation:
         raise _bad_response()
     if to_id is not None and not isinstance(to_id, str):
         raise _bad_response()
     to_id = _text_id(to_id)
-    if not isinstance(resolved, bool):
+    if to_kind == "unknown":
+        resolved = False
+    elif not isinstance(resolved, bool):
         resolved = to_id is not None
     elif to_id is None:
         resolved = False
@@ -376,7 +394,7 @@ def _manifest_library_rows(source, ident):
 
 
 def _script_links(transport, ident, parent_id, parent_kind):
-    from .inventory_links import gas_links
+    from .inventory_links import gas_links_project
 
     raw = _get_json(
         transport,
@@ -387,24 +405,32 @@ def _script_links(transport, ident, parent_id, parent_kind):
     files = raw.get("files")
     if not isinstance(files, list):
         raise _bad_response()
-    rows, seen = [], set()
+    sources = []
     for entry in files:
         if not isinstance(entry, dict) or not isinstance(entry.get("source"), str):
             raise _bad_response()
-        try:
-            found = gas_links(ident, entry["source"], parent_id=parent_id, parent_kind=parent_kind)
-        except Exception as exc:
-            status = getattr(exc, "status", None)
-            raise _error(status if type(status) is int else None, received=True) from None
-        if not isinstance(found, list):
-            raise _bad_response()
-        for item in [*found, *_manifest_library_rows(entry["source"], ident)]:
-            row = _normalize_script_row(item, ident)
-            key = tuple(row.get(key) for key in
-                        ("fromKind", "fromId", "relation", "toKind", "toId", "resolved", "line"))
-            if key not in seen:
-                seen.add(key)
-                rows.append(row)
+        sources.append(entry["source"])
+    # GASの全ファイルは同じグローバルスコープを共有するため，ファイルごとに
+    # 孤立させずプロジェクトとして一度に解決する（行番号は各ファイルのもの）．
+    try:
+        found = gas_links_project(ident, sources, parent_id=parent_id, parent_kind=parent_kind)
+    except Exception as exc:
+        status = getattr(exc, "status", None)
+        raise _error(status if type(status) is int else None, received=True) from None
+    if not isinstance(found, list):
+        raise _bad_response()
+    items = list(found)
+    for source in sources:
+        items.extend(_manifest_library_rows(source, ident))
+    rows, seen = [], set()
+    for item in items:
+        row = _normalize_script_row(
+            item, ident, parent_id=parent_id, parent_kind=parent_kind)
+        key = tuple(row.get(key) for key in
+                    ("fromKind", "fromId", "relation", "toKind", "toId", "resolved", "line"))
+        if key not in seen:
+            seen.add(key)
+            rows.append(row)
     return rows
 
 
@@ -414,6 +440,9 @@ def fetch_links(transport, kind, ident, *, parent_id=None, parent_kind=None):
     kindは "form"・"spreadsheet"・"script"．各行は共通キー
     fromKind/fromId/relation/toKind/toId/resolvedを持ち，
     スプレッドシート行は dynamic と location（sheetId／cell／設定の位置／targetSheetId）を足す．
+    スクリプトの親種別が確定しない場合（``parent_kind`` が ``unknown`` または
+    未指定で ``parent_id`` がある場合）は，親への辺だけ ``toKind="unknown"`` の
+    未解決行として残す．取得対象の種別として ``unknown`` は受け付けない．
     """
     if kind not in _KINDS:
         raise ValueError("対象の種別を確認できません．")
