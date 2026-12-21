@@ -245,7 +245,7 @@ class RemoteGasAndDiagnosticsTest(OfflineProject):
         saved = json.loads((self.project / "changes" / plan_out).read_text(encoding="utf-8"))
         with patch.object(gas, "review", side_effect=lambda change, export, fail: export(change.compose({1}), 1)):
             code, body = server.dispatch({"schema": outcome.SCHEMA, "request_ref": "R-" + "c" * 32,
-                                          "payload": {"write": saved, "review": True, "project": self.project.name}})
+                                          "payload": {"write": saved, "review": True, "project": self.project.name, "file": None}})
         self.assertEqual((code, json.loads(body)["status"]), (0, "gas_candidate_exported"))
         self.assertIn("return 1;", (drop / "gas" / "Util.gs").read_text(encoding="utf-8"))
 
@@ -253,7 +253,7 @@ class RemoteGasAndDiagnosticsTest(OfflineProject):
         ref = "R-" + "a" * 32
         empty_payload = {"write": {"gas": label, "purpose": "空manifest", "manifest": "",
                                    "edits": [{"file": "Util.gs", "old": "return 1;", "new": "return 2;"}]},
-                         "review": True, "project": self.project.name}
+                         "review": True, "project": self.project.name, "file": None}
         code, body = server.dispatch({"schema": outcome.SCHEMA, "request_ref": ref, "payload": empty_payload})
         self.assertEqual(code, 2)
         parsed = json.loads(body)
@@ -264,7 +264,7 @@ class RemoteGasAndDiagnosticsTest(OfflineProject):
         stale_plan = json.loads((self.project / "changes" / plan_out).read_text(encoding="utf-8"))
         stale_plan["edits"][0]["new"] = "return 3;"
         code, body = server.dispatch({"schema": outcome.SCHEMA, "request_ref": "R-" + "b" * 32,
-                                      "payload": {"write": stale_plan, "review": True, "project": self.project.name}})
+                                      "payload": {"write": stale_plan, "review": True, "project": self.project.name, "file": None}})
         self.assertEqual(code, 1)
         parsed = json.loads(body)
         self.assertEqual((parsed["status"], parsed["reason"], parsed["stage"]), ("rejected", "gas_plan_stale", "prepare"))

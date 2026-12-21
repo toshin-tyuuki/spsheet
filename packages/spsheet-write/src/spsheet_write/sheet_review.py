@@ -27,10 +27,11 @@ def send_batch(http, spreadsheet_id, body):
 
 
 def apply_once(http, plan, reviewed, *, before_send=None, on_approval=None, approval_origin="human",
-               impact_ticket=None):
+               impact_ticket=None, append_permission=None):
     if reviewed.ticket is None:
         raise ReviewError("承認対象の取得結果がありません．変更案を再確認してください．", reason="approval_mismatch")
-    approved = approve(reviewed.ticket, approval_origin, impact_ticket=impact_ticket)
+    approved = approve(reviewed.ticket, approval_origin, impact_ticket=impact_ticket,
+                       append_permission=append_permission)
     if on_approval:
         on_approval(approved)
     if approved.ticket.payload == b'{"requests":[]}':

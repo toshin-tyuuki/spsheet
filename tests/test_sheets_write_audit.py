@@ -116,6 +116,58 @@ class SheetsWriteAuditTest(unittest.TestCase):
             self.assertIn("目的", "\n".join(row.text for row in current.rows()))
             compile_mock.assert_not_called()
 
+    def test_large_write_retains_minimal_fields_but_digest_binds_dropped_ones(self):
+        def row(note="メモ", runs="旧", first="旧"):
+            return [
+                {"userEnteredValue": {"stringValue": first},
+                 "effectiveValue": {"stringValue": first},
+                 "textFormatRuns": [{"format": {"bold": True}, "text": runs}],
+                 "chipRuns": [{"chip": {"richTextId": "x"}}],
+                 "note": note,
+                 "dataValidation": {"strict": True},
+                 "userEnteredFormat": {"textFormat": {"bold": True}}},
+                {"userEnteredValue": {"numberValue": 2},
+                 "effectiveValue": {"numberValue": 3},
+                 "textFormatRuns": [{"format": {"italic": True}, "text": "2"}]},
+            ]
+
+        current = [row()]
+
+        def fetch(_book, *, params):
+            if "ranges" not in params:
+                return metadata()
+            return {"spreadsheetId": SID, "sheets": [{
+                "properties": {"sheetId": 0, "title": "明細", "sheetType": "GRID"},
+                "data": [{"startRow": 0, "startColumn": 0,
+                          "rowData": [{"values": current[0]}]}]}]}
+
+        http = Mock()
+        http.fetch_sheet_metadata.side_effect = fetch
+        proposal = plan(op("write", range="A1:B1", values=[[None, 81]]))
+        reviewed = cli.target(http, proposal)
+        # The ticket pins the observation as a fixed-length digest, and the
+        # retained cells hold only what diff/rich/pre-send decisions read:
+        # equal effective values, notes, rules and formats are not kept,
+        # and rich runs collapse to presence markers.
+        self.assertEqual(len(reviewed.ticket.observed), 32)
+        first = reviewed.previous[(0, 0, 0)]
+        self.assertEqual(set(first), {"userEnteredValue", "textFormatRuns", "chipRuns"})
+        self.assertIs(first["textFormatRuns"], True)
+        self.assertIs(first["chipRuns"], True)
+        second = reviewed.previous[(0, 0, 1)]
+        self.assertEqual(second["effectiveValue"], {"numberValue": 3})
+        self.assertEqual(len(reviewed.batch.rich), 2)
+        self.assertTrue(any("旧" in r.text for r in reviewed.ticket.render_model))
+        # A change confined to a dropped field still breaks the digest, so
+        # nothing is sent; the same holds for a retained value change.
+        for changed in (row(note="別メモ"), row(runs="別書式"), row(first="別")):
+            with self.subTest(changed=changed[0].get("note", changed[0]["textFormatRuns"])):
+                current[0] = changed
+                with self.assertRaises(ReviewError) as stopped:
+                    cli.apply_once(http, proposal, reviewed)
+                self.assertEqual(stopped.exception.reason, "observation_changed")
+                http.batch_update.assert_not_called()
+
     def test_removal_rows_filter_then_sort_in_display_order(self):
         proposal = plan(op("remove", axis="ROWS", start=2, count=2))
         batch = compile_changes(proposal, metadata())
@@ -196,6 +248,33 @@ class SheetsWriteAuditTest(unittest.TestCase):
                     reviewed = cli.target(http, selected, backup=True)
                 self.assertEqual(reviewed.ticket.backups[0][0], collision + "_2")
 
+    def test_pivot_metrics_are_formatted_without_raw_json(self):
+        proposal = ChangePlan(SID, "集計", {"明細": 0}, [
+            op("add", "部門別", rows=20, cols=10),
+            op("pivot", "部門別", source="明細", area="A1:G10", groups=["A"], metrics=[
+                ["SUM", "B", "合計額"],
+                ["AVERAGE", "C", "平均額"],
+                ["COUNT", "D", "数値数"],
+                ["COUNTA", "E", "件数"],
+                ["MIN", "F", "最小額"],
+                ["MAX", "G", "最大額"],
+            ]),
+        ])
+        text = proposal.summary()
+        self.assertNotIn("[[\"", text)
+        for expected in (
+            "合計額（B列の合計）",
+            "平均額（C列の平均）",
+            "数値数（D列の数値の個数）",
+            "件数（E列の空白以外の個数）",
+            "最小額（F列の最小値）",
+            "最大額（G列の最大値）",
+        ):
+            self.assertIn(expected, text)
+        self.assertEqual(changes.describe_options({"metrics": [["BAD", "B", "x"]]}),
+                         '集計項目 [["BAD", "B", "x"]]')
+        self.assertEqual(changes.describe_options({"metrics": []}), "集計項目 []")
+
     def test_write_confirmation_helpers_preserve_messages(self):
         proposal = plan(ADD)
         reviewed = cli.target(Mock(fetch_sheet_metadata=Mock(return_value=metadata())), proposal)
@@ -207,6 +286,10 @@ class SheetsWriteAuditTest(unittest.TestCase):
         self.assertEqual(cli.backup_available(offline, True), False)
         self.assertEqual(cli.backup_available(offline, False), False)
         self.assertEqual(cli.review_notice(offline, None, None, None),
+                         "プレビューのみ（変更前の値は未取得）．")
+        offline_waiting = sheet_review.ReviewSelection(proposal, cli.approval_groups(proposal), [True])
+        self.assertTrue(offline_waiting.waiting())
+        self.assertEqual(cli.review_notice(offline_waiting, None, None, None),
                          "プレビューのみ（変更前の値は未取得）．")
         current = sheet_review.ReviewSelection(proposal, cli.approval_groups(proposal), [True])
         caption = cli.group_caption(proposal, current, [0], 0, True, set())
@@ -474,6 +557,38 @@ class SheetsWriteAuditTest(unittest.TestCase):
         self.assertEqual([kind for _text, kind in captions], ["rejected", "danger"])
         self.assertTrue(captions[0][0].startswith("【却下済み】変更 1．入力・明細"))
         self.assertTrue(captions[1][0].startswith("【削除・消去】変更 2．集計・別表"))
+
+    def test_duplicate_append_gate_defaults_off_and_texts(self):
+        import time as _time
+        from datetime import datetime
+        from types import SimpleNamespace
+
+        proposal = SimpleNamespace(changes=[{"op": "append"}, {"op": "write"}])
+        groups = [[0], [1]]
+        append_groups = cli.duplicate_append_groups(proposal, groups)
+        self.assertEqual(append_groups, (0,))
+        selected = (True, True)
+        # Default (not permitted): every append group is forced off, others stay.
+        gated = cli.gated_picks(selected, append_groups, False)
+        for index, group in enumerate(groups):
+            if index in append_groups:
+                self.assertFalse(gated[index])
+            else:
+                self.assertTrue(gated[index])
+        # Permitted: the person's selection stands as chosen.
+        self.assertEqual(cli.gated_picks(selected, append_groups, True), selected)
+        created = 1767225600  # fixed epoch for the date rendering below
+        date = datetime.fromtimestamp(created).strftime("%Y-%m-%d")
+        self.assertEqual(cli.duplicate_append_text("applied", created),
+                         f"前回（{date}）と同じ内容の追記です")
+        self.assertEqual(cli.duplicate_append_text("applied"), "前回と同じ内容の追記です")
+        self.assertEqual(cli.duplicate_append_text("unknown", created),
+                         "前回と同じ内容の追記ですが，結果が不明です")
+        self.assertEqual(cli.duplicate_append_text("none", created), "")
+        self.assertIn(date, cli.duplicate_append_tooltip("applied", created))
+        self.assertIn("管理画面", cli.duplicate_append_tooltip("unknown", created, "att-x"))
+        self.assertEqual(cli.append_date_text(0), "")
+        self.assertTrue(cli.append_date_text(_time.time()))
 
     def test_picker_sash_minimum(self):
         # 29px checkbox + 80px reject button + 160px heading + 6px scrollbar + 18px settling.
@@ -1009,6 +1124,88 @@ class SheetsReviewGuiTest(unittest.TestCase):
         _shell, _session, code = self._run_review(
             script, target=lambda *_a, **_k: reviewed, session=session, with_shell=True)
         self.assertEqual(code, 1)
+
+    def test_offline_preview_omits_future_permissions_and_uses_named_bold_font(self):
+        import tkinter as tk
+        from tkinter import font as tkfont, ttk
+        from spsheet_core import review_style as ui, task_shell
+        from tk_support import pump, tk_root, widgets
+
+        proposal = ChangePlan(SID, "プレビュー", {"明細": 0}, [
+            op("add", "部門別", rows=10, cols=5),
+        ])
+        tk_root().destroy()
+        shell = task_shell.TaskReviewShell()
+        seen = {}
+
+        def script():
+            root = shell.root
+            pump(root, 3)
+            seen["perm_buttons"] = [
+                w for w in widgets(root)
+                if isinstance(w, ttk.Button) and "次回以降の設定" in str(w.cget("text"))
+            ]
+            details = next(w for w in widgets(root) if isinstance(w, tk.Text))
+            heading_font = str(details.tag_cget("heading", "font"))
+            seen["heading_font"] = heading_font
+            seen["heading_family"] = tkfont.nametofont(heading_font, root).actual("family")
+            seen["default_family"] = ui.font_family(root)
+            seen["status_texts"] = [
+                str(w.cget("text")) for w in widgets(root) if isinstance(w, ttk.Label)
+            ]
+            next(
+                w for w in widgets(root) if isinstance(w, ttk.Button) and w.cget("text") == "閉じる"
+            ).invoke()
+
+        shell.root.after(20, script)
+        try:
+            code = cli.review_details(proposal, None, shell=shell, session=None)
+        finally:
+            shell.destroy()
+        self.assertEqual(code, 0)
+        self.assertEqual(seen["perm_buttons"], [])
+        self.assertEqual(seen["heading_font"], ui.BOLD_FONT)
+        self.assertEqual(seen["heading_family"], seen["default_family"])
+        self.assertIn("プレビューのみ（変更前の値は未取得）．", seen["status_texts"])
+        self.assertNotIn("現在の値を取得中…", seen["status_texts"])
+
+    def test_confirm_impacts_returns_exact_ticket_and_keeps_footer_reachable(self):
+        import tkinter as tk
+        from types import SimpleNamespace
+        from spsheet_core import review_style as ui
+        from tk_support import find_button, pump, tk_root, widgets
+
+        root = tk_root()
+        self.addCleanup(lambda: root.destroy() if root.winfo_exists() else None)
+        ui.configure(root)
+        root.deiconify()
+        ticket = SimpleNamespace(impacts=("グラフ \"明細\"!A1:C5", "結合範囲 \"明細\"!A1:B2"))
+
+        def drive(action, result_holder):
+            def step():
+                dialog = next(w for w in root.winfo_children() if isinstance(w, tk.Toplevel))
+                pump(dialog, 4)
+                body = next(w for w in widgets(dialog) if isinstance(w, tk.Text))
+                self.assertEqual(str(body.cget("relief")), "flat")
+                self.assertEqual(str(body.cget("highlightbackground")), ui.LINE)
+                for label in ("戻る", "影響を承認して適用"):
+                    btn = find_button(dialog, label)
+                    self.assertEqual(ui.control_clip_issues(dialog, btn), (), label)
+                dialog.geometry("{}x{}".format(*dialog.minsize()))
+                pump(dialog, 4)
+                for label in ("戻る", "影響を承認して適用"):
+                    btn = find_button(dialog, label)
+                    self.assertEqual(ui.control_clip_issues(dialog, btn), (), label)
+                find_button(dialog, action).invoke()
+
+            root.after(20, step)
+            result_holder.append(cli.confirm_impacts(root, ticket, SID, "合成データ"))
+
+        cancelled, accepted = [], []
+        drive("戻る", cancelled)
+        drive("影響を承認して適用", accepted)
+        self.assertIsNone(cancelled[0])
+        self.assertIs(accepted[0], ticket)
 
 
 if __name__ == "__main__":

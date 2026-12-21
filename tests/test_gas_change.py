@@ -1012,7 +1012,7 @@ class GasChangeTest(OfflineProject):
         proposal = write.load_plan(path)
         with patch.object(gas, "review", side_effect=lambda change, on_export, _on_failure=None: on_export(change.compose({1}), 1)):
             code, message = server.dispatch(text_request({"write": asdict(proposal), "review": True,
-                                                          "project": self.project.name}))
+                                                          "project": self.project.name, "file": None}))
         self.assertEqual(code, 0, message)
         self.assertIn("候補", message)
         self.assertIn(b"return 1;", self.original("lib/Util.gs"))

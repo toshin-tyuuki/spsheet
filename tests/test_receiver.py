@@ -101,7 +101,8 @@ class ReceiverTest(unittest.TestCase):
         proposal.save(Path("manual.json"))
         with patch.object(receiver, "submit", return_value=0) as submit:
             self.assertEqual(write.main(["apply", "manual.json"]), 0)
-            submit.assert_called_once_with({"write": asdict(proposal), "review": True, "project": None})
+            submit.assert_called_once_with({"write": asdict(proposal), "review": True, "project": None,
+                                            "file": None})
         with patch.object(access.protection, "warning", return_value="blocked"), patch.object(
                 receiver.socket, "create_connection") as connect:
             self.assertEqual(write.send(proposal), 1)
@@ -125,9 +126,11 @@ class ReceiverTest(unittest.TestCase):
 
     def test_revalidate(self):
         for request in ({"read": "structure", "args": self.args[2:] + ["--output", "x.json"]},
-                        {"write": {}, "review": False, "project": None},
-                        {"write": asdict(plan(ADD)), "review": 0, "project": None},
-                        {"write": asdict(plan(ADD)), "review": False, "project": "../bad"}):
+                        {"write": {}, "review": False, "project": None, "file": None},
+                        {"write": asdict(plan(ADD)), "review": 0, "project": None, "file": None},
+                        {"write": asdict(plan(ADD)), "review": False, "project": "../bad", "file": None},
+                        {"write": asdict(plan(ADD)), "review": False, "project": "demo", "file": "../x.json"},
+                        {"write": asdict(plan(ADD)), "review": False, "project": None, "file": "x.json"}):
             with self.assertRaises(ValueError):
                 server.dispatch(request)
         self.auth.assert_not_called()
@@ -135,8 +138,9 @@ class ReceiverTest(unittest.TestCase):
     def test_retry_is_never_forwarded(self):
         # The session key is readable by the sender, so a forwarded retry cannot prove a human asked.
         proposal = plan(ADD)
-        for payload in ({"write": asdict(proposal), "review": True, "project": None, "retry": True},
-                        text_request({"write": asdict(proposal), "review": True, "project": None, "retry": True})):
+        for payload in ({"write": asdict(proposal), "review": True, "project": None, "file": None, "retry": True},
+                        text_request({"write": asdict(proposal), "review": True, "project": None, "file": None,
+                                      "retry": True})):
             with patch.object(server.cli, "execute_local") as execute, self.assertRaises(ValueError):
                 server.dispatch(payload)
             execute.assert_not_called()
@@ -149,7 +153,7 @@ class ReceiverTest(unittest.TestCase):
 
     def test_other_versions_are_refused_before_execution(self):
         ref = "R-" + "0" * 32
-        payload = {"write": asdict(plan(ADD)), "review": True, "project": "demo"}
+        payload = {"write": asdict(plan(ADD)), "review": True, "project": "demo", "file": None}
         old = [{"schema": schema, "request_ref": ref, "payload": payload}
                for schema in ("spsheet.result/3", "spsheet.result/1")]
         old += [payload, {"read": "structure", "args": [SID, "--project", "demo"]}]  # display-format senders
@@ -207,7 +211,7 @@ class ReceiverTest(unittest.TestCase):
 
     def test_dispatch_projects_the_directly_returned_applied_result(self):
         ref = "R-" + "a" * 32
-        payload = {"write": asdict(plan(ADD)), "review": True, "project": "demo"}
+        payload = {"write": asdict(plan(ADD)), "review": True, "project": "demo", "file": None}
 
         with patch.object(server.cli, "execute_local",
                           return_value=outcome.Outcome("applied", "合成")) as execute, \
@@ -221,7 +225,7 @@ class ReceiverTest(unittest.TestCase):
 
     def test_dispatch_unsettled_failure_is_unknown_not_applied(self):
         ref = "R-" + "f" * 32
-        payload = {"write": asdict(plan(ADD)), "review": True, "project": "demo"}
+        payload = {"write": asdict(plan(ADD)), "review": True, "project": "demo", "file": None}
 
         def fail_before_settling(*_args, **_kwargs):
             outcome.Outcome("applied", "合成")
@@ -239,7 +243,7 @@ class ReceiverTest(unittest.TestCase):
 
     def test_dispatch_propagates_stop_before_confirmed_result(self):
         ref = "R-" + "c" * 32
-        payload = {"write": asdict(plan(ADD)), "review": True, "project": "demo"}
+        payload = {"write": asdict(plan(ADD)), "review": True, "project": "demo", "file": None}
         for failure in (SystemExit(2), KeyboardInterrupt()):
             with self.subTest(failure=type(failure).__name__), \
                     patch.object(server.cli, "execute_local", side_effect=failure), \
@@ -250,7 +254,7 @@ class ReceiverTest(unittest.TestCase):
 
     def test_dispatch_ignores_and_records_malformed_feedback_without_losing_result(self):
         ref = "R-" + "b" * 32
-        payload = {"write": asdict(plan(ADD)), "review": True, "project": "demo"}
+        payload = {"write": asdict(plan(ADD)), "review": True, "project": "demo", "file": None}
 
         def return_with_bad_feedback(*_args, **_kwargs):
             from spsheet_core import feedback
@@ -268,7 +272,7 @@ class ReceiverTest(unittest.TestCase):
 
     def test_dispatch_attaches_valid_feedback_without_recording_error(self):
         ref = "R-" + "d" * 32
-        payload = {"write": asdict(plan(ADD)), "review": True, "project": "demo"}
+        payload = {"write": asdict(plan(ADD)), "review": True, "project": "demo", "file": None}
         message = [{"target": 0, "text": "次はD列を確認"}]
 
         def return_with_feedback(*_args, **_kwargs):
@@ -301,8 +305,8 @@ def private_review(args, **_):
     return {"ok": False, "status": "保存のみ"}
 execution._review_cells = private_review
 execution.structure.extract = lambda *args, **kwargs: ('{}', 0)
-def process(store, proposal, writer, *, require_review, project, retry=False, new_append_after=None):
-    assert not retry and new_append_after is None
+def process(store, proposal, writer, *, require_review, project, retry=False):
+    assert not retry
     assert require_review and project == 'demo'
     print('private-debug', flush=True)
     from spsheet_core.outcome import Outcome

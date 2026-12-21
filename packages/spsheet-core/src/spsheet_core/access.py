@@ -130,6 +130,13 @@ PRE_SEND_RETENTION_SECONDS = 90 * 24 * 60 * 60
 PRE_SEND_MAX_BYTES = 1_000_000
 
 
+def proposal_location(project, file):
+    """Validate a proposal's (project, file name in its changes/); no path separators or links."""
+    if not isinstance(file, str) or not file.endswith(".json"):
+        raise ValueError("提案ファイルの名前を確認してください．")
+    return projects.project_name(project), projects.component(file)
+
+
 class UnsupportedHistory(sqlite3.DatabaseError):
     pass
 
@@ -222,6 +229,10 @@ class Store:
                     # schema. Only missing tables are created; rows stay intact.
                     # (Fresh files got them from _create_schema already.)
                     self._ensure_auxiliary_tables()
+                    # Opening the DB is the natural cleanup point for expired
+                    # or settled pre-send values, which would otherwise sit
+                    # in the file until the next recorded send.
+                    self._purge_pre_send_values(int(time.time()))
         except BaseException:
             self.db.close()
             raise
@@ -260,6 +271,9 @@ class Store:
         """CREATE TABLE write_attempt_pre_values (
             attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id), book TEXT NOT NULL,
             captured INTEGER NOT NULL, payload TEXT NOT NULL)""",
+        """CREATE TABLE attempt_proposals (
+            attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id),
+            project TEXT NOT NULL, file TEXT NOT NULL)""",
     )
 
     def _ensure_auxiliary_tables(self):
@@ -340,7 +354,16 @@ class Store:
         row = self.db.execute(
             "SELECT captured,payload FROM write_attempt_pre_values WHERE attempt_id=?",
             (attempt_id,)).fetchone()
-        if not row or row[0] < int(time.time()) - PRE_SEND_RETENTION_SECONDS:
+        if not row:
+            return None
+        if row[0] < int(time.time()) - PRE_SEND_RETENTION_SECONDS:
+            # Expired rows are deleted on sight, not left for the next record.
+            try:
+                with nullcontext() if self.db.in_transaction else self.db:
+                    self.db.execute(
+                        "DELETE FROM write_attempt_pre_values WHERE attempt_id=?", (attempt_id,))
+            except sqlite3.Error:
+                pass
             return None
         try:
             payload = json.loads(row[1])
@@ -596,7 +619,10 @@ class Store:
             book, base, **{key: draft[key] for key in self.DRAFT_VALUES if key in draft})
 
     def create_attempt(self, book, action, *, request_ref=None, proposal_ref=None,
-                       state="PREPARED", selected_count=0, unselected_count=0, in_transaction=False):
+                       state="PREPARED", selected_count=0, unselected_count=0, in_transaction=False,
+                       proposal_file=None):
+        if proposal_file is not None:
+            proposal_file = proposal_location(*proposal_file)
         if action not in {"read", "write", "gas", "release", "sheets_write", "pivot_create"} or state not in ATTEMPT_STATES:
             raise ValueError("依頼の種類を確認してください．")
         if request_ref is not None and (not isinstance(request_ref, str) or not re.fullmatch(r"R-[0-9a-f]{32}", request_ref)):
@@ -610,7 +636,14 @@ class Store:
                   int(selected_count), int(unselected_count), "", "")
         with nullcontext() if in_transaction else self.db:
             self.db.execute("INSERT INTO attempts VALUES(?,?,?,?,?,?,?,?,?,?,?)", values)
+            if proposal_file is not None:
+                self.db.execute("INSERT INTO attempt_proposals VALUES(?,?,?)", (attempt_id, *proposal_file))
         return attempt_id
+
+    def attempt_proposal(self, attempt_id):
+        """(project, file name) of the proposal recorded with the attempt, or None."""
+        return self.db.execute("SELECT project,file FROM attempt_proposals WHERE attempt_id=?",
+                               (attempt_id,)).fetchone()
 
     def transition_attempt(self, attempt_id, expected, state, *, effect=None, resolution=None):
         if state not in ATTEMPT_STATES or effect not in (None, *ATTEMPT_EFFECTS) or resolution not in (None, *ATTEMPT_RESOLUTIONS):

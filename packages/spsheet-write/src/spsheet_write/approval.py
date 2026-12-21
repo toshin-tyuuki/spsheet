@@ -10,14 +10,23 @@ from .changes import (ReviewError, ReviewRow, canonical, review_rows, compile_ch
 
 
 def observation(reviewed):
+    """Fixed-length pin of the reviewed state.
+
+    Snapshots carry a digest over the raw fetched cells, computed before
+    retention projection, so comparing tickets never re-serializes the
+    retained cells. The fallback covers hand-built reviews in tests.
+    """
+    digest = getattr(reviewed, "observed_digest", b"")
+    if digest:
+        return digest
     previous = reviewed.previous
     cells = None if previous is None else [([*key], value) for key, value in sorted(previous.items())]
-    return canonical([reviewed.title, reviewed.meta, cells, reviewed.removed])
+    return hashlib.sha256(canonical([reviewed.title, reviewed.meta, cells, reviewed.removed])).digest()
 
 
 @dataclass(frozen=True)
 class ReviewTicket:
-    """Compare frozen values directly; no secondary, independently mutable fingerprint."""
+    """Compare frozen values directly; ``observed`` is a SHA-256 digest."""
     proposal_ref: str
     proposed_count: int
     ordered_op_ids: tuple[int, ...]
@@ -38,10 +47,19 @@ class Approved:
     ticket: ReviewTicket
     origin: str
     impact_ticket: ReviewTicket | None = None
+    # (prior_attempt_id, semantic_key) recorded by the confirmation screen for
+    # one deliberate identical re-append; automatic approval can never carry it.
+    append_permission: tuple[str, str] | None = None
 
     def __post_init__(self):
         if self.ticket.impacts and (self.origin != "human" or self.impact_ticket is not self.ticket):
             raise ReviewError("現在の削除対象と影響先への追加承認が必要です．", reason="manual_review_required")
+        if self.append_permission is not None and (
+                self.origin != "human"
+                or not isinstance(self.append_permission, tuple)
+                or len(self.append_permission) != 2
+                or not all(isinstance(item, str) and item for item in self.append_permission)):
+            raise ReviewError("同じ内容の追記の許可は確認画面でのみ付けられます．", reason="manual_review_required")
 
 
 def backup_sources(plan, unchanged=()):
@@ -157,12 +175,12 @@ def issue(plan, reviewed, *, backup=False, previous_ticket=None):
                         observed, tuple(render), warnings, payload, allocations, impacts, stamp, backups)
 
 
-def approve(ticket, origin="human", *, impact_ticket=None):
+def approve(ticket, origin="human", *, impact_ticket=None, append_permission=None):
     if ticket.backups and origin != "human":
         raise ReviewError("追加したバックアップには人の確認が必要です．", reason="manual_review_required")
     if origin not in ("human", "policy"):
         raise ValueError("承認元を確認してください．")
-    return Approved(ticket, origin, impact_ticket)
+    return Approved(ticket, origin, impact_ticket, append_permission)
 
 
 def _reviewed_for_validation(plan, reviewed, ticket):

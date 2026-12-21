@@ -12,7 +12,7 @@ from urllib.parse import quote_plus
 from spsheet_core import ID, MAX_COLUMN, cell, column_number, json_bytes, parse_cell, projects, quote_sheet
 from spsheet_core.google import is_splittable_grid_error, metadata_sheets
 from . import formatting
-from .plan import LOCAL_TAB_CELLS, Pivot, ReviewError, check, integer, label
+from .plan import FUNCTIONS, LOCAL_TAB_CELLS, Pivot, ReviewError, check, integer, label
 
 
 class SendRejected(Exception):
@@ -150,13 +150,26 @@ LABELS = {
 }
 
 
+def _describe_metrics(metrics):
+    if not (isinstance(metrics, list) and metrics and all(
+        isinstance(m, list) and len(m) == 3 and isinstance(m[0], str)
+        and m[0] in FUNCTIONS and isinstance(m[1], str) and isinstance(m[2], str)
+        for m in metrics
+    )):
+        return show(metrics)
+    return "，".join(f"{name}（{col}列の{FUNCTIONS[op]}）" for op, col, name in metrics)
+
+
 def describe_options(options):
     style_options = options.pop("style", {})
     check(isinstance(style_options, dict) and set(style_options) <= formatting.STYLE_KEYS,
           "style の項目を確認してください．折り返しは wrap で指定します．")
     options.update(style_options)
-    return "　".join(f"{LABELS[key]} {show(value)}" for key, value in options.items()
-                    if key not in ("axis", "start", "count"))
+    return "　".join(
+        f"{LABELS[key]} {_describe_metrics(value) if key == 'metrics' else show(value)}"
+        for key, value in options.items()
+        if key not in ("axis", "start", "count")
+    )
 
 
 def insertion_position(position, order, tabs, names):
@@ -1072,6 +1085,59 @@ class Reviewed(NamedTuple):
     removed: tuple = ()
     ticket: Any = None
     impacts: tuple = ()
+    # Fixed-length digest over the raw fetched cells (before retention
+    # projection), the catalog and the removal summary. Approval compares
+    # this instead of serializing the retained cells again.
+    observed_digest: bytes = b""
+
+
+def _kept_cell(value, kinds, removal=False):
+    """Fields of one fetched cell worth retaining for the ranges that read it.
+
+    ``kinds`` holds the range kinds covering the cell's block ("write", an
+    observation op, None for a check-only range, or "remove"). Sort previews
+    dump the remaining fields, so their bounded ranges keep the raw cell.
+    Elsewhere only the entered/effective values, the format or rule a
+    preview diffs against, and presence markers for rich runs and generated
+    tables are retained; the raw digest in snapshot still binds the rest.
+    """
+    if "sort" in kinds:
+        return value
+    kept = {}
+    if "userEnteredValue" in value:
+        kept["userEnteredValue"] = value["userEnteredValue"]
+    effective = value.get("effectiveValue")
+    if effective is not None and effective != value.get("userEnteredValue"):
+        kept["effectiveValue"] = effective
+    if removal and "note" in value:
+        kept["note"] = value["note"]
+    if "format" in kinds and "userEnteredFormat" in value:
+        kept["userEnteredFormat"] = value["userEnteredFormat"]
+    if "validation" in kinds and "dataValidation" in value:
+        kept["dataValidation"] = value["dataValidation"]
+    if "write" in kinds:
+        for name in ("textFormatRuns", "chipRuns"):
+            if value.get(name):
+                kept[name] = True
+        for name in ("pivotTable", "dataSourceTable"):
+            if name in value:
+                kept[name] = True
+    return kept
+
+
+def _store_cell(previous, key, kept):
+    """Merge one projection into the snapshot, never downgrading a kept field."""
+    existing = previous.get(key)
+    if existing is None:
+        if kept:
+            previous[key] = kept
+        return
+    merged = dict(existing)
+    for name, item in kept.items():
+        if item is True and merged.get(name) not in (None, True):
+            continue
+        merged[name] = item
+    previous[key] = merged
 
 
 RANGE_CELLS = 50_000
@@ -1167,7 +1233,8 @@ def snapshot(http, plan, *, allocations=None):
     previous = {}
     # (tab, A1, (first row, first column) as 0-based, cell count, removal number or None)
     ranges = []
-    def bands(name, top, left, bottom, right, number, original=None):
+    block_kinds = {}
+    def bands(name, top, left, bottom, right, number, original=None, kind=None):
         width = right - left + 1
         step = max(1, RANGE_CELLS // width)
         for first in range(top, bottom + 1, step):
@@ -1175,16 +1242,17 @@ def snapshot(http, plan, *, allocations=None):
             a1 = original if original and first == top and last == bottom else (
                 cell(first, left) + ":" + cell(last, right))
             ranges.append((name, a1, (first - 1, left - 1), (last - first + 1) * width, number, width))
+            block_kinds.setdefault((plan.tabs[name], first - 1, left - 1), set()).add(kind)
 
     for _, name, grid, _, a1 in batch.writes:
         if name in plan.tabs:
             bands(name, grid["startRowIndex"] + 1, grid["startColumnIndex"] + 1,
-                  grid["endRowIndex"], grid["endColumnIndex"], None, a1)
+                  grid["endRowIndex"], grid["endColumnIndex"], None, a1, "write")
     for _, name, grid, item in batch.observations:
         bands(name, grid["startRowIndex"] + 1, grid["startColumnIndex"] + 1,
-              grid["endRowIndex"], grid["endColumnIndex"], None, item["range"])
+              grid["endRowIndex"], grid["endColumnIndex"], None, item["range"], item.get("op"))
     for number, name, size, item in batch.removals:
-        bands(name, *removal_bounds(size, item), number)
+        bands(name, *removal_bounds(size, item), number, kind="remove")
     removed = {number: [0, {}] for number, *_ in batch.removals}
     dimensions = {number: (("rowMetadata", "columnMetadata") if item["op"] == "delete" else
                            ("rowMetadata",) if item["axis"] == "ROWS" else ("columnMetadata",))
@@ -1201,6 +1269,7 @@ def snapshot(http, plan, *, allocations=None):
             fields.append("dataValidation")
     if {"format", "sort"} & kinds:
         fields.append("userEnteredFormat")
+    block_digests = []
     start = 0
     while start < len(ranges):
         end, cells, query_bytes = start, 0, 0
@@ -1249,7 +1318,8 @@ def snapshot(http, plan, *, allocations=None):
                 check(all(type(v) is int for v in origin) and isinstance(block.get("rowData", []), list)
                       and len(block.get("rowData", [])) <= height,
                       "対象範囲外の行が返されました．変更は適用しません．", "target_changed")
-                digest = hashlib.sha256() if number is not None else None
+                digest = hashlib.sha256()
+                cell_kinds = block_kinds.get((gid, origin[0], origin[1]), set())
                 for y, row in enumerate(block.get("rowData", []), origin[0]):
                     check(isinstance(row.get("values", []), list) and len(row.get("values", [])) <= width,
                           "対象範囲外の列が返されました．変更は適用しません．", "target_changed")
@@ -1257,6 +1327,7 @@ def snapshot(http, plan, *, allocations=None):
                         check(isinstance(value, dict), "対象セルの内容を確認できません．変更は適用しません．", "target_changed")
                         if not value:
                             continue
+                        digest.update(canonical([y, x, value]) + b"\n")
                         if number is not None and "dataSourceTable" in value:
                             raise ReviewError("データソース表の影響を確認できません．", reason="manual_review_required")
                         if number is not None and "pivotTable" in value:
@@ -1270,20 +1341,25 @@ def snapshot(http, plan, *, allocations=None):
                                   "入力規則の種類を確認できません．", "manual_review_required")
                             _impact(impacts, number, f"入力規則 {cell(y+1, x+1)}（{show(condition['type'])}）を削除")
                         if number is None:
-                            previous[gid, y, x] = value
+                            _store_cell(previous, (gid, y, x), _kept_cell(value, cell_kinds))
                             continue
-                        digest.update(canonical([y, x, value]) + b"\n")
                         removed[number][0] += 1
                         if removed[number][0] <= SHOWN_REMOVED:
                             # Only these cells are kept for display; the digest covers the rest.
-                            previous[gid, y, x] = value
-                if digest is not None:
+                            _store_cell(previous, (gid, y, x), _kept_cell(value, cell_kinds, removal=True))
+                block_digests.append((gid, origin, height, width, digest.hexdigest()))
+                if number is not None:
                     removed[number][1][origin] = digest.hexdigest()
     omit_unchanged(plan, batch, previous)
     summary = tuple((number, count, hashlib.sha256("\n".join(
         f"{row},{col}:{value}" for (row, col), value in sorted(parts.items())).encode()).hexdigest())
         for number, (count, parts) in sorted(removed.items()))
-    return Reviewed(meta["properties"]["title"], meta, previous, batch, summary, impacts=tuple(impacts))
+    observed = hashlib.sha256()
+    observed.update(canonical([meta["properties"]["title"], meta, summary]) + b"\n")
+    for gid, origin, height, width, value in sorted(block_digests):
+        observed.update(canonical([gid, origin, height, width, value]) + b"\n")
+    return Reviewed(meta["properties"]["title"], meta, previous, batch, summary,
+                    impacts=tuple(impacts), observed_digest=observed.digest())
 
 
 def _bounds(a, size):

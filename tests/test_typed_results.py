@@ -611,8 +611,8 @@ else:
         for payload in (
             {"read": "structure", "args": [SID, "--project", "missing-project"]},
             {"read": "structure", "args": [SID, "--project", "demo", "--output", "x.json"]},
-            {"write": {}, "review": False, "project": "demo"},
-            {"write": {"spreadsheet_id": SID}, "review": "no", "project": "demo"},
+            {"write": {}, "review": False, "project": "demo", "file": None},
+            {"write": {"spreadsheet_id": SID}, "review": "no", "project": "demo", "file": None},
         ):
             with self.subTest(payload=payload):
                 with self.loopback() as seen:

@@ -37,7 +37,7 @@ def dispatch(request):
         raise ValueError
     ref, payload, text = request["request_ref"], request["payload"], request.get("text", False)
     if (request["schema"] != outcome.SCHEMA or type(text) is not bool or type(payload) is not dict
-            or payload.keys() not in ({"read", "args"}, {"write", "review", "project"})):
+            or payload.keys() not in ({"read", "args"}, {"write", "review", "project", "file"})):
         raise ValueError
     command = "read" if "read" in payload else "write"
     outcome.Outcome("invalid").project(command, ref)  # Validate before executing.
@@ -77,12 +77,16 @@ def _execute(payload, report):
         project = payload["project"]
         if project is not None:
             projects.project_name(project)
+        file = payload["file"]
+        if file is not None:
+            access.proposal_location(project, file)
         if type(payload["review"]) is not bool:
             raise ValueError
         proposal = changes.plan_from_obj(payload["write"])
     except (ValueError, TypeError, RecursionError, KeyError, OSError) as exc:
         raise _InvalidRequest from exc
-    return cli.execute_local(proposal, require_review=payload["review"], project=project, report=collect)
+    return cli.execute_local(proposal, require_review=payload["review"], project=project, report=collect,
+                             file=file)
 
 
 def handle(sock, key):

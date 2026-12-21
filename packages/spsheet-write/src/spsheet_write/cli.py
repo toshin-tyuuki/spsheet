@@ -151,10 +151,10 @@ def warning_banner(ticket, batch):
 def review_notice(current, http, batch, ticket):
     if current.problem:
         return "確認できません：" + current.problem + "　選択を見直してください．"
-    if current.waiting():
-        return "現在の値を取得中…"
     if http is None:
         return "プレビューのみ（変更前の値は未取得）．"
+    if current.waiting():
+        return "現在の値を取得中…"
     if ticket is None:
         return "適用する変更を選んでください．"
     if not batch.requests:
@@ -352,9 +352,60 @@ def footer_state(*, choosable, selected_count, group_count, shown, ticket, batch
     }
 
 
-def group_captions(plan, current, groups, dangers, rejected_groups):
+def duplicate_append_groups(plan, groups):
+    """Approval-group indices that contain an append operation."""
+    return tuple(index for index, group in enumerate(groups)
+                 if any(plan.changes[i]["op"] == "append" for i in group))
+
+
+def gated_picks(selected, append_groups, allow_append):
+    """Selection with duplicate append groups forced off until permitted."""
+    blocked = set(append_groups)
+    return tuple(bool(on) and (allow_append or index not in blocked)
+                 for index, on in enumerate(selected))
+
+
+def append_date_text(created):
+    if type(created) not in (int, float) or not created:
+        return ""
+    from datetime import datetime
+    return datetime.fromtimestamp(created).strftime("%Y-%m-%d")
+
+
+def duplicate_append_text(state, created=None):
+    """Always-visible one-line duplicate-append notice for a picker row."""
+    date = append_date_text(created)
+    if state == "applied":
+        return f"前回（{date}）と同じ内容の追記です" if date else "前回と同じ内容の追記です"
+    if state == "unknown":
+        return "前回と同じ内容の追記ですが，結果が不明です"
+    return ""
+
+
+def duplicate_append_tooltip(state, created=None, latest_attempt_id=None):
+    """Detailed duplicate-append match shown only in a tooltip."""
+    date = append_date_text(created)
+    if state == "applied":
+        text = "過去に適用済みの追記と同じ内容です．"
+        if date:
+            text += f"前回の適用は{date}です．"
+        return (text + "もう一度追記する場合は「同じ内容をもう一度追記する」に印を付け，"
+                "この追記を適用対象に選んでください．印は今回の適用だけに効きます．")
+    if state == "unknown":
+        text = "前回と同じ内容の追記ですが，直前の試行の結果が不明です．"
+        if latest_attempt_id:
+            text += f"最新の試行は{latest_attempt_id}です．"
+        return (text + "先に管理画面で結果を確かめて記録してください．"
+                "結果が分かるまでこの追記は適用できません．")
+    return ""
+
+
+def group_captions(plan, current, groups, dangers, rejected_groups,
+                   duplicate_groups=(), duplicate_state=None, duplicate_created=None):
     """Picker heading texts and style kinds ("rejected"/"danger"/"normal") per group."""
-    return [(group_caption(plan, current, group, index, danger, rejected_groups),
+    suffix = duplicate_append_text(duplicate_state, duplicate_created)
+    return [(group_caption(plan, current, group, index, danger, rejected_groups)
+             + (f"．{suffix}" if suffix and index in duplicate_groups else ""),
              "rejected" if index in rejected_groups else "danger" if danger else "normal")
             for index, (group, danger) in enumerate(zip(groups, dangers))]
 
@@ -428,14 +479,10 @@ def _new_task_review_shell():
 
 def confirm_impacts(root, ticket, spreadsheet_id, title=""):
     """Return only the exact ticket displayed in this one-time confirmation."""
-    import tkinter as tk
     from tkinter import ttk
-    from tkinter.scrolledtext import ScrolledText
     from spsheet_core import review_style as ui
 
-    dialog = tk.Toplevel(root)
-    dialog.transient(root)
-    dialog.title("削除の影響を追加確認")
+    dialog = ui.modal_dialog(root, title="削除の影響を追加確認")
     ui.fit_window(dialog, 760, 480, min_width=560, min_height=300)
     accepted = None
 
@@ -444,24 +491,31 @@ def confirm_impacts(root, ticket, spreadsheet_id, title=""):
         accepted = ticket
         dialog.destroy()
 
-    warning = ttk.Label(dialog, text=f"削除により次の構成物や参照範囲が変わるか，失われる可能性があります（{len(ticket.impacts)} 件）．",
-                        wraplength=680, style="DangerStrong.TLabel")
-    warning.pack(anchor="w", padx=12, pady=12)
-    ui.wrap_to(warning, dialog, 32)
-    footer = ttk.Frame(dialog)
-    footer.pack(side="bottom", fill="x", padx=12, pady=12)
-    back = ttk.Button(footer, text="戻る", command=dialog.destroy)
-    back.pack(side="left")
-    accept_btn = ttk.Button(footer, text="影響を承認して適用", style="Danger.TButton", command=accept)
-    accept_btn.pack(side="right")
-    ui.tooltip(accept_btn, "削除以外も含め，選択した変更全体を再照合して今回限り適用します．")
-    body = ScrolledText(dialog, wrap="char", height=12)
+    outer = ttk.Frame(dialog, padding=12)
+    outer.pack(fill="both", expand=True)
+    _footer, buttons = ui.button_row(outer, (
+        {"key": "back", "text": "戻る", "command": dialog.destroy, "pack": {"side": "left"}},
+        {"key": "accept", "text": "影響を承認して適用", "style": "Danger.TButton", "command": accept,
+         "pack": {"side": "right"}},
+    ), side="bottom", fill="x", pady=(10, 0))
+    ui.divider(outer, side="bottom", pady=(10, 0))
+    ui.tooltip(buttons["accept"], "削除以外も含め，選択した変更全体を再照合して今回限り適用します．")
+    warn_box = ttk.Frame(outer, style="Danger.TFrame", padding=(10, 8))
+    warn_box.pack(fill="x", pady=(0, 10))
+    warning = ttk.Label(
+        warn_box,
+        text=f"削除により次の構成物や参照範囲が変わるか，失われる可能性があります（{len(ticket.impacts)} 件）．",
+        wraplength=680, style="DangerStrong.TLabel",
+    )
+    warning.pack(anchor="w")
+    ui.wrap_to(warning, warn_box, 24)
+    text_frame = ttk.Frame(outer)
+    text_frame.pack(fill="both", expand=True)
+    body = ui.text_box(text_frame, readonly=True, mono=True, wrap="word", scroll="y", height=12)
     body.insert("1.0", f"スプレッドシート　{title}\n対象ID　{spreadsheet_id}\n\n" + "\n\n".join(ticket.impacts))
     body.configure(state="disabled")
-    body.pack(fill="both", expand=True, padx=12)
-    dialog.bind("<Escape>", lambda _: dialog.destroy())
-    dialog.grab_set()
-    back.focus_set()
+    body.pack(side="left", fill="both", expand=True)
+    ui.activate_modal(dialog, on_escape=lambda _: dialog.destroy(), focus=buttons["back"])
     root.wait_window(dialog)
     return accepted
 
@@ -483,6 +537,15 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
     defaults = default_choices(plan, groups)
     dangers = [not on for on in defaults]
     choosable = len(groups) > 1 or any(dangers)
+    duplicate_state = getattr(session, "duplicate_state", None) if session else None
+    if not isinstance(duplicate_state, str) or duplicate_state not in ("applied", "unknown"):
+        duplicate_state = None
+    duplicate_created = getattr(session, "duplicate_created", None) if session else None
+    append_groups = duplicate_append_groups(plan, groups) if duplicate_state else ()
+    if duplicate_state:
+        # Default off: the duplicate append stays out of the selection (and
+        # its picker row is disabled) until the person ticks the permit box.
+        defaults = list(gated_picks(defaults, append_groups, False))
     picks = [tk.BooleanVar(root, value=on) for on in defaults]
     current = ReviewSelection(plan, groups, defaults, analyses)
 
@@ -516,21 +579,26 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
     # Toggles sit in the always-visible bar above the footer; their panels
     # use the shared frame's capped options strip, so expanding one only
     # shrinks the body within that cap and closing it leaves no strip behind.
-    toggle_row = ttk.Frame(layout.toggles)
-    toggle_row.pack(fill="x", pady=(6, 0))
-    permission_panel = ttk.Frame(layout.options)
-    permission_panel.pack(fill="x")
     perm_visible = tk.BooleanVar(root, value=False)
     perm_summary = ""
     perm_notice = ""
-    perm_host = ttk.Frame(permission_panel)
+    toggle_row = permission_panel = perm_host = perm_toggle = None
+    if session is not None:
+        toggle_row = ttk.Frame(layout.toggles)
+        toggle_row.pack(fill="x", pady=(6, 0))
+        permission_panel = ttk.Frame(layout.options)
+        permission_panel.pack(fill="x")
+        perm_host = ttk.Frame(permission_panel)
 
     def refresh_permission_caption():
-        perm_toggle.configure(text=permission_toggle_text(
-            perm_visible.get(), perm_summary, perm_notice))
+        if perm_toggle is not None:
+            perm_toggle.configure(text=permission_toggle_text(
+                perm_visible.get(), perm_summary, perm_notice))
 
     def toggle_permissions():
         nonlocal perm_notice
+        if perm_host is None:
+            return
         # Opening or closing the panel acknowledges a one-time reset notice.
         perm_notice = ""
         if perm_visible.get():
@@ -549,10 +617,11 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         perm_notice = ""
         refresh_permission_caption()
 
-    perm_toggle = ttk.Button(toggle_row, text="＋ 次回以降の設定",
-                             command=toggle_permissions)
-    perm_toggle.pack(side="left")
-    ui.tooltip(perm_toggle, "適用成功後に保存します．選択を変えると「今回のみ」に戻ります．")
+    if session is not None:
+        perm_toggle = ttk.Button(toggle_row, text="＋ 次回以降の設定",
+                                 command=toggle_permissions)
+        perm_toggle.pack(side="left")
+        ui.tooltip(perm_toggle, "適用成功後に保存します．選択を変えると「今回のみ」に戻ります．")
 
     status = ttk.Label(frame, wraplength=820, style="Status.TLabel")
     status.pack(side="bottom", anchor="w", pady=(1, 2))
@@ -589,6 +658,35 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         ui.tooltip(backup_box, "タブの作成が禁止されているため使えません．" if backup_banned
                    else "選択した既存タブごとに変更前の非表示複製（_BACKUP_…）を作ります．この適用だけに含まれます．")
         controls.append(backup_box)
+    permit_var = tk.BooleanVar(root, value=False)
+    if session is not None and duplicate_state and append_groups:
+        if duplicate_state == "applied":
+            if not choosable:
+                permit_info = ttk.Label(warn_anchor, wraplength=760, style="WarnStrong.TLabel",
+                                        text=duplicate_append_text(duplicate_state, duplicate_created))
+                permit_info.pack(anchor="w")
+                ui.wrap_to(permit_info, warn_anchor, 24)
+            permit_box = ttk.Checkbutton(warn_anchor, text="同じ内容をもう一度追記する",
+                                         variable=permit_var, command=lambda: toggle_permit())
+            permit_box.pack(anchor="w")
+            ui.tooltip(permit_box, duplicate_append_tooltip(duplicate_state, duplicate_created))
+            controls.append(permit_box)
+        else:
+            latest_id = None
+            try:
+                from .engine import append_keys
+                keys = append_keys(plan)
+                if keys:
+                    latest = session.store.append_latest_attempt(plan.spreadsheet_id, keys[0])
+                    latest_id = latest[0] if latest else None
+            except Exception as exc:
+                access.record_error(exc)
+            permit_note = ttk.Label(
+                warn_anchor, wraplength=760, style="WarnStrong.TLabel",
+                text=duplicate_append_text(duplicate_state) + "．先に結果を確かめてください．")
+            permit_note.pack(anchor="w")
+            ui.wrap_to(permit_note, warn_anchor, 24)
+            ui.tooltip(permit_note, duplicate_append_tooltip(duplicate_state, duplicate_created, latest_id))
     rejected_groups = set()
     if choosable:
         picker = ttk.Frame(body)
@@ -636,13 +734,35 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         """Group names with live tab titles, refreshed once any read has seen them."""
         styles = {"rejected": "Hint.TLabel", "danger": "DangerStrong.TLabel", "normal": "TLabel"}
         for (_box, heading, _group, _danger), (text, kind) in zip(
-                boxes, group_captions(plan, current, groups, dangers, rejected_groups)):
+                boxes, group_captions(plan, current, groups, dangers, rejected_groups,
+                                      duplicate_groups=append_groups,
+                                      duplicate_state=duplicate_state,
+                                      duplicate_created=duplicate_created)):
             heading.configure(text=text, style=styles[kind])
+
+    def enforce_permit_gate():
+        """Keep duplicate append groups unselected and disabled until permitted."""
+        if not duplicate_state:
+            return
+        allow = duplicate_state == "applied" and permit_var.get()
+        for index in append_groups:
+            if not allow:
+                picks[index].set(False)
+            if index < len(boxes):
+                boxes[index][0].configure(state="normal" if allow else "disabled")
+
+    def toggle_permit():
+        if permit_var.get():
+            for index in append_groups:
+                picks[index].set(True)
+        enforce_permit_gate()
+        changed()
 
     captions()
     from spsheet_core.feedback import Feedback
     feedback = Feedback(layout.options, current.feedback_labels(), toggle_parent=toggle_row) if session else None
-    controls.append(perm_toggle)
+    if perm_toggle is not None:
+        controls.append(perm_toggle)
     if feedback is not None:
         controls.append(feedback.toggle)
     # One logical line per row, wrapped at the pane width: the change number
@@ -653,12 +773,8 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
     # selection; this one key handler only moves focus/cursor, passes
     # copy and Escape through, and sends Ctrl+F to the search field.
     details_pane = ttk.Frame(body)
-    details = tk.Text(details_pane, width=48, height=12, font="TkTextFont", wrap="word",
-                      relief="flat", background=ui.SUBTLE, foreground=ui.INK,
-                      padx=10, pady=6, spacing1=2, spacing3=2, takefocus=True,
-                      state="disabled",
-                      highlightthickness=1, highlightbackground=ui.LINE)
-    ui.scroll_when_needed(details)
+    details = ui.text_box(details_pane, readonly=True, width=48, height=12, wrap="word", scroll="y",
+                          padx=10, pady=6, spacing1=2, spacing3=2, takefocus=True, state="disabled")
     details.pack(side="left", fill="both", expand=True)
     body.add(details_pane, weight=1)
     if choosable:
@@ -729,7 +845,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         return "break"
 
     details.bind("<KeyPress>", _details_key)
-    details.tag_configure("heading", font=("TkDefaultFont", 10, "bold"), foreground=ui.BLUE)
+    details.tag_configure("heading", font=ui.BOLD_FONT, foreground=ui.BLUE)
     details.tag_configure("danger", background=ui.DANGER_BG, foreground=ui.DANGER_FG)
     details.tag_configure("warn", background=ui.WARN_BG, foreground=ui.WARN_FG)
     details.tag_configure("excluded", foreground=ui.MUTED)
@@ -801,9 +917,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         nonlocal page_index, debounce
         if closed:
             return
-        if debounce is not None:
-            root.after_cancel(debounce)
-            debounce = None
+        debounce = ui.cancel_after(root, debounce)
         lines = [row for row in review_lines if row.tag in ("danger", "warn")] if issues_only.get() else review_lines
         shown, start, total, pages, current_page = review_page(lines, query.get(), page_index)
         page_index = current_page
@@ -840,10 +954,8 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         if closed:
             return
         focus_group = None
-        if debounce is not None:
-            root.after_cancel(debounce)
         page_index = 0
-        debounce = root.after(180, render_page)
+        debounce = ui.schedule_debounced(root, debounce, 180, render_page)
 
     def move_page(delta):
         nonlocal page_index, focus_group
@@ -866,6 +978,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         changed()
 
     def show():
+        enforce_permit_gate()
         options()
         captions()
         book.configure(text=target_text(plan, project, current.title, http is not None))
@@ -893,6 +1006,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         perm_notice = selection_reset_notice(perm_summary)
         perm_summary = ""
         refresh_permission_caption()
+        enforce_permit_gate()
         # Resolve the row after the selected group's fresh diff arrives.
         focus_group = index
         current.select(selection())
@@ -988,7 +1102,8 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
             future_permission=bool(perm_summary and str(perm_summary).strip()),
             feedback_texts=feedback_texts,
             feedback_sent=feedback_sent,
-            extras=("バックアップの選択",) if backup_changed else (),
+            extras=tuple(item for item, on in (("バックアップの選択", backup_changed),
+                                              ("同じ内容の追記の許可", bool(permit_var.get()))) if on),
         ), feedback_texts
 
     def confirm_close(*, feedback_sent=False):
@@ -1083,6 +1198,21 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
                 return
         if session and not feedback.commit():
             return
+        append_permission = None
+        if session is not None and duplicate_state:
+            from .engine import append_keys
+            try:
+                chosen_keys = append_keys(chosen)
+            except (ValueError, OverflowError):
+                chosen_keys = ()
+            if chosen_keys:
+                if duplicate_state != "applied" or not permit_var.get():
+                    status.configure(text="前回と同じ内容の追記は適用できません．")
+                    return
+                append_permission = session.authorize_pending_append(chosen)
+                if append_permission is False:
+                    status.configure(text="前回と同じ内容の追記か確認できないため，適用できません．選択を見直してください．")
+                    return
         if session:
             session.freeze()
         if feedback is not None:
@@ -1099,6 +1229,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         gc.collect()
         pending = pool.submit(apply_once, http, chosen, reviewed,
                               impact_ticket=impact_ticket,
+                              append_permission=append_permission,
                               before_send=session.before_send if session else None,
                               on_approval=session.on_approval if session else None)
         schedule_poll(pending, finish)
@@ -1144,10 +1275,8 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         # poll, Ctrl+F binding and search trace, and drop queued callbacks.
         nonlocal closed, debounce, poll_id, reading
         closed = True
-        for timer in (debounce, poll_id):
-            if timer is not None:
-                with suppress(tk.TclError):
-                    root.after_cancel(timer)
+        ui.cancel_after(root, debounce)
+        ui.cancel_after(root, poll_id)
         debounce = poll_id = reading = None
         if find_id is not None:
             with suppress(tk.TclError):
@@ -1190,30 +1319,40 @@ RETRY_ON_RECEIVER = ("再確認は受信側の端末で人が実行してくだ�
                      "受信プロセスと同じフォルダで，受信プロセスの設定がない端末から spsheet-write retry を実行します．")
 
 
-def send(proposal, *, require_review=False, project=None, retry=False, new_append_after=None):
+def send(proposal, *, require_review=False, project=None, retry=False, path=None):
     from spsheet_core import receiver
 
+    # Only a proposal inside its project's changes/ is located by name later.
+    file = path.name if project and path is not None else None
+    try:
+        access.proposal_location(project, file)
+    except ValueError:
+        file = None
     if receiver.enabled():
-        if retry or new_append_after is not None:
+        if retry:
             print(RETRY_ON_RECEIVER, file=sys.stderr)
             return 1
         return receiver.submit({"write": asdict(proposal), "review": require_review,
-                                "project": project})
-    return execute_local(proposal, require_review=require_review, project=project, retry=retry,
-                         new_append_after=new_append_after)
+                                "project": project, "file": file})
+    return execute_local(proposal, require_review=require_review, project=project, retry=retry, file=file)
 
 
-def execute_local(proposal, *, require_review, project, report=print, retry=False,
-                  new_append_after=None):
+def execute_local(proposal, *, require_review, project, report=print, retry=False, file=None):
     from . import engine
+
+    with results.proposal_file.set((project, file) if file else None):
+        return _execute_local(proposal, require_review=require_review, project=project,
+                              report=report, retry=retry, engine=engine)
+
+
+def _execute_local(proposal, *, require_review, project, report, retry, engine):
 
     def execute(store):
         if isinstance(proposal, GasPlan):
             outcome = gas.process(store, proposal, project, retry=retry)
         else:
             outcome = engine.process(store, proposal, google.writer, require_review=require_review,
-                                     project=project, retry=retry,
-                                     new_append_after=new_append_after)
+                                     project=project, retry=retry)
         message = f"結果　{outcome.message}"
         if outcome.reason:
             message += f"　理由: {results.REASONS[outcome.reason]}"
@@ -1293,11 +1432,8 @@ def _main(argv, *, expected_ref=None):
         "file", type=Path, help="提案ファイル")
     commands.add_parser("apply", help="人が接続先と提案を確認して適用").add_argument(
         "file", type=Path, nargs="?", help="提案ファイル．省略時は画面で選ぶ")
-    retry_parser = commands.add_parser("retry", help="適用前に停止した変更の再確認，または人による追記の再入力")
+    retry_parser = commands.add_parser("retry", help="適用前に停止した変更の再確認")
     retry_parser.add_argument("file", type=Path, help="前回と同じ提案ファイル")
-    retry_parser.add_argument("--new-append", action="store_true",
-                              help="--after-attempt と併用し，指定した依頼で適用済みの追記と同じ内容を人が再入力する")
-    retry_parser.add_argument("--after-attempt", help="直前に適用した追記の履歴IDを指定します（--new-append と併用）")
     plan_json = results.request_ref.get() is not None and argv[:1] == ["plan"]
     if plan_json:
         import contextlib
@@ -1406,28 +1542,19 @@ def _main(argv, *, expected_ref=None):
     if command == "plan":
         if sending:
             return send(proposal, require_review=require_review,
-                        project=project.name if project else None)
+                        project=project.name if project else None, path=path)
         print("原本には未適用です．" if isinstance(proposal, GasPlan) else "シートには未接続・未適用です．")
         print("人がターミナルで次のコマンドを実行し，提案ファイルを選んでください．")
         print("uv run --locked --no-sync spsheet-write apply")
         return results.Outcome("proposal_saved")
     if command == "apply":
-        return send(proposal, require_review=True, project=projects.proposal_project(path))
+        return send(proposal, require_review=True, project=projects.proposal_project(path), path=path)
     if command == "retry":
         if expected_ref is not None:
             from .engine import fingerprint
             if fingerprint(proposal) != expected_ref:
                 parser.error("選択した履歴と変更案が一致しません．元の提案ファイルを選択してください．")
-        new_append = args["new_append"]
-        prior_attempt = args["after_attempt"]
-        if new_append != (prior_attempt is not None):
-            parser.error("--new-append と --after-attempt は同時に指定してください．")
-        if new_append:
-            if not isinstance(proposal, ChangePlan):
-                parser.error("追記の再入力にはセル変更案を指定してください．")
-            return send(proposal, require_review=True, project=projects.proposal_project(path),
-                        new_append_after=prior_attempt)
-        return send(proposal, require_review=True, project=projects.proposal_project(path), retry=True)
+        return send(proposal, require_review=True, project=projects.proposal_project(path), retry=True, path=path)
     if isinstance(proposal, GasPlan):
         print(proposal.summary())
         return 0

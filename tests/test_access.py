@@ -66,6 +66,37 @@ class AccessTest(unittest.TestCase):
         self.assertTrue(store.delete_pre_send_values(attempt))
         self.assertIsNone(store.pre_send_values(attempt))
 
+    def test_expired_and_settled_pre_send_values_are_purged_on_open(self):
+        store = self.store()
+        payload = '{"v":1,"cells":[[0,0,0,{"stringValue":"old"}]]}'
+        now = int(time.time())
+        fresh = store.create_attempt("book", "sheets_write", state="UNKNOWN")
+        expired = store.create_attempt("book", "sheets_write", state="UNKNOWN")
+        settled = store.create_attempt("book", "sheets_write", state="APPLIED")
+        # Inserted directly: recording through the API would purge first.
+        with store.db:
+            store.db.executemany(
+                "INSERT INTO write_attempt_pre_values VALUES(?,?,?,?)",
+                [(fresh, "book", now, payload),
+                 (expired, "book", now - access.PRE_SEND_RETENTION_SECONDS - 1, payload),
+                 (settled, "book", now, payload)])
+        present = {row[0] for row in store.db.execute("SELECT attempt_id FROM write_attempt_pre_values")}
+        self.assertEqual(present, {fresh, expired, settled})
+        store.db.close()
+
+        reopened = self.store()
+        present = {row[0] for row in reopened.db.execute("SELECT attempt_id FROM write_attempt_pre_values")}
+        self.assertEqual(present, {fresh})
+        # An expired row that reaches a read is deleted on sight.
+        stale = reopened.create_attempt("book", "sheets_write", state="UNKNOWN")
+        self.assertTrue(reopened.record_pre_send_values(
+            stale, "book", payload,
+            captured=int(time.time()) - access.PRE_SEND_RETENTION_SECONDS - 1))
+        self.assertIsNone(reopened.pre_send_values(stale))
+        self.assertIsNone(reopened.db.execute(
+            "SELECT 1 FROM write_attempt_pre_values WHERE attempt_id=?", (stale,)).fetchone())
+        self.assertIsNotNone(reopened.pre_send_values(fresh))
+
     def test_store_rejects_symlink_and_hardlink_without_changing_targets(self):
         target = self.folder / "external.sqlite"
         target.write_bytes(b"keep")

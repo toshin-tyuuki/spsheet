@@ -367,20 +367,28 @@ class AutoTest(unittest.TestCase):
             outcome.Outcome("mixed", proposed_count=1, denied_ops=[1])
 
     @staticmethod
-    def send_selected(proposal, http, session):
+    def send_selected(proposal, http, session, *, append_permission=None):
         # Substitute the decision only; exercise the real preflight, reservation and dispatch.
         reviewed = cli.target(http, proposal)
         return cli.apply_once(http, proposal, reviewed, before_send=session.before_send,
-                              on_approval=session.on_approval)
+                              on_approval=session.on_approval, append_permission=append_permission)
 
-    def confirm_all(self, proposal, http, *, session, project=None):
-        session.applied(self.send_selected(proposal, http, session))
+    def confirm_all(self, proposal, http, *, session, project=None, permit_append=False):
+        permission = None
+        if permit_append:
+            # Simulate the screen checkbox: record the permission for the exact
+            # selection shown, or decline without sending when it cannot be recorded.
+            permission = session.authorize_pending_append(proposal)
+            if permission is False:
+                return 1
+        session.applied(self.send_selected(proposal, http, session, append_permission=permission))
         return 0
 
-    def accepting(self, proposal, *, selected=None, **options):
+    def accepting(self, proposal, *, selected=None, permit_append=False, **options):
         """If a window is required, confirm this selection through the real dispatch path."""
         def confirm(original, http, *, session, project=None):
-            return self.confirm_all(selected if selected is not None else original, http, session=session)
+            return self.confirm_all(selected if selected is not None else original, http,
+                                    session=session, permit_append=permit_append)
 
         with patch.object(cli, "review", confirm):
             return self.process(proposal, **options)
@@ -579,7 +587,10 @@ class AutoTest(unittest.TestCase):
             self.assertEqual((result.status, result.selected_count, result.unselected_count),
                              ("applied_subset", 1, 1))
         self.assertEqual(self.http.batch_update.call_count, 2)
-        self.assertEqual(self.process(mixed).status, "duplicate")
+        # Now applied: the same append reaches the screen again and stops there.
+        with patch.object(cli, "review", return_value=1):
+            self.assertEqual(self.process(mixed).status, "declined")
+        self.assertEqual(self.http.batch_update.call_count, 2)
 
     def test_confirmed_rejection_survives_failure_of_rejection_and_fallback_writes(self):
         self.allow("create")
@@ -752,7 +763,10 @@ class AutoTest(unittest.TestCase):
             self.http.batch_update.side_effect = error
             self.assertEqual(self.process(proposal).status, status)
             proposal.changes.reverse()
-            self.assertEqual(self.process(proposal).status, "rejected")
+            # Reversed tab order is still the same append: the screen opens
+            # and declines without sending (applied and unknown alike).
+            with patch.object(cli, "review", return_value=1):
+                self.assertEqual(self.process(proposal).status, "declined")
         self.assertEqual(self.http.batch_update.call_count, 2)
 
     def test_append_semantic_key_normalizes_finite_numbers_and_keeps_value_types(self):
@@ -780,22 +794,33 @@ class AutoTest(unittest.TestCase):
         self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM append_reservations").fetchone(), (0,))
 
         repeat = plan(op("append", values=[[1.0]]))
-        duplicate = self.accepting(repeat)
-        self.assertEqual(duplicate.status, "rejected")
+        # Default (no screen permit): the manual screen opens, nothing is sent.
+        with patch.object(cli, "review", return_value=1) as review:
+            declined = self.process(repeat)
+        self.assertEqual(declined.status, "declined")
+        review.assert_called_once()
+        self.assertFalse(review.call_args.kwargs["session"].automatic)
         self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM append_reservations").fetchone(), (0,))
         self.http.batch_update.assert_called_once()
-        with patch.object(cli, "review", side_effect=self.confirm_all) as review:
-            explicitly_reentered = self.process(repeat, new_append_after=applied.attempt_id)
+        # Ticking the permit on screen sends the identical append exactly once.
+        with patch.object(cli, "review", side_effect=lambda p, h, **kw: self.confirm_all(
+                p, h, permit_append=True, **kw)) as review:
+            explicitly_reentered = self.process(repeat)
         self.assertEqual(explicitly_reentered.status, "applied")
         self.assertFalse(review.call_args.kwargs["session"].automatic)
         self.assertEqual(self.http.batch_update.call_count, 2)
-        self.assertEqual(self.accepting(repeat, new_append_after=applied.attempt_id).status, "duplicate")
+        # The next identical append is confirmed again: decline sends nothing,
+        # a fresh tick sends once more (never automatic, never twice per tick).
+        with patch.object(cli, "review", return_value=1):
+            self.assertEqual(self.process(repeat).status, "declined")
         self.assertEqual(self.http.batch_update.call_count, 2)
+        self.assertEqual(self.accepting(repeat, permit_append=True).status, "applied")
+        self.assertEqual(self.http.batch_update.call_count, 3)
 
         self.store.update(SID, {"append": ("禁止", 0)})
-        denied = self.process(repeat, new_append_after=explicitly_reentered.attempt_id)
+        denied = self.accepting(repeat, permit_append=True)
         self.assertEqual(denied.status, "rejected")
-        self.assertEqual(self.http.batch_update.call_count, 2)
+        self.assertEqual(self.http.batch_update.call_count, 3)
         row, = self.store.attempt_history_page(status_class="failure", ref=denied.attempt_id)
         self.assertEqual(row[5:7], ("sheets_write", "ABORTED_PRE_SEND"))
         self.assertEqual(self.store.db.execute("SELECT count(*) FROM jobs WHERE status='禁止'").fetchone(), (1,))
@@ -808,15 +833,19 @@ class AutoTest(unittest.TestCase):
         applied = self.accepting(original)
         deliberate_repeat = plan(op("append", values=[[1.0]]))
         self.http.batch_update.side_effect = self.rejection(400)
-        rejected = self.accepting(deliberate_repeat, new_append_after=applied.attempt_id)
+        rejected = self.accepting(deliberate_repeat, permit_append=True)
         self.assertEqual(rejected.status, "rejected")
         key = engine.append_keys(deliberate_repeat)[0]
         self.assertEqual(self.store.append_history(SID, key), ("applied", None))
         before = self.http.batch_update.call_count
-        for proposal, expected in ((deliberate_repeat, "rejected"), (original, "duplicate")):
-            self.assertEqual(self.accepting(proposal, retry=True).status, expected)
+        # The rejection consumed the one-time permission and did not erase the
+        # earlier success: retry and a fresh tick both stop without sending.
+        self.http.batch_update.side_effect = None
+        with patch.object(cli, "review", return_value=1):
+            self.assertEqual(self.process(deliberate_repeat, retry=True).status, "declined")
+            self.assertEqual(self.process(original, retry=True).status, "declined")
         self.assertEqual(self.http.batch_update.call_count, before)
-        self.assertEqual(self.process(deliberate_repeat, new_append_after=applied.attempt_id).status, "duplicate")
+        self.assertEqual(self.accepting(deliberate_repeat, permit_append=True).status, "declined")
         self.assertEqual(self.http.batch_update.call_count, before)
 
     def test_reopened_append_history_blocks_alias_but_keeps_book_scope_and_reentry(self):
@@ -833,8 +862,11 @@ class AutoTest(unittest.TestCase):
         self.store = engine.Store(self.home / "history.sqlite")
         self.addCleanup(self.store.db.close)
         before = self.http.batch_update.call_count
-        self.assertEqual(self.process(append(SID, 1)).status, "duplicate")
-        self.assertEqual(self.process(append(SID, 1.0)).status, "rejected")
+        # Reopened history still blocks the alias: the screen opens and a
+        # decline (the default, without the permit tick) sends nothing.
+        with patch.object(cli, "review", return_value=1):
+            self.assertEqual(self.process(append(SID, 1)).status, "declined")
+            self.assertEqual(self.process(append(SID, 1.0)).status, "declined")
         self.assertEqual(self.http.batch_update.call_count, before)
 
         other = "B" * 24
@@ -844,41 +876,84 @@ class AutoTest(unittest.TestCase):
         self.assertEqual(other_applied.status, "applied")
         self.assertEqual(self.http.batch_update.call_count, before + 1)
 
-        explicit = self.accepting(append(SID, 1.0), new_append_after=applied.attempt_id)
+        explicit = self.accepting(append(SID, 1.0), permit_append=True)
         self.assertEqual(explicit.status, "applied", explicit)
         self.assertEqual(self.http.batch_update.call_count, before + 2)
 
         unknown = self.store.create_attempt(SID, "write", state="UNKNOWN")
         ambiguous = append(SID, 9)
-        self.store.db.execute(
-            "INSERT INTO append_reservations "
-            "(semantic_key,owner_attempt,proposal_ref,digest,selected_op_ids,book) VALUES(?,?,?,?,?,?)",
-            (engine.append_keys(ambiguous)[0], unknown, "f" * 64, "e" * 64,
-             '["0"]', SID),
-        )
-        self.assertEqual(self.process(ambiguous).status, "rejected")
-        self.assertIsNone(self.store.claim_new_append(ambiguous, unknown))
+        with self.store.db:
+            self.store.db.execute(
+                "INSERT INTO append_reservations "
+                "(semantic_key,owner_attempt,proposal_ref,digest,selected_op_ids,book) VALUES(?,?,?,?,?,?)",
+                (engine.append_keys(ambiguous)[0], unknown, "f" * 64, "e" * 64,
+                 '["0"]', SID),
+            )
+        # Unresolved prior attempt: no permit can be recorded and nothing sends.
+        captured = {}
+        def capture(proposal, http, *, session, project=None):
+            captured["session"] = session
+            return 1
+        with patch.object(cli, "review", side_effect=capture):
+            self.assertEqual(self.process(ambiguous).status, "declined")
+        self.assertEqual(captured["session"].duplicate_state, "unknown")
+        self.assertIs(captured["session"].authorize_pending_append(ambiguous), False)
+        digest = self.store.claim_duplicate_review(ambiguous)
+        self.assertIsNotNone(digest)
+        self.assertIsNone(self.store.authorize_duplicate_append(
+            self.store.attempt_for(digest), ambiguous, unknown))
         self.assertEqual(self.http.batch_update.call_count, before + 2)
 
-    def test_new_append_authorization_rejects_partial_or_nonappend_send(self):
+    def test_duplicate_append_permission_binds_exact_selection_and_rejects_swaps(self):
         self.allow("append")
+        self.allow("create")
         append = op("append", values=[[1]])
         proposal = plan(append)
 
         prior = self.accepting(proposal)
-        mixed = plan(append, ADD)
-        self.assertIsNone(self.store.claim_new_append(mixed, prior.attempt_id))
+        self.assertEqual(prior.status, "applied")
         unknown = self.store.create_attempt(SID, "write", proposal_ref="a" * 64, state="UNKNOWN")
-        self.assertIsNone(self.store.claim_new_append(proposal, unknown))
+        digest = self.store.claim_duplicate_review(proposal)
+        self.assertIsNotNone(digest)
+        self.assertIsNone(self.store.authorize_duplicate_append(
+            self.store.attempt_for(digest), proposal, unknown))
+
+        # Automatic approval can never carry the screen permission.
+        from spsheet_write.approval import approve
+        ticket = cli.target(self.http, proposal).ticket
+        with self.assertRaises(ReviewError):
+            approve(ticket, "policy", append_permission=(prior.attempt_id, engine.append_keys(proposal)[0]))
+
+        # A mixed proposal may re-enter the append when the person ticks the
+        # permit for the exact selection shown; the other operation rides along.
+        mixed = plan(append, ADD)
+        permitted_mixed = self.accepting(mixed, permit_append=True)
+        self.assertEqual(permitted_mixed.status, "applied", permitted_mixed)
+        self.assertEqual(self.http.batch_update.call_count, 2)
 
         double = plan(append, op("append", values=[[2]], group="second"))
         # Create a fresh successful basis for a two-row append proposal.
         basis = self.accepting(double)
+        self.assertEqual(basis.status, "applied", basis)
         one_selected = selected_plan(double, approval_groups(double), [True, False])
 
-        blocked = self.accepting(double, selected=one_selected, new_append_after=basis.attempt_id)
-        self.assertEqual(blocked.status, "rejected")
-        self.assertEqual(self.http.batch_update.call_count, 2)
+        # Selecting only part of the duplicate append does not match the prior
+        # append, so no permission is recorded and nothing is sent.
+        blocked = self.accepting(double, selected=one_selected, permit_append=True)
+        self.assertEqual(blocked.status, "declined")
+        self.assertEqual(self.http.batch_update.call_count, 3)
+
+        # Rewriting the proposal after the permit was recorded cannot swap the
+        # permission onto different append content.
+        tampered = plan(op("append", values=[[999]]))
+        def swap(original, http, *, session, project=None):
+            permission = session.authorize_pending_append(original)
+            self.assertIsNot(permission, False)
+            return self.send_selected(tampered, http, session, append_permission=permission)
+        with patch.object(cli, "review", side_effect=swap):
+            swapped = self.process(double)
+        self.assertEqual(swapped.status, "rejected")
+        self.assertEqual(self.http.batch_update.call_count, 3)
 
     def test_known_append_rejection_releases_semantic_key_for_human_retry(self):
         self.allow("append")
@@ -1045,12 +1120,16 @@ class AutoTest(unittest.TestCase):
         result = self.accepting(mixed, selected=chosen)
         self.assertEqual(result.project("write", "R-" + "a" * 32)["applied_ops"], [1])
         self.assertEqual((result.status, result.selected_count, result.unselected_count), ("applied_subset", 1, 1))
-        self.assertEqual(self.process(mixed).status, "duplicate")
-        self.assertEqual(self.process(plan(append)).status, "duplicate")
-        extra = ChangePlan(SID, "別の目的", {"明細": 0, "別": 1}, [dict(append, group="A")])
-        self.assertEqual(self.process(extra).status, "duplicate")
+        # The same append in any later proposal reaches the screen and is
+        # declined there without sending or reserving a second time.
+        with patch.object(cli, "review", return_value=1):
+            self.assertEqual(self.process(mixed).status, "declined")
+            self.assertEqual(self.process(plan(append)).status, "declined")
+            extra = ChangePlan(SID, "別の目的", {"明細": 0}, [dict(append, group="A")])
+            self.assertEqual(self.process(extra).status, "declined")
         self.http.batch_update.assert_called_once()
-        self.assertEqual(len(self.store.history()), 1)
+        self.assertEqual([row[2] for row in self.store.history() if row[2] != "見送り"],
+                         ["確認して適用"])
         owner = self.store.db.execute(
             "SELECT owner_attempt,selected_op_ids FROM reservation_owners WHERE digest=?",
             (engine.fingerprint(chosen),),

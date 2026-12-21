@@ -10,6 +10,9 @@ from . import feedback as notes, projects
 SCHEMA = "spsheet.result/7"
 HEADER_NAME = re.compile(r"header-\d{8}-\d{6}-\d{6}-[0-9a-f]{10}\.json")
 request_ref = ContextVar("request_ref", default=None)
+# (project, file name in its changes/) of the proposal being sent, recorded with
+# the attempt so the dashboard opens that file instead of scanning every project.
+proposal_file = ContextVar("proposal_file", default=None)
 # Exit code, effect. Unknown status is a protocol error, never a success.
 RESULTS = {
     "proposal_saved": (0, "none"), "applied": (0, "applied"),

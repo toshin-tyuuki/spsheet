@@ -88,7 +88,8 @@ class ProjectTest(unittest.TestCase):
         with patch.object(cli, "review") as review:
             cli.main(["review", str(saved.absolute())])
             review.assert_called_once_with(proposal, None, project=self.name)
-        send.assert_called_once_with(proposal, require_review=True, project=self.name)
+        send.assert_called_once_with(proposal, require_review=True, project=self.name,
+                                     path=Path("projects", self.name, "changes", "変更 (1).json"))
 
     def test_project_label_requires_valid_local_project(self):
         folder = self.root / "changes"

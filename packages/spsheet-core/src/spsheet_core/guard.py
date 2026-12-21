@@ -825,7 +825,7 @@ CLI_ARGS = {
     "write plan": {"--project": 1, "--send": 0, "--send-for-review": 0, "--changes": 1, "--result-format": 1,
                    ("-o", "--output"): 1},
     "write review": {"file": 1}, "write apply": {"file": "?"},
-    "write retry": {"file": 1, "--new-append": 0, "--after-attempt": 1},
+    "write retry": {"file": 1},
     "auto manage": {}, "auto start": {}, "auto check": {}, "auto check-receiver": {},
     "auto inventory": {"--script-id": 1, "--script-ids-file": 1, "--credentials": 1, "--token": 1,
                        "--output": 1, "--without-executions": 0},

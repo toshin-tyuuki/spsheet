@@ -311,42 +311,65 @@ class Store(access.Store):
                     manual = True
         return "確認" if manual or not actions else "許可"
 
-    def append_history(self, book, *keys):
+    def append_history_detail(self, book, *keys):
+        """(state, attempt_id, created) for the given append keys.
+
+        ``attempt_id`` is the latest applied attempt the caller may name as
+        the prior attempt (None when a later rejection superseded it, and
+        for the none/rejected/unknown states); ``created`` is that applied
+        or rejected attempt's creation time for display.
+        """
         slots = ",".join("?" for _ in keys)
         prior = self.db.execute(
-            "SELECT a.state,a.effect,r.owner_attempt,r.book,a.book FROM append_reservations r "
+            "SELECT a.state,a.effect,r.owner_attempt,r.book,a.book,a.created FROM append_reservations r "
             f"LEFT JOIN attempts a ON a.attempt_id=r.owner_attempt WHERE r.semantic_key IN ({slots})", keys,
         ).fetchall()
-        if any(row[3:] != (book, book) for row in prior):
-            return "unknown", None
+        if any(row[3:5] != (book, book) for row in prior):
+            return "unknown", None, None
         success = rejection = None
         last = None
         attempts = self.db.execute(
-            "SELECT t.state,t.effect,a.attempt_id FROM append_attempts a "
+            "SELECT t.state,t.effect,a.attempt_id,t.created FROM append_attempts a "
             "LEFT JOIN attempts t ON t.attempt_id=a.attempt_id AND t.book=a.book "
             f"WHERE a.book=? AND a.semantic_key IN ({slots}) ORDER BY a.rowid", (book, *keys),
         )
-        for rows in ([row[:3] for row in prior], attempts):
-            for state, effect, owner in rows:
+        for rows in ([row[:3] + row[5:] for row in prior], attempts):
+            for state, effect, owner, created in rows:
                 if (state, effect) == ("APPLIED", "applied"):
-                    success, last = owner, "applied"
+                    success, last = (owner, created), "applied"
                 elif state == "REJECTED_NOT_APPLIED" and effect in ("none", ""):
-                    rejection, last = owner, "rejected"
+                    rejection, last = (owner, created), "rejected"
                 else:
-                    return "unknown", None
+                    return "unknown", None, None
         if success:
-            return "applied", None if last == "rejected" else success
-        return ("rejected", rejection) if rejection else ("none", None)
+            return "applied", (None if last == "rejected" else success[0]), success[1]
+        if rejection:
+            return "rejected", rejection[0], rejection[1]
+        return "none", None, None
+
+    def append_history(self, book, *keys):
+        state, owner, _created = self.append_history_detail(book, *keys)
+        return state, owner
+
+    def append_latest_attempt(self, book, key):
+        """(attempt_id, created, state) of the newest recorded attempt for display, or None."""
+        return self.db.execute(
+            "SELECT a.attempt_id,t.created,t.state FROM append_attempts a "
+            "LEFT JOIN attempts t ON t.attempt_id=a.attempt_id AND t.book=a.book "
+            "WHERE a.book=? AND a.semantic_key=? ORDER BY a.rowid DESC LIMIT 1", (book, key),
+        ).fetchone()
 
     def _reserve_job(self, plan, book, digest, proposal_ref, status):
         """Create the attempt, owned reservation and job inside the caller's transaction."""
         attempt_id = self.create_attempt(
             book, attempt_action(plan), request_ref=outcome.request_ref.get() or "R-" + secrets.token_hex(16),
             proposal_ref=proposal_ref, unselected_count=operation_count(plan), in_transaction=True,
+            proposal_file=outcome.proposal_file.get(),
         )
         original = getattr(plan, "_source_proposal", plan)
         owner_ref = proposal_ref if original is plan else fingerprint(original)
         if not self.reserve_owned(digest, attempt_id, owner_ref, selected_op_ids(plan), book=book):
+            self.db.execute("DELETE FROM attempt_proposals WHERE attempt_id=?", (attempt_id,))
             self.db.execute("DELETE FROM attempts WHERE attempt_id=?", (attempt_id,))
             return None
         self.db.execute("INSERT INTO jobs VALUES(?,?,?,?,?)",
@@ -417,13 +440,12 @@ class Store(access.Store):
         ).fetchall()
         return bool(attempts) and all((state, effect) == ("DECLINED", "none") for state, effect in attempts)
 
-    def duplicate(self, plan, *, retry=False, new_append_after=None, book=None):
+    def duplicate(self, plan, *, retry=False, book=None):
         """This request has no selection, no effect and no new attempt."""
         prepared = _prepare(plan) if isinstance(plan, ChangePlan) else None
         digest = prepared.fingerprint if prepared is not None else fingerprint(plan)
-        _retryable, why = ((False, "already_submitted") if new_append_after is not None
-                           else self._retry_history_detail(digest, plan, book))
-        review = not retry and new_append_after is None and _retryable
+        _retryable, why = self._retry_history_detail(digest, plan, book)
+        review = not retry and _retryable
         if review and (keys := append_keys(plan)):
             # A numerically equivalent append may already have succeeded or be
             # unresolved even when this exact proposal failed before sending.
@@ -434,8 +456,6 @@ class Store(access.Store):
         elif why == "vetoed":
             message = "却下済みの変更が含まれているため，再確認できません．管理画面で却下を解除してください．"
             reason = "vetoed"
-        elif new_append_after is not None:
-            message, reason = "指定した適用済み追記を確認できないか，すでに使用済みです", "already_submitted"
         elif retry:
             message, reason = "前回の状態を確認できないため，再確認できません", "already_submitted"
         else:
@@ -465,10 +485,14 @@ class Store(access.Store):
                             (attempt, digest, int(time.time())))
         return attempt
 
-    def claim_new_append(self, plan, prior_attempt_id, book=None):
-        """Consume one applied append attempt to authorize a deliberate identical re-entry."""
-        if not isinstance(plan, ChangePlan) or not plan.changes or any(
-                item["op"] != "append" for item in plan.changes):
+    def claim_duplicate_review(self, plan, book=None):
+        """Reserve a fresh attempt for the manual screen when this append already applied or is unresolved.
+
+        No authorization is consumed here: the person may still decline on
+        screen, and permission is recorded only at submit time by
+        ``authorize_duplicate_append``.
+        """
+        if not isinstance(plan, ChangePlan) or not plan.changes:
             return None
         book = book or plan.spreadsheet_id
         if book != plan.spreadsheet_id:
@@ -480,18 +504,45 @@ class Store(access.Store):
         proposal_ref = _prepare(plan).fingerprint
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            history, latest = self.append_history(book, *keys)
-            if history != "applied" or not latest or latest != prior_attempt_id:
+            history, _latest, _created = self.append_history_detail(book, *keys)
+            if history not in ("applied", "unknown"):
                 return None
-            if self.db.execute("SELECT 1 FROM new_append_authorizations WHERE prior_attempt_id=?",
-                               (prior_attempt_id,)).fetchone():
+            if not self._reserve_job(plan, book, digest, proposal_ref, "確認中"):
                 return None
-            attempt_id = self._reserve_job(plan, book, digest, proposal_ref, "再入力の確認中")
-            if not attempt_id:
+        return digest
+
+    def authorize_duplicate_append(self, attempt_id, plan, prior_attempt_id, book=None):
+        """Record the screen permission for one already-claimed attempt; return its append key or None.
+
+        The row binds the prior applied attempt, this consuming attempt, the
+        book and the semantic key of the exact plan shown on screen, so a
+        changed proposal or selection cannot reuse the permission.
+        """
+        if not isinstance(plan, ChangePlan) or not plan.changes or not prior_attempt_id:
+            return None
+        book = book or plan.spreadsheet_id
+        if book != plan.spreadsheet_id:
+            return None
+        keys = append_keys(plan)
+        if not keys:
+            return None
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            attempt = self.db.execute(
+                "SELECT book,action FROM attempts WHERE attempt_id=?", (attempt_id,)).fetchone()
+            if attempt != (book, attempt_action(plan)):
+                return None
+            history, latest, _created = self.append_history_detail(book, *keys)
+            if history != "applied" or latest != prior_attempt_id:
+                return None
+            if self.db.execute(
+                    "SELECT 1 FROM new_append_authorizations "
+                    "WHERE prior_attempt_id=? OR consumed_attempt_id=?",
+                    (prior_attempt_id, attempt_id)).fetchone():
                 return None
             self.db.execute("INSERT INTO new_append_authorizations VALUES(?,?,?,?,?)",
                             (prior_attempt_id, attempt_id, book, keys[0], int(time.time())))
-        return digest
+        return keys[0]
 
     def record(self, digest, status):
         with self.db:
@@ -566,7 +617,7 @@ class Store(access.Store):
             return False
 
     def start_send(self, digest, plan, *, attempt_id, automatic=False, retry_of=None,
-                   total_count=None, policy_snapshot=None, new_append_after=None, backup=False,
+                   total_count=None, policy_snapshot=None, authorized_prior=None, backup=False,
                    pre_send_values=None):
         # Plan-closed work (formula analysis, groups, append keys) runs here,
         # before the transaction. Inside BEGIN IMMEDIATE only SQL rechecks run:
@@ -605,19 +656,19 @@ class Store(access.Store):
             append_key = keys[0] if keys else None
             if append_key is not None:
                 history, owner = self.append_history(plan.spreadsheet_id, *keys)
-                if new_append_after is not None:
+                if authorized_prior is not None:
                     authorization = self.db.execute(
                         "SELECT 1 FROM new_append_authorizations WHERE prior_attempt_id=? "
                         "AND consumed_attempt_id=? AND book=? AND semantic_key=?",
-                        (new_append_after, attempt_id, plan.spreadsheet_id, append_key),
+                        (authorized_prior, attempt_id, plan.spreadsheet_id, append_key),
                     ).fetchone()
-                    if not authorization or history != "applied" or owner != new_append_after:
+                    if not authorization or history != "applied" or owner != authorized_prior:
                         raise ReviewError("追記の再入力承認と対象が一致しません．", reason="approval_mismatch")
                 elif history != "none" and not (retry_of and history == "rejected"):
                     raise ReviewError("同一の追記または処理中の予約があります．履歴を照合してください．", reason="already_submitted")
-            elif new_append_after is not None:
+            elif authorized_prior is not None:
                 raise ReviewError("承認対象に追記がありません．", reason="approval_mismatch")
-            reservation_digest = (digest if new_append_after is not None
+            reservation_digest = (digest if authorized_prior is not None
                                   or (retry_of and selected == retry_of) else selected)
             if not self.reserve_owned(reservation_digest, attempt_id, proposal_ref, op_ids,
                                       append_key=append_key, book=plan.spreadsheet_id):
@@ -766,7 +817,7 @@ def append_keys(plan):
 class Session:
     """One claimed proposal. Persist permissions only after a confirmed write."""
     def __init__(self, store, digest, retry_of=None, attempt_id=None, proposal=None,
-                 new_append_after=None):
+                 duplicate_state=None, duplicate_prior=None, duplicate_created=None):
         self.store = store
         self.digest = digest
         self.pending = {}
@@ -785,7 +836,13 @@ class Session:
         self.automatic = False
         self.policy_snapshot = None
         self.retry_of = retry_of
-        self.new_append_after = new_append_after
+        # Append already applied (or unresolved) for this proposal: the screen
+        # may only send it after the person explicitly permits one re-entry.
+        self.duplicate_state = duplicate_state
+        self.duplicate_prior = duplicate_prior
+        self.duplicate_created = duplicate_created
+        self.authorized_prior = None
+        self.authorized_key = None
         self.rejected = None
         self.attempt_id = attempt_id
         self.total = operation_count(proposal)
@@ -803,6 +860,31 @@ class Session:
         self.pending = self.collect()
         self.collect = None
 
+    def authorize_pending_append(self, chosen):
+        """Record the screen permission for *chosen* exactly as shown.
+
+        Returns (prior_attempt_id, semantic_key) when the chosen appends are
+        the applied duplicate named for this session, None when the chosen
+        plan has no appends, and False when permission cannot be recorded
+        (unresolved, superseded, partially selected or already consumed).
+        """
+        if not isinstance(chosen, ChangePlan):
+            return None
+        try:
+            keys = append_keys(chosen)
+        except (ValueError, OverflowError):
+            return False
+        if not keys:
+            return None
+        prior = self.duplicate_prior
+        if self.duplicate_state != "applied" or not prior:
+            return False
+        key = self.store.authorize_duplicate_append(self.attempt_id, chosen, prior)
+        if not key:
+            return False
+        self.authorized_prior, self.authorized_key = prior, key
+        return prior, key
+
     def on_approval(self, approved):
         """Capture the decision before a fresh observation can fail. Not authority to send."""
         self.stage = "revalidate"
@@ -810,6 +892,11 @@ class Session:
         count = len(approved.ticket.ordered_op_ids)
         if not 0 < count <= total or approved.ticket.proposed_count != total:
             raise ReviewError(outcome.REASONS["selection_changed"], reason="selection_changed")
+        permission = getattr(approved, "append_permission", None)
+        expected = ((self.authorized_prior, self.authorized_key)
+                    if self.authorized_prior is not None else None)
+        if permission != expected:
+            raise ReviewError(outcome.REASONS["approval_mismatch"], reason="approval_mismatch")
         self.approved_count = count
         if not self.store.update_attempt_selection(self.attempt_id, count, total - count):
             raise ReviewError("依頼の選択件数を確定できません．", reason="history_db")
@@ -839,18 +926,15 @@ class Session:
                               backup=bool(reviewed.ticket.backups),
                               retry_of=self.retry_of, attempt_id=self.attempt_id,
                               total_count=self.total, policy_snapshot=self.policy_snapshot,
-                              new_append_after=self.new_append_after,
+                              authorized_prior=self.authorized_prior,
                               pre_send_values=_pre_send_payload(plan, reviewed))
         self.approved_count = count
         self.submitted = plan, reviewed
         self.stage = "dispatch"
 
 
-def process(store, plan, connect, *, require_review=False, project=None, retry=False,
-            new_append_after=None):
-    if retry and new_append_after is not None:
-        return outcome.Outcome("invalid", "再確認と追記の再入力は同時に指定できません．")
-    require_review = require_review or retry or new_append_after is not None
+def process(store, plan, connect, *, require_review=False, project=None, retry=False):
+    require_review = require_review or retry
     original_plan = plan
     original_count = operation_count(plan)
     plan, denied_ops = store.without_vetoed_groups(plan)
@@ -862,21 +946,37 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
     if not retry and store._only_declined(plan):
         retry = True
         require_review = True
+    # An append with the same content already applied (or still unresolved)
+    # always goes to the manual screen: automatic approval never permits it,
+    # and only the screen's explicit check records a one-time permission.
+    duplicate_state = duplicate_prior = duplicate_created = None
+    if isinstance(plan, ChangePlan):
+        try:
+            keys = append_keys(plan)
+        except (ValueError, OverflowError):
+            keys = ()
+        if keys:
+            state, owner, created = store.append_history_detail(plan.spreadsheet_id, *keys)
+            if state in ("applied", "unknown"):
+                duplicate_state, duplicate_prior, duplicate_created = state, owner, created
+    require_review = require_review or duplicate_state is not None
     try:
-        if new_append_after is not None:
-            digest = store.claim_new_append(plan, new_append_after)
+        if duplicate_state is not None:
+            digest = store.claim_duplicate_review(plan)
         else:
             digest = store.claim_retry(plan) if retry else store.claim(plan)
     except ReviewError as exc:
         return outcome.Outcome("rejected", str(exc), reason=exc.reason, stage="admission",
                                backend="sheets", proposed_count=operation_count(plan))
     if not digest:
-        return store.duplicate(plan, retry=retry, new_append_after=new_append_after)
+        return store.duplicate(plan, retry=retry)
     attempt_id = store.attempt_for(digest)
     session = Session(store, digest,
                       retry_of=_prepare(plan).fingerprint if retry and isinstance(plan, ChangePlan)
                       else fingerprint(plan) if retry else None,
-                      attempt_id=attempt_id, proposal=original_plan, new_append_after=new_append_after)
+                      attempt_id=attempt_id, proposal=original_plan,
+                      duplicate_state=duplicate_state, duplicate_prior=duplicate_prior,
+                      duplicate_created=duplicate_created)
     # Admission already prepared this (possibly veto-filtered) plan outside any
     # transaction; hand its analyses to the review so formulas parse once.
     session.prepared = _prepare(plan) if isinstance(plan, ChangePlan) else None
@@ -983,7 +1083,7 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
                 pass
         if not reviewed.batch.requests:
             return unsent("no_change", "変更なし")
-        if decision == "許可" and not require_review:
+        if decision == "許可" and not require_review and duplicate_state is None:
             batch = reviewed.batch
             if not (batch.rich or batch.formulas or batch.overwrites):
                 session.automatic = True
