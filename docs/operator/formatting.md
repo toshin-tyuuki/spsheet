@@ -62,7 +62,23 @@
 | リスト選択（既定） | `choices`: 文字列配列（`=` 始まりの数式は不可）．`type: "ONE_OF_LIST"` は省略可 | 指定した候補からのプルダウン選択（`ONE_OF_LIST`） |
 | 範囲参照リスト | `type: "ONE_OF_RANGE"`，`source`: `=` で始まる参照式（例 `=マスタ!A2:A50`） | 別範囲の値を候補とするプルダウン選択（`ONE_OF_RANGE`） |
 | チェックボックス | `type: "BOOLEAN"` | 真偽値のチェックボックス（`BOOLEAN`） |
+| 条件 | `type` に下の条件の種類，`values` に条件値の配列 | 条件に合う値だけを受け付ける |
 | 解除 | `clear: true` | 対象範囲の入力規則を削除 |
+
+条件の種類と，`values` に指定する条件値の数は次のとおり．入力規則と条件付き書式で共通である．
+
+| 条件値の数 | 種類 |
+| --- | --- |
+| なし | `BLANK`，`NOT_BLANK`，`DATE_IS_VALID`，`BOOLEAN`，`TEXT_IS_EMAIL`，`TEXT_IS_URL` |
+| 1つ | `NUMBER_GREATER`，`NUMBER_GREATER_THAN_EQ`，`NUMBER_LESS`，`NUMBER_LESS_THAN_EQ`，`NUMBER_EQ`，`NUMBER_NOT_EQ`，`TEXT_CONTAINS`，`TEXT_NOT_CONTAINS`，`TEXT_STARTS_WITH`，`TEXT_ENDS_WITH`，`TEXT_EQ`，`TEXT_NOT_EQ`，`DATE_EQ`，`DATE_NOT_EQ`，`DATE_BEFORE`，`DATE_AFTER`，`DATE_ON_OR_BEFORE`，`DATE_ON_OR_AFTER`，`CUSTOM_FORMULA`（`=` で始まる数式） |
+| 2つ | `NUMBER_BETWEEN`，`NUMBER_NOT_BETWEEN`，`DATE_BETWEEN`，`DATE_NOT_BETWEEN` |
+| 1つ以上 | `ONE_OF_LIST`（`choices` と同じ），`ONE_OF_RANGE`（`=` で始まる参照式1つ．`source` と同じ） |
+
+数値の条件値は数値か数値の文字列で指定する．日付の条件値には `{"relativeDate": "TODAY"}`（`YESTERDAY`，`TOMORROW` も可）も使える．
+
+```json
+{"op": "validation", "sheet": "受付", "range": "G2:G100", "type": "NUMBER_BETWEEN", "values": [0, 100]}
+```
 
 ```json
 {"op": "validation", "sheet": "受付", "range": "C2:C100", "choices": ["未着手", "対応中", "完了"], "filteredRowsIncluded": true}
@@ -86,9 +102,19 @@
 
 | `action` | 追加項目 | 意味 |
 | --- | --- | --- |
-| `add`（省略時の既定） | `formula`，`style` | 先頭（`index: 0`）に条件付き書式を追加 |
-| `update` | `index`（0以上の整数），`formula`，`style` | 既存の `index` 番目の条件付き書式を置換 |
+| `add`（省略時の既定） | 条件と `style`，またはグラデーション | 先頭（`index: 0`）に条件付き書式を追加 |
+| `update` | `index`（0以上の整数）と，条件と `style`，またはグラデーション | 既存の `index` 番目の条件付き書式を置換 |
 | `delete` | `index`（0以上の整数） | 既存の `index` 番目の条件付き書式を削除．`formula`・`style` は付けない |
+
+条件は，`formula`（`=` で始まる数式．`CUSTOM_FORMULA` と同じ）か，`type` と `values`（[入力規則](#入力規則validation)と同じ種類）のどちらかで指定する．色の濃淡で値の大小を示す場合は，`style` の代わりに `gradient` を指定する．`minpoint` と `maxpoint` は必須，`midpoint` は任意で，各点は `type`（`MIN`，`MAX`，`NUMBER`，`PERCENT`，`PERCENTILE`），`value`（`MIN`・`MAX` 以外で必須），`color` を持つ．
+
+```json
+{"op": "conditional", "sheet": "受付", "range": "G2:G100", "type": "NUMBER_LESS", "values": [0], "style": {"textColor": "#C00000"}}
+```
+
+```json
+{"op": "conditional", "sheet": "受付", "range": "G2:G100", "gradient": {"minpoint": {"type": "MIN", "color": "#F8696B"}, "maxpoint": {"type": "MAX", "color": "#63BE7B"}}}
+```
 
 ### 複数操作での `index` ずれ防止
 

@@ -33,7 +33,8 @@ INLINE_WIDTH = 80  # shorter containers are written on one line at any depth
 
 LIST_SECTIONS = ("formulas", "dependencies", "dynamic_references", "formula_analysis_issues",
                  "errors", "pivot_tables", "data_validations", "cell_formats", "conditional_formats", "setting_dependencies",
-                 "merges", "protected_ranges", "filter_views", "tables", "row_groups", "column_groups")
+                 "merges", "protected_ranges", "filter_views", "tables", "row_groups", "column_groups",
+                 "charts", "banded_ranges")
 PROPERTY_KEYS = {"sheetId", "title", "index", "hidden", "sheetType", "gridProperties",
                  "rightToLeft", "tabColorStyle"}
 GRID_KEYS = {"rowCount", "columnCount", "frozenRowCount", "frozenColumnCount", "hideGridlines"}
@@ -367,6 +368,96 @@ def _dim_group(item):
     return out
 
 
+def _chart_sources(value):
+    """Every ChartData sourceRange source in a chart spec, at any depth."""
+    if isinstance(value, list):
+        for member in value:
+            yield from _chart_sources(member)
+    elif isinstance(value, dict):
+        for key, child in value.items():
+            if key == "sourceRange" and isinstance(child, dict) \
+                    and isinstance(child.get("sources"), list):
+                yield from child["sources"]
+            else:
+                yield from _chart_sources(child)
+
+
+_CHART_KINDS = {
+    "pieChart": "PIE", "scatterChart": "SCATTER", "histogramChart": "HISTOGRAM",
+    "orgChart": "ORG", "waterfallChart": "WATERFALL", "candlestickChart": "CANDLESTICK",
+    "treemapChart": "TREEMAP", "geoChart": "GEO",
+}
+
+
+def _chart(item, titles: dict):
+    if not isinstance(item, dict):
+        return item
+    if "chart_id" in item and "spec" not in item:
+        return item
+    out = {}
+    chart_id = item.get("chartId")
+    if type(chart_id) is int:
+        out["chart_id"] = chart_id
+    spec = item.get("spec") if isinstance(item.get("spec"), dict) else {}
+    if spec:
+        for key in ("title", "subtitle"):
+            if isinstance(spec.get(key), str) and spec[key]:
+                out[key] = spec[key]
+        basic = spec.get("basicChart") if isinstance(spec.get("basicChart"), dict) else {}
+        kind = basic.get("chartType") if isinstance(basic.get("chartType"), str) else None
+        if kind is None:
+            kind = next((_CHART_KINDS[key] for key in _CHART_KINDS if key in spec), None)
+        if kind:
+            out["kind"] = kind
+        if isinstance(spec.get("legendPosition"), str) and spec["legendPosition"]:
+            out["legend_position"] = spec["legendPosition"]
+        domain_titles = [entry["axisTitle"] for entry in basic.get("domains", [])
+                         if isinstance(entry, dict) and isinstance(entry.get("axisTitle"), str)]
+        if domain_titles:
+            out["domain_axis_titles"] = domain_titles
+        series_titles = [entry["axisTitle"] for entry in basic.get("series", [])
+                         if isinstance(entry, dict) and isinstance(entry.get("axisTitle"), str)]
+        if series_titles:
+            out["series_axis_titles"] = series_titles
+        sources = []
+        for source in _chart_sources(spec):
+            text = grid_range_a1(source, titles) or source
+            if text not in sources:
+                sources.append(text)
+        if sources:
+            out["sources"] = sources
+    position = item.get("position") if isinstance(item.get("position"), dict) else {}
+    overlay = position.get("overlayPosition") if isinstance(position.get("overlayPosition"), dict) else {}
+    anchor = overlay.get("anchorCell") if isinstance(overlay.get("anchorCell"), dict) else None
+    if anchor is not None and type(anchor.get("rowIndex", 0)) is int \
+            and type(anchor.get("columnIndex", 0)) is int:
+        text = grid_range_a1({
+            "sheetId": anchor.get("sheetId", 0),
+            "startRowIndex": anchor.get("rowIndex", 0), "endRowIndex": anchor.get("rowIndex", 0) + 1,
+            "startColumnIndex": anchor.get("columnIndex", 0),
+            "endColumnIndex": anchor.get("columnIndex", 0) + 1}, titles)
+        if text is not None:
+            out["anchor"] = text
+    return out
+
+
+def _banded_range(item, titles: dict):
+    if not isinstance(item, dict):
+        return item
+    if "banded_range_id" in item and "bandedRangeId" not in item:
+        return item
+    out = {}
+    banding_id = item.get("bandedRangeId")
+    if isinstance(banding_id, (str, int)) and not isinstance(banding_id, bool) and banding_id != "":
+        out["banded_range_id"] = banding_id
+    if "range" in item:
+        out["range"] = grid_range_a1(item["range"], titles) or item["range"]
+    for api_key, out_key in (("rowProperties", "row_properties"), ("columnProperties", "column_properties")):
+        if isinstance(item.get(api_key), dict) and item[api_key]:
+            out[out_key] = item[api_key]
+    return out
+
+
 def _sheet(sheet: dict, titles: dict) -> dict:
     out = {}
     for key, value in sheet.items():
@@ -397,6 +488,10 @@ def _sheet(sheet: dict, titles: dict) -> dict:
                 out[key] = [_table(item, titles) for item in value]
             elif key in ("row_groups", "column_groups"):
                 out[key] = [_dim_group(item) for item in value]
+            elif key == "charts":
+                out[key] = [_chart(item, titles) for item in value]
+            elif key == "banded_ranges":
+                out[key] = [_banded_range(item, titles) for item in value]
             else:
                 out[key] = value
         else:

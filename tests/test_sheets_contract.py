@@ -66,6 +66,13 @@ def ack(request):
         return {"addNamedRange": {"namedRange": dict(request["addNamedRange"]["namedRange"], namedRangeId="nr")}}
     if "addChart" in request:
         return {"addChart": {"chart": dict(request["addChart"]["chart"], chartId=7)}}
+    if "addBanding" in request:
+        return {"addBanding": {"bandedRange": dict(request["addBanding"]["bandedRange"],
+                                                   bandedRangeId="b1")}}
+    if "updateBanding" in request:
+        return {"updateBanding": {"bandedRange": request["updateBanding"]["bandedRange"]}}
+    if "deleteBanding" in request:
+        return {"deleteBanding": {"bandedRangeId": request["deleteBanding"]["bandedRangeId"]}}
     if "deleteConditionalFormatRule" in request:
         return {"deleteConditionalFormatRule": {"rule": {
             "ranges": [{"sheetId": 0}],
@@ -179,6 +186,25 @@ class SheetsContract(unittest.TestCase):
             "sortRange": plan(op("sort", range="B2:C20", column="C", order="ASCENDING")),
             "updateNamedRange": plan(op("redefine", range="A2", name="合計", id="orig")),
             "deleteNamedRange": plan(op("unname", name="合計", id="orig")),
+            "updateChartSpec": plan(op("chartUpdate", id=7, range="A1:B3", kind="LINE", title="推移")),
+            "deleteEmbeddedObject": plan(op("chartDelete", id=7)),
+            "addBanding": plan(op("bandingAdd", range="A1:B3", firstBandColor="#ffffff",
+                                  secondBandColor="#eeeeee")),
+            "updateBanding": plan(op("bandingUpdate", id="b1", range="A1:B3",
+                                     firstBandColor="#ffffff", secondBandColor="#eeeeee")),
+            "deleteBanding": plan(op("bandingDelete", id="b1")),
+            "addDimensionGroup": plan(op("groupAdd", axis="ROWS", start=2, count=2)),
+            "updateDimensionGroup": plan(op("groupUpdate", axis="ROWS", start=2, count=2,
+                                            collapsed=True)),
+            "deleteDimensionGroup": plan(op("groupDelete", axis="ROWS", start=2, count=2)),
+            "updateCells#pivotUpdate": ChangePlan(SID, "ピボット更新", {"明細": 0, "集計": 1}, [
+                op("pivotUpdate", "集計", range="A1", source="明細", area="A1:B3",
+                   groups=["A"], metrics=[["SUM", "B", "合計"]])]),
+            "addConditionalFormatRule#gradient": plan(op("conditional", range="A1", gradient={
+                "minpoint": {"type": "NUMBER", "value": "0", "color": "#f8696b"},
+                "maxpoint": {"type": "NUMBER", "value": "100", "color": "#63be7b"}})),
+            "setDataValidation#number": plan(op("validation", range="C2:C5", type="NUMBER_GREATER",
+                                               values=["0"])),
         }
         for kinds, proposal in cases.items():
             expected_kinds = [k.split("#", 1)[0] for k in kinds.split()]
@@ -195,7 +221,32 @@ class SheetsContract(unittest.TestCase):
                         "booleanRule": {"condition": {"type": "CUSTOM_FORMULA", "values": [{"userEnteredValue": "=A1>0"}]},
                                         "format": {"textFormat": {"bold": True}}},
                     }]
-                ranged = (grid(1, 2) if expected_kinds == ["setDataValidation"] else
+                if kinds in ("updateChartSpec", "deleteEmbeddedObject"):
+                    meta["sheets"][0]["charts"] = [{"chartId": 7, "spec": {"title": "旧"}}]
+                if kinds in ("updateBanding", "deleteBanding"):
+                    meta["sheets"][0]["bandedRanges"] = [{
+                        "bandedRangeId": "b1",
+                        "range": {"sheetId": 0, "startRowIndex": 0, "endRowIndex": 3,
+                                  "startColumnIndex": 0, "endColumnIndex": 2}}]
+                if kinds in ("updateDimensionGroup", "deleteDimensionGroup"):
+                    meta["sheets"][0]["rowGroups"] = [{
+                        "range": {"sheetId": 0, "dimension": "ROWS", "startIndex": 1, "endIndex": 3},
+                        "collapsed": False}]
+                pivot_ranged = None
+                if kinds == "updateCells#pivotUpdate":
+                    meta["sheets"].append({"properties": {"sheetId": 1, "title": "集計",
+                                                          "sheetType": "GRID",
+                                                          "gridProperties": {"rowCount": 10,
+                                                                             "columnCount": 3}}})
+                    pivot_ranged = {"spreadsheetId": SID, "commentsViewMode": INCLUDED, "sheets": [{
+                        "properties": {"sheetId": 1, "title": "集計", "sheetType": "GRID"},
+                        "data": [{"rowData": [{"values": [{"pivotTable": {
+                            "source": {"sheetId": 0, "startRowIndex": 0, "endRowIndex": 3,
+                                       "startColumnIndex": 0, "endColumnIndex": 2},
+                            "rows": [{"sourceColumnOffset": 0}],
+                            "values": [{"sourceColumnOffset": 1, "summarizeFunction": "SUM"}]}}]}]}]}]}
+                ranged = (pivot_ranged if pivot_ranged is not None else
+                          grid(1, 2) if expected_kinds == ["setDataValidation"] else
                           grid(1, 1) if expected_kinds == ["sortRange"] else grid())
                 reviewed = cli.target(self.transport(meta, ranged), proposal, allocations={"入力": 99, "部門別": 99})
                 payload = reviewed.ticket.payload
@@ -208,7 +259,9 @@ class SheetsContract(unittest.TestCase):
                     (kind, data), = request.items()
                     if kind in masks:
                         root, expected = masks[kind]
-                        if proposal is PLAN and kind == "updateCells":
+                        if kind == "updateCells" and any(
+                                change["op"] in ("pivot", "pivotUpdate", "pivotDelete")
+                                for change in proposal.changes):
                             expected = ["pivotTable"]
                         self.assertIn("fields", data)
                         self.assertCountEqual(data["fields"].split(","), expected)
@@ -257,7 +310,9 @@ class SheetsContract(unittest.TestCase):
         for request_type in ("updateBorders", "deleteSheet", "updateSheetProperties", "appendDimension",
                              "insertDimension", "deleteDimension", "moveDimension", "sortRange",
                              "appendCells", "updateCells", "repeatCell", "addConditionalFormatRule",
-                             "setDataValidation", "updateNamedRange", "deleteNamedRange"):
+                             "setDataValidation", "updateNamedRange", "deleteNamedRange",
+                             "updateChartSpec", "deleteEmbeddedObject", "addDimensionGroup",
+                             "deleteDimensionGroup", "updateDimensionGroup"):
             self.assertIn(request_type, google.NO_RESPONSE)
             self.assertTrue(google._matches_batch_reply({request_type: {}}, {}))
         self.assertFalse(google._matches_batch_reply({"unknown": {}}, {}))

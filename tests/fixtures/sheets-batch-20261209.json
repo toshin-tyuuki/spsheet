@@ -11,6 +11,15 @@
     "AddChartResponse": {
       "chart": "EmbeddedChart"
     },
+    "AddBandingRequest": {
+      "bandedRange": "BandedRange"
+    },
+    "AddBandingResponse": {
+      "bandedRange": "BandedRange"
+    },
+    "AddDimensionGroupRequest": {
+      "range": "DimensionRange"
+    },
     "AddConditionalFormatRuleRequest": {
       "index": "integer",
       "rule": "ConditionalFormatRule"
@@ -41,6 +50,18 @@
       ],
       "length": "integer",
       "sheetId": "integer"
+    },
+    "BandedRange": {
+      "bandedRangeId": "string",
+      "columnProperties": "BandingProperties",
+      "range": "GridRange",
+      "rowProperties": "BandingProperties"
+    },
+    "BandingProperties": {
+      "firstBandColorStyle": "ColorStyle",
+      "footerColorStyle": "ColorStyle",
+      "headerColorStyle": "ColorStyle",
+      "secondBandColorStyle": "ColorStyle"
     },
     "BasicChartDomain": {
       "domain": "ChartData",
@@ -302,6 +323,7 @@
     },
     "ConditionalFormatRule": {
       "booleanRule": "BooleanRule",
+      "gradientRule": "GradientRule",
       "ranges": "GridRange[]"
     },
     "DataValidationRule": {
@@ -317,8 +339,20 @@
     "DeleteConditionalFormatRuleResponse": {
       "rule": "ConditionalFormatRule"
     },
+    "DeleteBandingRequest": {
+      "bandedRangeId": "string"
+    },
+    "DeleteBandingResponse": {
+      "bandedRangeId": "string"
+    },
+    "DeleteDimensionGroupRequest": {
+      "range": "DimensionRange"
+    },
     "DeleteDimensionRequest": {
       "range": "DimensionRange"
+    },
+    "DeleteEmbeddedObjectRequest": {
+      "objectId": "integer"
     },
     "DeleteNamedRangeRequest": {
       "namedRangeId": "string"
@@ -352,6 +386,11 @@
       "numberValue": "number",
       "stringValue": "string"
     },
+    "GradientRule": {
+      "maxpoint": "InterpolationPoint",
+      "midpoint": "InterpolationPoint",
+      "minpoint": "InterpolationPoint"
+    },
     "GridCoordinate": {
       "columnIndex": "integer",
       "rowIndex": "integer",
@@ -376,6 +415,16 @@
     "InsertDimensionRequest": {
       "inheritFromBefore": "boolean",
       "range": "DimensionRange"
+    },
+    "InterpolationPoint": {
+      "color": "ColorStyle",
+      "type": [
+        "INTERPOLATION_TYPE_UNSPECIFIED",
+        "MIN",
+        "NUMBER",
+        "PERCENT"
+      ],
+      "value": "string"
     },
     "MoveDimensionRequest": {
       "destinationIndex": "integer",
@@ -464,14 +513,19 @@
       "range": "GridRange"
     },
     "Request": {
+      "addBanding": "AddBandingRequest",
       "addChart": "AddChartRequest",
       "addConditionalFormatRule": "AddConditionalFormatRuleRequest",
+      "addDimensionGroup": "AddDimensionGroupRequest",
       "addNamedRange": "AddNamedRangeRequest",
       "addSheet": "AddSheetRequest",
       "appendCells": "AppendCellsRequest",
       "appendDimension": "AppendDimensionRequest",
+      "deleteBanding": "DeleteBandingRequest",
       "deleteConditionalFormatRule": "DeleteConditionalFormatRuleRequest",
       "deleteDimension": "DeleteDimensionRequest",
+      "deleteDimensionGroup": "DeleteDimensionGroupRequest",
+      "deleteEmbeddedObject": "DeleteEmbeddedObjectRequest",
       "deleteNamedRange": "DeleteNamedRangeRequest",
       "deleteSheet": "DeleteSheetRequest",
       "insertDimension": "InsertDimensionRequest",
@@ -479,17 +533,23 @@
       "repeatCell": "RepeatCellRequest",
       "setDataValidation": "SetDataValidationRequest",
       "sortRange": "SortRangeRequest",
+      "updateBanding": "UpdateBandingRequest",
       "updateBorders": "UpdateBordersRequest",
       "updateCells": "UpdateCellsRequest",
+      "updateChartSpec": "UpdateChartSpecRequest",
       "updateConditionalFormatRule": "UpdateConditionalFormatRuleRequest",
+      "updateDimensionGroup": "UpdateDimensionGroupRequest",
       "updateNamedRange": "UpdateNamedRangeRequest",
       "updateSheetProperties": "UpdateSheetPropertiesRequest"
     },
     "Response": {
+      "addBanding": "AddBandingResponse",
       "addChart": "AddChartResponse",
       "addNamedRange": "AddNamedRangeResponse",
       "addSheet": "AddSheetResponse",
+      "deleteBanding": "DeleteBandingResponse",
       "deleteConditionalFormatRule": "DeleteConditionalFormatRuleResponse",
+      "updateBanding": "UpdateBandingResponse",
       "updateConditionalFormatRule": "UpdateConditionalFormatRuleResponse"
     },
     "RowData": {
@@ -542,6 +602,13 @@
       "strikethrough": "boolean",
       "underline": "boolean"
     },
+    "UpdateBandingRequest": {
+      "bandedRange": "BandedRange",
+      "fields": "string"
+    },
+    "UpdateBandingResponse": {
+      "bandedRange": "BandedRange"
+    },
     "UpdateBordersRequest": {
       "bottom": "Border",
       "innerHorizontal": "Border",
@@ -557,6 +624,11 @@
       "rows": "RowData[]",
       "start": "GridCoordinate"
     },
+    "UpdateChartSpecRequest": {
+      "chartId": "integer",
+      "fields": "string",
+      "spec": "ChartSpec"
+    },
     "UpdateConditionalFormatRuleRequest": {
       "index": "integer",
       "newIndex": "integer",
@@ -568,6 +640,10 @@
       "newRule": "ConditionalFormatRule",
       "oldIndex": "integer",
       "oldRule": "ConditionalFormatRule"
+    },
+    "UpdateDimensionGroupRequest": {
+      "collapsed": "boolean",
+      "range": "DimensionRange"
     },
     "UpdateNamedRangeRequest": {
       "fields": "string",

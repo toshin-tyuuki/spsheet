@@ -123,6 +123,28 @@ class StructureTest(unittest.TestCase):
             self.assertFalse(check.reasons_not_default(doc))
             self.assertTrue(check.reasons_not_default(dict(doc, disclosure="private-canary")))
 
+    def test_charts_and_banded_ranges_are_extracted(self):
+        class HTTP(FakeHTTP):
+            def fetch_sheet_metadata(self, spreadsheet_id, params):
+                if params["fields"] == s.META_FIELDS:
+                    assert "charts" in params["fields"] and "bandedRanges" in params["fields"]
+                    return {"spreadsheetId": spreadsheet_id, "properties": {"title": "対象"},
+                            "sheets": [{"properties": {"sheetId": 1, "title": "明細", "sheetType": "GRID",
+                                                       "gridProperties": {"rowCount": 2, "columnCount": 3}},
+                                        "conditionalFormats": [],
+                                        "charts": [{"chartId": 7, "spec": {"title": "推移"}}],
+                                        "bandedRanges": [{"bandedRangeId": "b1", "range": {"sheetId": 1}}]}]}
+                return super().fetch_sheet_metadata(spreadsheet_id, params)
+
+        book, _ = inspect_book(HTTP())
+        sheet = book["sheets"][0]
+        self.assertEqual(sheet["charts"][0]["chartId"], 7)
+        self.assertEqual(sheet["banded_ranges"][0]["bandedRangeId"], "b1")
+        compacted = compact.to_v2({"spreadsheets": [book]})["spreadsheets"][0]["sheets"][0]
+        self.assertEqual(compacted["charts"][0]["chart_id"], 7)
+        self.assertEqual(compacted["charts"][0]["title"], "推移")
+        self.assertEqual(compacted["banded_ranges"][0]["banded_range_id"], "b1")
+
     def test_pivot_coverage_old_empty_and_unavailable(self):
         from spsheet_get import compact, redact, show, check
         book, _ = inspect_book(FakeHTTP())

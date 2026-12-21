@@ -41,6 +41,8 @@ META_FIELDS = (
     "tables(tableId,name,range,rowsProperties(headerColorStyle,firstBandColorStyle,secondBandColorStyle,footerColorStyle),columnProperties(columnIndex,columnType)),"
     "rowGroups(range,depth,collapsed),"
     "columnGroups(range,depth,collapsed),"
+    "charts,"
+    "bandedRanges,"
     "conditionalFormats)"
 )
 # Request direct styles only. Effective styles can reveal conditional results, and textFormat.link contains URLs.
@@ -326,6 +328,8 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
             ("tables", "tables"),
             ("rowGroups", "row_groups"),
             ("columnGroups", "column_groups"),
+            ("charts", "charts"),
+            ("bandedRanges", "banded_ranges"),
         ):
             if info.get(api_key):
                 sheet[out_key] = info[api_key]

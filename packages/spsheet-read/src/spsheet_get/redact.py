@@ -443,6 +443,62 @@ def _safe_setting_dependencies(values, sheets):
     return out
 
 
+def _safe_charts(values, sheet_names):
+    out = []
+    for item in values:
+        if not isinstance(item, dict):
+            continue
+        safe = {}
+        if type(item.get("chart_id")) is int:
+            safe["chart_id"] = item["chart_id"]
+        if isinstance(item.get("kind"), str) and item["kind"]:
+            safe["kind"] = item["kind"]
+        for key in ("title", "subtitle"):
+            if isinstance(item.get(key), str) and item[key]:
+                safe[key] = "〈伏せ字〉"
+        if isinstance(item.get("legend_position"), str) and item["legend_position"]:
+            safe["legend_position"] = item["legend_position"]
+        for key in ("domain_axis_titles", "series_axis_titles"):
+            if isinstance(item.get(key), list) and item[key]:
+                safe[key] = ["〈伏せ字〉" for text in item[key] if isinstance(text, str)]
+        if isinstance(item.get("sources"), list) and item["sources"]:
+            safe["sources"] = [_ranges(source, sheet_names) for source in item["sources"]]
+        if "anchor" in item:
+            safe["anchor"] = _ranges(item["anchor"], sheet_names)
+        if safe:
+            out.append(safe)
+    return out
+
+
+def _safe_banded_ranges(values, sheet_names):
+    out = []
+    for item in values:
+        if not isinstance(item, dict):
+            continue
+        safe = {}
+        banding_id = item.get("banded_range_id", item.get("bandedRangeId"))
+        if isinstance(banding_id, (str, int)) and not isinstance(banding_id, bool) and banding_id != "":
+            safe["banded_range_id"] = banding_id
+        if "range" in item:
+            safe["range"] = _ranges(item["range"], sheet_names)
+        for key in ("row_properties", "column_properties"):
+            props = item.get(key)
+            if not isinstance(props, dict):
+                continue
+            cleaned = {}
+            for name, style in props.items():
+                if name in ("headerColorStyle", "firstBandColorStyle", "secondBandColorStyle",
+                            "footerColorStyle") and isinstance(style, dict):
+                    color = {k: style[k] for k in ("rgbColor", "themeColor") if k in style}
+                    if color:
+                        cleaned[name] = color
+            if cleaned:
+                safe[key] = cleaned
+        if safe:
+            out.append(safe)
+    return out
+
+
 def limited(document: dict, dialects=(), pseudonyms: Pseudonyms | None = None) -> dict:
     """Return a compact structure with authored labels and constants masked.
 
@@ -655,6 +711,14 @@ def limited(document: dict, dialects=(), pseudonyms: Pseudonyms | None = None) -
                     safe_tables.append(entry)
                 if safe_tables:
                     safe["tables"] = safe_tables
+            if isinstance(sheet.get("charts"), list) and sheet["charts"]:
+                charts = _safe_charts(sheet["charts"], sheet_names)
+                if charts:
+                    safe["charts"] = charts
+            if isinstance(sheet.get("banded_ranges"), list) and sheet["banded_ranges"]:
+                banded = _safe_banded_ranges(sheet["banded_ranges"], sheet_names)
+                if banded:
+                    safe["banded_ranges"] = banded
             for key in ("row_groups", "column_groups"):
                 if isinstance(sheet.get(key), list) and sheet[key]:
                     safe[key] = [

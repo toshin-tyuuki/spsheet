@@ -85,3 +85,16 @@ spsheet は変更案全体，今回選択した操作，追記する行の内容
 | GAS | [test_gas_change.py](../../tests/test_gas_change.py) と [test_candidate_view.py](../../tests/test_candidate_view.py) で原本の変更，独立型の識別，編集却下，候補コピー，配置不明を確認し，未登録の共有元では登録を作らずに拒否することも確認する．読み取り専用参照そのものは [test_gas.py](../../tests/test_gas.py) で確認する．あわせて，共有時に記録した詳細表示集合で再現し現在の設定で範囲が変わらないこと，記録不一致・欠落・不正や旧形式の共有では開示範囲を推測せず止めて再共有を求めること，確認中の参照先設定の変化で候補を止め，選ばなかった参照先では止めないことを確認する |
 
 〔コード: tests/test_observation.py，tests/test_formatting_and_diagnostics.py，tests/test_changes.py，tests/test_on_demand.py，tests/test_write.py，tests/test_auto.py，tests/test_sheets_write_audit.py，tests/test_gas_change.py，tests/test_candidate_view.py，tests/test_gas.py〕
+
+## 5. 未対応の操作
+<!-- section: write-unsupported -->
+
+変更案で扱える操作は `changes.OPERATIONS` のとおりで，タブの追加・複製・改名・表示・色・削除，値・数式の入力と追記，行・列の挿入・削除・移動と並べ替え，書式，条件付き書式（条件の種類とグラデーション），入力規則（条件の種類），ピボットとグラフの作成・変更・削除，名前付き範囲，行・列の固定，結合と解除，幅・高さ・非表示・自動調整，メモ，交互の背景色，行・列のグループ化である．既存のタブ，グラフ，ピボットへの変更はすべて人の確認を必須とする（`engine.classify`）．結合で失われる左上以外の値とメモ，メモの消去，グラフ・ピボット・交互の背景色・グループの削除は `destructive` に数え，初期選択から外す．送信直前の照合では，固定数と結合範囲をシート情報，幅・高さ・非表示を寸法の範囲取得，グラフ・交互の背景色・グループをシート情報の `charts`・`bandedRanges`・`rowGroups`・`columnGroups`，ピボットとメモをセル範囲の取得で読み，`observed_digest` に束ねる．構造の取得はグラフ（`charts`）と交互の背景色（`banded_ranges`）を返し，シート名や文字を伏せる場合はグラフの題名・副題・軸名を伏せ，参照範囲を仮名のタブ名に置き換える．メモはセルの内容として構造に含めない．〔コード: write/changes.py の OPERATIONS・_compile_request・observed_rows・destructive・observe，write/formatting.py の condition・gradient，read/structure.py，read/compact.py，read/redact.py〕
+
+Sheets APIで行えるが，変更案では当面扱わない操作を次に示す．どの操作も変更案の書式に置けず，`plan` が拒否する．削除の影響確認では，フィルタ，フィルタ表示，保護範囲，スライサーも引き続き影響先として調べる．
+
+| 区分 | 操作 | 扱わない理由 |
+|---|---|---|
+| 共同編集と権限に影響する | 基本フィルタ，フィルタ表示，スライサー，保護範囲の追加・変更・削除 | 他の人の表示や編集権限が変わる．確認画面で影響を示す方法と，承認の単位が決まっていない |
+| 変わるセルが事前に確定しない | 範囲のコピー・貼り付け，切り取り・移動（`copyPaste`・`cutPaste`），検索と置換（`findReplace`），重複の削除，空白の除去，区切り位置 | 送信前に結果を予測して変更の前後を示す必要がある．置換は人がスプレッドシートで行う．検索は，セル共有の確認画面の検索提案（AIが条件を提案し，人が一致を確かめて共有する）で行う |
+| APIで行えない | セルの上に置く画像，図形描画，スクリプトを割り当てたボタン，セルに結び付いたコメント，セルごとの編集履歴 | Sheets APIに手段がない．画像は `=IMAGE()` の数式として入力できる |

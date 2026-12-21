@@ -22,7 +22,8 @@ NO_RESPONSE = frozenset({
     "updateBorders", "deleteSheet", "updateSheetProperties", "appendDimension", "insertDimension",
     "deleteDimension", "moveDimension", "sortRange", "appendCells", "updateCells",
     "repeatCell", "addConditionalFormatRule", "setDataValidation", "updateNamedRange",
-    "deleteNamedRange",
+    "deleteNamedRange", "updateChartSpec", "deleteEmbeddedObject",
+    "addDimensionGroup", "deleteDimensionGroup", "updateDimensionGroup",
 })
 
 
@@ -181,6 +182,19 @@ def _matches_batch_reply(request, reply):
         chart = response.get("chart") if isinstance(response, dict) else None
         return (set(reply) == {"addChart"} and isinstance(chart, dict)
                 and type(chart.get("chartId")) is int)
+    if request_type in ("addBanding", "updateBanding", "deleteBanding"):
+        response = reply.get(request_type)
+        if set(reply) != {request_type} or not isinstance(response, dict):
+            return False
+        if request_type == "deleteBanding":
+            return response.get("bandedRangeId") == body.get("bandedRangeId")
+        banded = response.get("bandedRange")
+        if not isinstance(banded, dict) or not banded.get("bandedRangeId"):
+            return False
+        if request_type == "addBanding":
+            return True
+        return banded.get("bandedRangeId") == body.get("bandedRange", {}).get("bandedRangeId") \
+            if isinstance(body.get("bandedRange"), dict) else False
     if request_type in ("updateConditionalFormatRule", "deleteConditionalFormatRule"):
         result = reply.get(request_type)
         if set(reply) != {request_type} or not isinstance(result, dict):

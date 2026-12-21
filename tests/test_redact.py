@@ -206,6 +206,34 @@ class RedactStructureTest(unittest.TestCase):
         self.assertNotIn("sensitive", str(result))
         self.assertEqual(result["spreadsheets"][0]["sheets"][0]["conditional_formats"][0]["ranges"], ["シート2"])
 
+    def test_limited_output_masks_chart_text_and_keeps_banding(self):
+        document = {"format_version": 2, "spreadsheets": [{
+            "spreadsheet_id": "a" * 30,
+            "sheets": [{"name": "秘密シート", "sheet_id": 0,
+                        "charts": [{"chart_id": 7, "kind": "COLUMN", "title": "秘密の題名",
+                                    "subtitle": "秘密の副題", "legend_position": "BOTTOM_LEGEND",
+                                    "domain_axis_titles": ["秘密軸"],
+                                    "sources": ["'秘密シート'!A1:A11"],
+                                    "anchor": "'秘密シート'!D1"}],
+                        "banded_ranges": [{"banded_range_id": "b1",
+                                           "range": "'秘密シート'!A1:F20",
+                                           "row_properties": {
+                                               "firstBandColorStyle": {"rgbColor": {"red": 1}},
+                                               "bogus": {"rgbColor": {"red": 1}}}}]}]}]}
+        result = limited(document)
+        text = str(result)
+        self.assertNotIn("秘密", text)
+        sheet = result["spreadsheets"][0]["sheets"][0]
+        chart = sheet["charts"][0]
+        self.assertEqual(chart["chart_id"], 7)
+        self.assertEqual(chart["kind"], "COLUMN")
+        self.assertEqual(chart["title"], "〈伏せ字〉")
+        self.assertEqual(chart["domain_axis_titles"], ["〈伏せ字〉"])
+        self.assertEqual(chart["sources"], ["シート1!A1:A11"])
+        self.assertEqual(sheet["banded_ranges"][0]["range"], "シート1!A1:F20")
+        self.assertEqual(sheet["banded_ranges"][0]["row_properties"],
+                         {"firstBandColorStyle": {"rgbColor": {"red": 1}}})
+
     def test_extract_applies_limited_disclosure_to_compact_v2_output(self):
         sid = "a" * 30
         extracted = {"spreadsheet_id": sid, "title": "秘密表", "named_ranges": [],

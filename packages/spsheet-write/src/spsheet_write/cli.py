@@ -68,14 +68,14 @@ def group_reason(plan, current, group, analyses=None):
     if len(group) < 2:
         return ""
     changes = plan.changes
-    pivot_sources = {item["source"] for item in changes if item["op"] == "pivot"}
+    pivot_sources = {item["source"] for item in changes if item["op"] in ("pivot", "pivotUpdate")}
     sheet_owners, label_owners, range_owners = {}, {}, {}
     pivot_links = set()
     for i in group:
         item = changes[i]
         if "group" not in item or item["sheet"] not in plan.tabs or item["sheet"] in pivot_sources:
             sheet_owners.setdefault(item["sheet"], set()).add(i)
-        if item["op"] == "pivot":
+        if item["op"] in ("pivot", "pivotUpdate"):
             sheet_owners.setdefault(item["source"], set()).add(i)
             pivot_links.add(item["source"])
         if "group" in item:

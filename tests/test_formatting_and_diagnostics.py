@@ -177,6 +177,111 @@ class FormattingAndRulesTest(unittest.TestCase):
         ])
         self.assertEqual(len(compile_changes(two_sheets).requests), 2)
 
+    def test_validation_generic_condition_types(self):
+        cases = (
+            (op("validation", range="C2:C5", type="NUMBER_GREATER", values=["0"]),
+             {"type": "NUMBER_GREATER", "values": [{"userEnteredValue": "0"}]}, False),
+            (op("validation", range="C2:C5", type="NUMBER_BETWEEN", values=["1", "10"]),
+             {"type": "NUMBER_BETWEEN",
+              "values": [{"userEnteredValue": "1"}, {"userEnteredValue": "10"}]}, False),
+            (op("validation", range="C2:C5", type="DATE_AFTER", values=[{"relativeDate": "TODAY"}]),
+             {"type": "DATE_AFTER", "values": [{"relativeDate": "TODAY"}]}, False),
+            (op("validation", range="C2:C5", type="TEXT_CONTAINS", values=["完了"]),
+             {"type": "TEXT_CONTAINS", "values": [{"userEnteredValue": "完了"}]}, False),
+            (op("validation", range="C2:C5", type="BLANK"), {"type": "BLANK"}, False),
+            (op("validation", range="C2:C5", type="ONE_OF_LIST", values=["未処理", "完了"]),
+             {"type": "ONE_OF_LIST",
+              "values": [{"userEnteredValue": "未処理"}, {"userEnteredValue": "完了"}]}, False),
+            (op("validation", range="C2:C5", type="CUSTOM_FORMULA", values=["=C2>0"]),
+             {"type": "CUSTOM_FORMULA", "values": [{"userEnteredValue": "=C2>0"}]}, True),
+            (op("validation", range="C2:C5", type="NUMBER_LESS_THAN_EQ", values=[10]),
+             {"type": "NUMBER_LESS_THAN_EQ", "values": [{"userEnteredValue": "10"}]}, False),
+        )
+        for change, expected, formulas in cases:
+            with self.subTest(change=change):
+                batch = compile_changes(plan(change), metadata())
+                rule = batch.requests[0]["setDataValidation"]["rule"]
+                self.assertEqual(rule["condition"], expected)
+                self.assertEqual(batch.formulas, formulas)
+                self.assertIn("条件値", batch.lines[0]) if "values" in change else None
+
+        for bad in (
+            op("validation", range="C2:C5", type="NUMBER_GREATER"),
+            op("validation", range="C2:C5", type="NUMBER_BETWEEN", values=["1"]),
+            op("validation", range="C2:C5", type="NUMBER_GREATER", values=["abc"]),
+            op("validation", range="C2:C5", type="TEXT_IS_URL", values=["x"]),
+            op("validation", range="C2:C5", type="FILTER_EXPRESSION", values=["x"]),
+            op("validation", range="C2:C5", type="NO_SUCH_TYPE", values=["x"]),
+            op("validation", range="C2:C5", type="BOOLEAN", values=["x"]),
+            op("validation", range="C2:C5", type="NUMBER_EQ", values=[{"relativeDate": "TODAY"}]),
+            op("validation", range="C2:C5", type="ONE_OF_LIST", choices=["a"], values=["b"]),
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ReviewError):
+                plan(bad)
+
+    def test_conditional_condition_types_and_gradient(self):
+        batch = compile_changes(plan(_cond(range="A1:A10", type="NUMBER_EQ", values=["0"],
+                                           style={"background": "#ff0000"})), metadata())
+        rule = batch.requests[0]["addConditionalFormatRule"]["rule"]
+        self.assertEqual(rule["booleanRule"]["condition"],
+                         {"type": "NUMBER_EQ", "values": [{"userEnteredValue": "0"}]})
+        self.assertFalse(batch.formulas)
+
+        batch = compile_changes(plan(_cond(range="A1:A10", type="DATE_NOT_BETWEEN",
+                                           values=["2026-01-01", {"relativeDate": "TOMORROW"}],
+                                           style={"bold": True})), metadata())
+        self.assertEqual(batch.requests[0]["addConditionalFormatRule"]["rule"]
+                         ["booleanRule"]["condition"]["values"],
+                         [{"userEnteredValue": "2026-01-01"}, {"relativeDate": "TOMORROW"}])
+
+        gradient_spec = {
+            "minpoint": {"type": "NUMBER", "value": "0", "color": "#f8696b"},
+            "midpoint": {"type": "PERCENT", "value": "50", "color": "#ffeb84"},
+            "maxpoint": {"type": "NUMBER", "value": 100, "color": "#63be7b"},
+        }
+        batch = compile_changes(plan(_cond(range="A1:A10", gradient=gradient_spec)), metadata())
+        rule = batch.requests[0]["addConditionalFormatRule"]["rule"]
+        self.assertNotIn("booleanRule", rule)
+        points = rule["gradientRule"]
+        self.assertEqual(points["minpoint"]["value"], "0")
+        self.assertEqual(points["maxpoint"]["value"], "100")
+        self.assertEqual(points["midpoint"]["type"], "PERCENT")
+        self.assertEqual(points["minpoint"]["color"],
+                         {"rgbColor": {"red": 248 / 255, "green": 105 / 255, "blue": 107 / 255}})
+        self.assertIn("グラデーション", batch.lines[0])
+        self.assertIn("#f8696b", batch.lines[0])
+        self.assertNotIn("minpoint", batch.lines[0])
+
+        meta = metadata()
+        meta["sheets"][0]["conditionalFormats"] = [{
+            "ranges": [{"sheetId": 0, "startRowIndex": 0, "endRowIndex": 10,
+                        "startColumnIndex": 0, "endColumnIndex": 1}],
+            "booleanRule": {"condition": {"type": "CUSTOM_FORMULA",
+                                          "values": [{"userEnteredValue": "=A1>0"}]}}}]
+        batch = compile_changes(plan(_cond(range="A1:A10", action="update", index=0,
+                                           gradient=gradient_spec)), meta)
+        self.assertIn("gradientRule", batch.requests[0]["updateConditionalFormatRule"]["rule"])
+
+        ends = {"minpoint": {"type": "MIN", "color": "#ffffff"}, "maxpoint": {"type": "MAX", "color": "#000000"}}
+        points = compile_changes(plan(_cond(range="A1:A10", gradient=ends)), metadata()) \
+            .requests[0]["addConditionalFormatRule"]["rule"]["gradientRule"]
+        self.assertEqual((points["minpoint"]["type"], points["maxpoint"]["type"]), ("MIN", "MAX"))
+        self.assertNotIn("value", points["maxpoint"])
+
+        for bad in (
+            _cond(range="A1", type="NUMBER_BETWEEN", values=["1"], style={"bold": True}),
+            _cond(range="A1", type="NUMBER_EQ", values=["0"], formula="=A1>0", style={"bold": True}),
+            _cond(range="A1", type="NUMBER_EQ", values=["0"]),
+            _cond(range="A1", gradient=gradient_spec, style={"bold": True}),
+            _cond(range="A1", gradient={"minpoint": {"type": "MIN", "color": "#000000"}}),
+            _cond(range="A1", gradient={"minpoint": {"type": "MIN", "value": "0", "color": "#000000"},
+                                        "maxpoint": {"type": "MAX", "color": "#ffffff"}}),
+            _cond(range="A1", gradient={"minpoint": {"type": "NUMBER", "value": "0"},
+                                        "maxpoint": {"type": "NUMBER", "value": "1", "color": "#ffffff"}}),
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ReviewError):
+                plan(bad)
+
 
 class RemoteGasAndDiagnosticsTest(OfflineProject):
     project_name = "合成案件"

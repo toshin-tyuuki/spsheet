@@ -97,8 +97,16 @@ uv run --locked --no-sync spsheet-write plan --project 受付管理 --changes dr
 | format | `range` と `style`．詳細は[書式ガイド](formatting.md#書式format) |
 | conditional | `range` と `action`（add，update，delete）．詳細は[書式ガイド](formatting.md#条件付き書式conditional) |
 | validation | `range` と規則（`choices`，`type`，`source`，`clear`）．詳細は[書式ガイド](formatting.md#入力規則validation) |
-| chart | `range` の先頭行を見出し，先頭列を分類とする．`kind` は LINE，COLUMN，BAR，AREA．`title` と配置先セル `anchor` も指定 |
+| chart | `range` の先頭行を見出し，先頭列を分類とする．`kind` は LINE，COLUMN，BAR，AREA，SCATTER，COMBO（先頭の系列を縦棒，残りを折れ線），PIE（分類列と数値列を1列ずつ），HISTOGRAM（全列を系列）．`title` と配置先セル `anchor` も指定 |
+| chartUpdate / chartDelete | 既存グラフを構造JSONの `charts` の `chart_id` で `id` に指定する．更新は `range`，`kind`（LINE，COLUMN，BAR，AREA），`title` で作り直し，位置は変えない．円グラフなど基本グラフ以外は更新できない |
 | pivot | 新規タブのA1へ作成．既存タブのキー `source`，見出し込みの `area`（例 B1:F），`groups`（例 ["B"]），`metrics`（例 [["SUM","F","合計"]]） |
+| pivotUpdate / pivotDelete | 既存ピボットの起点セルを `range`（1セル）で指定する．更新は `source`，`area`，`groups`，`metrics` を pivot と同じ形で指定する．集計結果が変わる変更と削除は確認画面で示される |
+| freeze | `frozenRows` と `frozenCols`（0以上，タブの行数・列数以内）を両方指定する |
+| merge / unmerge | `range` を結合・解除する．結合は `mode` に MERGE_ALL，MERGE_COLUMNS，MERGE_ROWS．左上以外の値とメモは失われ，削除・消去として扱われる．既存の結合と重なる結合や，現在の結合と一致しない解除は止まる．既存タブでは単独操作にする |
+| dimension | `axis`（ROWS または COLUMNS），`start`，`count` に加え，`size`（幅・高さのピクセル数）か `hidden`（true で非表示，false で再表示）のどちらか一方．両方とも省略すると内容に合わせて自動調整する |
+| note | `range` の各セルのメモを `text` にする．`null` か空文字列で消去する（削除として扱う）．メモは構造JSONに含まれないため，今のメモは人の確認画面だけで示される |
+| bandingAdd / bandingUpdate / bandingDelete | 交互の背景色．追加は `range`，`firstBandColor`，`secondBandColor`（`"#FFFFFF"` などの色）．更新と削除は構造JSONの `banded_ranges` の `banded_range_id` を `id` に指定する |
+| groupAdd / groupDelete / groupUpdate | 行・列のグループ化．`axis`，`start`，`count` で範囲を指定する．解除と更新は既存のグループと範囲が完全に一致する必要がある．更新は `collapsed`（true で折りたたむ）だけを変える |
 | name / redefine / unname | 名前付き範囲の `name`．追加・変更は `range`，変更・削除は構造JSONの `namedRangeId` を `id` に指定 |
 
 ## まとめて承認する変更
@@ -123,6 +131,8 @@ uv run --locked --no-sync spsheet-write plan --project 受付管理 --changes dr
 - タブの削除・改名と数式の入力．先の変更を適用した後に構造を取得し，参照先を確かめてから次の提案を作る．
 
 行・列・タブの削除でコメント位置や構成物を確認できなければ，取得項目を減らしたりセルの消去で代用したりしない．[確認できる範囲](../user/write.md#確認できる範囲)と，対象，未送信か結果不明かを人に伝える．
+
+既存のタブ，グラフ，ピボットへの変更は，許可設定にかかわらず毎回人が確認する．フィルタ，保護範囲，範囲のコピー・貼り付け，検索と置換などは変更案では扱えない（[未対応の操作](../spec/write.md#5-未対応の操作)）．置換が必要なら人に依頼する．
 
 ## 既存の書式に合わせる
 

@@ -910,3 +910,463 @@ class ChangesTest(unittest.TestCase):
                 with self.assertRaises(ReviewError) as caught:
                     changes.validate_destructive_structure(meta, batch)
                 self.assertEqual(caught.exception.reason, "manual_review_required")
+
+
+class Stage1OperationsTest(unittest.TestCase):
+    @staticmethod
+    def meta_with(frozen_rows=0, frozen_cols=0, merges=None):
+        meta = metadata()
+        meta["sheets"][0]["properties"]["gridProperties"].update(
+            frozenRowCount=frozen_rows, frozenColumnCount=frozen_cols)
+        if merges is not None:
+            meta["sheets"][0]["merges"] = merges
+        return meta
+
+    @staticmethod
+    def ranged(values, start_row=0, start_col=0):
+        return {"spreadsheetId": SID, "sheets": [{
+            "properties": {"sheetId": 0, "title": "明細", "sheetType": "GRID"},
+            "data": [{"startRow": start_row, "startColumn": start_col,
+                      "rowData": [{"values": values}]}]}]}
+
+    def test_freeze_compiles_classifies_and_detects_change(self):
+        from spsheet_write import engine
+        proposal = plan(op("freeze", frozenRows=2, frozenCols=1))
+        request = compile_changes(proposal, self.meta_with(1, 0)).requests[0]["updateSheetProperties"]
+        self.assertEqual(request["fields"], "gridProperties.frozenRowCount,gridProperties.frozenColumnCount")
+        self.assertEqual(request["properties"]["gridProperties"],
+                         {"frozenRowCount": 2, "frozenColumnCount": 1})
+        self.assertEqual(engine.classify(proposal, set()), ({"edit"}, True))
+        for bad in (dict(op="freeze", sheet="明細", frozenRows=101, frozenCols=0),
+                    dict(op="freeze", sheet="明細", frozenRows=-1, frozenCols=0),
+                    dict(op="freeze", sheet="明細", frozenRows=True, frozenCols=0)):
+            with self.subTest(bad=bad), self.assertRaises(ReviewError):
+                compile_changes(ChangePlan(SID, "固定", {"明細": 0}, [bad]), self.meta_with())
+        http = Mock()
+        http.fetch_sheet_metadata.side_effect = [self.meta_with(1, 0), self.meta_with(3, 0)]
+        reviewed = cli.target(http, proposal)
+        self.assertEqual(reviewed.batch.before_lines[1], "固定　行 1 → 2，列 0 → 1")
+        with self.assertRaises(ReviewError) as caught:
+            cli.apply_once(http, proposal, reviewed)
+        self.assertEqual(caught.exception.reason, "observation_changed")
+        http.batch_update.assert_not_called()
+
+    def test_merge_unmerge_compile_and_overlap_rejection(self):
+        existing = {"sheetId": 0, "startRowIndex": 4, "endRowIndex": 5,
+                    "startColumnIndex": 0, "endColumnIndex": 3}
+        meta = self.meta_with(merges=[existing])
+        batch = compile_changes(plan(op("merge", range="A1:C1", mode="MERGE_ROWS")), meta)
+        self.assertEqual(batch.requests[0]["mergeCells"]["mergeType"], "MERGE_ROWS")
+        self.assertIn("全体を結合", compile_changes(
+            plan(op("merge", range="A1:B2", mode="MERGE_ALL")), meta).lines[0])
+        batch = compile_changes(plan(op("unmerge", range="A5:C5")), meta)
+        self.assertEqual(batch.requests[0]["unmergeCells"]["range"]["endRowIndex"], 5)
+        for change, probe_meta in (
+                (op("merge", range="A1:C1", mode="ALL"), meta),
+                (op("merge", range="A1:C1", mode="MERGE_ALL"), meta),
+                (op("merge", range="A5:C6", mode="MERGE_ROWS"), meta),
+                (op("unmerge", range="A1:C1"), meta),
+        ):
+            with self.subTest(change=change), self.assertRaises(ReviewError):
+                compile_changes(plan(change), probe_meta)
+        with self.assertRaises(ReviewError) as caught:
+            compile_changes(plan(op("merge", range="A5:C6", mode="MERGE_ROWS")), meta)
+        self.assertEqual(caught.exception.reason, "target_changed")
+        with self.assertRaises(ReviewError):
+            plan(op("merge", range="A1:C1", mode="MERGE_ROWS"),
+                 op("write", range="A1", values=[[1]]))
+        new_tab = plan(ADD, op("merge", "入力", range="A1:C1", mode="MERGE_ROWS"))
+        self.assertIn("mergeCells", compile_changes(new_tab, metadata()).requests[1])
+        with self.assertRaises(ReviewError):
+            plan(ADD, op("merge", "入力", range="A1:C1", mode="MERGE_ROWS"),
+                 op("merge", "入力", range="B1:D1", mode="MERGE_ROWS"))
+        with self.assertRaises(ReviewError):
+            plan(ADD, op("merge", "入力", range="A1:C1", mode="MERGE_ROWS"),
+                 op("write", "入力", range="B1", values=[[1]]))
+
+    def test_merge_loss_is_a_deletion_only_when_a_value_is_lost(self):
+        proposal = plan(op("merge", range="A1:C1", mode="MERGE_ROWS"))
+
+        def cells(second):
+            return self.ranged([{"userEnteredValue": {"stringValue": "見出し"}}, second, {}])
+
+        lost = self.ranged([{"userEnteredValue": {"stringValue": "見出し"}},
+                            {"userEnteredValue": {"stringValue": "消失値"}}, {}])
+        http = Mock()
+        http.fetch_sheet_metadata.side_effect = [metadata(), lost, metadata(), lost]
+        reviewed = cli.target(http, proposal)
+        text = describe(proposal, reviewed.batch, reviewed.previous)
+        self.assertIn("B1", text)
+        self.assertIn("失われます", text)
+        self.assertTrue(reviewed.batch.merge_losses[1])
+        self.assertTrue(any("B1" in line for line in reviewed.batch.deletions))
+        rows = changes_review_rows(proposal, reviewed)
+        self.assertTrue(any(row.role == "operation" and row.tag == "danger" for row in rows))
+        cli.apply_once(http, proposal, reviewed)
+        http.batch_update.assert_called_once()
+
+        empty = cells({})
+        http = Mock()
+        http.fetch_sheet_metadata.side_effect = [metadata(), empty]
+        reviewed = cli.target(http, proposal)
+        self.assertFalse(reviewed.batch.merge_losses)
+        self.assertFalse(reviewed.batch.deletions)
+
+    def test_dimension_variants_snapshot_and_race(self):
+        from spsheet_write import engine
+        meta = metadata()
+        size = plan(op("dimension", axis="COLUMNS", start=3, count=1, size=180))
+        request = compile_changes(size, meta).requests[0]["updateDimensionProperties"]
+        self.assertEqual(request["dimensionProperties"], {"pixelSize": 180})
+        self.assertEqual(request["fields"], "pixelSize")
+        self.assertEqual(request["range"], dict(sheetId=0, dimension="COLUMNS", startIndex=2, endIndex=3))
+        hidden = plan(op("dimension", axis="ROWS", start=5, count=4, hidden=True))
+        request = compile_changes(hidden, meta).requests[0]["updateDimensionProperties"]
+        self.assertEqual(request["dimensionProperties"], {"hiddenByUser": True})
+        auto = plan(op("dimension", axis="COLUMNS", start=2, count=2))
+        self.assertEqual(compile_changes(auto, meta).requests[0]["autoResizeDimensions"]["dimensions"],
+                         [dict(sheetId=0, dimension="COLUMNS", startIndex=1, endIndex=3)])
+        self.assertIn("列 C の幅 180 px", compile_changes(size, meta).lines[0])
+        self.assertIn("行 5〜8 を非表示にする", compile_changes(hidden, meta).lines[0])
+        self.assertEqual(engine.classify(size, set()), ({"edit"}, True))
+        for bad in (op("dimension", axis="COLUMNS", start=3, count=1, size=0),
+                    op("dimension", axis="COLUMNS", start=3, count=1, size=180, hidden=True),
+                    op("dimension", axis="COLUMNS", start=8, count=1, size=180),
+                    op("dimension", axis="BAD", start=1, count=1, size=180)):
+            with self.subTest(bad=bad), self.assertRaises(ReviewError):
+                compile_changes(plan(bad), meta)
+
+        def dimension_response(px, hidden_by_user=False):
+            return {"spreadsheetId": SID, "sheets": [{
+                "properties": {"sheetId": 0, "title": "明細", "sheetType": "GRID"},
+                "data": [{"startRow": 0, "startColumn": 2,
+                          "columnMetadata": [{"pixelSize": px, "hiddenByUser": hidden_by_user}]}]}]}
+
+        http = Mock()
+        http.fetch_sheet_metadata.side_effect = [metadata(), dimension_response(100),
+                                                 metadata(), dimension_response(120)]
+        reviewed = cli.target(http, size)
+        self.assertEqual(reviewed.batch.before_lines[1], "列 C の幅 100 → 180 px")
+        with self.assertRaises(ReviewError) as caught:
+            cli.apply_once(http, size, reviewed)
+        self.assertEqual(caught.exception.reason, "observation_changed")
+        http.batch_update.assert_not_called()
+
+    def test_note_overwrite_display_clear_and_race(self):
+        from spsheet_write import engine
+        from spsheet_write.changes import destructive
+        proposal = plan(op("note", range="A2", text="新メモ"))
+        request = compile_changes(proposal, metadata()).requests[0]["repeatCell"]
+        self.assertEqual(request["fields"], "note")
+        self.assertEqual(request["cell"], {"note": "新メモ"})
+        self.assertFalse(destructive(proposal.changes[0], proposal.tabs))
+        clear = plan(op("note", range="A2", text=None))
+        self.assertEqual(compile_changes(clear, metadata()).requests[0]["repeatCell"]["cell"], {})
+        self.assertTrue(destructive(clear.changes[0], clear.tabs))
+        required, manual = engine.classify(clear, set())
+        self.assertEqual(required, {"delete", "edit"})
+        self.assertTrue(manual)
+        self.assertEqual(engine.classify(proposal, set()), ({"edit"}, True))
+        for bad in (op("note", range="A2", text=123), op("note", range="A2", text="x" * 50001)):
+            with self.subTest(bad=str(bad)[:40]), self.assertRaises(ReviewError):
+                plan(bad)
+        with self.assertRaises(ReviewError):
+            plan(op("note", range="A2", text="一"), op("note", range="A2", text="二"))
+        http = Mock()
+        http.fetch_sheet_metadata.side_effect = [
+            metadata(), self.ranged([{"note": "旧"}], 1, 0),
+            metadata(), self.ranged([{"note": "変更"}], 1, 0)]
+        reviewed = cli.target(http, proposal)
+        self.assertIn('"旧" → "新メモ"', describe(proposal, reviewed.batch, reviewed.previous))
+        with self.assertRaises(ReviewError) as caught:
+            cli.apply_once(http, proposal, reviewed)
+        self.assertEqual(caught.exception.reason, "observation_changed")
+        http.batch_update.assert_not_called()
+
+    def test_chart_kinds_compile(self):
+        def spec_for(kind, rng):
+            proposal = plan(op("chart", range=rng, kind=kind, title="題", anchor="E1"))
+            return compile_changes(proposal, metadata()).requests[0]["addChart"]["chart"]["spec"]
+
+        pie = spec_for("PIE", "A1:B10")["pieChart"]
+        self.assertEqual(pie["pieSeries"]["sourceRange"]["sources"][0]["startColumnIndex"], 1)
+        self.assertEqual(pie["domain"]["sourceRange"]["sources"][0]["startColumnIndex"], 0)
+        self.assertEqual(spec_for("SCATTER", "A1:B10")["basicChart"]["chartType"], "SCATTER")
+        combo = spec_for("COMBO", "A1:C10")["basicChart"]
+        self.assertEqual(combo["chartType"], "COMBO")
+        self.assertEqual([s["type"] for s in combo["series"]], ["COLUMN", "LINE"])
+        histogram = spec_for("HISTOGRAM", "A2:A10")["histogramChart"]
+        self.assertEqual(len(histogram["series"]), 1)
+        self.assertEqual(len(spec_for("HISTOGRAM", "A1:B10")["histogramChart"]["series"]), 2)
+        for kind, rng in (("PIE", "A1:C10"), ("DOUGHNUT", "A1:B10"), ("LINE", "A1:A10")):
+            with self.subTest(kind=kind), self.assertRaises(ReviewError):
+                spec_for(kind, rng)
+
+
+def changes_review_rows(proposal, reviewed):
+    from spsheet_write.changes import review_rows
+    return list(review_rows(proposal, reviewed.batch, reviewed.previous))
+
+class Stage2ObjectsTest(unittest.TestCase):
+    """Existing chart / pivot / banding / dimension-group operations (stage 2)."""
+
+    def meta_with_objects(self):
+        meta = metadata()
+        sheet = meta["sheets"][0]
+
+        def source(column):
+            return {"sheetId": 0, "startRowIndex": 0, "endRowIndex": 11,
+                    "startColumnIndex": column, "endColumnIndex": column + 1}
+
+        def data(column):
+            return {"sourceRange": {"sources": [source(column)]}}
+
+        sheet["charts"] = [{"chartId": 7, "spec": {
+            "title": "旧題名",
+            "basicChart": {"chartType": "COLUMN", "headerCount": 1,
+                           "domains": [{"domain": data(0)}],
+                           "series": [{"series": data(1)}]}},
+            "position": {"overlayPosition": {"anchorCell": {"sheetId": 0, "rowIndex": 0, "columnIndex": 3}}}}]
+        sheet["bandedRanges"] = [{"bandedRangeId": "b1",
+                                  "range": {"sheetId": 0, "startRowIndex": 0, "endRowIndex": 20,
+                                            "startColumnIndex": 0, "endColumnIndex": 6},
+                                  "rowProperties": {
+                                      "firstBandColorStyle": {"rgbColor": {"red": 1}},
+                                      "secondBandColorStyle": {"rgbColor": {"green": 1}}}}]
+        sheet["rowGroups"] = [{"range": {"sheetId": 0, "dimension": "ROWS", "startIndex": 4, "endIndex": 9},
+                               "depth": 1, "collapsed": True}]
+        return meta
+
+    def test_chart_update_and_delete(self):
+        from spsheet_write import engine
+        meta = self.meta_with_objects()
+        update = plan(op("chartUpdate", id=7, range="A1:B11", kind="LINE", title="新題名"))
+        batch = compile_changes(update, meta)
+        request = batch.requests[0]["updateChartSpec"]
+        self.assertEqual(request["chartId"], 7)
+        self.assertEqual(request["fields"], "title,basicChart")
+        self.assertEqual(request["spec"]["basicChart"]["chartType"], "LINE")
+        text = "\n".join(batch.lines)
+        self.assertIn("グラフ 1", text)
+        self.assertIn("種類 縦棒 → 折れ線", text)
+        self.assertIn("題名 旧題名 → 新題名", text)
+        self.assertEqual(engine.classify(update, set()), ({"edit"}, True))
+
+        delete = plan(op("chartDelete", id=7))
+        batch = compile_changes(delete, meta)
+        self.assertEqual(batch.requests[0], {"deleteEmbeddedObject": {"objectId": 7}})
+        self.assertIn("グラフ 1「旧題名」を削除します", batch.lines[0])
+        self.assertTrue(cli.destructive(delete.changes[0]))
+        self.assertEqual(engine.classify(delete, set()), ({"delete"}, True))
+        self.assertEqual(cli.default_choices(delete, cli.approval_groups(delete)), [False])
+
+        pie_meta = self.meta_with_objects()
+        pie_meta["sheets"][0]["charts"][0]["spec"] = {"title": "円", "pieChart": {}}
+        for bad, meta_arg in (
+                (op("chartUpdate", id=7, range="A1:B11", kind="LINE", title="x"), pie_meta),
+                (op("chartUpdate", id=99, range="A1:B11", kind="LINE", title="x"), meta),
+                (op("chartDelete", id=True), meta),
+                (op("chartUpdate", id=7, range="A1:B11", kind="PIE", title="x"), None),
+                (op("chartUpdate", id=7, range="A1", kind="LINE", title="x"), None)):
+            with self.subTest(bad=bad), self.assertRaises(ReviewError):
+                compile_changes(plan(bad), meta_arg)
+
+    def test_chart_change_stops_before_send(self):
+        import copy
+        meta = self.meta_with_objects()
+        proposal = plan(op("chartUpdate", id=7, range="A1:B11", kind="LINE", title="新題名"))
+        http = Mock()
+        http.fetch_sheet_metadata.side_effect = [copy.deepcopy(meta)]
+        reviewed = cli.target(http, proposal)
+        changed = copy.deepcopy(meta)
+        changed["sheets"][0]["charts"][0]["spec"]["title"] = "第三者の題名"
+        http.fetch_sheet_metadata.side_effect = [changed]
+        with self.assertRaises(ReviewError) as stopped:
+            cli.apply_once(http, proposal, reviewed)
+        self.assertEqual(stopped.exception.reason, "observation_changed")
+        http.batch_update.assert_not_called()
+
+    def test_banding_add_update_delete(self):
+        from spsheet_write import engine
+        meta = self.meta_with_objects()
+        add = plan(op("bandingAdd", range="A1:F20", firstBandColor="#ffffff", secondBandColor="#eeeeee"))
+        batch = compile_changes(add, metadata())
+        banded = batch.requests[0]["addBanding"]["bandedRange"]
+        self.assertEqual(banded["range"]["endRowIndex"], 20)
+        self.assertEqual(banded["rowProperties"]["firstBandColorStyle"],
+                         {"rgbColor": {"red": 1.0, "green": 1.0, "blue": 1.0}})
+        self.assertIn("交互の背景色を追加", batch.lines[0])
+        self.assertEqual(engine.classify(add, set()), ({"edit"}, True))
+
+        update = plan(op("bandingUpdate", id="b1", range="A1:F10",
+                         firstBandColor="#ffffff", secondBandColor="#eeeeee"))
+        batch = compile_changes(update, meta)
+        request = batch.requests[0]["updateBanding"]
+        self.assertEqual(request["bandedRange"]["bandedRangeId"], "b1")
+        self.assertEqual(request["fields"],
+                         "range,rowProperties.firstBandColorStyle,rowProperties.secondBandColorStyle")
+        text = "\n".join(batch.lines)
+        self.assertIn("範囲 A1:F20 → A1:F10", text)
+        self.assertIn("最初の帯の色 #ff0000 → #ffffff", text)
+        self.assertEqual(engine.classify(update, set()), ({"edit"}, True))
+
+        delete = plan(op("bandingDelete", id="b1"))
+        batch = compile_changes(delete, meta)
+        self.assertEqual(batch.requests[0], {"deleteBanding": {"bandedRangeId": "b1"}})
+        self.assertIn("交互の背景色 A1:F20 を削除します", batch.lines[0])
+        self.assertEqual(engine.classify(delete, set()), ({"delete"}, True))
+
+        for bad, meta_arg in (
+                (op("bandingUpdate", id="missing", range="A1:F10",
+                    firstBandColor="#ffffff", secondBandColor="#eeeeee"), meta),
+                (op("bandingDelete", id="missing"), meta),
+                (op("bandingAdd", range="A1:F2", firstBandColor="red", secondBandColor="#eeeeee"), None),
+                (op("bandingAdd", range="A1:F2", firstBandColor="#ffffff"), None)):
+            with self.subTest(bad=bad), self.assertRaises(ReviewError):
+                compile_changes(plan(bad), meta_arg)
+
+    def test_banding_change_stops_before_send(self):
+        import copy
+        meta = self.meta_with_objects()
+        proposal = plan(op("bandingDelete", id="b1"))
+        http = Mock()
+        http.fetch_sheet_metadata.side_effect = [copy.deepcopy(meta)]
+        reviewed = cli.target(http, proposal)
+        changed = copy.deepcopy(meta)
+        changed["sheets"][0]["bandedRanges"] = []
+        http.fetch_sheet_metadata.side_effect = [changed]
+        with self.assertRaises(ReviewError):
+            cli.apply_once(http, proposal, reviewed)
+        http.batch_update.assert_not_called()
+
+    def test_dimension_groups(self):
+        from spsheet_write import engine
+        meta = self.meta_with_objects()
+        add = plan(op("groupAdd", axis="ROWS", start=5, count=5))
+        batch = compile_changes(add, metadata())
+        self.assertEqual(batch.requests[0],
+                         {"addDimensionGroup": {"range": {"sheetId": 0, "dimension": "ROWS",
+                                                          "startIndex": 4, "endIndex": 9}}})
+        self.assertIn("行 5～9をグループ化", batch.lines[0])
+        self.assertEqual(engine.classify(add, set()), ({"edit"}, True))
+
+        update = plan(op("groupUpdate", axis="ROWS", start=5, count=5, collapsed=False))
+        batch = compile_changes(update, meta)
+        self.assertEqual(batch.requests[0]["updateDimensionGroup"]["collapsed"], False)
+        self.assertIn("行 5～9のグループ　折りたたみ中 → 展開する", batch.lines[0])
+        self.assertEqual(engine.classify(update, set()), ({"edit"}, True))
+
+        delete = plan(op("groupDelete", axis="COLUMNS", start=2, count=2))
+        batch = compile_changes(delete)
+        self.assertEqual(batch.requests[0]["deleteDimensionGroup"]["range"]["dimension"], "COLUMNS")
+        self.assertIn("列 2～3のグループ化を解除", batch.lines[0])
+        self.assertTrue(cli.destructive(delete.changes[0]))
+        self.assertEqual(engine.classify(delete, set()), ({"delete"}, True))
+
+        for bad, meta_arg in (
+                (op("groupDelete", axis="ROWS", start=6, count=5), meta),
+                (op("groupUpdate", axis="ROWS", start=5, count=5, collapsed="yes"), meta),
+                (op("groupAdd", axis="ROWS", start=100, count=5), meta),
+                (op("groupAdd", axis="SHEET", start=1, count=1), None)):
+            with self.subTest(bad=bad), self.assertRaises(ReviewError):
+                compile_changes(plan(bad), meta_arg)
+
+    def test_group_collapse_change_stops_before_send(self):
+        import copy
+        meta = self.meta_with_objects()
+        proposal = plan(op("groupUpdate", axis="ROWS", start=5, count=5, collapsed=False))
+        http = Mock()
+        http.fetch_sheet_metadata.side_effect = [copy.deepcopy(meta)]
+        reviewed = cli.target(http, proposal)
+        changed = copy.deepcopy(meta)
+        changed["sheets"][0]["rowGroups"][0]["collapsed"] = False
+        http.fetch_sheet_metadata.side_effect = [changed]
+        with self.assertRaises(ReviewError) as stopped:
+            cli.apply_once(http, proposal, reviewed)
+        self.assertEqual(stopped.exception.reason, "observation_changed")
+        http.batch_update.assert_not_called()
+
+    def pivot_meta(self):
+        meta = metadata()
+        meta["sheets"].append({"properties": {"sheetId": 1, "title": "集計", "sheetType": "GRID",
+                                              "gridProperties": {"rowCount": 10, "columnCount": 5}}})
+        return meta
+
+    def pivot_plan(self, *changes):
+        return ChangePlan(SID, "ピボット更新", {"明細": 0, "集計": 1}, list(changes))
+
+    def old_pivot(self, func="SUM"):
+        return {"source": {"sheetId": 0, "startRowIndex": 0, "endRowIndex": 50,
+                           "startColumnIndex": 0, "endColumnIndex": 3},
+                "rows": [{"sourceColumnOffset": 0, "showTotals": True}],
+                "values": [{"sourceColumnOffset": 2, "summarizeFunction": func, "name": "合計"}],
+                "valueLayout": "HORIZONTAL"}
+
+    def test_pivot_update_and_delete_compile(self):
+        from spsheet_write import engine
+        update = self.pivot_plan(op("pivotUpdate", "集計", range="B2", source="明細", area="A1:C50",
+                                    groups=["A"], metrics=[["AVERAGE", "C", "合計"]]))
+        batch = compile_changes(update)
+        cells = batch.requests[0]["updateCells"]
+        self.assertEqual(cells["start"], {"sheetId": 1, "rowIndex": 1, "columnIndex": 1})
+        self.assertEqual(cells["fields"], "pivotTable")
+        pivot = cells["rows"][0]["values"][0]["pivotTable"]
+        self.assertEqual(pivot["values"][0]["summarizeFunction"], "AVERAGE")
+        self.assertEqual(engine.classify(update, set()), ({"edit"}, True))
+        # The source tab stays in the same approval group as the pivot update.
+        mixed = self.pivot_plan(op("write", range="A1", values=[[1]]),
+                                op("pivotUpdate", "集計", range="B2", source="明細", area="A1:C50",
+                                   groups=["A"], metrics=[["SUM", "C", "合計"]]))
+        self.assertEqual(cli.approval_groups(mixed), [[0, 1]])
+
+        delete = self.pivot_plan(op("pivotDelete", "集計", range="B2"))
+        batch = compile_changes(delete)
+        self.assertEqual(batch.requests[0]["updateCells"]["rows"], [{"values": [{}]}])
+        self.assertTrue(cli.destructive(delete.changes[0]))
+        self.assertEqual(engine.classify(delete, set()), ({"delete"}, True))
+        self.assertEqual(cli.default_choices(delete, cli.approval_groups(delete)), [False])
+
+        for bad in (
+                op("pivotUpdate", "集計", range="B2:C2", source="明細", area="A1:C50",
+                   groups=["A"], metrics=[["SUM", "C", "合計"]]),
+                op("pivotUpdate", "集計", range="B2", source="不明", area="A1:C50",
+                   groups=["A"], metrics=[["SUM", "C", "合計"]]),
+                op("pivotUpdate", "明細", range="B2", source="明細", area="A1:C50",
+                   groups=["A"], metrics=[["SUM", "C", "合計"]])):
+            with self.subTest(bad=bad), self.assertRaises(ReviewError):
+                compile_changes(self.pivot_plan(bad))
+
+    def test_pivot_snapshot_review_and_race(self):
+        current = {"pivot": self.old_pivot()}
+        meta = self.pivot_meta()
+
+        def fetch(_sid, params):
+            if "ranges" in params:
+                self.assertIn("pivotTable", params["fields"])
+                values = [{"pivotTable": current["pivot"]}] if current["pivot"] else [{}]
+                return {"spreadsheetId": SID, "sheets": [
+                    {"properties": {"sheetId": 1, "title": "集計", "sheetType": "GRID"},
+                     "data": [{"startRow": 1, "startColumn": 1, "rowData": [{"values": values}]}]}]}
+            return meta
+
+        http = Mock()
+        http.fetch_sheet_metadata.side_effect = fetch
+        proposal = self.pivot_plan(op("pivotUpdate", "集計", range="B2", source="明細", area="A1:C50",
+                                      groups=["A"], metrics=[["AVERAGE", "C", "合計"]]))
+        reviewed = cli.target(http, proposal)
+        text = "\n".join(row.text for row in reviewed.ticket.render_model)
+        self.assertIn("変更前のピボットテーブル", text)
+        self.assertIn("集計結果が変わります", text)
+        self.assertIn("C列の合計", text)
+        current["pivot"] = self.old_pivot("MAX")
+        with self.assertRaises(ReviewError) as stopped:
+            cli.apply_once(http, proposal, reviewed)
+        self.assertEqual(stopped.exception.reason, "observation_changed")
+        http.batch_update.assert_not_called()
+
+        # A deleted pivot cannot be updated or deleted again.
+        current["pivot"] = None
+        with self.assertRaises(ReviewError) as stopped:
+            cli.target(http, proposal)
+        self.assertEqual(stopped.exception.reason, "target_changed")
+        http.batch_update.assert_not_called()

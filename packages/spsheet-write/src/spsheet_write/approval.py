@@ -188,6 +188,10 @@ def _reviewed_for_validation(plan, reviewed, ticket):
     if reviewed.ticket is ticket and reviewed.batch is not None:
         batch = compile_changes(plan, reviewed.meta, allocations=dict(ticket.allocations))
         omit_unchanged(plan, batch, reviewed.previous or {})
+        for name in ("dimensions", "merge_losses", "before_lines"):
+            setattr(batch, name, getattr(reviewed.batch, name, {}))
+        for lines in batch.merge_losses.values():
+            batch.deletions.extend(lines)
         return reviewed._replace(batch=batch)
     return reviewed
 
