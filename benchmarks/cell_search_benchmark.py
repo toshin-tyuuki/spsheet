@@ -16,7 +16,7 @@ import time
 from spsheet_core import cell as cell_label
 from spsheet_get import cell_search
 from spsheet_get.cell_selection import CellRange, SelectionStore, parse_range
-from spsheet_get.review_cells import fetch_candidates
+from spsheet_get.cell_fetch import fetch_candidates
 
 SPREADSHEET_ID = "C" * 25
 SHEET = "SyntheticData"

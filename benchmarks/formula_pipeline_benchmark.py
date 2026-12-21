@@ -17,7 +17,7 @@ from spsheet_get import formula, structure
 from spsheet_get.redact import limited
 from spsheet_get.structure import formula_groups
 
-from structure_benchmark import CHILD_ID, ROOT_ID, SyntheticClient
+from structure_fixture import CHILD_ID, ROOT_ID, SyntheticClient
 
 
 def synthetic_formulas(count: int, profile: str = "normal"):

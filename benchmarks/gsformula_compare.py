@@ -51,6 +51,9 @@ NORMALIZATION = {
     '=IF(A1,"","x")': '=IF(R[-1]C[-2],"","x")',
     "=LAMBDA(x,x*2)(A1)": "=LAMBDA(x,x*2)(R[-1]C[-2])",
     "=SUM(A1:B)": "=SUM(R[-1]C[-2]:C[-1])",
+    "=SUM(A:A,$A:$B,3:3,$3:$4)": "=SUM(C[-2]:C[-2],C1:C2,R[1]:R[1],R3:R4)",
+    "=SUM($B2,C$3,$D$4,D5)": "=SUM(R[0]C2,R3C[0],R4C4,R[3]C[1])",
+    "=LET(Tax,B2,SUM(A1:Tax))": "=LET(Tax,R[0]C[-1],SUM(R[-1]C[-2]:Tax))",
 }
 
 
@@ -89,8 +92,16 @@ def main() -> int:
 
     normalizations = {}
     for source, expected in NORMALIZATION.items():
-        actual = formula.normalize_formula(source, 2, 3)
-        normalizations[source] = {"expected": expected, "actual": actual, "matches": actual == expected}
+        direct = formula.normalize_formula(source, 2, 3)
+        bound = formula.bind(source, 2, 3)
+        resolved = bound.resolution is formula.Resolution.RESOLVED
+        normalizations[source] = {
+            "expected": expected,
+            "actual": direct,
+            "bind": bound.normal_form,
+            "resolution": bound.resolution.value,
+            "matches": resolved and direct == expected and bound.normal_form == expected,
+        }
 
     corpus_results = None
     if args.corpus:
