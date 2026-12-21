@@ -1293,6 +1293,13 @@ class GasChangeTest(OfflineProject):
             def script():
                 try:
                     pump(root, 4)
+                    from tkinter import font as tkfont
+                    from spsheet_core import review_style as ui
+                    diff_box = next(w for w in widgets(root) if isinstance(w, tk.Text))
+                    heading_font = str(diff_box.tag_cget("heading", "font"))
+                    self.assertEqual(heading_font, ui.BOLD_FONT)
+                    self.assertEqual(tkfont.nametofont(heading_font, root).actual("family"), ui.font_family(root))
+                    self.assertEqual(str(diff_box.cget("highlightbackground")), ui.LINE)
                     if os.environ.get("SPSHEET_CAPTURE_TK") == "1" and os.name == "nt":
                         from tk_screenshot import capture_tk_window
                         root.title("spsheet-test-gas-review")

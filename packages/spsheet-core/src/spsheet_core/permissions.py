@@ -157,9 +157,7 @@ def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tab
     initial_appends = frozenset(append_values)
     scope_headers = set(initial_headers)
     scope_appends = set(initial_appends)
-    scope = tk.Toplevel(parent, name="scope_dialog")
-    scope.title("範囲ごとの許可")
-    scope.transient(parent.winfo_toplevel())
+    scope = ui.modal_dialog(parent, name="scope_dialog", title="範囲ごとの許可")
     ui.fit_window(scope, 700, 560, min_width=640, min_height=480)
 
     outer = ttk.Frame(scope, padding=16)
@@ -192,13 +190,10 @@ def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tab
     state = {"resolved": None, "confirmed": None}
 
     table_frame = ttk.Frame(outer)
-    tree = ttk.Treeview(table_frame, name="scope_tree", columns=("type", "target"), show="headings", height=4)
-    tree.heading("type", text="操作", anchor="w")
-    tree.heading("target", text="タブと範囲", anchor="w")
-    tree.column("type", width=205, stretch=False)
-    tree.column("target", width=390)
-    ui.scroll_when_needed(tree)
-    tree.pack(side="left", fill="both", expand=True)
+    tree = ui.treeview(table_frame, (
+        ("type", "操作", 205, False),
+        ("target", "タブと範囲", 390, True),
+    ), name="scope_tree", height=4, scroll="y")
 
     table_actions = ttk.Frame(outer)
 
@@ -274,10 +269,7 @@ def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tab
             return
         for key, aid in list(after_ids.items()):
             if aid is not None:
-                try:
-                    scope.after_cancel(aid)
-                except tk.TclError:
-                    pass
+                ui.cancel_after(scope, aid)
                 after_ids[key] = None
 
     scope.bind("<Destroy>", _cancel_timers, add="+")
@@ -515,7 +507,7 @@ def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tab
         refresh_scopes()
         update_interpretation()
         if auto_load:
-            after_ids["load"] = scope.after(40, load_tabs)
+            after_ids["load"] = ui.schedule_debounced(scope, after_ids["load"], 40, load_tabs)
 
     committed = False
     closing = False
@@ -545,11 +537,6 @@ def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tab
         finally:
             closing = False
 
-    def request_escape(_event=None):
-        if task_shell.modal_child_open(scope):
-            return
-        request_close()
-
     def save_scopes():
         nonlocal result, committed
         result = (scope_headers, scope_appends, scope_names)
@@ -568,11 +555,9 @@ def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tab
     ui.wrap_to(footer_hint, footer, 230)
     ui.tooltip(apply_button, "「下書きに反映」は親画面の下書きを更新します．親画面で保存するまで許可は変わりません．")
     scope.protocol("WM_DELETE_WINDOW", request_close)
-    scope.bind("<Escape>", request_escape)
-    scope.grab_set()
     # Keep keyboard focus (and thus Esc) in this dialog; otherwise Esc
     # reaches the parent window's binding and closes that screen instead.
-    scope.focus_set()
+    ui.activate_modal(scope, on_escape=lambda _e: request_close(), guard_modal_child=True, focus=scope)
     parent.wait_window(scope)
     return result
 
@@ -660,7 +645,8 @@ class PermissionEditor(ttk.Frame):
             self.conflict_button = ttk.Button(footer, text="競合の内容", command=self.show_conflict_details, state="disabled")
             self.conflict_button.pack(side="left", padx=6)
         if not self.future:
-            ttk.Button(footer, text="許可をすべて取り消す", command=lambda: self.save(True)).pack(side="left", padx=6)
+            ttk.Button(footer, text="許可をすべて取り消す", style="Danger.TButton",
+                       command=lambda: self.save(True)).pack(side="left", padx=6)
         save_label = "変更を保存" if self.embedded else "設定を確認"
         self.save_button = ttk.Button(footer, text=save_label, command=self.save, style="Primary.TButton")
         self.save_button.pack(side="right")
@@ -1012,8 +998,7 @@ class PermissionEditor(ttk.Frame):
                                 "下書きは保持しています．")
             return
         self.status_var.set(
-            "この画面を開いた後に，別の画面で設定が保存されたため保存していません"
-            f"（設定の版 {self.policy_snapshot.book_rev} → {current.book_rev}）．"
+            "この画面を開いた後に，別の画面で設定が保存されたため保存していません．"
             "下書きは保持しています．「競合の内容」で変更点を確認してください．"
         )
 
@@ -1129,8 +1114,7 @@ class PermissionEditor(ttk.Frame):
 def permissions(parent, book, rules, *, future=False, store=None, title="", cached_tabs=None,
                 auto_load_scopes=True):
     """Modal dialog wrapper around PermissionEditor (compatible with write review & tests)."""
-    dialog = tk.Toplevel(parent, name="permissions_dialog")
-    dialog.title("許可の設定")
+    dialog = ui.modal_dialog(parent, name="permissions_dialog", title="許可の設定")
     ui.fit_window(dialog, 660, 680, min_width=560, min_height=460)
 
     box = ttk.Frame(dialog, padding=18)
@@ -1166,11 +1150,6 @@ def permissions(parent, book, rules, *, future=False, store=None, title="", cach
         finally:
             closing = False
 
-    def request_escape(_event=None):
-        if task_shell.modal_child_open(dialog):
-            return
-        request_close()
-
     editor = PermissionEditor(
         box, book, rules, future=future, store=store, title=title,
         cached_tabs=cached_tabs, on_saved=saved, on_cancel=request_close,
@@ -1178,12 +1157,9 @@ def permissions(parent, book, rules, *, future=False, store=None, title="", cach
     )
     editor.pack(fill="both", expand=True)
     dialog.protocol("WM_DELETE_WINDOW", request_close)
-    dialog.bind("<Escape>", request_escape)
-    dialog.transient(parent.winfo_toplevel())
-    dialog.grab_set()
     # Keep keyboard focus (and thus Esc) in this dialog; otherwise Esc
     # reaches the parent window's binding and closes that screen instead.
-    dialog.focus_set()
+    ui.activate_modal(dialog, on_escape=lambda _e: request_close(), guard_modal_child=True, focus=dialog)
     parent.wait_window(dialog)
     if store is None:
         return result.get("rules", {})

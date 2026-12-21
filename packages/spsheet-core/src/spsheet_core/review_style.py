@@ -15,6 +15,9 @@ PAPER = "#ffffff"
 SUBTLE = "#f3f6f5"
 BLUE = "#005b50"
 TINT = "#d9f1e9"
+DISABLED_BG = "#f7f9f8"
+DISABLED_BORDER = "#dde5e2"
+DISABLED_FG = "#5f6e69"
 
 WARN_BG = "#fff1d9"
 WARN_FG = "#783c08"
@@ -26,6 +29,101 @@ OK_BG = "#eaf6ef"
 OK_FG = "#155845"
 OK_BORDER = "#a5d4bc"
 
+CELL_SELECTED_BG = "#e2efff"
+CELL_SELECTED_FG = "#15467a"
+CELL_DISABLED_BG = "#fafbfc"
+CELL_LOADING_BG = "#e8eff1"
+CELL_HOVER = "#8393a4"
+MATCH_BG = "#fff1a8"
+MATCH_BORDER = "#967100"
+TARGET_BORDER = "#a54500"
+
+HINT_FONT = "SpsheetHintFont"
+HINT_BOLD_FONT = "SpsheetHintBoldFont"
+BODY_FONT = "TkDefaultFont"
+BOLD_FONT = "SpsheetBoldFont"
+SUBTITLE_FONT = "SpsheetSubtitleFont"
+TITLE_FONT = "SpsheetTitleFont"
+FIXED_FONT = "TkFixedFont"
+
+
+def _interpreter_root(widget):
+    """Return the Tk interpreter root widget (``"."``), surviving child Toplevel destruction."""
+    try:
+        return widget.nametowidget(".")
+    except (AttributeError, KeyError, tk.TclError):
+        return widget.winfo_toplevel()
+
+
+def font_family(widget):
+    """Return the resolved UI font family name instead of a Tk named-font string."""
+    return tkfont.nametofont("TkDefaultFont", widget).actual("family")
+
+
+def named_font(widget, name, *, size=10, weight="normal", family=None):
+    """Return a named Tk font on *widget*'s interpreter, creating or updating it without GC loss."""
+    root = _interpreter_root(widget)
+    resolved = family or font_family(root)
+    if name in tkfont.names(root):
+        font = tkfont.nametofont(name, root)
+        font.configure(family=resolved, size=size, weight=weight)
+        return name
+    cache = getattr(root, "_spsheet_fonts", None)
+    if cache is None:
+        cache = {}
+        root._spsheet_fonts = cache
+    font = tkfont.Font(root=root, name=name, family=resolved, size=size, weight=weight)
+    cache[name] = font
+    return name
+
+
+def widget_rect_issues(container_rect, widget_rect, req_size, *, tolerance=2):
+    """Return clip/squeeze issue codes for one widget inside a container.
+
+    Rectangles are ``(x, y, width, height)`` in screen pixels and *req_size* is
+    ``(req_width, req_height)``. Pure helper so tests can cover clipping rules headlessly.
+    """
+    cx, cy, cw, ch = container_rect
+    wx, wy, ww, wh = widget_rect
+    rw, rh = req_size
+    issues = []
+    if cw <= 0 or ch <= 0:
+        issues.append("container_empty")
+    if ww <= 0 or wh <= 0:
+        issues.append("collapsed")
+    if rw > 0 and ww < rw - tolerance:
+        issues.append("squeezed_width")
+    if rh > 0 and wh < rh - tolerance:
+        issues.append("squeezed_height")
+    if wx < cx - tolerance:
+        issues.append("clipped_left")
+    if wy < cy - tolerance:
+        issues.append("clipped_top")
+    if wx + ww > cx + cw + tolerance:
+        issues.append("clipped_right")
+    if wy + wh > cy + ch + tolerance:
+        issues.append("clipped_bottom")
+    return tuple(issues)
+
+
+def control_clip_issues(container, widget, *, tolerance=2):
+    """Check whether a live Tk *widget* is viewable and unclipped inside *container*."""
+    try:
+        if not widget.winfo_viewable():
+            return ("not_viewable",)
+        container_rect = (
+            container.winfo_rootx(), container.winfo_rooty(),
+            container.winfo_width(), container.winfo_height(),
+        )
+        widget_rect = (
+            widget.winfo_rootx(), widget.winfo_rooty(),
+            widget.winfo_width(), widget.winfo_height(),
+        )
+        req_size = (widget.winfo_reqwidth(), widget.winfo_reqheight())
+    except tk.TclError:
+        return ("destroyed",)
+    return widget_rect_issues(container_rect, widget_rect, req_size, tolerance=tolerance)
+
 
 def configure(root):
     style = ttk.Style(root)
@@ -36,13 +134,19 @@ def configure(root):
     family = next((f for f in ("Yu Gothic UI", "Hiragino Sans", "Noto Sans CJK JP", "Meiryo UI")
                    if f in families), base.actual("family"))
     for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont"):
-        tkfont.nametofont(name, root).configure(family=family, size=11)
+        tkfont.nametofont(name, root).configure(family=family, size=10)
     fixed = tkfont.nametofont("TkFixedFont", root)
     fixed.configure(family=next((f for f in ("Cascadia Mono", "Consolas", "Noto Sans Mono CJK JP")
-                                 if f in families), fixed.actual("family")), size=11)
-    root.option_add("*TCombobox*Listbox.font", "TkDefaultFont")
+                                 if f in families), fixed.actual("family")), size=10)
+    hint_font = named_font(root, HINT_FONT, size=9, family=family)
+    hint_bold_font = named_font(root, HINT_BOLD_FONT, size=9, weight="bold", family=family)
+    bold_font = named_font(root, BOLD_FONT, size=10, weight="bold", family=family)
+    subtitle_font = named_font(root, SUBTITLE_FONT, size=12, weight="bold", family=family)
+    title_font = named_font(root, TITLE_FONT, size=16, weight="bold", family=family)
+
+    root.option_add("*TCombobox*Listbox.font", BODY_FONT)
     root.configure(background=PAPER)
-    style.configure(".", background=PAPER, foreground=INK, font="TkDefaultFont",
+    style.configure(".", background=PAPER, foreground=INK, font=BODY_FONT,
                     bordercolor=LINE, lightcolor=PAPER, darkcolor=PAPER, focuscolor=FOCUS, focusthickness=2)
     style.configure("TFrame", background=PAPER)
     style.configure("Card.TFrame", background=SUBTLE, relief="solid", borderwidth=1, bordercolor=LINE)
@@ -51,24 +155,24 @@ def configure(root):
     style.configure("Danger.TFrame", background=DANGER_BG, relief="solid", borderwidth=1, bordercolor=DANGER_BORDER)
 
     style.configure("TLabelframe", background=PAPER, bordercolor=LINE, relief="solid", borderwidth=1)
-    style.configure("TLabelframe.Label", background=PAPER, foreground=INK, font=(family, 10, "bold"))
+    style.configure("TLabelframe.Label", background=PAPER, foreground=INK, font=bold_font)
 
-    style.configure("Hint.TLabel", foreground=MUTED, font=(family, 9))
-    style.configure("Status.TLabel", foreground=MUTED, font=(family, 9))
-    style.configure("Strong.TLabel", font=(family, 10, "bold"))
-    style.configure("Subtitle.TLabel", font=(family, 12, "bold"))
-    style.configure("Title.TLabel", font=(family, 16, "bold"))
-    style.configure("Step.TLabel", foreground=MUTED, font=(family, 10))
-    style.configure("Current.Step.TLabel", foreground=BLUE, font=(family, 10, "bold"))
-    style.configure("Proposal.TLabel", foreground=BLUE, font=(family, 10, "bold"))
-    style.configure("Card.TLabel", background=SUBTLE, foreground=INK, font=(family, 10))
-    style.configure("CardStrong.TLabel", background=SUBTLE, foreground=INK, font=(family, 10, "bold"))
-    style.configure("CardHint.TLabel", background=SUBTLE, foreground=MUTED, font=(family, 9))
-    style.configure("Warn.TLabel", background=WARN_BG, foreground=WARN_FG, font=(family, 9))
-    style.configure("WarnStrong.TLabel", background=WARN_BG, foreground=WARN_FG, font=(family, 10, "bold"))
-    style.configure("DangerStrong.TLabel", background=DANGER_BG, foreground=DANGER_FG, font=(family, 10, "bold"))
-    style.configure("Ok.TLabel", background=OK_BG, foreground=OK_FG, font=(family, 9))
-    style.configure("ExpiryWarn.TLabel", foreground=WARN_FG, font=(family, 9, "bold"))
+    style.configure("Hint.TLabel", foreground=MUTED, font=hint_font)
+    style.configure("Status.TLabel", foreground=MUTED, font=hint_font)
+    style.configure("Strong.TLabel", font=bold_font)
+    style.configure("Subtitle.TLabel", font=subtitle_font)
+    style.configure("Title.TLabel", font=title_font)
+    style.configure("Step.TLabel", foreground=MUTED, font=BODY_FONT)
+    style.configure("Current.Step.TLabel", foreground=BLUE, font=bold_font)
+    style.configure("Proposal.TLabel", foreground=BLUE, font=bold_font)
+    style.configure("Card.TLabel", background=SUBTLE, foreground=INK, font=BODY_FONT)
+    style.configure("CardStrong.TLabel", background=SUBTLE, foreground=INK, font=bold_font)
+    style.configure("CardHint.TLabel", background=SUBTLE, foreground=MUTED, font=hint_font)
+    style.configure("Warn.TLabel", background=WARN_BG, foreground=WARN_FG, font=hint_font)
+    style.configure("WarnStrong.TLabel", background=WARN_BG, foreground=WARN_FG, font=bold_font)
+    style.configure("DangerStrong.TLabel", background=DANGER_BG, foreground=DANGER_FG, font=bold_font)
+    style.configure("Ok.TLabel", background=OK_BG, foreground=OK_FG, font=hint_font)
+    style.configure("ExpiryWarn.TLabel", foreground=WARN_FG, font=hint_bold_font)
 
     style.configure("TRadiobutton", background=PAPER, foreground=INK, padding=(2, 2))
     style.configure("TCheckbutton", background=PAPER, foreground=INK, padding=(2, 2),
@@ -86,7 +190,7 @@ def configure(root):
     style.configure("Card.TRadiobutton", background=SUBTLE, foreground=INK, padding=(2, 2))
     style.configure("Card.TCheckbutton", background=SUBTLE, foreground=INK, padding=(2, 2))
     style.configure("Danger.TCheckbutton", background=DANGER_BG, foreground=DANGER_FG,
-                    font=(family, 10, "bold"), padding=(2, 2))
+                    font=bold_font, padding=(2, 2))
     style.map("TRadiobutton", background=[("active", PAPER)])
     style.map("TCheckbutton", background=[("active", PAPER)])
     style.map("Card.TRadiobutton", background=[("active", SUBTLE)])
@@ -108,11 +212,21 @@ def configure(root):
         style.configure(name, background=bg, foreground=fg, relief="solid", borderwidth=1,
                         padding=(7, 5) if compact else (12, 6), width=0,
                         bordercolor=LINE, lightcolor=bg, darkcolor=bg,
-                        font=(family, 10, "bold" if name in ("Primary.TButton", "Danger.TButton") else "normal"))
-        style.map(name, background=[("disabled", "#f7f9f8"), ("pressed", hover), ("active", hover)],
-                  bordercolor=[("disabled", "#dde5e2")],
-                  foreground=[("disabled", "#98a4a0")],
+                        font=bold_font if name in ("Primary.TButton", "Danger.TButton") else BODY_FONT)
+        style.map(name, background=[("disabled", DISABLED_BG), ("pressed", hover), ("active", hover)],
+                  bordercolor=[("disabled", DISABLED_BORDER)],
+                  foreground=[("disabled", DISABLED_FG)],
                   focuscolor=[("focus", PAPER if name == "Primary.TButton" else FOCUS)])
+
+    for name, pad in (("TMenubutton", (12, 6)), ("Compact.TMenubutton", (7, 5))):
+        style.configure(name, background=SUBTLE, foreground=INK, relief="solid", borderwidth=1,
+                        padding=pad, width=0, bordercolor=LINE, lightcolor=SUBTLE, darkcolor=SUBTLE,
+                        arrowcolor=MUTED, font=BODY_FONT)
+        style.map(name, background=[("disabled", DISABLED_BG), ("pressed", "#e5ebf1"), ("active", "#e5ebf1")],
+                  bordercolor=[("disabled", DISABLED_BORDER)],
+                  foreground=[("disabled", DISABLED_FG)],
+                  arrowcolor=[("disabled", DISABLED_FG)],
+                  focuscolor=[("focus", FOCUS)])
 
     for name in ("TEntry", "TCombobox"):
         style.configure(name, padding=(8, 4), borderwidth=1, relief="flat", arrowsize=13,
@@ -132,24 +246,24 @@ def configure(root):
         style.map(name, background=[("active", BORDER), ("pressed", MUTED)])
 
     style.configure("Treeview", fieldbackground=PAPER, background=PAPER, borderwidth=0,
-                    rowheight=max(28, base.metrics("linespace") + 8))
+                    rowheight=max(26, base.metrics("linespace") + 8))
     style.map("Treeview", background=[("selected", TINT)], foreground=[("selected", INK)])
     style.configure("Treeview.Heading", background=SUBTLE, foreground=MUTED, relief="flat",
-                    borderwidth=0, padding=(6, 7), font=(family, 10, "bold"))
+                    borderwidth=0, padding=(6, 7), font=bold_font)
 
     style.configure("TNotebook", background=PAPER, borderwidth=0)
     style.configure("TNotebook.Tab", background="#edf2f0", foreground=MUTED, padding=(16, 8),
-                    borderwidth=0, font=(family, 10))
+                    borderwidth=0, font=BODY_FONT)
     style.map("TNotebook.Tab", background=[("selected", PAPER), ("active", TINT)],
               foreground=[("selected", BLUE), ("active", INK)],
-              font=[("selected", (family, 10, "bold"))])
+              font=[("selected", bold_font)])
     ensure_segmented_style(root)
 
 
 def ensure_segmented_style(widget):
     """Register the shared Seg.TRadiobutton style idempotently on the Tk theme."""
     style = ttk.Style(widget)
-    family = tkfont.nametofont("TkDefaultFont", widget).actual("family")
+    hint_font = named_font(widget, HINT_FONT, size=9)
     style.layout("Seg.TRadiobutton", [
         ("Button.border", {"sticky": "nswe", "border": "1", "children": [
             ("Button.focus", {"sticky": "nswe", "children": [
@@ -164,13 +278,13 @@ def ensure_segmented_style(widget):
         background=PAPER, foreground=MUTED,
         bordercolor=LINE, lightcolor=PAPER, darkcolor=PAPER,
         relief="solid", borderwidth=1, padding=(7, 4),
-        font=(family, 9), focuscolor=FOCUS,
+        font=hint_font, focuscolor=FOCUS,
     )
     style.map(
         "Seg.TRadiobutton",
         background=[
             ("disabled", "selected", "#54736c"),
-            ("disabled", "#f7f9f8"),
+            ("disabled", DISABLED_BG),
             ("selected", "pressed", "#00473f"),
             ("selected", "active", "#00473f"),
             ("selected", BLUE),
@@ -179,13 +293,13 @@ def ensure_segmented_style(widget):
         ],
         foreground=[
             ("disabled", "selected", PAPER),
-            ("disabled", "#98a4a0"),
+            ("disabled", DISABLED_FG),
             ("selected", PAPER),
             ("active", INK),
         ],
         bordercolor=[
             ("disabled", "selected", "#54736c"),
-            ("disabled", "#dde5e2"),
+            ("disabled", DISABLED_BORDER),
             ("selected", "focus", FOCUS),
             ("selected", BLUE),
             ("focus", FOCUS),
@@ -193,7 +307,7 @@ def ensure_segmented_style(widget):
         ],
         lightcolor=[
             ("disabled", "selected", "#54736c"),
-            ("disabled", "#f7f9f8"),
+            ("disabled", DISABLED_BG),
             ("selected", "pressed", "#00473f"),
             ("selected", "active", "#00473f"),
             ("selected", BLUE),
@@ -202,7 +316,7 @@ def ensure_segmented_style(widget):
         ],
         darkcolor=[
             ("disabled", "selected", "#54736c"),
-            ("disabled", "#f7f9f8"),
+            ("disabled", DISABLED_BG),
             ("selected", "pressed", "#00473f"),
             ("selected", "active", "#00473f"),
             ("selected", BLUE),
@@ -213,7 +327,8 @@ def ensure_segmented_style(widget):
     )
 
 
-def segmented_choice(parent, variable, options, *, command=None, style="Seg.TRadiobutton", name=None):
+def segmented_choice(parent, variable, options, *, command=None, style="Seg.TRadiobutton",
+                     name=None, padx=None, frame_style=None):
     """Pack mutually exclusive options as always-visible segmented radiobuttons.
 
     Each entry in *options* is either a value string (used as both label and
@@ -222,6 +337,8 @@ def segmented_choice(parent, variable, options, *, command=None, style="Seg.TRad
     """
     ensure_segmented_style(parent)
     frame_kwargs = {} if name is None else {"name": name}
+    if frame_style is not None:
+        frame_kwargs["style"] = frame_style
     group = ttk.Frame(parent, **frame_kwargs)
     buttons: dict[str, ttk.Radiobutton] = {}
     for item in options:
@@ -230,7 +347,10 @@ def segmented_choice(parent, variable, options, *, command=None, style="Seg.TRad
         if command is not None:
             kwargs["command"] = command
         button = ttk.Radiobutton(group, **kwargs)
-        button.pack(side="left")
+        if padx is None:
+            button.pack(side="left")
+        else:
+            button.pack(side="left", padx=padx)
         buttons[value] = button
     return group, buttons
 
@@ -248,6 +368,211 @@ def fit_window(window, width, height, *, min_width=None, min_height=None):
         window.minsize(mw, mh)
 
 
+def cancel_after(widget, timer_id):
+    """Cancel a pending ``after``/``after_idle`` id; safe when *widget* is already destroyed."""
+    if timer_id is None:
+        return None
+    try:
+        widget.after_cancel(timer_id)
+    except tk.TclError:
+        pass
+    return None
+
+
+def schedule_debounced(widget, current_id, delay_ms, callback):
+    """Cancel *current_id* if pending, schedule *callback*, and return the new id.
+
+    A ``delay_ms`` of None schedules through ``after_idle`` instead.
+    """
+    cancel_after(widget, current_id)
+    if delay_ms is None:
+        return widget.after_idle(callback)
+    return widget.after(delay_ms, callback)
+
+
+def copy_text(widget, text):
+    """Replace the clipboard with *text* on *widget*; return False when Tk refuses."""
+    try:
+        widget.clipboard_clear()
+        widget.clipboard_append(text)
+    except tk.TclError:
+        return False
+    return True
+
+
+def prepare_modal(dialog):
+    """Mark *dialog* transient to its owner's toplevel and apply the shared paper background."""
+    dialog.configure(background=PAPER)
+    dialog.transient(dialog.master.winfo_toplevel())
+    return dialog
+
+
+def modal_dialog(parent, *, name=None, title=None):
+    """Create a transient ``Toplevel`` under *parent*; finish with :func:`activate_modal`."""
+    kwargs = {} if name is None else {"name": name}
+    dialog = tk.Toplevel(parent, **kwargs)
+    dialog.configure(background=PAPER)
+    if title is not None:
+        dialog.title(title)
+    dialog.transient(parent.winfo_toplevel())
+    return dialog
+
+
+def listbox(parent, *, height=None, width=None, selectmode="browse", scroll="y",
+            exportselection=False, **kwargs):
+    """Create a themed flat ``tk.Listbox`` with optional auto-hiding scrollbars.
+
+    The caller packs the returned widget into *parent*.
+    """
+    options = {
+        "selectmode": selectmode,
+        "exportselection": exportselection,
+        "activestyle": "none",
+        "background": PAPER,
+        "foreground": INK,
+        "selectbackground": TINT,
+        "selectforeground": BLUE,
+        "selectborderwidth": 0,
+        "borderwidth": 0,
+        "relief": "flat",
+        "highlightthickness": 1,
+        "highlightbackground": LINE,
+        "highlightcolor": BLUE,
+        "font": BODY_FONT,
+    }
+    if height is not None:
+        options["height"] = height
+    if width is not None:
+        options["width"] = width
+    options.update(kwargs)
+    widget = tk.Listbox(parent, **options)
+    if "y" in scroll:
+        scroll_when_needed(widget)
+    if "x" in scroll:
+        scroll_when_needed(widget, "x")
+    return widget
+
+
+def text_box(parent, *, readonly=False, mono=False, height=None, width=None,
+             wrap="word", scroll="y", border=True, bg=None, padx=8, pady=6, **kwargs):
+    """Create a themed flat ``tk.Text`` with optional auto-hiding scrollbars.
+
+    When *readonly* is True the default background switches to ``SUBTLE``.
+    Callers insert text before setting ``state="disabled"`` and pack the widget.
+    """
+    options = {
+        "wrap": wrap,
+        "font": FIXED_FONT if mono else "TkTextFont",
+        "background": (SUBTLE if readonly else PAPER) if bg is None else bg,
+        "foreground": INK,
+        "relief": "flat",
+        "borderwidth": 0,
+        "highlightthickness": 1 if border else 0,
+        "highlightbackground": LINE,
+        "highlightcolor": BLUE,
+        "padx": padx,
+        "pady": pady,
+    }
+    if height is not None:
+        options["height"] = height
+    if width is not None:
+        options["width"] = width
+    options.update(kwargs)
+    widget = tk.Text(parent, **options)
+    if "y" in scroll:
+        scroll_when_needed(widget)
+    if "x" in scroll:
+        scroll_when_needed(widget, "x")
+    return widget
+
+
+def activate_modal(dialog, *, on_escape=None, guard_modal_child=False, focus=None, focus_force=False):
+    """Bind Escape on *dialog*, grab it, and optionally focus *focus*.
+
+    With *guard_modal_child*, Escape is ignored while a modal child of
+    *dialog* is open, so the child keeps the keypress and closes itself.
+    """
+    if on_escape is not None:
+        def escape_handler(event=None):
+            if guard_modal_child:
+                from spsheet_core.task_shell import modal_child_open
+
+                if modal_child_open(dialog):
+                    return None
+            return on_escape(event)
+
+        dialog.bind("<Escape>", escape_handler)
+    dialog.grab_set()
+    if focus is not None:
+        if focus_force:
+            focus.focus_force()
+        else:
+            focus.focus_set()
+    return dialog
+
+
+def treeview(parent, columns, *, name=None, height=None, selectmode="browse", scroll="yx",
+             minwidth=None, wrap=False, pack_side="left"):
+    """Build a headings Treeview and pack it ``fill="both", expand=True``.
+
+    Each column is ``(key, heading, width[, stretch[, minwidth[, anchor]]])``;
+    an anchor of None leaves Tk's heading default. *scroll* may contain "y"
+    and/or "x". With *wrap*, the tree sits in a frame packed into *parent*.
+    """
+    host = parent
+    if wrap:
+        host = ttk.Frame(parent)
+        host.pack(fill="both", expand=True)
+    options = {"show": "headings"}
+    if name is not None:
+        options["name"] = name
+    if height is not None:
+        options["height"] = height
+    if selectmode is not None:
+        options["selectmode"] = selectmode
+    tree = ttk.Treeview(host, columns=tuple(spec[0] for spec in columns), **options)
+    for spec in columns:
+        key, heading, width = spec[:3]
+        stretch = spec[3] if len(spec) > 3 else True
+        col_minwidth = spec[4] if len(spec) > 4 else minwidth
+        anchor = spec[5] if len(spec) > 5 else "w"
+        tree.heading(key, text=heading, **({} if anchor is None else {"anchor": anchor}))
+        column_kwargs = {"width": width, "stretch": stretch}
+        if col_minwidth is not None:
+            column_kwargs["minwidth"] = col_minwidth
+        tree.column(key, **column_kwargs)
+    if "y" in scroll:
+        scroll_when_needed(tree)
+    if "x" in scroll:
+        scroll_when_needed(tree, "x")
+    tree.pack(side=pack_side, fill="both", expand=True)
+    return tree
+
+
+def button_row(parent, buttons, **pack):
+    """Pack a row frame into *parent* and its buttons in spec order.
+
+    Each spec is a dict with ``text`` and ``command`` plus optional ``key``,
+    ``style``, ``name`` and ``pack`` (a dict of pack options). Returns
+    ``(row, buttons_by_key)``. Buttons packed ``side="right"`` appear
+    right-to-left in spec order, exactly as hand-packed buttons would.
+    """
+    row = ttk.Frame(parent)
+    row.pack(**pack)
+    made = {}
+    for spec in buttons:
+        kwargs = {"text": spec["text"], "command": spec["command"]}
+        if spec.get("style") is not None:
+            kwargs["style"] = spec["style"]
+        if spec.get("name") is not None:
+            kwargs["name"] = spec["name"]
+        button = ttk.Button(row, **kwargs)
+        button.pack(**spec.get("pack", {}))
+        if spec.get("key") is not None:
+            made[spec["key"]] = button
+    return row, made
+
+
 def wrap_to(widget, parent, margin=36):
     """Wrap a label to its container's width, so narrow windows do not clip text."""
     parent.bind("<Configure>", lambda event: widget.configure(wraplength=max(160, event.width - margin)),
@@ -263,10 +588,7 @@ def tooltip(widget, text, *, delay_ms=500):
 
     def hide(_event=None):
         if state["after"] is not None:
-            try:
-                widget.after_cancel(state["after"])
-            except tk.TclError:
-                pass
+            cancel_after(widget, state["after"])
             state["after"] = None
         if state["tip"] is not None:
             try:
@@ -280,10 +602,14 @@ def tooltip(widget, text, *, delay_ms=500):
         content = text() if callable(text) else text
         if not content or not widget.winfo_exists():
             return
+        from spsheet_core import task_shell
+
         tip = tk.Toplevel(widget)
         tip.wm_overrideredirect(True)
+        task_shell.mark_modeless(tip)
+        tip_font = named_font(tip, HINT_FONT, size=9)
         tk.Label(tip, text=content, justify="left", background=SUBTLE, foreground=INK, relief="solid",
-                 borderwidth=1, wraplength=420, padx=8, pady=6).pack()
+                 borderwidth=1, font=tip_font, wraplength=420, padx=8, pady=6).pack()
         tip.update_idletasks()
         x = widget.winfo_rootx() + 12
         y = widget.winfo_rooty() + widget.winfo_height() + 4
@@ -299,7 +625,8 @@ def tooltip(widget, text, *, delay_ms=500):
         state["after"] = widget.after(delay_ms, show)
 
     for sequence, handler in (("<Enter>", schedule), ("<FocusIn>", schedule), ("<Leave>", hide),
-                              ("<FocusOut>", hide), ("<ButtonPress>", hide), ("<Destroy>", hide)):
+                              ("<FocusOut>", hide), ("<Escape>", hide), ("<ButtonPress>", hide),
+                              ("<Destroy>", hide)):
         widget.bind(sequence, handler, add="+")
     return widget
 
@@ -463,6 +790,9 @@ class ScrollableFrame(ttk.Frame):
                         widget.configure(height=0)
                 elif true_height < widget.winfo_reqheight():
                     widget.configure(height=max(1, true_height))
+                    for child in widget.winfo_children():
+                        if not child.winfo_manager():
+                            self._mapped_pack.pop(str(child), None)
         except tk.TclError:
             return
 
@@ -497,6 +827,18 @@ class ScrollableFrame(ttk.Frame):
                 except (tk.TclError, ValueError):
                     continue
                 inst._mapped_pack[str(event.widget)] = (manager, extra)
+                ancestor = getattr(event.widget, "master", None)
+                while ancestor is not None:
+                    try:
+                        if ancestor.winfo_class() in ("Frame", "TFrame", "Labelframe", "TLabelframe") \
+                                and not isinstance(ancestor, ScrollableFrame) \
+                                and int(ancestor.cget("height") or 0):
+                            ancestor.configure(height=0)
+                    except (tk.TclError, ValueError):
+                        pass
+                    if ancestor is inst.inner:
+                        break
+                    ancestor = getattr(ancestor, "master", None)
             inst._sync_height()
             return None
 
@@ -586,7 +928,9 @@ class ScrollableFrame(ttk.Frame):
 
 
 def divider(parent, **pack):
-    tk.Frame(parent, height=1, background=LINE).pack(fill="x", **pack)
+    line = tk.Frame(parent, height=1, background=LINE)
+    line.pack(fill="x", **pack)
+    return line
 
 
 class ThreadWorker:
@@ -616,10 +960,7 @@ class ThreadWorker:
         if event.widget is self.root:
             self.closed = True
             if self.timer is not None:
-                try:
-                    self.root.after_cancel(self.timer)
-                except tk.TclError:
-                    pass
+                cancel_after(self.root, self.timer)
                 self.timer = None
             if self.thread is not None:
                 self.jobs.put(None)

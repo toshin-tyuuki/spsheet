@@ -1271,13 +1271,14 @@ class GasReview:
                 ui.tooltip(btn, folder_tips[text])
         self._legend_panel = ttk.Frame(layout.options, padding=(4, 4))
         ttk.Label(self._legend_panel, text="凡例：", style="Hint.TLabel").pack(side="left")
+        legend_font = ui.named_font(self._legend_panel, ui.HINT_FONT, size=9)
         for text, bg, fg in (
             ("認証情報のため常に伏せています", ui.DANGER_BG, ui.DANGER_FG),
             ("今回の選択で伏せた文字", ui.OK_BG, ui.OK_FG),
             ("シート名の仮名（構造と同じ名前）", ui.TINT, ui.BLUE),
             ("参照先を特定できませんでした", ui.WARN_BG, ui.WARN_FG),
         ):
-            tk.Label(self._legend_panel, text=f" {text} ", bg=bg, fg=fg, font="TkDefaultFont").pack(side="left", padx=(4, 0))
+            tk.Label(self._legend_panel, text=f" {text} ", bg=bg, fg=fg, font=legend_font).pack(side="left", padx=(4, 0))
 
         self._folder_toggle = ttk.Button(toggle_row, command=self._toggle_folder_panel)
         self._folder_toggle.pack(side="left")
@@ -1301,7 +1302,6 @@ class GasReview:
         # Disclosure level switcher: a one-time choice for this share only. It starts masked
         # and neither browsing nor declining it changes any stored setting.
         self.choice = tk.StringVar(root, value="limited")
-        self.lower_limit_button = None
         levels = ttk.LabelFrame(frame, text="今回共有する内容（認証情報は常に伏せます）", padding=(8, 2))
         levels.pack(fill="x", pady=(0, 4))
         for value, heading, detail, pad in (
@@ -1325,18 +1325,11 @@ class GasReview:
         body.pack(fill="both", expand=True, pady=(0, 2))
 
         list_frame = ttk.Frame(body)
-        self.files = tk.Listbox(
-            list_frame, width=24, activestyle="none", exportselection=False,
-            background=ui.PAPER, foreground=ui.INK, selectbackground=ui.TINT,
-            selectforeground=ui.BLUE, borderwidth=0, highlightthickness=1,
-            highlightbackground=ui.LINE, highlightcolor=ui.BLUE,
-        )
+        self.files = ui.listbox(list_frame, width=24, scroll="yx")
         # Packed before the list so it sits under the list, not in a column of its own beside it.
         self.toggle_file = ttk.Button(list_frame, text="このファイルを共有しない", command=self.toggle_included)
         self.toggle_file.pack(side="bottom", fill="x", pady=(4, 0))
         ui.tooltip(self.toggle_file, "除外したファイルの名前と本文は共有されず，件数だけがAIに伝わります．")
-        ui.scroll_when_needed(self.files)
-        ui.scroll_when_needed(self.files, "x")
         self.files.pack(side="left", fill="both", expand=True)
         self.files.bind("<<ListboxSelect>>", lambda _e: self.show())
         body.add(list_frame, weight=0)
@@ -1367,12 +1360,8 @@ class GasReview:
         self.gutter = tk.Canvas(preview_frame, width=self._gutter_font.measure("000") + 12,
                                 background=ui.SUBTLE, highlightthickness=0, takefocus=0)
         self.gutter.pack(side="left", fill="y")
-        self.preview = tk.Text(
-            preview_frame, wrap="none", font="TkFixedFont", background=ui.SUBTLE, foreground=ui.INK,
-            relief="flat", padx=10, pady=8, highlightthickness=1, highlightbackground=ui.LINE,
-        )
-        ui.scroll_when_needed(self.preview)
-        ui.scroll_when_needed(self.preview, "x")
+        self.preview = ui.text_box(preview_frame, readonly=True, mono=True, wrap="none",
+                                   scroll="yx", padx=10, pady=8)
         bar = self.preview.cget("yscrollcommand")
         def scroll_preview(first, last):
             self.preview.tk.call(bar, first, last)
@@ -1481,7 +1470,10 @@ class GasReview:
     def _set_folder_panel_visible(self, visible):
         if visible:
             if not self._folder_panel.winfo_manager():
-                self._folder_panel.pack(fill="x", pady=(4, 2))
+                pack_kw = {"fill": "x", "pady": (4, 2)}
+                if self.feedback.frame.winfo_manager():
+                    pack_kw["before"] = self.feedback.frame
+                self._folder_panel.pack(**pack_kw)
         elif self._folder_panel.winfo_manager():
             self._folder_panel.pack_forget()
         self._sync_aux_toggles()
@@ -1494,7 +1486,10 @@ class GasReview:
         if self._legend_panel.winfo_manager():
             self._legend_panel.pack_forget()
         else:
-            self._legend_panel.pack(fill="x", pady=(2, 2))
+            pack_kw = {"fill": "x", "pady": (2, 2)}
+            if self.feedback.frame.winfo_manager():
+                pack_kw["before"] = self.feedback.frame
+            self._legend_panel.pack(**pack_kw)
         self._sync_aux_toggles()
 
     def _sync_aux_toggles(self):
@@ -1708,12 +1703,10 @@ class GasReview:
     def copy_folder_path(self):
         if not self.bundle:
             return
-        try:
-            self.root.clipboard_clear()
-            self.root.clipboard_append(str(self.bundle.folder / "gas"))
+        from spsheet_core import review_style as ui
+
+        if ui.copy_text(self.root, str(self.bundle.folder / "gas")):
             self.summary.configure(text="配置フォルダのパスをコピーしました．")
-        except Exception:
-            pass
 
     def open(self):
         if not self.bundle:
@@ -1779,14 +1772,13 @@ class GasReview:
     def paste_source(self):
         import tkinter as tk
         from tkinter import messagebox, ttk
-        dialog = tk.Toplevel(self.root)
-        dialog.title("GASソースを貼り付け")
-        dialog.transient(self.root)
+        from spsheet_core import review_style as ui
+
+        dialog = ui.modal_dialog(self.root, title="GASソースを貼り付け")
+        ui.fit_window(dialog, 760, 520, min_width=480, min_height=340)
+        outer = ttk.Frame(dialog, padding=12)
+        outer.pack(fill="both", expand=True)
         name = tk.StringVar(dialog, "Code.gs")
-        ttk.Label(dialog, text="ファイル名").pack(anchor="w", padx=12, pady=(12, 2))
-        ttk.Entry(dialog, textvariable=name).pack(fill="x", padx=12)
-        editor = tk.Text(dialog, width=88, height=24, wrap="none")
-        editor.pack(fill="both", expand=True, padx=12, pady=8)
 
         def save():
             filename = name.get().strip()
@@ -1836,17 +1828,19 @@ class GasReview:
             finally:
                 closing_dialog[0] = False
 
-        def escape_dialog():
-            from spsheet_core.task_shell import modal_child_open
-
-            if not modal_child_open(dialog):
-                discard_dialog()
-
-        ttk.Button(dialog, text="追加する", command=save).pack(anchor="e", padx=12, pady=(0, 12))
-        dialog.bind("<Escape>", lambda _e: escape_dialog())
+        ui.button_row(outer, (
+            {"text": "キャンセル", "command": discard_dialog, "pack": {"side": "left"}},
+            {"text": "追加する", "style": "Primary.TButton", "command": save, "pack": {"side": "right"}},
+        ), side="bottom", fill="x", pady=(8, 0))
+        ui.divider(outer, side="bottom", pady=(8, 0))
+        ttk.Label(outer, text="ファイル名", style="Strong.TLabel").pack(anchor="w", pady=(0, 2))
+        ttk.Entry(outer, textvariable=name).pack(fill="x", pady=(0, 8))
+        editor_frame = ttk.Frame(outer)
+        editor_frame.pack(fill="both", expand=True)
+        editor = ui.text_box(editor_frame, mono=True, wrap="none", scroll="yx", width=80, height=18)
+        editor.pack(side="left", fill="both", expand=True)
         dialog.protocol("WM_DELETE_WINDOW", discard_dialog)
-        dialog.grab_set()
-        editor.focus_set()
+        ui.activate_modal(dialog, on_escape=lambda _e: discard_dialog(), guard_modal_child=True, focus=editor)
 
     def _confirm_close(self, *, feedback_sent=False):
         if (getattr(self, "_committed", False)

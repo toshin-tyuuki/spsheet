@@ -509,6 +509,43 @@ class OnDemandTest(OfflineProject):
                     self.assertIsNone(decision["grant"])
                     self.assertIsNone(decision["auto_disclosure"])
 
+    def test_structure_dialog_540x460_keeps_auto_controls_and_buttons_reachable(self):
+        from tkinter import ttk
+        from spsheet_core import permissions as perm, review_style as ui
+        from tk_support import find_button, pump
+        tk_root().destroy()
+
+        def drive(root):
+            root.geometry("540x460")
+            pump(root, 4)
+            find_button(root, "＋ 次回からの自動承認").invoke()
+            radios = {w.cget("value"): w for w in widgets(root) if isinstance(w, ttk.Radiobutton)}
+            self.assertEqual(str(radios["30日"].cget("style")), "Seg.TRadiobutton")
+            self.assertEqual(str(radios[perm.DISCLOSURE_LIMITED].cget("style")), "Seg.TRadiobutton")
+            radios["allow"].invoke()
+            pump(root, 6)
+            opt_canvas = radios["30日"].master.master.master.master.master
+            for control in (
+                radios["once"], radios["allow"], radios["30日"],
+                radios[perm.DISCLOSURE_LIMITED], radios[perm.DISCLOSURE_FULL],
+            ):
+                self.assertEqual(ui.control_clip_issues(opt_canvas, control), ())
+            for name in ("decline", "reject", "execute"):
+                btn = next(w for w in widgets(root) if w.winfo_name() == name)
+                self.assertEqual(ui.control_clip_issues(root, btn), ())
+            find_button(root, "＋ AIへのメッセージ").invoke()
+            pump(root, 6)
+            entry = next(w for w in widgets(root) if type(w) is ttk.Entry)
+            self.assertEqual(ui.control_clip_issues(opt_canvas, entry), ())
+            with patch("tkinter.messagebox.askokcancel", return_value=True) as confirm:
+                find_button(root, "今回は見送る").invoke()
+                confirm.assert_called_once()
+
+        decision = run_with_driver(drive, lambda: execution._choose_structure_disclosure(
+            "demo", SID, title="合成台帳", auto_fetch_title=False, allow_manage=True,
+            reason=STRUCTURE_REASON, detail_requested=True))
+        self.assertIsNone(decision)
+
     def test_concurrent_policy_change_aborts_a_confirmed_full_read(self):
         self.store.update(SID, {}, auto_disclosure="full")
 

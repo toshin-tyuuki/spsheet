@@ -34,8 +34,7 @@ def build(parent, title, rows=(), *, scroll=False):
 
     footer = ttk.Frame(parent)
     footer.pack(side="bottom", fill="x", pady=(10, 0))
-    divider = tk.Frame(parent, height=1, background=ui.LINE)
-    divider.pack(side="bottom", fill="x", pady=(8, 0))
+    divider = ui.divider(parent, side="bottom", pady=(8, 0))
     header = ttk.Frame(parent)
     header.pack(side="top", fill="x")
     ttk.Label(header, text=title, style="Title.TLabel").pack(anchor="w")
@@ -97,7 +96,7 @@ def build(parent, title, rows=(), *, scroll=False):
             except tk.TclError:
                 return
         height = top_win.winfo_height()
-        base_cap = min(190, max(72, int(height * 0.30) - 90)) if height > 1 else 190
+        base_cap = min(190, max(104, int(height * 0.34) - 60)) if height > 1 else 190
         cap = base_cap
         if scroller is not None:
             try:
@@ -118,7 +117,8 @@ def build(parent, title, rows=(), *, scroll=False):
                 # (or a fair share when tight), then let the auxiliary strip
                 # grow into any leftover height instead of scrolling.
                 if content > 1:
-                    min_body = min(body_content, max(128, available - base_cap))
+                    max_opt = min(190, max(base_cap, available - 112))
+                    min_body = min(body_content, max(112, available - max_opt))
                     body_reserve = min(body_content, max(min_body, available - content))
                 else:
                     body_reserve = min(body_content, 170)
@@ -169,13 +169,11 @@ def reason_block(parent, text, *, heading="AIからの依頼（理由）", badge
         ttk.Label(head, text=badge, style=badge_style, padding=(6, 0)).pack(side="left", padx=(6, 0))
     body = ttk.Frame(box, style="CardRow.TFrame")
     body.pack(fill="x", pady=(1, 0))
-    reason_text = tk.Text(body, height=collapsed_lines, wrap="word", background=ui.SUBTLE, foreground=ui.INK,
-                          font="TkTextFont", relief="flat", highlightthickness=0, borderwidth=0,
-                          padx=0, pady=0)
+    reason_text = ui.text_box(body, readonly=True, height=collapsed_lines, wrap="word",
+                              border=False, padx=0, pady=0)
     reason_text.insert("1.0", text)
     reason_text.configure(state="disabled")
     reason_text.pack(side="left", fill="x", expand=True)
-    ui.scroll_when_needed(reason_text)
     toggle = ttk.Button(head, text="全文を表示", style="Compact.TButton")
     state = {"expanded": False}
 

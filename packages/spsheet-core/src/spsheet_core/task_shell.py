@@ -198,7 +198,6 @@ class TaskReviewShell:
         # Commands registered by after() must not outlive this request's root.
         with suppress(self._tk.TclError):
             for callback_id in self.root.after_info():
-                with suppress(self._tk.TclError):
-                    self.root.after_cancel(callback_id)
+                self._style.cancel_after(self.root, callback_id)
         with suppress(self._tk.TclError):
             self.root.destroy()

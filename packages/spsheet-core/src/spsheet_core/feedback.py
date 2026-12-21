@@ -59,6 +59,9 @@ class Feedback:
             self.selector.current(0)
             if len(self.labels) > 2:
                 self.selector.pack(side="left", padx=(0, 6))
+            else:
+                self.target_label = ttk.Label(self.row, text="AIへのメッセージ", style="Hint.TLabel")
+                self.target_label.pack(side="left", padx=(0, 6))
             self.selector.bind("<<ComboboxSelected>>", self._select)
         self.entry = ttk.Entry(self.row)
         self.entry.pack(fill="x", expand=True)

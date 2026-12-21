@@ -12,15 +12,16 @@ from spsheet_core import review_style as ui
 from .cell_selection import CellRange, SheetInfo, DEFAULT_COLS, DEFAULT_ROWS, cell, column_label
 
 HEAD_BG, BORDER = ui.SUBTLE, ui.LINE
-SELECTED_BG, SELECTED_FG = "#e2efff", "#15467a"
-DISABLED_BG, DISABLED_FG = "#fafbfc", ui.MUTED
-ERROR_BG, ERROR_FG = "#fdecec", "#a4262c"
-MASKED_BG, MASKED_FG = "#e6f3ee", "#155845"
-FOCUS = "#243a58"
-HOVER = "#8393a4"
-LOADING_BG = "#e8eff1"
+SELECTED_BG, SELECTED_FG = ui.CELL_SELECTED_BG, ui.CELL_SELECTED_FG
+DISABLED_BG, DISABLED_FG = ui.CELL_DISABLED_BG, ui.MUTED
+ERROR_BG, ERROR_FG = ui.DANGER_BG, ui.DANGER_FG
+MASKED_BG, MASKED_FG = ui.OK_BG, ui.OK_FG
+FOCUS = ui.FOCUS
+HOVER = ui.CELL_HOVER
+LOADING_BG = ui.CELL_LOADING_BG
 SUGGESTED = ui.BLUE
-TARGET = "#a54500"
+TARGET = ui.TARGET_BORDER
+MATCH_BG, MATCH_BORDER = ui.MATCH_BG, ui.MATCH_BORDER
 MIN_COL_W = 56
 MAX_COL_W = 420
 
@@ -66,7 +67,7 @@ class GridView(ttk.Frame):
         self.cols = tk.Canvas(self, height=self.head_h, highlightthickness=0, bg=HEAD_BG)
         self.rows = tk.Canvas(self, width=self.head_w, highlightthickness=0, bg=HEAD_BG)
         self.body = tk.Canvas(self, highlightthickness=1, highlightbackground=BORDER,
-                              highlightcolor=FOCUS, bg="white", takefocus=True)
+                              highlightcolor=FOCUS, bg=ui.PAPER, takefocus=True)
         self.vbar = ttk.Scrollbar(self, orient="vertical", command=self.body.yview)
         self.hbar = ttk.Scrollbar(self, orient="horizontal", command=self.body.xview)
         self.body.configure(xscrollcommand=self._xscroll, yscrollcommand=self._yscroll,
@@ -125,9 +126,7 @@ class GridView(ttk.Frame):
             self._refresh_pending = self.after_idle(self.refresh)
 
     def _cancel_refresh(self):
-        if self._refresh_pending is not None:
-            self.after_cancel(self._refresh_pending)
-            self._refresh_pending = None
+        self._refresh_pending = ui.cancel_after(self, self._refresh_pending)
 
     def destroy(self):
         self._cancel_refresh()
@@ -272,7 +271,7 @@ class GridView(ttk.Frame):
                 x, right = self._edges[col - 1], self._edges[col]
                 candidate = self.get_cell(title, row, col)
                 selected = self.is_selected((title, row, col))
-                fill, fg, text, anchor = "white", "#222222", "", "w"
+                fill, fg, text, anchor = ui.PAPER, ui.INK, "", "w"
                 tx = x + pad
                 if candidate is not None:
                     text = "空欄" if candidate.value_type == "blank" and candidate.source == "blank" else candidate.display_value
@@ -303,7 +302,7 @@ class GridView(ttk.Frame):
                 self.body.create_rectangle(x, y, right, y + self.cell_h, fill=fill, outline=BORDER, tags="cell")
                 if (title, row, col) in self.matches:
                     self.body.create_rectangle(x + 4, y + 4, right - 4, y + self.cell_h - 4,
-                                               fill="#fff1a8", outline="#967100", tags="cell")
+                                               fill=MATCH_BG, outline=MATCH_BORDER, tags="cell")
                 if text:
                     self.body.create_text(tx, y + self.cell_h / 2, text=self._fit(text, right - x - 2 * pad),
                                           anchor=anchor, fill=fg, font=self.font, tags="cell")
@@ -453,6 +452,15 @@ class GridView(ttk.Frame):
         """Replace the search-match highlight. Highlights never change the selection."""
         self.matches = set(keys)
         self._schedule()
+
+    def add_matches(self, keys) -> None:
+        """Incrementally add search-match highlights without rebuilding the whole set."""
+        if not keys:
+            return
+        before = len(self.matches)
+        self.matches.update(keys)
+        if len(self.matches) != before:
+            self._schedule()
 
     def set_targets(self, text, areas):
         if text != self._gesture_text:

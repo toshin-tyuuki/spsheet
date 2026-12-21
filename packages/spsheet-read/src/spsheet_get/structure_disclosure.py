@@ -41,6 +41,35 @@ def _choose_structure_disclosure(project, spreadsheet_id, *, auto_level=None, ti
     footer, frame, card, options, toggles = (
         layout.footer, layout.body, layout.card, layout.options, layout.toggles
     )
+    header_children = layout.header.winfo_children()
+    header_title = header_children[0] if header_children else None
+    compact_state = {"short": False}
+
+    def sync_compact_header(_event=None):
+        try:
+            height = root.winfo_height()
+        except tk.TclError:
+            return
+        if height <= 1:
+            return
+        short = height < 520
+        if short == compact_state["short"]:
+            return
+        compact_state["short"] = short
+        if header_title is not None:
+            if short:
+                if header_title.winfo_manager():
+                    header_title.pack_forget()
+                card.pack_configure(pady=(0, 3))
+                card.configure(padding=(8, 4))
+            else:
+                if not header_title.winfo_manager():
+                    header_title.pack(anchor="w", before=card)
+                card.pack_configure(pady=(4, 6))
+                card.configure(padding=(10, 6))
+
+    outer.bind("<Configure>", sync_compact_header, add="+")
+
     layout.card.pack_configure(pady=(4, 6))
     layout.card.configure(padding=(10, 6))
     title_var = tk.StringVar(
@@ -116,46 +145,65 @@ def _choose_structure_disclosure(project, spreadsheet_id, *, auto_level=None, ti
     policy_summary_label = ttk.Label(toggles, textvariable=policy_summary_var,
                                      style="Hint.TLabel", wraplength=480)
     ui.wrap_to(policy_summary_label, toggles, 8)
+    policy_box = None
     if allow_manage:
         def toggle_policy():
             if policy_box.winfo_manager():
                 policy_box.pack_forget()
             else:
-                policy_box.pack(fill="x", pady=(4, 4))
+                if feedback.row.winfo_manager():
+                    feedback.set_visible(False)
+                pack_kw = {"fill": "x", "pady": (2, 2)}
+                if feedback.frame.winfo_manager():
+                    pack_kw["before"] = feedback.frame
+                policy_box.pack(**pack_kw)
             sync_ui()
 
         toggle = ttk.Button(toggle_row, command=toggle_policy)
         toggle.pack(side="left")
         ui.tooltip(toggle, "通常依頼で毎回確認するか，期限付きで自動承認するかを設定します．")
-        policy_box = ttk.LabelFrame(options, text="次回からの自動承認", padding=(12, 8))
+        policy_box = ttk.LabelFrame(options, text="次回からの自動承認", padding=(10, 4))
 
+        grant_row = ttk.Frame(policy_box)
+        grant_row.pack(fill="x")
         ttk.Radiobutton(
-            policy_box, variable=auto_grant_var, value="once",
+            grant_row, variable=auto_grant_var, value="once",
             text="次回も毎回確認する",
-        ).pack(anchor="w")
+        ).pack(side="left")
         ttk.Radiobutton(
-            policy_box, variable=auto_grant_var, value="allow",
+            grant_row, variable=auto_grant_var, value="allow",
             text="次回から確認なしで自動承認する",
-        ).pack(anchor="w", pady=(4, 0))
-        sub_box = ttk.Frame(policy_box, padding=(20, 4, 0, 0))
+        ).pack(side="left", padx=(12, 0))
+        sub_box = ttk.Frame(policy_box, padding=(12, 2, 0, 0))
         sub_box.pack(fill="x")
         dur_row = ttk.Frame(sub_box)
         dur_row.pack(fill="x")
         ttk.Label(dur_row, text="期限", style="Hint.TLabel").pack(side="left", padx=(0, 8))
-        for duration in perm.DURATIONS:
-            radio = ttk.Radiobutton(dur_row, text=duration, variable=grant_duration_var, value=duration)
-            radio.pack(side="left", padx=(0, 6))
-            policy_sub_controls.append(radio)
-        ttk.Label(sub_box, text="自動承認する内容", style="Hint.TLabel").pack(anchor="w", pady=(6, 2))
+        dur_group, dur_buttons = ui.segmented_choice(
+            dur_row, grant_duration_var, list(perm.DURATIONS))
+        dur_group.pack(side="left")
+        policy_sub_controls.extend(dur_buttons[duration] for duration in perm.DURATIONS)
         auto_row = ttk.Frame(sub_box)
-        auto_row.pack(fill="x")
-        for label in (perm.DISCLOSURE_LIMITED, perm.DISCLOSURE_FULL):
-            radio = ttk.Radiobutton(auto_row, text=label, variable=auto_default_var, value=label)
-            radio.pack(side="left", padx=(0, 8))
-            policy_sub_controls.append(radio)
+        auto_row.pack(fill="x", pady=(4, 0))
+        ttk.Label(auto_row, text="自動承認する内容", style="Hint.TLabel").pack(side="left", padx=(0, 8))
+        auto_choices = (perm.DISCLOSURE_LIMITED, perm.DISCLOSURE_FULL)
+        auto_group, auto_buttons = ui.segmented_choice(
+            auto_row, auto_default_var, [(label, label) for label in auto_choices])
+        auto_group.pack(side="left")
+        policy_sub_controls.extend(auto_buttons[label] for label in auto_choices)
 
     from spsheet_core.feedback import Feedback
     feedback = Feedback(options, toggle_parent=toggle_row)
+    if policy_box is not None:
+        base_set_visible = feedback.set_visible
+
+        def set_feedback_visible(visible):
+            if visible and policy_box.winfo_manager():
+                policy_box.pack_forget()
+                sync_ui()
+            base_set_visible(visible)
+
+        feedback.set_visible = set_feedback_visible
 
     def sync_ui(*_args):
         selected = choice.get()

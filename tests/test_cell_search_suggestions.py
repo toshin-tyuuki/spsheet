@@ -6,7 +6,9 @@ from unittest import mock
 
 from spsheet_get import cell_search, review_cells, review_cells_logic as rcl
 from spsheet_get.cell_args import SearchSuggestion, Suggestion
-from spsheet_get.cell_search_panel import SearchRun, normalize_search_suggestions, result_keys_for, result_ranges
+from spsheet_get.cell_search_panel import (
+    MAX_DISPLAY_MATCHES, SearchRun, normalize_search_suggestions, result_keys_for, result_ranges,
+)
 from spsheet_get.cell_selection import CellRange, SheetInfo, parse_range, split_cell
 from spsheet_get.review_cells import CellReview
 from tk_support import pump, tk_root, widgets
@@ -580,6 +582,94 @@ class SearchSuggestionScreenTest(unittest.TestCase):
         self.assertTrue(self.app._search_views[0].valid)
         self.assertEqual(self.app.active_suggestion().ranges, ())
         self.assertNotIn("A2:A4", rcl.outcome_report(suggestion, [], 0))
+
+    def test_incomplete_search_disables_add_all_and_refuses_direct_call(self):
+        self.make_app([self.search_item(result_columns=(2,))])
+        self.load_book()
+        app = self.app
+        with mock.patch.object(cell_search, "search_batches", row_batches()):
+            app.start_search_suggestion(0)
+            self.worker.pump_one()
+            pump(self.root, 2)
+            app.cancel_search_suggestion(0)
+        run = app._search_runs[0]
+        self.assertEqual(run.outcome, "incomplete")
+        self.assertEqual(len(run.matches), 1)
+        self.assertTrue(app._search_buttons["add_all"].instate(["disabled"]))
+        app.add_search_result_columns(0)
+        self.drain()
+        self.assertEqual(self.selected_keys(), set())
+
+    def test_large_matches_append_incrementally_and_cap_listbox_without_truncating_add_all(self):
+        total = MAX_DISPLAY_MATCHES + 50
+        self.sheets = [SheetInfo("名簿", total + 5, 26, id=7)]
+        self.make_app([item(CellRange("", 1, 1, total, 1, sheet_id=7), query="サンプル",
+                            mode="部分一致", result_columns=(2,))])
+        self.load_book()
+        app = self.app
+        mid = MAX_DISPLAY_MATCHES // 2
+        b1 = CellRange("名簿", 1, 1, mid, 1)
+        b2 = CellRange("名簿", mid + 1, 1, total, 1)
+        with mock.patch.object(cell_search, "search_batches", lambda _area: (b1, b2)):
+            app.start_search_suggestion(0)
+            with mock.patch.object(app.grid, "set_matches", wraps=app.grid.set_matches) as set_matches_spy:
+                self.worker.pump_one()
+                pump(self.root, 2)
+                self.worker.pump_one()
+                pump(self.root, 2)
+                set_matches_spy.assert_not_called()
+        run = app._search_runs[0]
+        # Rows 2, 3, 4 are 対象行 / 対象行 / 対象行x; all remaining rows match サンプル.
+        expected_total = total - 3
+        self.assertTrue(run.is_complete)
+        self.assertEqual(len(run.matches), expected_total)
+        self.assertEqual(len(app.grid.matches), expected_total)
+        self.assertEqual(len(app._search_result_keys), MAX_DISPLAY_MATCHES)
+        self.assertEqual(app._search_results.size(), MAX_DISPLAY_MATCHES + 1)
+        # Selecting the trailing overflow notice line must not raise or select a row.
+        app._search_results.selection_clear(0, "end")
+        app._search_results.selection_set(MAX_DISPLAY_MATCHES)
+        app._search_results.event_generate("<<ListboxSelect>>")
+        pump(self.root, 2)
+        self.assertEqual(app._search_result_selection[0], set())
+        # Adding all matched rows still covers every matched row, not only the displayed slice.
+        with mock.patch.object(app, "_add_ranges") as add_ranges:
+            app.add_search_result_columns(0)
+        added_count = sum(area.size for area in add_ranges.call_args.args[0])
+        self.assertEqual(added_count, expected_total)
+
+    def test_denials_and_confirm_dialogs_keep_buttons_reachable(self):
+        from tkinter import ttk
+        from spsheet_core import review_style as ui
+        from spsheet_get.cell_selection import Candidate
+        from spsheet_get.review_cells import ConfirmDialog
+
+        suggestion = Suggestion(SID, (CellRange("名簿", 1, 1, 10, 1),), project=Path("projects/demo"))
+        self.make_app(None, suggestion=suggestion, share=True)
+        self.load_book()
+        app = self.app
+        app.choose_denials()
+        pump(self.root, 4)
+        denials = next(w for w in self.root.winfo_children() if w.winfo_class() == "Toplevel")
+        for width, height in ((560, 440), (440, 300)):
+            denials.geometry(f"{width}x{height}")
+            pump(self.root, 4)
+            for button in (w for w in widgets(denials) if isinstance(w, ttk.Button)):
+                self.assertEqual(ui.control_clip_issues(denials, button), (), f"denials {width}x{height}")
+        denials.destroy()
+
+        candidates = [Candidate("名簿", "A1", "input", "string", "氏名", "氏名")]
+        confirm = ConfirmDialog(self.root, candidates, share=True, spreadsheet_id=SID,
+                                destination_hint="shared/reviewed-cells-demo.json")
+        for width, height in ((960, 720), (640, 480)):
+            confirm.geometry(f"{width}x{height}")
+            pump(self.root, 4)
+            footer_buttons = [w for w in widgets(confirm) if isinstance(w, ttk.Button)
+                              and w.cget("text") in ("戻って選び直す", "保存のみ", "この内容をAIに共有")]
+            self.assertEqual(len(footer_buttons), 3)
+            for button in footer_buttons:
+                self.assertEqual(ui.control_clip_issues(confirm, button), (), f"confirm {width}x{height}")
+        confirm.destroy()
 
 
 if __name__ == "__main__":

@@ -731,7 +731,7 @@ def review(change, on_export, on_failure=None):
         return "文字コード・改行形式（既存ファイルは維持）\n" + "\n".join(encoding_info.values())
 
     status = tk.StringVar(root, value="候補に含める変更を選んでください．")
-    status_label = ttk.Label(frame, textvariable=status, wraplength=1000)
+    status_label = ttk.Label(frame, textvariable=status, style="Status.TLabel", wraplength=1000)
     status_label.pack(side="bottom", anchor="w", pady=(6, 0))
     ui.wrap_to(status_label, frame, 40)
     ui.tooltip(status_label, encoding_tooltip)
@@ -743,14 +743,14 @@ def review(change, on_export, on_failure=None):
     choices.canvas.configure(width=280)
     body.add(choices, weight=0)
     pane = ttk.Frame(body)
-    details = tk.Text(pane, wrap="none", font="TkFixedFont", background=ui.SUBTLE, foreground=ui.INK,
-                      relief="flat", padx=10, pady=8, highlightthickness=1, highlightbackground=ui.LINE)
-    ui.scroll_when_needed(details)
-    ui.scroll_when_needed(details, "x")
+    details_frame = ttk.Frame(pane)
+    details_frame.pack(side="top", fill="both", expand=True)
+    details = ui.text_box(details_frame, readonly=True, mono=True, wrap="none", scroll="yx",
+                          padx=10, pady=8)
     details.pack(side="left", fill="both", expand=True)
 
     def configure_diff_tags(widget):
-        widget.tag_configure("heading", font=("TkDefaultFont", 10, "bold"), foreground=ui.BLUE)
+        widget.tag_configure("heading", font=ui.BOLD_FONT, foreground=ui.BLUE)
         widget.tag_configure("add", background=ui.OK_BG, foreground=ui.OK_FG)
         widget.tag_configure("remove", background=ui.DANGER_BG, foreground=ui.DANGER_FG)
 
@@ -768,12 +768,11 @@ def review(change, on_export, on_failure=None):
     merged_label = ttk.Label(merged, text="合成差分（同じファイルの複数変更）", style="Strong.TLabel")
     merged_label.pack(anchor="w")
     ui.tooltip(merged_label, "同じファイルの複数変更が隣り合うと，個別差分にない形になることがあります．候補に入る内容はこちらで確認してください．")
-    combined = tk.Text(merged, wrap="none", font="TkFixedFont", height=10, background=ui.SUBTLE,
-                       foreground=ui.INK, relief="flat", padx=10, pady=8, highlightthickness=1,
-                       highlightbackground=ui.LINE)
-    ui.scroll_when_needed(combined)
-    ui.scroll_when_needed(combined, "x")
-    combined.pack(fill="both", expand=True)
+    combined_frame = ttk.Frame(merged)
+    combined_frame.pack(fill="both", expand=True)
+    combined = ui.text_box(combined_frame, readonly=True, mono=True, height=10, wrap="none",
+                           scroll="yx", padx=10, pady=8)
+    combined.pack(side="left", fill="both", expand=True)
     configure_diff_tags(combined)
     body.add(pane, weight=1)
 
@@ -859,7 +858,7 @@ def review(change, on_export, on_failure=None):
             for line in changed.lines(change.raw, shared_files):
                 combined.insert("end", line + "\n", diff_line_tag(line, heading=True))
             combined.configure(state="disabled")
-            merged.pack(side="bottom", fill="both", expand=True, pady=(8, 0), before=details)
+            merged.pack(side="bottom", fill="both", expand=True, pady=(8, 0), before=details_frame)
         for name, data in changed.files:
             before = change.raw.get(name)
             after_enc = encoding_label(data)
@@ -901,12 +900,13 @@ def review(change, on_export, on_failure=None):
                 path = selected_file.get()
                 try:
                     text = files[path].decode("utf-8-sig")
-                    root.clipboard_clear()
-                    root.clipboard_append(text)
-                except (tk.TclError, UnicodeError):
+                except UnicodeError:
                     copy_status.configure(text="コピーできませんでした．保存先の候補を開いてください．")
-                else:
+                    return
+                if ui.copy_text(root, text):
                     copy_status.configure(text=f"{path} をコピーしました．Apps Scriptに貼り付けてください．")
+                else:
+                    copy_status.configure(text="コピーできませんでした．保存先の候補を開いてください．")
 
             ttk.Button(copy_row, text="コードをコピー", command=copy_candidate).pack(side="left", padx=8)
             copy_status = ttk.Label(frame, style="Hint.TLabel")

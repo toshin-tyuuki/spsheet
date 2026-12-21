@@ -122,6 +122,9 @@ def result_ranges(keys) -> list[CellRange]:
     return ranges
 
 
+MAX_DISPLAY_MATCHES = 1000
+
+
 class SearchRun:
     """One person's confirmed search: batches in, matched cells out, selection untouched."""
 
@@ -133,6 +136,8 @@ class SearchRun:
         self.generation = 0
         self.done_batches = 0
         self.matches: dict[tuple[str, int, int], Candidate] = {}
+        self.last_added: tuple[tuple[str, int, int], ...] = ()
+        self.revision = 0
         self.error: str | None = None
         self._inflight: CellRange | None = None
 
@@ -160,6 +165,8 @@ class SearchRun:
         self.generation += 1
         self.done_batches = 0
         self.matches = {}
+        self.last_added = ()
+        self.revision += 1
         self.error = None
         self._inflight = None
         self.state = "complete" if not self.batches else "running"
@@ -178,7 +185,12 @@ class SearchRun:
         self._inflight = None
         self.done_batches += 1
         if matched:
+            added = tuple(key for key in matched if key not in self.matches)
             self.matches.update(matched)
+            self.last_added = added
+        else:
+            self.last_added = ()
+        self.revision += 1
         if self.done_batches >= self.total_batches:
             self.state = "complete"
         return True

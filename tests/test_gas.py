@@ -1840,6 +1840,45 @@ class HookTest(unittest.TestCase):
         self.assertTrue(app.selected_file_label.winfo_viewable())
         self.assertIn("Code.gs", app.selected_file_label.cget("text"))
 
+    @unittest.skipUnless(os.environ.get("SPSHEET_RUN_GUI_TESTS") == "1", "GUI tests disabled")
+    def test_paste_source_dialog_keeps_actions_reachable_and_rejects_bad_name(self):
+        import tkinter as tk
+        from tkinter import ttk
+        from spsheet_core import review_style as ui
+        from tk_support import find_button, pump, widgets
+
+        helper = OfflineProject()
+        helper.setUp()
+        self.addCleanup(helper.doCleanups)
+        root = tk.Tk()
+        self.addCleanup(lambda: root.destroy() if root.winfo_exists() else None)
+        folder = gas.ensure_folder(helper.project, BOUND, "売上")
+        (folder / "gas" / "Existing.gs").write_text(CODE, encoding="utf-8")
+        app = gas.GasReview(root, helper.project, BOUND, cell_exports.project_pseudonyms(helper.project))
+        app.reload()
+        app.paste_source()
+        pump(root, 4)
+        dialog = next(w for w in root.winfo_children() if w.winfo_class() == "Toplevel")
+        for width, height in ((760, 520), (480, 340)):
+            dialog.geometry(f"{width}x{height}")
+            pump(root, 4)
+            buttons = [w for w in widgets(dialog) if isinstance(w, ttk.Button)]
+            self.assertGreaterEqual(len(buttons), 2)
+            for button in buttons:
+                self.assertEqual(ui.control_clip_issues(dialog, button), (), f"{width}x{height}")
+        entry = next(w for w in widgets(dialog) if isinstance(w, ttk.Entry))
+        with patch("tkinter.messagebox.showerror") as error_box:
+            entry.delete(0, "end")
+            entry.insert(0, "bad.txt")
+            find_button(dialog, "追加する").invoke()
+            self.assertEqual(error_box.call_count, 1)
+            entry.delete(0, "end")
+            entry.insert(0, "Existing.gs")
+            find_button(dialog, "追加する").invoke()
+            self.assertEqual(error_box.call_count, 2)
+        self.assertEqual((folder / "gas" / "Existing.gs").read_text(encoding="utf-8"), CODE)
+        dialog.destroy()
+
     def test_paste_text_pending(self):
         self.assertTrue(gas.paste_text_pending("コード"))
         self.assertFalse(gas.paste_text_pending("  \n "))
