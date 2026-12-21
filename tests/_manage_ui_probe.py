@@ -3,7 +3,7 @@ from unittest.mock import patch
 from pathlib import Path
 import tempfile
 import tkinter as tk
-from tkinter import messagebox
+from tkinter import messagebox, ttk
 
 from spsheet_auto import cli
 from spsheet_core import access
@@ -41,6 +41,17 @@ def probe():
     original_mainloop = tk.Tk.mainloop
 
     def mainloop(root, *args, **kwargs):
+        def on_dialog(action, tries=50):
+            # The dialog opens inside an event handler; wait for it instead of guessing a delay.
+            try:
+                dialog = find_named(root, "unsaved_dialog")
+            except LookupError:
+                if not tries:
+                    raise
+                root.after(100, on_dialog, action, tries - 1)
+                return
+            action(dialog)
+
         root.geometry("1280x800")
         root.update()
         capture_tk_window(root, "synthetic-permissions-overview.png")
@@ -49,31 +60,35 @@ def probe():
             editor = next(item for item in widgets(root) if isinstance(item, PermissionEditor))
             editor.controls["structure"].set("禁止")
 
-            def continue_dialog():
-                dialog = find_named(root, "unsaved_dialog")
+            def continue_dialog(dialog):
                 capture_tk_window(dialog, "synthetic-permissions-dirty-refresh.png")
                 find_button(dialog, "編集に戻る").invoke()
 
-            root.after(150, continue_dialog)
+            root.after(100, on_dialog, continue_dialog)
             root.event_generate("<F5>")
-            root.after(350, save_after_switch)
+            root.after(1500, save_after_switch)
 
         def save_after_switch():
             editor = next(item for item in widgets(root) if isinstance(item, PermissionEditor))
             editor.controls["structure"].set("禁止")
             tree = find_named(root, "book_table")
 
-            def save_dialog():
-                dialog = find_named(root, "unsaved_dialog")
+            def save_dialog(dialog):
                 find_button(dialog, "保存").invoke()
 
-            root.after(100, save_dialog)
+            root.after(100, on_dialog, save_dialog)
             tree.selection_set(second)
             tree.event_generate("<<TreeviewSelect>>")
             root.after(350, conflict_save)
 
-        def conflict_save():
-            editor = next(item for item in widgets(root) if isinstance(item, PermissionEditor))
+        def conflict_save(tries=50):
+            editor = next((item for item in widgets(root) if isinstance(item, PermissionEditor)), None)
+            if editor is None or editor.book != second:
+                # Saving and switching books finish asynchronously; wait for the switch.
+                if not tries:
+                    raise AssertionError("the editor did not switch to the second book")
+                root.after(100, conflict_save, tries - 1)
+                return
             editor.controls["structure"].set("禁止")
             concurrent = access.Store(dbpath)
             try:
@@ -100,6 +115,10 @@ def probe():
             history = find_named(root, "history_table")
             history.selection_set(history.get_children()[0])
             root.update()
+            shown = [item.getvar(str(item.cget("textvariable"))) if str(item.cget("textvariable"))
+                     else str(item.cget("text")) for item in widgets(root) if isinstance(item, ttk.Label)]
+            if any(cli.UNSAVED_NOTICES[0] == text for text in shown):
+                raise AssertionError("the conflict notice stayed after the draft was discarded")
             capture_tk_window(root, Path(__file__).resolve().parents[1] / "docs" / "_build" / "screenshots" / "manage-review.png")
             for label in ("診断情報をコピー", "IDをコピー", "シートを開く"):
                 action = find_button(root, label)
@@ -111,12 +130,11 @@ def probe():
             editor = next(item for item in widgets(root) if isinstance(item, PermissionEditor))
             editor.controls["structure"].set("禁止")
 
-            def discard_on_close():
-                dialog = find_named(root, "unsaved_dialog")
+            def discard_on_close(dialog):
                 capture_tk_window(dialog, "synthetic-permissions-dirty-close.png")
                 find_button(dialog, "変更を破棄").invoke()
 
-            root.after(120, discard_on_close)
+            root.after(100, on_dialog, discard_on_close)
             find_button(root, "閉じる").invoke()
 
         root.after(500, dirty_refresh)

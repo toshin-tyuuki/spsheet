@@ -259,7 +259,8 @@ def _choose_structure_disclosure(project, spreadsheet_id, *, auto_level=None, ti
         root.destroy()
 
     review_frame.decisions(layout, on_decline=lambda: finish(False), on_reject=lambda: finish("reject"),
-                           on_execute=lambda: finish(True), execute_label="取得する")
+                           on_execute=lambda: finish(True), execute_label="取得する",
+                           reject_effect="このファイルの数式・設定の取得を，管理画面で解除するまで止めます．")
     shell.bind_window(close_confirmed, before_cancel=lambda: confirm_close(feedback_sent=False))
     try:
         shell.wait()

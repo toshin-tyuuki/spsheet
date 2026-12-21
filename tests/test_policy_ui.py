@@ -28,6 +28,14 @@ class PolicyEditorTest(unittest.TestCase):
         root.update()
         return editor, root
 
+    def test_discarding_a_draft_tells_the_host(self):
+        editor, _root = self.editor(lambda payload: True, embedded=True)
+        editor.on_reset = Mock()
+        editor.controls["structure"].set("禁止")
+        editor.reset_draft()
+        editor.on_reset.assert_called_once_with()
+        self.assertFalse(editor.is_dirty())
+
     def test_storeless_baseline_treats_expired_grant_as_shown_confirmation(self):
         now = int(time.time())
         self.assertEqual(permissions._shown_mode("structure", "許可", now - 1, now=now), "確認")

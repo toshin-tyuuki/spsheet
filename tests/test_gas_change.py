@@ -1293,6 +1293,12 @@ class GasChangeTest(OfflineProject):
             def script():
                 try:
                     pump(root, 4)
+                    if os.environ.get("SPSHEET_CAPTURE_TK") == "1" and os.name == "nt":
+                        from tk_screenshot import capture_tk_window
+                        root.title("spsheet-test-gas-review")
+                        root.geometry("1200x820")
+                        pump(root, 4)
+                        capture_tk_window(root, "gas-review.png")
                     # Uncheck edit 2 and enter an AI message.
                     checkbox = next(w for w in widgets(root) if isinstance(w, ttk.Checkbutton)
                                     and str(w.cget("text")).startswith("変更 2　"))

@@ -77,7 +77,7 @@ def attempt_counts(action, selected, unselected):
     # Sheets writes record plan operations; GAS candidates record edits.
     # Other kinds record no selection counts, so stay neutral if a row has any.
     unit = "GASの変更数" if action == "gas" else (
-        "内部操作数" if action in ("sheets_write", "write", "pivot_create") else "件数")
+        "変更番号の数（確認画面では，一緒に適用する番号を1行にまとめます）" if action in ("sheets_write", "write", "pivot_create") else "件数")
     if not selected:
         # The pre-approval reservation stores (0, N), not a decision to exclude N.
         text = f"提案 {unselected}件・承認記録なし"
@@ -152,13 +152,13 @@ def attempt_notes(store, attempt_id):
         except (ValueError, TypeError):
             basis = None
         if isinstance(basis, dict) and basis.get("disclosure") in ("full", "limited") and type(basis.get("confirmed")) is bool:
-            level = "渡す" if basis["disclosure"] == "full" else "伏せる"
+            level = "シート名や文字も共有" if basis["disclosure"] == "full" else "シート名や文字を伏せる"
             decision = "人が確認" if basis["confirmed"] else "確認なしで取得"
             if basis.get("detail_requested") is True:
                 decision += "・シート名や文字も共有するよう依頼あり"
-            lines += f"\n共有前のAIに渡す範囲の判断　{level}（{decision}）"
+            lines += f"\n今回共有する内容の判断　{level}（{decision}）"
         else:
-            lines += "\n共有前のAIに渡す範囲の判断　記録なし／判定不能"
+            lines += "\n今回共有する内容の判断　記録なし／判定不能"
     job = store.db.execute("SELECT operations FROM jobs WHERE digest=?", (attempt_id,)).fetchone()
     if job and job[0]:
         lines += f"\n内容　{job[0]}"
@@ -166,10 +166,10 @@ def attempt_notes(store, attempt_id):
         "SELECT o.selected_op_ids, a.selected_count, a.state FROM attempts a "
         "JOIN reservation_owners o ON o.owner_attempt=a.attempt_id "
         "WHERE a.attempt_id=? AND a.action='sheets_write' AND a.selected_count>0", (attempt_id,))
-    for encoded, count, state in selection:
+    for encoded, count, _state in selection:
         ids = json.loads(encoded)
         if len(ids) == count:
-            lines += f"\n送信対象（原案番号）　{', '.join(str(int(i)+1) for i in ids)}　状態 {state}"
+            lines += f"\n送信した変更番号　{'・'.join(str(int(i)+1) for i in ids)}"
             break
     reason = store.attempt_reason(attempt_id)
     if reason:
@@ -244,7 +244,8 @@ def diagnostic_text(attempt, *, version, platform_name, stage=None, reason=None)
     if not attempt:
         return f"spsheet-auto {version}\nOS {platform_name}"
     # stage and reason are fixed codes (outcome.STAGES / REASONS), never free text.
-    return (f"spsheet-auto {version}\nOS {platform_name}\n"
+    summary = attempt_conclusion(attempt[6], attempt[9], attempt[10], attempt[5], reason)
+    return (f"spsheet-auto {version}\nOS {platform_name}\n結論　{summary}\n\n開発者向けの記録\n"
             f"attempt={attempt[0]}\naction={attempt[5]}\nstate={attempt[6]}\n"
             f"stage={stage or '-'}\nreason={reason or '-'}\n"
             f"effect={attempt[9] or '結果不明'}\nresolution={attempt[10] or 'unresolved'}")
@@ -437,7 +438,8 @@ def _summary_from_snapshot(book, title, policy):
     denied = sum(1 for _action, mode, _until in policy.rules if mode == "禁止")
     display = f"{title}（{_short_id(book)}）" if title else book
     return {"book": book, "title": title, "display": display,
-            "structure": _structure_summary(policy), "grants": f"{allowed} / {denied}"}
+            "structure": _structure_summary(policy),
+            "grants": f"許可 {allowed}・禁止 {denied}" if allowed or denied else "なし"}
 
 
 def _book_summary(store, book, titles):
@@ -497,11 +499,44 @@ def comparison_report(result):
     return "\n".join(lines)
 
 
+RESOLVED_CONCLUSIONS = {
+    "verified_applied": "反映を確認済みです．再送しないでください．",
+    "verified_not_applied": "反映されていないことを確認済みです．必要なら変更案を人が再確認できます．",
+    "manual_review": "人が照合しています．照合が終わるまで再送しないでください．",
+}
+STATE_CONCLUSIONS = {
+    "APPLIED": "反映されました．", "EXPORTED": "候補を出力しました．", "PUBLISHED": "共有しました．",
+    "REJECTED_NOT_APPLIED": "Googleが送信を拒否しました．反映されていません．",
+    "ABORTED_PRE_SEND": "送信する前に止まりました．反映されていません．",
+    "DISPATCHING": "送信しましたが，反映されたか確認できていません．再送せず，照合してください．",
+    "UNKNOWN": "送信しましたが，反映されたか確認できていません．再送せず，照合してください．",
+    "VISIBLE_UNCONFIRMED": "共有された可能性がありますが，確認できていません．再共有せず，照合してください．",
+}
+
+
+def attempt_conclusion(state, effect, resolution, action=None, reason=None):
+    """One sentence a person can act on, joined from the recorded state, effect and resolution."""
+    if resolution in RESOLVED_CONCLUSIONS:
+        return RESOLVED_CONCLUSIONS[resolution]
+    if state == "DECLINED":
+        return ("却下しました．管理画面で解除するまで，同じ依頼は止まります．" if reason == "vetoed"
+                else "見送りました．次に依頼されれば，また確認します．")
+    if state == "NOOP":
+        return "共有記録と一致しました．" if action == "read" else "変更はありませんでした．"
+    if state == "HISTORY_PENDING":
+        return ("反映されていませんが，記録が確定していません．再実行しないでください．" if effect == "none"
+                else "処理は済みましたが，記録が確定していません．再実行しないでください．")
+    if state in ("PREPARED", "REVIEW", "READY", "PRIVATE_STAGE"):
+        return "処理の途中で止まっています．"
+    return STATE_CONCLUSIONS.get(state, "状態を確認できません．記録上の詳細を確認してください．")
+
+
 def attempt_detail_text(store, row):
     """Format the attempt detail dialog text for one history row."""
     attempt_id = row[0]
     reason = store.attempt_reason(attempt_id) if row[6] == "DECLINED" else None
-    return (f"状態　{attempt_state(row[6], row[9], row[5], reason)}（{row[6]}）\n依頼番号　{row[1] or '未設定'}\n"
+    return (f"{attempt_conclusion(row[6], row[9], row[10], row[5], reason)}\n\n記録上の詳細\n"
+            f"状態　{attempt_state(row[6], row[9], row[5], reason)}（{row[6]}）\n依頼番号　{row[1] or '未設定'}\n"
             f"履歴ID　{attempt_id}\n種類　{labelled(ATTEMPT_ACTIONS, row[5])}"
             f"{attempt_notes(store, attempt_id)}\n"
             f"{attempt_counts(row[5], row[7], row[8])}"

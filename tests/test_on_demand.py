@@ -14,6 +14,9 @@ from test_changes import ADD, plan, op
 from test_write import PLAN, SID, metadata
 from tk_support import close_on_failure, raise_first, run_with_driver, tk_root, wait_until, widgets
 
+# Also the reason shown in the user-guide image of the structure screen.
+STRUCTURE_REASON = "月次合計の集計範囲に返品の行が含まれていないか確認するため，数式の参照先を調べます．"
+
 
 class OnDemandTest(OfflineProject):
     def setUp(self):
@@ -178,13 +181,13 @@ class OnDemandTest(OfflineProject):
             self.assertTrue(basis["confirmed"])
             self.assertTrue(basis["detail_requested"])
             self.assertNotIn(request[-1], json.dumps(basis, ensure_ascii=False))
-            self.assertIn("渡す（人が確認", attempt_notes(self.store, attempt))
+            self.assertIn("シート名や文字も共有（人が確認", attempt_notes(self.store, attempt))
             # A plain --reason without --request-detail keeps auto-approval behavior.
             self.assertEqual(read.main(self.request + ["--reason", "通常の確認"]), 0)
             self.assertEqual(fetch.call_args.args[1].disclosure, "limited")
             automatic, = self.store.db.execute("SELECT attempt_id FROM publication_intents WHERE attempt_id<>?",
                                                 (attempt,)).fetchone()
-            self.assertIn("伏せる（確認なしで取得", attempt_notes(self.store, automatic))
+            self.assertIn("シート名や文字を伏せる（確認なしで取得", attempt_notes(self.store, automatic))
             choose.return_value = None
             self.assertNotEqual(read.main(request), 0)
             self.store.update(SID, {"structure": ("禁止", 0)})
@@ -452,7 +455,7 @@ class OnDemandTest(OfflineProject):
 
         for name, kwargs, grant_auto in (
             ("plain", dict(allow_manage=True), None),
-            ("reason", dict(allow_manage=True, reason="数式の構造を確認するため"), None),
+            ("reason", dict(allow_manage=True, reason=STRUCTURE_REASON), None),
             ("grant", dict(allow_manage=True), "full"),
             ("detail", dict(allow_manage=False, reason="あ" * 200, detail_requested=True), None),
         ):
@@ -478,7 +481,7 @@ class OnDemandTest(OfflineProject):
                         self.assertIn("allow", radios)
                         if name == "reason":
                             reason, = [w for w in widgets(root) if isinstance(w, tk.Text)]
-                            self.assertEqual(reason.get("1.0", "end-1c"), "数式の構造を確認するため")
+                            self.assertEqual(reason.get("1.0", "end-1c"), STRUCTURE_REASON)
                         else:
                             self.assertFalse([w for w in widgets(root) if isinstance(w, tk.Text)])
                     radios["full"].invoke()
@@ -488,7 +491,7 @@ class OnDemandTest(OfflineProject):
                         root.update()
                         radios[perm.DISCLOSURE_FULL].invoke()
                         root.update()
-                    if name == "plain" and os.environ.get("SPSHEET_CAPTURE_TK") == "1" and os.name == "nt":
+                    if name == "reason" and os.environ.get("SPSHEET_CAPTURE_TK") == "1" and os.name == "nt":
                         from tk_screenshot import capture_tk_window
                         radios["limited"].invoke()
                         root.title("spsheet-test-structure-review")

@@ -940,7 +940,8 @@ def review(change, on_export, on_failure=None):
         root.destroy()
 
     buttons = review_frame.decisions(layout, on_decline=cancel, on_reject=reject_selected,
-                                     on_execute=submit, execute_label="候補を出力する")
+                                     on_execute=submit, execute_label="候補を出力する",
+                                     reject_effect="選択した変更を，管理画面で解除するまで出力しないよう記録します．")
     decline, reject_button, apply_button = buttons["decline"], buttons["reject"], buttons["execute"]
     reject_button.configure(state="disabled")
     root.after_idle(refresh)  # as a Tk callback, so an unexpected error reaches failed()

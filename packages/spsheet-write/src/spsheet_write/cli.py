@@ -1033,7 +1033,8 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         buttons = review_frame.decisions(
             layout, on_decline=lambda: close_review(explicit=bool(session)), on_execute=submit, execute_label="適用する",
             on_reject=(lambda: reject_groups()) if session and groups else None,
-            reject_label="選択した変更を却下")
+            reject_label="選択した変更を却下",
+            reject_effect="選択した変更を，管理画面で解除するまで送らないよう記録します．")
         close, create = buttons["decline"], buttons["execute"]
         reject_button = buttons.get("reject")
         if reject_button is not None:

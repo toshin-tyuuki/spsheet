@@ -511,7 +511,8 @@ class CellReview:
             self.save_button = review_frame.decisions(
                 layout, on_decline=lambda: self.on_close(explicit=True),
                 on_reject=self.choose_denials if self.suggestion.ranges else None,
-                on_execute=self.save, execute_label="共有する")["execute"]
+                on_execute=self.save, execute_label="共有する",
+                reject_effect="選んだ提案セルの位置を，AIが以後求め直さないよう記録します．")["execute"]
             self.save_button.configure(state="disabled")
         else:
             footer = ttk.Frame(outer)

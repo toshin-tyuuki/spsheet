@@ -87,6 +87,19 @@ class ManageTest(unittest.TestCase):
         self.assertIn("stage=dispatch", text)
         self.assertIn("reason=connection", text)
 
+    def test_conclusion_never_invites_a_resend_while_the_result_is_open(self):
+        conclude = dashboard_data.attempt_conclusion
+        for state in ("UNKNOWN", "DISPATCHING", "HISTORY_PENDING", "VISIBLE_UNCONFIRMED"):
+            with self.subTest(state=state):
+                self.assertNotIn("再確認できます", conclude(state, None, "unresolved", "sheets_write"))
+        # A person's verification decides over the raw state.
+        self.assertIn("確認済み", conclude("UNKNOWN", "unknown", "verified_applied", "sheets_write"))
+        self.assertIn("再確認できます", conclude("UNKNOWN", "unknown", "verified_not_applied", "sheets_write"))
+        self.assertIn("解除", conclude("DECLINED", "none", None, "read", "vetoed"))
+        self.assertIn("また確認", conclude("DECLINED", "none", None, "read", None))
+        for state in access.ATTEMPT_STATES:
+            self.assertTrue(conclude(state, None, None, "sheets_write"))
+
     def test_proposal_is_found_by_fingerprint_not_by_name(self):
         plan = ChangePlan(SID, "合成", {"sheet_id:4": 4},
                           [{"op": "write", "sheet": "sheet_id:4", "range": "A1", "values": [["x"]]}])

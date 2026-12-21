@@ -16,6 +16,17 @@ LABELS = {**READS, **ACTIONS}
 DURATIONS = {"1日": 1, "7日": 7, "30日": 30, "無期限": 0}
 
 
+def duration_hint_text(choice):
+    """What the chosen expiry does, stated as its result for the person."""
+    if choice == "既存の期限を維持":
+        return ("すでに許可している操作の期限は変わりません．新しく許可する操作は30日で切れます．"
+                "期限が切れると，その操作は毎回確認に戻ります．")
+    if choice == "無期限":
+        return "この画面で「許可」を選んだ操作は，取り消すまで確認なしで実行します．"
+    return (f"この画面で「許可」を選んだ操作は{choice}で切れ，その後は毎回確認に戻ります．"
+            "すでに許可している操作を延長するには，その操作の「許可」を選び直してください．")
+
+
 def expiry(duration):
     days = DURATIONS[duration]
     return int(time.time()) + days * 86400 if days else 0
@@ -329,7 +340,7 @@ class PermissionEditor(ttk.Frame):
     """Reusable permission, disclosure and scope editor (embeddable or inside a modal dialog)."""
 
     def __init__(self, parent, book, rules, *, future=False, store=None, title="",
-                 cached_tabs=None, on_tabs_loaded=None, on_saved=None, on_cancel=None,
+                 cached_tabs=None, on_tabs_loaded=None, on_saved=None, on_cancel=None, on_reset=None,
                  embedded=False, confirm_before_save=True, auto_load_scopes=True):
         super().__init__(parent)
         self.book = book
@@ -340,6 +351,7 @@ class PermissionEditor(ttk.Frame):
         self.on_tabs_loaded = on_tabs_loaded
         self.on_saved = on_saved
         self.on_cancel = on_cancel
+        self.on_reset = on_reset
         self.embedded = embedded
         self.confirm_before_save = confirm_before_save
         self.auto_load_scopes = auto_load_scopes
@@ -534,10 +546,9 @@ class PermissionEditor(ttk.Frame):
             dur_box, self.duration, ("既存の期限を維持", *DURATIONS), name="duration_choice",
         )
         self.duration_control.pack(side="right")
-        duration_hint = ttk.Label(
-            box, style="Hint.TLabel", wraplength=540,
-            text="期限は，この画面で「許可」を選んだ操作に適用します．既存の許可を延長するには，その操作で「許可」を選び直します．"
-                 "「既存の期限を維持」では，新たに許可する操作の期限は30日です．")
+        hint_var = tk.StringVar(self, value=duration_hint_text(self.duration.get()))
+        self.duration.trace_add("write", lambda *_: hint_var.set(duration_hint_text(self.duration.get())))
+        duration_hint = ttk.Label(box, style="Hint.TLabel", wraplength=540, textvariable=hint_var)
         duration_hint.pack(anchor="w")
         ui.wrap_to(duration_hint, box, 8)
 
@@ -714,6 +725,8 @@ class PermissionEditor(ttk.Frame):
         self._sync_disclosure_ui()
         self.duration.set("既存の期限を維持" if self.rules else "30日")
         self.status_var.set("変更を元に戻しました．")
+        if self.on_reset is not None:
+            self.on_reset()
 
     def _changed_settings(self):
         """Settings whose current draft value differs from the edit-start snapshot.

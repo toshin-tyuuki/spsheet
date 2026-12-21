@@ -40,6 +40,11 @@ def run_local_environment_checks(root=None, *, checks_fn=None):
     return checks_fn(**kwargs)
 
 
+FOOTER_DEFAULT = "この画面を閉じても設定は維持されます．"
+# Indexed by "the conflict was an expiry".
+UNSAVED_NOTICES = ("編集中に設定が変わったため保存していません．", "期限が切れた許可を含むため保存していません．")
+
+
 def dashboard(store, *, auto_fetch=True):
     import tkinter as tk
     from tkinter import messagebox, ttk
@@ -65,7 +70,7 @@ def dashboard(store, *, auto_fetch=True):
     pause_button.pack(side="left")
     refresh_button = ttk.Button(footer, text="最新の状態に更新")
     refresh_button.pack(side="left", padx=(6, 0))
-    footer_status = tk.StringVar(root, value="この画面を閉じても設定は維持されます．")
+    footer_status = tk.StringVar(root, value=FOOTER_DEFAULT)
     ttk.Label(footer, textvariable=footer_status, style="Hint.TLabel").pack(side="left", padx=12)
     close_button = ttk.Button(footer, text="閉じる")
     close_button.pack(side="right")
@@ -180,7 +185,7 @@ def dashboard(store, *, auto_fetch=True):
     book_table = table(left, (
         ("target", "ファイル名 / ID", 150, True),
         ("structure", "構造の取得", 118, False),
-        ("grants", "許可/禁止", 88, False),
+        ("grants", "許可・禁止の数", 120, False),
     ), minwidth=44, name="book_table")
 
     # Right pane: inline permission editor for the selected spreadsheet
@@ -351,14 +356,18 @@ def dashboard(store, *, auto_fetch=True):
             expired = isinstance(result, access.PolicyExpired)
             if editor is not None and editor.book == book:
                 editor.show_conflict(result.current, expired=expired)
-            footer_status.set("期限が切れた許可を含むため保存していません．" if expired
-                              else "編集中に設定が変わったため保存していません．")
+            footer_status.set(UNSAVED_NOTICES[expired])
             return False
         footer_status.set(f"設定を保存しました（{store.book_title(book) or dashboard_data._short_id(book)}）")
         if editor is not None and editor.book == book:
             editor.reset_draft()
         refresh_lists_only()
         return True
+
+    def clear_unsaved_notice():
+        # A discarded draft leaves nothing unsaved; keep other notices such as a successful save.
+        if footer_status.get() in UNSAVED_NOTICES:
+            footer_status.set(FOOTER_DEFAULT)
 
     def ask_draft_action(reason):
         dialog = tk.Toplevel(root, name="unsaved_dialog")
@@ -434,6 +443,7 @@ def dashboard(store, *, auto_fetch=True):
             editor_host, book, {}, store=store, cached_tabs=tabs,
             on_tabs_loaded=on_tabs,
             on_saved=lambda payload, b=book: apply_editor_save(b, payload),
+            on_reset=clear_unsaved_notice,
             embedded=True, confirm_before_save=False, auto_load_scopes=auto_fetch,
         )
         editor.pack(fill="both", expand=True)

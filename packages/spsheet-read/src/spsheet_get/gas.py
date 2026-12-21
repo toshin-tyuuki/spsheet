@@ -1188,7 +1188,8 @@ class GasReview:
         # A standalone script has no file to keep the rejection against.
         self.share_button = review_frame.decisions(
             layout, on_decline=self.cancel, on_reject=self.reject if spreadsheet_id else None,
-            on_execute=self.share, execute_label="共有する")["execute"]
+            on_execute=self.share, execute_label="共有する",
+            reject_effect="このファイルのGAS共有を，管理画面で解除するまで止めます．")["execute"]
 
         # Collapsible auxiliary controls (folder path/import actions, legend, AI message)
         # live in the common capped strip so 760x500 keeps file list and code visible.
@@ -1211,10 +1212,10 @@ class GasReview:
         self._legend_panel = ttk.Frame(layout.options, padding=(4, 4))
         ttk.Label(self._legend_panel, text="凡例：", style="Hint.TLabel").pack(side="left")
         for text, bg, fg in (
-            ("〈秘密〉認証情報", ui.DANGER_BG, ui.DANGER_FG),
-            ("〈文字列…〉伏せ字", ui.OK_BG, ui.OK_FG),
-            ("シート_… 共通仮名", ui.TINT, ui.BLUE),
-            ("〈未解決…〉未解決の参照", ui.WARN_BG, ui.WARN_FG),
+            ("認証情報のため常に伏せています", ui.DANGER_BG, ui.DANGER_FG),
+            ("今回の選択で伏せた文字", ui.OK_BG, ui.OK_FG),
+            ("シート名の仮名（構造と同じ名前）", ui.TINT, ui.BLUE),
+            ("参照先を特定できませんでした", ui.WARN_BG, ui.WARN_FG),
         ):
             tk.Label(self._legend_panel, text=f" {text} ", bg=bg, fg=fg, font="TkDefaultFont").pack(side="left", padx=(4, 0))
 
