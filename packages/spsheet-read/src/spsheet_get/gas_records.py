@@ -84,21 +84,44 @@ def _readonly_row(table, sql, params=(), *, missing=None):
     return row
 
 
+def _legacy_gas_project_id(root):
+    """The pre-migration registry ID for this folder, read without registering anything.
+
+    Rows keyed by the folder's absolute path exist only until
+    scripts/migrate_history.py re-keys them to the marker ID; the body never
+    falls back to such a row, it only refuses so the migration is run first.
+    """
+    path = os.path.normcase(str(root.resolve(strict=True)))
+    row = _readonly_row("gas_projects", "SELECT id FROM gas_projects WHERE path=?", (path,))
+    return row[0] if row else None
+
+
 def gas_project_id(project, *, create=True):
+    """The project's GAS identity: the marker ID in its folder (projects.project_id).
+
+    Keying by the marker instead of the folder's absolute path keeps the drop
+    folder, candidates and registrations the same when the folder is moved or
+    renamed. create=False reads the existing marker only: it creates no home,
+    registry file or table, and no marker. An unmigrated absolute-path row
+    stops creation with a migration prompt instead of orphaning the old
+    drop folder behind a fresh marker.
+    """
     root = projects.project(project.name)
     if not project.samefile(root):
         raise ValueError("案件フォルダが一致しません．")
-    path = os.path.normcase(str(root.resolve(strict=True)))
     if not create:
-        row = _readonly_row("gas_projects", "SELECT id FROM gas_projects WHERE path=?", (path,),
-                            missing="案件のGAS登録がありません．")
-        if not row:
-            raise ValueError("案件のGAS登録がありません．")
-        return projects.component(row[0])
-    with _registry() as db, db:
-        db.execute("CREATE TABLE IF NOT EXISTS gas_projects (path TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL)")
-        db.execute("INSERT OR IGNORE INTO gas_projects VALUES (?,?)", (path, "project-" + secrets.token_hex(16)))
-        return projects.component(db.execute("SELECT id FROM gas_projects WHERE path=?", (path,)).fetchone()[0])
+        return projects.project_id(
+            project, create=False, missing_message="案件のGAS登録がありません．")
+    legacy = _legacy_gas_project_id(root)
+    if legacy is not None:
+        try:
+            identity = projects.project_id(project, create=False)
+        except ValueError:
+            identity = None
+        if legacy != identity:
+            raise ValueError("旧形式のGAS登録があります．scripts/migrate_history.py で移行してください．")
+        return identity
+    return projects.project_id(project, create=True)
 
 
 def gas_source_id(project, sid, folder, *, register=True):
@@ -137,11 +160,16 @@ def gas_receipt(folder, digest=None, originals=None, revealed_books=None):
     widens the set. Releases recorded before this field existed keep the plain digests record
     and have no revealed set here.
     """
-    path = os.path.normcase(str(folder.absolute()))
+    # Keyed by the release ID (the folder name), not the absolute path, so the
+    # receipt and originals record survive moving the project folder. Release
+    # IDs are 128-bit random tokens; a collision would only mismatch digests.
+    path = Path(folder).name
     if digest is None:
         # A plain read (verification): register nothing, create no home, file or table.
         row = _readonly_row("gas_releases", "SELECT digest FROM gas_releases WHERE path=?", (path,))
         return row[0] if row else None
+    if not path:
+        raise ValueError("GASの共有した版のフォルダを確認してください．")
     with _registry() as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS gas_releases (path TEXT PRIMARY KEY, digest TEXT)")
         db.execute("CREATE TABLE IF NOT EXISTS gas_originals (path TEXT PRIMARY KEY, files TEXT)")
@@ -171,7 +199,7 @@ def _gas_original_record(folder):
     A missing registry, table or row is simply no record (None), exactly like an
     empty registry; callers distinguish that from a malformed record themselves.
     """
-    path = os.path.normcase(str(folder.absolute()))
+    path = Path(folder).name
     row = _readonly_row("gas_originals", "SELECT files FROM gas_originals WHERE path=?", (path,))
     return json.loads(row[0]) if row else None
 
@@ -239,11 +267,15 @@ def gas_release(project, label, release_id, folder, digest, state, *, expected=N
             ("VISIBLE_UNCONFIRMED", "PUBLISHED", True)}:
         raise ValueError("GASの共有状態を指定の状態に変更できません．")
     identity = gas_project_id(project)
+    root = projects.project(project.name)
     folder = projects.direct(Path(folder))
-    target = projects.project(project.name) / "sources" / projects.component(label) / "releases" / projects.component(release_id)
+    target = root / "sources" / projects.component(label) / "releases" / projects.component(release_id)
     if folder.absolute() != target.absolute():
         raise ValueError("GASの共有先が一致しません．")
-    path = os.path.normcase(str(folder.absolute()))
+    # Stored relative to the project folder, so moving the folder does not
+    # strand the generation record at the old absolute path.
+    path = (Path("sources") / projects.component(label) / "releases"
+            / projects.component(release_id)).as_posix()
     with _registry() as db:
         db.execute("""CREATE TABLE IF NOT EXISTS gas_release_generations (
             project TEXT NOT NULL, label TEXT NOT NULL, release_id TEXT NOT NULL,
@@ -257,7 +289,8 @@ def gas_release(project, label, release_id, folder, digest, state, *, expected=N
                 db.execute("BEGIN IMMEDIATE")
                 unresolved = db.execute("SELECT path,state FROM gas_release_generations "
                                         "WHERE project=? AND label=? AND state!='PUBLISHED'", (identity, label))
-                if any(previous != "READY" or os.path.lexists(location) for location, previous in unresolved):
+                if any(previous != "READY" or os.path.lexists(root / location)
+                       for location, previous in unresolved):
                     raise ValueError("共有の結果が不明な版があります．管理者に照合を依頼してください．")
                 db.execute("INSERT INTO gas_release_generations VALUES (?,?,?,?,?,?)",
                            (identity, label, release_id, path, digest, state))
@@ -296,4 +329,4 @@ def active_gas_release(project, label):
         return None
     if row[2] != "PUBLISHED" or Path(row[0]).name != row[3]:
         raise ValueError("共有したGASと共有記録が一致しません．")
-    return projects.direct(Path(row[0])), row[1]
+    return projects.direct(projects.project(project.name) / row[0]), row[1]

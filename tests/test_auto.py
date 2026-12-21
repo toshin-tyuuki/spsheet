@@ -105,6 +105,81 @@ class AutoTest(unittest.TestCase):
     def test_writing_empty_text_counts_as_clearing(self):
         self.assertTrue(engine.destructive(op("write", "明細", range="A1", values=[[""]])))
 
+    def _dispatch_write(self, proposal, previous):
+        from spsheet_write.changes import Reviewed
+        reviewed = Reviewed("合成データ", {}, previous, None, ticket=Mock(backups=()))
+        digest = self.store.claim(proposal)
+        attempt = self.store.attempt_for(digest)
+        self.store.transition_attempt(attempt, "PREPARED", "REVIEW")
+        session = engine.Session(self.store, digest, attempt_id=attempt, proposal=proposal)
+        session.before_send(proposal, reviewed)
+        return digest, attempt, session
+
+    def test_pre_send_values_recorded_from_fresh_snapshot_and_kept_for_unknown(self):
+        proposal = plan(op("write", range="B2", values=[["新"]]))
+        previous = {(0, 1, 1): {"userEnteredValue": {"stringValue": "旧"}}}
+        digest, attempt, _session = self._dispatch_write(proposal, previous)
+        self.assertEqual(self.store.pre_send_values(attempt),
+                         {"v": 1, "cells": [[0, 1, 1, {"stringValue": "旧"}]]})
+        self.assertTrue(self.store.close_attempt(digest, attempt, "結果未確認", "UNKNOWN"))
+        self.assertIsNotNone(self.store.pre_send_values(attempt))
+        # A verified not-applied resolution drops the values and the same
+        # proposal becomes retryable again -- exactly once, never resent here.
+        self.assertTrue(self.store.resolve_write(attempt, "UNKNOWN", applied=False))
+        self.assertIsNone(self.store.pre_send_values(attempt))
+        self.assertIsNotNone(self.store.claim_retry(proposal))
+
+    def test_pre_send_values_dropped_when_resolved_applied(self):
+        proposal = plan(op("write", range="B2", values=[["新"]]))
+        digest, attempt, _session = self._dispatch_write(proposal, {})
+        self.assertEqual(self.store.pre_send_values(attempt), {"v": 1, "cells": [[0, 1, 1, {}]]})
+        self.assertTrue(self.store.resolve_write(attempt, "DISPATCHING", applied=True))
+        self.assertIsNone(self.store.pre_send_values(attempt))
+        self.assertIsNone(self.store.claim_retry(proposal))
+        self.assertFalse(self.store.resolve_write(attempt, "DISPATCHING", applied=False))
+
+    def test_pre_send_values_only_for_plain_writes_and_never_block_the_send(self):
+        # A non-write operation records nothing but still dispatches.
+        format_proposal = plan(op("tabColor", color="ACCENT1"))
+        digest, attempt, _session = self._dispatch_write(format_proposal, {})
+        self.assertIsNone(self.store.pre_send_values(attempt))
+        self.assertEqual(self.store.attempt(attempt)[6], "DISPATCHING")
+        # An observed value this cannot certify also records nothing.
+        proposal = plan(op("write", range="B2", values=[["新"]]))
+        weird = {(0, 1, 1): {"userEnteredValue": {"errorValue": "broken"}}}
+        _digest, attempt2, _s2 = self._dispatch_write(proposal, weird)
+        self.assertIsNone(self.store.pre_send_values(attempt2))
+        self.assertEqual(self.store.attempt(attempt2)[6], "DISPATCHING")
+        # Mixed operations and ranges over the cell cap also record nothing.
+        from spsheet_write.changes import Reviewed
+        empty = Reviewed("合成データ", {}, {}, None)
+        self.assertIsNone(engine._pre_send_payload(
+            plan(op("tabColor", color="ACCENT1"), op("write", range="B2", values=[["新"]])), empty))
+        wide = plan(op("write", range="A1:AY101", values=[["x"] * 51 for _ in range(101)]))
+        self.assertIsNone(engine._pre_send_payload(wide, empty))
+
+    def test_pre_send_values_dropped_after_a_confirmed_send(self):
+        proposal = plan(op("write", range="B2", values=[["新"]]))
+        def fetch(_book, *, params):
+            result = metadata()
+            if "ranges" in params:
+                result["sheets"][0]["data"] = [{"startRow": 1, "startColumn": 1,
+                                                "rowData": [{"values": [{}]}]}]
+            return result
+        self.http.fetch_sheet_metadata.side_effect = fetch
+        reviewed = cli.target(self.http, proposal)
+        digest = self.store.claim(proposal)
+        attempt = self.store.attempt_for(digest)
+        self.store.transition_attempt(attempt, "PREPARED", "REVIEW")
+        session = engine.Session(self.store, digest, attempt_id=attempt, proposal=proposal)
+        gid = cli.apply_once(self.http, proposal, reviewed, on_approval=session.on_approval,
+                             before_send=session.before_send)
+        self.assertIsNotNone(self.store.pre_send_values(attempt))  # recorded at dispatch
+        session.applied(gid)
+        self.assertIsNone(self.store.pre_send_values(attempt))
+        self.assertEqual(self.store.attempt(attempt)[6], "APPLIED")
+        self.assertEqual(self.http.batch_update.call_count, 1)  # sent exactly once
+
     def test_veto_survives_regrouping_and_keeps_other_books_separate(self):
         a = op("add", "入力", rows=10, cols=2, group="together")
         b = op("add", "設定", rows=10, cols=2, group="together")

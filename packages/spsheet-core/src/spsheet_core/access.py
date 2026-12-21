@@ -51,7 +51,7 @@ def _effective_mode(action, mode, expires, paused, now):
     return "許可"
 
 
-# Written by _create_schema and by scripts/migrate_history.py. A v7 database
+# Written by _create_schema and by scripts/migrate_history.py. A database
 # without it is legacy format and is refused until the migration has run.
 MIGRATED_MARKER = "compat_migrated_v1"
 
@@ -122,7 +122,12 @@ def _private_file(path):
     return path
 
 
-HISTORY_VERSION = 7
+HISTORY_VERSION = 8
+# Pre-send cell values kept only to reconcile an unknown Sheets result. They
+# are deleted as soon as the outcome is known; unresolved rows also expire
+# after this retention so cell values do not accumulate in the history DB.
+PRE_SEND_RETENTION_SECONDS = 90 * 24 * 60 * 60
+PRE_SEND_MAX_BYTES = 1_000_000
 
 
 class UnsupportedHistory(sqlite3.DatabaseError):
@@ -213,7 +218,7 @@ class Store:
                     self.db.execute(f"PRAGMA user_version={HISTORY_VERSION}")
                 else:
                     reject_legacy_history(self.db)
-                    # Existing v7 files may predate the auxiliary tables in the
+                    # Existing files may predate the auxiliary tables in the
                     # schema. Only missing tables are created; rows stay intact.
                     # (Fresh files got them from _create_schema already.)
                     self._ensure_auxiliary_tables()
@@ -252,6 +257,9 @@ class Store:
             PRIMARY KEY(book, digest, member))""",
         """CREATE TABLE retry_attempts (
             digest TEXT PRIMARY KEY, proposal_digest TEXT NOT NULL, created INTEGER NOT NULL)""",
+        """CREATE TABLE write_attempt_pre_values (
+            attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id), book TEXT NOT NULL,
+            captured INTEGER NOT NULL, payload TEXT NOT NULL)""",
     )
 
     def _ensure_auxiliary_tables(self):
@@ -299,6 +307,52 @@ class Store:
     def attempt_reason(self, attempt_id):
         row = self.db.execute("SELECT reason FROM attempt_reasons WHERE attempt_id=?", (attempt_id,)).fetchone()
         return row[0] if row else None
+
+    def _purge_pre_send_values(self, now):
+        self.db.execute(
+            "DELETE FROM write_attempt_pre_values WHERE captured<? OR attempt_id NOT IN "
+            "(SELECT attempt_id FROM attempts WHERE state IN ('DISPATCHING','UNKNOWN'))",
+            (now - PRE_SEND_RETENTION_SECONDS,))
+
+    def record_pre_send_values(self, attempt_id, book, payload, *, captured=None):
+        """Store pre-send values for one attempt; safe inside a caller transaction.
+
+        Rows for settled attempts and rows past the retention period are
+        purged first. Oversized or malformed payloads store nothing.
+        """
+        if (not isinstance(attempt_id, str) or not attempt_id or not isinstance(book, str) or not book
+                or not isinstance(payload, str) or not payload
+                or len(payload.encode("utf-8")) > PRE_SEND_MAX_BYTES):
+            return False
+        now = int(time.time() if captured is None else captured)
+        with nullcontext() if self.db.in_transaction else self.db:
+            self._purge_pre_send_values(now)
+            self.db.execute("INSERT OR REPLACE INTO write_attempt_pre_values VALUES(?,?,?,?)",
+                            (attempt_id, book, now, payload))
+        return True
+
+    def pre_send_values(self, attempt_id):
+        """Parsed pre-send payload for an unresolved attempt, or None.
+
+        Expired or unparsable rows count as absent (the caller falls back to
+        the two-value comparison and a human decision).
+        """
+        row = self.db.execute(
+            "SELECT captured,payload FROM write_attempt_pre_values WHERE attempt_id=?",
+            (attempt_id,)).fetchone()
+        if not row or row[0] < int(time.time()) - PRE_SEND_RETENTION_SECONDS:
+            return None
+        try:
+            payload = json.loads(row[1])
+        except (TypeError, ValueError):
+            return None
+        return payload if isinstance(payload, dict) else None
+
+    def delete_pre_send_values(self, attempt_id):
+        """Drop pre-send values once the outcome is known; caller-transaction safe."""
+        with nullcontext() if self.db.in_transaction else self.db:
+            return bool(self.db.execute(
+                "DELETE FROM write_attempt_pre_values WHERE attempt_id=?", (attempt_id,)).rowcount)
 
     def publication_receipt(self, attempt_id):
         return self.db.execute(

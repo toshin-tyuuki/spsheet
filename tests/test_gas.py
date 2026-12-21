@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from offline import OfflineProject, text_request
-from spsheet_core import access, guard
+from spsheet_core import access, guard, projects
 from spsheet_get import cell_exports, cli as read, execution, gas, gas_records, gas_redact
 from spsheet_get.redact import Pseudonyms, limited
 from tk_support import find_button, tk_root
@@ -618,6 +618,59 @@ class FolderTest(OfflineProject):
         self.assertEqual(gas.ensure_folder(self.project, BOUND, "改名後のタイトル"), folder)
         self.assertNotEqual(gas.ensure_folder(self.project, MASTER, "売上/管理:2026"), folder)
         self.assertFalse(any(Path("projects").rglob("spreadsheet.json")))
+
+    def test_private_root_and_registration_survive_project_rename(self):
+        folder = gas.ensure_folder(self.project, BOUND, "合成")
+        self.place(folder, {"Code.gs": CODE})
+        root_before = gas.private_root(self.project)
+        id_before = gas_records.gas_project_id(self.project, create=False)
+        code, _store = self.request("--id", BOUND, review=self.confirm())
+        self.assertEqual(code, 0, self.err.getvalue())
+        renamed = Path("projects") / "renamed-case"
+        self.project.rename(renamed)
+        moved = projects.project("renamed-case")
+        self.assertEqual(gas.private_root(moved), root_before)
+        self.assertEqual(gas_records.gas_project_id(moved, create=False), id_before)
+        self.assertEqual(gas.ensure_folder(moved, BOUND, "合成"), folder)
+        # The already-shared release still verifies at its new project location.
+        active = gas.verify(moved, BOUND, cell_exports.project_pseudonyms(moved))
+        self.assertTrue(active.resolve().is_relative_to(moved.resolve()))
+        self.assertIsNotNone(gas_records.gas_receipt(active))
+
+    def test_renamed_project_keeps_reader_acl_on_the_shared_tree(self):
+        folder = gas.ensure_folder(self.project, BOUND, "合成")
+        self.place(folder, {"Code.gs": CODE})
+        reader_name = "*S-1-5-11" if os.name == "nt" else gas_reader_name()
+        with patch.dict(os.environ, {"SPSHEET_GAS_READER": reader_name}):
+            code, _store = self.request("--id", BOUND, review=self.confirm())
+            self.assertEqual(code, 0, self.err.getvalue())
+            renamed = Path("projects") / "renamed-reader"
+            self.project.rename(renamed)
+            moved = projects.project("renamed-reader")
+            active = gas.verify(moved, BOUND, cell_exports.project_pseudonyms(moved))
+            base = moved.absolute() / "sources"
+            parent = base / active.parent.parent.name
+            shared = (base, parent, parent / "releases", active, *active.rglob("*"))
+            self.assertTrue(gas.verify_release_acl(shared))
+            retained = gas.private_root(moved) / "archive" / active.name
+            self.assertTrue(gas.verify_release_acl((retained, *retained.rglob("*"))))
+
+    def test_unmigrated_legacy_registration_stops_marker_creation(self):
+        from contextlib import closing
+        legacy_id = "project-" + "cd" * 16
+        with cell_exports._registry() as db, db:
+            db.execute("CREATE TABLE IF NOT EXISTS gas_projects "
+                       "(path TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL)")
+            db.execute("INSERT INTO gas_projects VALUES (?,?)",
+                       (os.path.normcase(str(self.project.absolute().resolve())), legacy_id))
+        marker = self.project / cell_exports.PROJECT_ID_FILE
+        self.assertFalse(marker.exists())
+        with self.assertRaises(ValueError) as caught:
+            cell_exports.gas_project_id(self.project)
+        self.assertIn("migrate_history", str(caught.exception))
+        self.assertFalse(marker.exists())
+        with self.assertRaises(ValueError):
+            cell_exports.gas_project_id(self.project, create=False)
 
     def test_structure_request_prepares_the_drop_folder_with_the_same_labels(self):
         seen = {}

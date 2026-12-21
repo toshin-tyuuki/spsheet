@@ -3,6 +3,7 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import tempfile
 import unittest
@@ -36,6 +37,8 @@ def _legacy_v7(path):
     """A v7 DB in the old shape, carrying legacy disclosure/append rows."""
     _fresh_history(path)
     _sql(path, f"""
+        DROP TABLE write_attempt_pre_values;
+        PRAGMA user_version=7;
         DELETE FROM settings WHERE name='{migration.MIGRATED_MARKER}';
         CREATE TABLE disclosures (book TEXT PRIMARY KEY, level TEXT NOT NULL CHECK(level IN ('limited','full')));
         INSERT INTO disclosures VALUES('book-full','full');
@@ -98,7 +101,10 @@ class HistoryMigrationTest(unittest.TestCase):
         self.assertEqual(saved.name, "history.sqlite")
         self.assertEqual(self._version(saved), 7)
         self.assertNotIn(migration.MIGRATED_MARKER, _settings(saved))
-        self.assertEqual(self._version(), 7)
+        self.assertEqual(self._version(), 8)
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute(
+                "SELECT count(*) FROM write_attempt_pre_values").fetchone(), (0,))
         settings = _settings(self.path)
         self.assertEqual(settings[migration.MIGRATED_MARKER], 1)
         self.assertNotIn("auto_full_independent:book-independent", settings)
@@ -155,7 +161,7 @@ class HistoryMigrationTest(unittest.TestCase):
         _legacy_v7(self.path)
         _sql(self.path, "PRAGMA user_version=6")
         migration.migrate(self.folder)
-        self.assertEqual(self._version(), 7)
+        self.assertEqual(self._version(), 8)
         store = access.Store(self.path)
         with closing(store.db):
             self.assertEqual(store.auto_disclosure("book-independent"), "full")
@@ -171,7 +177,7 @@ class HistoryMigrationTest(unittest.TestCase):
             DROP TABLE retry_attempts;
         """)
         migration.migrate(self.folder)
-        self.assertEqual(self._version(), 7)
+        self.assertEqual(self._version(), 8)
         store = access.Store(self.path)
         with closing(store.db):
             self.assertEqual(store.list_vetoes("book-full"), [])
@@ -190,10 +196,11 @@ class HistoryMigrationTest(unittest.TestCase):
         """)
         saved, _ = migration.migrate(self.folder)
         self.assertEqual(self._version(saved), 5)
-        self.assertEqual(self._version(), 7)
+        self.assertEqual(self._version(), 8)
         with closing(sqlite3.connect(self.path)) as db:
             names = {n for n, in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
             self.assertIn("write_vetoes", names)
+            self.assertIn("write_attempt_pre_values", names)
             self.assertNotIn("legacy_job_aliases", names)
             self.assertNotIn("disclosures", names)
             self.assertIsNone(db.execute(
@@ -458,6 +465,220 @@ class ReleasesMigrationTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             migration.migrate(self.folder)
         self.assertNotIn(migration.MIGRATED_MARKER, _settings(self.path))
+
+
+class GasPlacementMigrationTest(unittest.TestCase):
+    """The old absolute-path GAS placement moves to the marker-ID placement."""
+
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.path = self.folder / "history.sqlite"
+        self.releases = self.folder / "releases.sqlite"
+        _legacy_v7(self.path)
+        self.project = Path(self.enterContext(tempfile.TemporaryDirectory())) / "proj"
+        self.project.mkdir()
+        self.identity = "project-" + "ab" * 16
+        (self.project / ".spsheet-project-id").write_text(self.identity + "\n", encoding="ascii")
+        self.old_id = "project-" + "cd" * 16
+        self.old_root = self.folder / "sources" / self.old_id
+        self.new_root = self.folder / "sources" / self.identity
+        self.drop = self.old_root / "bound-folder"
+        (self.drop / "gas").mkdir(parents=True)
+        (self.drop / "gas" / "Code.gs").write_text("synthetic original\n", encoding="utf-8")
+        (self.drop / "spreadsheet.json").write_text(
+            json.dumps({"spreadsheet_id": BOOK, "title": "synthetic"}), encoding="utf-8")
+        candidate = self.old_root / "candidates" / ("c" * 32)
+        (candidate).mkdir(parents=True)
+        (candidate / "Code.gs").write_text("synthetic candidate\n", encoding="utf-8")
+        (candidate / "manifest.json").write_text("{}\n", encoding="utf-8")
+        self.label = "label-1"
+        self.release_id = "rel-" + "f" * 32
+        self.shared_path = os.path.normcase(str(
+            self.project / "sources" / self.label / "releases" / self.release_id))
+        self.source_id = "source-" + "e" * 32
+        with closing(sqlite3.connect(self.releases)) as db:
+            with db:
+                db.executescript("""
+                    CREATE TABLE gas_projects (path TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL);
+                    CREATE TABLE gas_sources (project TEXT, book TEXT, path TEXT UNIQUE NOT NULL,
+                        id TEXT UNIQUE NOT NULL, PRIMARY KEY(project,book));
+                    CREATE TABLE gas_releases (path TEXT PRIMARY KEY, digest TEXT);
+                    CREATE TABLE gas_originals (path TEXT PRIMARY KEY, files TEXT);
+                    CREATE TABLE gas_release_generations (project TEXT NOT NULL, label TEXT NOT NULL,
+                        release_id TEXT NOT NULL, path TEXT NOT NULL, digest TEXT NOT NULL,
+                        state TEXT NOT NULL, PRIMARY KEY(project,label,release_id));
+                    CREATE TABLE gas_active_releases (project TEXT NOT NULL, label TEXT NOT NULL,
+                        release_id TEXT NOT NULL, PRIMARY KEY(project,label));
+                    CREATE TABLE project_keys (project TEXT PRIMARY KEY, key BLOB NOT NULL);
+                """)
+                db.execute("INSERT INTO gas_projects VALUES(?,?)",
+                           (os.path.normcase(str(self.project.absolute())), self.old_id))
+                db.execute("INSERT INTO gas_sources VALUES(?,?,?,?)",
+                           (self.old_id, BOOK,
+                            os.path.normcase(str(self.drop.absolute())), self.source_id))
+                db.execute("INSERT INTO gas_release_generations VALUES(?,?,?,?,?,?)",
+                           (self.old_id, self.label, self.release_id, self.shared_path,
+                            "a" * 64, "PUBLISHED"))
+                db.execute("INSERT INTO gas_active_releases VALUES(?,?,?)",
+                           (self.old_id, self.label, self.release_id))
+                db.execute("INSERT INTO gas_releases VALUES(?,?)", (self.shared_path, "a" * 64))
+                db.execute("INSERT INTO gas_originals VALUES(?,?)",
+                           (self.shared_path, json.dumps(
+                               {"files": {"Code.gs": "b" * 64}, "revealed_books": []})))
+                db.execute("INSERT INTO project_keys VALUES(?,?)", (self.identity, b"k" * 32))
+        _attempt(self.path, "att-gas-place", "APPLIED", "applied")
+        _sql(self.path, "INSERT INTO publication_intents VALUES(?,?,?,?,?,?,?,?)",
+             "att-gas-place", self.old_id, "proj", "gas",
+             f"sources/{self.label}/releases/{self.release_id}", "a" * 64, "{}", "CONFIRMED")
+
+    def _state(self):
+        with closing(sqlite3.connect(self.releases)) as db:
+            names = {n for n, in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+            state = {"tables": names}
+            for name in ("gas_sources", "gas_releases", "gas_originals",
+                         "gas_release_generations", "gas_active_releases"):
+                if name in names:
+                    state[name] = sorted(db.execute(f"SELECT * FROM {name}").fetchall())
+            return state
+
+    def _history_project_id(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            return db.execute("SELECT project_id FROM publication_intents").fetchone()[0]
+
+    def test_old_placement_moves_and_records_are_rekeyed(self):
+        migration.migrate(self.folder)
+        self.assertFalse(self.old_root.exists())
+        moved_drop = self.new_root / "bound-folder"
+        self.assertEqual((moved_drop / "gas" / "Code.gs").read_text(encoding="utf-8"),
+                         "synthetic original\n")
+        self.assertEqual((self.new_root / "candidates" / ("c" * 32) / "Code.gs").read_text(encoding="utf-8"),
+                         "synthetic candidate\n")
+        state = self._state()
+        self.assertNotIn("gas_projects", state["tables"])
+        ((project, book, path, source_id),) = state["gas_sources"]
+        self.assertEqual((project, book, source_id), (self.identity, BOOK, self.source_id))
+        self.assertEqual(Path(path), self.new_root / "bound-folder")
+        ((project, label, release_id, path, _digest, _state_name),) = state["gas_release_generations"]
+        self.assertEqual((project, label, release_id), (self.identity, self.label, self.release_id))
+        self.assertEqual(path, f"sources/{self.label}/releases/{self.release_id}")
+        self.assertEqual(state["gas_active_releases"],
+                         [(self.identity, self.label, self.release_id)])
+        self.assertEqual(state["gas_releases"], [(self.release_id, "a" * 64)])
+        self.assertEqual(state["gas_originals"][0][0], self.release_id)
+        self.assertEqual(self._history_project_id(), self.identity)
+        # Re-running changes nothing.
+        migration.migrate(self.folder)
+        self.assertEqual(self._state(), state)
+        self.assertEqual(self._history_project_id(), self.identity)
+        self.assertTrue(moved_drop.is_dir())
+
+    def test_interrupted_move_resumes_on_rerun(self):
+        # The folder rename already happened; both DB transactions rolled back.
+        self.old_root.rename(self.new_root)
+        migration.migrate(self.folder)
+        self.assertEqual(self._history_project_id(), self.identity)
+        state = self._state()
+        self.assertEqual(state["gas_sources"][0][0], self.identity)
+        self.assertEqual((self.new_root / "bound-folder" / "gas" / "Code.gs").read_text(encoding="utf-8"),
+                         "synthetic original\n")
+
+    def test_failed_second_move_renames_the_first_back(self):
+        other = Path(self.enterContext(tempfile.TemporaryDirectory())) / "proj2"
+        other.mkdir()
+        identity2 = "project-" + "12" * 16
+        (other / ".spsheet-project-id").write_text(identity2 + "\n", encoding="ascii")
+        old_id2 = "project-" + "34" * 16
+        old_root2 = self.folder / "sources" / old_id2
+        old_root2.mkdir(parents=True)
+        with closing(sqlite3.connect(self.releases)) as db:
+            with db:
+                db.execute("INSERT INTO gas_projects VALUES(?,?)",
+                           (os.path.normcase(str(other.absolute())), old_id2))
+        real_rename = Path.rename
+
+        def failing_rename(path, target):
+            if Path(path) == old_root2:
+                raise OSError("synthetic move failure")
+            return real_rename(path, target)
+
+        with patch.object(Path, "rename", failing_rename):
+            with self.assertRaises(OSError):
+                migration.migrate(self.folder)
+        self.assertTrue(self.old_root.is_dir())
+        self.assertFalse(self.new_root.exists())
+        self.assertTrue(old_root2.is_dir())
+        self.assertIn(self.old_id, {row[0] for row in self._state()["gas_sources"]})
+        self.assertEqual(self._history_project_id(), self.old_id)
+
+    def test_destination_collision_stops_without_changes(self):
+        self.new_root.mkdir(parents=True)
+        before_history, before_releases = self.path.read_bytes(), self.releases.read_bytes()
+        with self.assertRaises(ValueError):
+            migration.migrate(self.folder)
+        self.assertEqual(self.path.read_bytes(), before_history)
+        self.assertEqual(self.releases.read_bytes(), before_releases)
+        self.assertTrue((self.drop / "gas" / "Code.gs").is_file())
+        self.assertEqual(list(self.new_root.iterdir()), [])
+
+    def test_link_in_drop_folder_stops_without_changes(self):
+        target = self.folder / "linked-target.gs"
+        target.write_text("synthetic\n", encoding="utf-8")
+        try:
+            (self.drop / "gas" / "linked.gs").symlink_to(target)
+        except OSError:
+            self.skipTest("file symlinks unavailable")
+        before = self.releases.read_bytes()
+        with self.assertRaises(ValueError):
+            migration.migrate(self.folder)
+        self.assertEqual(self.releases.read_bytes(), before)
+        self.assertTrue(self.old_root.is_dir())
+        self.assertFalse(self.new_root.exists())
+
+    def test_hardlink_in_drop_folder_stops_without_changes(self):
+        target = self.folder / "hardlinked-target.gs"
+        try:
+            os.link(target, self.drop / "gas" / "linked.gs")
+        except OSError:
+            target.write_text("synthetic\n", encoding="utf-8")
+            try:
+                os.link(target, self.drop / "gas" / "linked.gs")
+            except OSError:
+                self.skipTest("hard links unavailable")
+        with self.assertRaises(ValueError):
+            migration.migrate(self.folder)
+        self.assertTrue(self.old_root.is_dir())
+        self.assertFalse(self.new_root.exists())
+
+    def test_record_outside_drop_folder_stops_without_changes(self):
+        with closing(sqlite3.connect(self.releases)) as db:
+            with db:
+                db.execute("UPDATE gas_sources SET path=? WHERE project=?",
+                           (str(self.folder / "elsewhere" / "bound-folder"), self.old_id))
+        before = self.releases.read_bytes()
+        with self.assertRaises(ValueError):
+            migration.migrate(self.folder)
+        self.assertEqual(self.releases.read_bytes(), before)
+        self.assertTrue(self.old_root.is_dir())
+        self.assertFalse(self.new_root.exists())
+
+    def test_missing_drop_folder_for_a_record_stops_without_changes(self):
+        # The sources row from setUp has no folder at either placement.
+        shutil.rmtree(self.old_root)
+        before = self.releases.read_bytes()
+        with self.assertRaises(ValueError):
+            migration.migrate(self.folder)
+        self.assertEqual(self.releases.read_bytes(), before)
+        self.assertFalse(self.new_root.exists())
+
+    def test_duplicate_bound_folder_stops_without_changes(self):
+        other = self.old_root / "another-folder"
+        (other / "gas").mkdir(parents=True)
+        (other / "spreadsheet.json").write_text(
+            json.dumps({"spreadsheet_id": BOOK, "title": "synthetic"}), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            migration.migrate(self.folder)
+        self.assertTrue(self.old_root.is_dir())
+        self.assertFalse(self.new_root.exists())
 
 
 if __name__ == "__main__":

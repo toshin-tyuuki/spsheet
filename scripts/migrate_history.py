@@ -1,17 +1,24 @@
 """人が運用停止中に一度だけ実行する履歴DBとGAS登録記録の一発移行．
 
-v5・v6・v7のどの版の履歴DBからでも現行形式へ移す．旧形式の開示設定は
+v5・v6・v7・v8のどの版の履歴DBからでも現行形式へ移す．送信前の観測値を
+保持する write_attempt_pre_values 表を新設する（旧試行には観測値がないため，
+結果不明の照合は従来の2値比較へ落とす）．旧形式の開示設定は
 実効値のまま明示値へ固定し（旧「渡せる範囲の上限」の表と登録行専用の
 タブ名設定は捨てる．タブ名は移行後に構造の自動承認に従う），
 旧GAS共有記録は無効化して再共有を要する状態にし，
 旧絶対パスで登録された仮名の鍵と索引は案件IDへ移す．
+GASの配置フォルダ（原本の置き場所・候補・保管用複製を含む非公開領域）は旧鍵の
+フォルダから案件IDのフォルダへ実際に移動し，GASの登録記録と共有履歴の案件鍵を
+案件IDへ読み替える．共有した版の記録は絶対パスでなく案件フォルダからの相対位置
+と版識別子で引く形へ直す．移動先が既にある場合，配置フォルダにリンクやハード
+リンクがある場合，記録との対応が取れない場合は，元の状態を変えずに止まる．
 旧追記キーは，単一操作の試行だけ正規キーと一致することを証明できるため
 そのまま v3 へ移し，証明できない適用済みの追記があるブックは追記を
 自動承認から確認必須へ締めて移す．
 未解決の旧追記試行や競合など変換できない記録があれば，元のDBを変えずに止まる．
 再実行しても安全である（移行済みのDBでは何も変えない）．
 """
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 import json
 import os
@@ -23,7 +30,8 @@ import tempfile
 
 from spsheet_core import access
 
-POST_V5_TABLES = frozenset({"write_vetoes", "write_veto_members", "write_veto_labels"})
+POST_V5_TABLES = frozenset({"write_vetoes", "write_veto_members", "write_veto_labels",
+                            "write_attempt_pre_values"})
 MIGRATED_MARKER = "compat_migrated_v1"
 PROJECT_ID_FILE = ".spsheet-project-id"
 _READ_LABELS = frozenset(access.Store.READ_VETOES.values())
@@ -275,6 +283,15 @@ def _apply_semantics(db, state=None):
     db.execute("INSERT OR REPLACE INTO settings VALUES(?,1)", (MIGRATED_MARKER,))
 
 
+def _ensure_pre_send_table(db):
+    """Add the v8 pre-send evidence table if an older DB does not have it yet."""
+    for sql in access.Store.AUXILIARY_DDL:
+        if sql.startswith("CREATE TABLE write_attempt_pre_values"):
+            db.execute(sql.replace("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ", 1))
+            return
+    raise ValueError("現行形式の送信前観測値の表を確認できません．")
+
+
 def _migrated(db):
     return bool(db.execute("SELECT 1 FROM settings WHERE name=? AND value=1", (MIGRATED_MARKER,)).fetchone()) \
         if "settings" in tables(db) else False
@@ -326,24 +343,79 @@ def _marker_identity(root):
     return "project-" + secrets.token_hex(16), True
 
 
-def _plan_releases(db):
+def _is_link_path(path):
+    return path.is_symlink() or path.is_junction()
+
+
+def _validate_drop_tree(root):
+    """Refuse a private GAS tree migration cannot carry over safely (still no writes)."""
+    if _is_link_path(root) or not root.is_dir():
+        raise ValueError("移動するGASの配置フォルダを確認できません．移行を止めます．")
+    for dirpath, dirnames, filenames in os.walk(root):
+        current = Path(dirpath)
+        for name in dirnames:
+            if _is_link_path(current / name):
+                raise ValueError("GASの配置フォルダにリンクが含まれています．移行を止めます．")
+        for name in filenames:
+            entry = current / name
+            if _is_link_path(entry) or entry.stat().st_nlink != 1:
+                raise ValueError("GASの配置フォルダにリンクやハードリンクが含まれています．移行を止めます．")
+    # Bound folders are identified by spreadsheet.json; two folders claiming
+    # the same spreadsheet cannot be told apart after the move.
+    claimed = set()
+    for child in root.iterdir():
+        record = child / "spreadsheet.json"
+        if not child.is_dir() or _is_link_path(record) or not record.is_file():
+            continue
+        try:
+            sid = json.loads(record.read_text(encoding="utf-8")).get("spreadsheet_id")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if isinstance(sid, str) and sid:
+            if sid in claimed:
+                raise ValueError("同じスプレッドシートの配置フォルダが複数あります．移行を止めます．")
+            claimed.add(sid)
+
+
+def _plan_releases(db, sources_dir=None):
     """Validate releases.sqlite and return the conversion plan (no writes yet)."""
     present = tables(db)
     for name, columns in (("gas_originals", ("path", "files")),
                           ("project_keys", ("project", "key")),
-                          ("name_index", ("project", "slot", "entries"))):
+                          ("name_index", ("project", "slot", "entries")),
+                          ("gas_projects", ("path", "id")),
+                          ("gas_sources", ("project", "book", "path", "id")),
+                          ("gas_releases", ("path", "digest")),
+                          ("gas_release_generations",
+                           ("project", "label", "release_id", "path", "digest", "state")),
+                          ("gas_active_releases", ("project", "label", "release_id"))):
         if name in present and [row[1] for row in _columns(db, name)] != list(columns):
             raise ValueError(f"{name} の列定義が未知の形式です．")
     check(db)
     plan = {"drop_gas": [], "markers": [], "key_moves": [], "drop_keys": [],
-            "index_merges": {}, "has_index": "name_index" in present}
+            "index_merges": {}, "has_index": "name_index" in present,
+            "gas_map": {}, "gas_moves": [], "gas_source_paths": [],
+            "gas_generation_paths": [], "gas_receipt_keys": [],
+            "drop_gas_projects": False, "known_gas_ids": set()}
+    identities = {}
+
+    def identity_for(root):
+        # One marker identity per project root, shared by the pseudonym and GAS
+        # conversions (a fresh marker is planned once, created in _apply_releases).
+        key = str(root)
+        if key not in identities:
+            identity, fresh = _marker_identity(root)
+            identities[key] = identity
+            plan["known_gas_ids"].add(identity)
+            if fresh:
+                plan["markers"].append((root / PROJECT_ID_FILE, identity))
+        return identities[key]
+
     if "gas_originals" in present:
         for path, text in db.execute("SELECT path,files FROM gas_originals"):
             if not _valid_gas_record(text):
                 plan["drop_gas"].append(path)
-    if "project_keys" not in present:
-        return plan
-    keys = dict(db.execute("SELECT project,key FROM project_keys"))
+    keys = dict(db.execute("SELECT project,key FROM project_keys")) if "project_keys" in present else {}
     index = {}
     if "name_index" in present:
         for project, slot, entries in db.execute("SELECT project,slot,entries FROM name_index"):
@@ -352,11 +424,9 @@ def _plan_releases(db):
         root = Path(legacy or "")
         if not root.is_absolute():
             raise ValueError("旧絶対パスで登録された仮名記録の案件フォルダを特定できません．移行を止めます．")
-        identity, fresh = _marker_identity(root)
+        identity = identity_for(root)
         if identity == legacy:
             continue
-        if fresh:
-            plan["markers"].append((root / PROJECT_ID_FILE, identity))
         if identity in keys:
             if keys[identity] != keys[legacy]:
                 raise ValueError("旧絶対パスの仮名鍵と案件IDの仮名鍵が衝突します．移行を止めます．")
@@ -370,7 +440,125 @@ def _plan_releases(db):
                 raise ValueError("旧絶対パスの仮名索引が案件IDの索引と衝突します．移行を止めます．")
             merged[slot] = {**current, **entries}
         plan["index_merges"][identity] = (legacy, merged)
+    _plan_gas(db, present, plan, identity_for, sources_dir)
     return plan
+
+
+def _plan_gas(db, present, plan, identity_for, sources_dir):
+    """Plan the GAS drop-folder move and record re-keying (still no writes)."""
+    sources = {name: db.execute(f"SELECT * FROM {name}").fetchall()
+               for name in ("gas_sources", "gas_release_generations", "gas_active_releases")
+               if name in present}
+    if "gas_projects" in present:
+        plan["drop_gas_projects"] = True
+        if sources_dir is not None and (_is_link_path(sources_dir) or sources_dir.is_file()):
+            raise ValueError("GASの配置フォルダの親がリンクになっています．移行を止めます．")
+        for path, old_id in db.execute("SELECT path,id FROM gas_projects"):
+            if not isinstance(old_id, str) or not _PROJECT_ID.fullmatch(old_id):
+                raise ValueError("旧形式のGAS登録の識別子を確認できません．移行を止めます．")
+            root = Path(path or "")
+            if not root.is_absolute():
+                raise ValueError("旧絶対パスで登録されたGAS登録の案件フォルダを特定できません．移行を止めます．")
+            identity = identity_for(root)
+            if old_id == identity:
+                continue
+            if old_id in plan["gas_map"] or identity in plan["gas_map"].values():
+                raise ValueError("旧形式のGAS登録が衝突します．移行を止めます．")
+            plan["gas_map"][old_id] = identity
+    known = set(plan["gas_map"].values())
+    if "project_keys" in present:
+        known.update(row[0] for row in db.execute("SELECT project FROM project_keys")
+                     if _PROJECT_ID.fullmatch(row[0] or ""))
+    known.update(plan["known_gas_ids"])
+    plan["known_gas_ids"] = known | set(plan["gas_map"])
+    if "gas_projects" in present:
+        for rows in sources.values():
+            for row in rows:
+                if row[0] not in plan["known_gas_ids"]:
+                    raise ValueError("対応する案件を特定できないGAS登録があります．移行を止めます．")
+    if sources_dir is None:
+        if plan["gas_map"]:
+            raise ValueError("GASの配置フォルダの場所を確認できません．移行を止めます．")
+        sources_dir = Path("sources")
+    roots = {}
+    for old_id, identity in plan["gas_map"].items():
+        old_root, new_root = sources_dir / old_id, sources_dir / identity
+        roots[old_id] = (old_root, new_root)
+        old_there, new_there = os.path.lexists(old_root), os.path.lexists(new_root)
+        if old_there and new_there:
+            raise ValueError("移動先のGAS配置フォルダが既にあります．移行を止めます．")
+        if old_there:
+            _validate_drop_tree(old_root)
+            plan["gas_moves"].append((old_root, new_root))
+        elif new_there:
+            # An interrupted earlier run already renamed the folder; the
+            # still-uncommitted records are re-keyed below without moving again.
+            _validate_drop_tree(new_root)
+        elif any(row[0] == old_id for row in sources.get("gas_sources", ())):
+            raise ValueError("記録に対応するGASの配置フォルダが見つかりません．移行を止めます．")
+    for project, book, path, _source_id in sources.get("gas_sources", ()):
+        if project not in plan["gas_map"]:
+            continue
+        old_root, new_root = roots[project]
+        if not Path(path or "").is_absolute():
+            raise ValueError("GAS原本の登録パスを確認できません．移行を止めます．")
+        old_base = os.path.normcase(str(old_root.absolute()))
+        new_base = os.path.normcase(str(new_root.absolute()))
+        folded = os.path.normcase(str(path))
+        if folded == old_base or folded.startswith(old_base + os.sep):
+            new_path = str(new_root.absolute()) + str(path)[len(old_base):]
+        elif folded == new_base or folded.startswith(new_base + os.sep):
+            new_path = str(path)
+        else:
+            raise ValueError("GAS原本の登録が配置フォルダの外を指しています．移行を止めます．")
+        existing_root = new_root if os.path.lexists(new_root) else old_root
+        if os.path.lexists(existing_root):
+            record = Path(new_path) if folded.startswith(new_base) else existing_root / Path(str(path)[len(old_base):])
+            meta = record / "spreadsheet.json"
+            if meta.is_file() and not _is_link_path(meta):
+                try:
+                    sid = json.loads(meta.read_text(encoding="utf-8")).get("spreadsheet_id")
+                except (OSError, ValueError, AttributeError):
+                    sid = None
+                if isinstance(sid, str) and sid and book and book != sid:
+                    raise ValueError("GAS原本の登録と配置フォルダの記録が一致しません．移行を止めます．")
+        if new_path != str(path):
+            plan["gas_source_paths"].append((str(path), new_path))
+    for project, label, release_id, path, _digest, _state in sources.get("gas_release_generations", ()):
+        parts = Path(path).parts
+        if len(parts) < 4 or parts[-4].casefold() != "sources" \
+                or parts[-3].casefold() != str(label).casefold() \
+                or parts[-2].casefold() != "releases" \
+                or parts[-1].casefold() != str(release_id).casefold():
+            raise ValueError("共有した版の記録パスを確認できません．移行を止めます．")
+        relative = "/".join(("sources", str(label), "releases", str(release_id)))
+        if str(path) != relative:
+            plan["gas_generation_paths"].append((str(path), relative))
+    for name in ("gas_release_generations", "gas_active_releases"):
+        if name not in sources:
+            continue
+        seen = {}
+        for row in sources[name]:
+            project = plan["gas_map"].get(row[0], row[0])
+            key = (project, row[1])
+            if key in seen and seen[key] != row:
+                raise ValueError("案件IDへ読み替えたGAS登録が衝突します．移行を止めます．")
+            seen[key] = row
+    dropped = set(plan["drop_gas"])
+    for name in ("gas_releases", "gas_originals"):
+        if name not in present:
+            continue
+        claimed = {}
+        for path, *_rest in db.execute(f"SELECT path FROM {name}"):
+            if name == "gas_originals" and path in dropped:
+                continue
+            new_key = Path(str(path)).name
+            if not new_key or new_key in (".", ".."):
+                raise ValueError("共有記録のパスを確認できません．移行を止めます．")
+            if claimed.setdefault(new_key, str(path)) != str(path):
+                raise ValueError("同じ版識別子の共有記録が複数あります．移行を止めます．")
+            if str(path) != new_key:
+                plan["gas_receipt_keys"].append((name, str(path), new_key))
 
 
 def _apply_releases(db, plan):
@@ -389,6 +577,17 @@ def _apply_releases(db, plan):
             for slot, entries in merged.items():
                 db.execute("INSERT OR REPLACE INTO name_index VALUES (?,?,?)",
                            (identity, slot, json.dumps(entries, ensure_ascii=False)))
+    for old_path, new_path in plan.get("gas_source_paths", []):
+        db.execute("UPDATE gas_sources SET path=? WHERE path=?", (new_path, old_path))
+    for name, old_path, new_key in plan.get("gas_receipt_keys", []):
+        db.execute(f"UPDATE {name} SET path=? WHERE path=?", (new_key, old_path))
+    for old_path, relative in plan.get("gas_generation_paths", []):
+        db.execute("UPDATE gas_release_generations SET path=? WHERE path=?", (relative, old_path))
+    for old_id, identity in plan.get("gas_map", {}).items():
+        for name in ("gas_sources", "gas_release_generations", "gas_active_releases"):
+            db.execute(f"UPDATE {name} SET project=? WHERE project=?", (identity, old_id))
+    if plan.get("drop_gas_projects"):
+        db.execute("DROP TABLE IF EXISTS gas_projects")
 
 
 def _private_db(folder, name):
@@ -421,8 +620,8 @@ def migrate(folder):
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("BEGIN IMMEDIATE")
         version, = db.execute("PRAGMA user_version").fetchone()
-        if version not in (5, 6, 7) or access.HISTORY_VERSION != 7:
-            raise ValueError("対応していない履歴DBの版です．v5・v6・v7以外は移行できません．")
+        if version not in (5, 6, 7, 8) or access.HISTORY_VERSION != 8:
+            raise ValueError("対応していない履歴DBの版です．v5・v6・v7・v8以外は移行できません．")
         if version == 5:
             validate_v5(db, template)
         else:
@@ -453,9 +652,9 @@ def migrate(folder):
                     # values from the snapshot for materialization below.
                     disclosure_state = _disclosure_state(backup)
                     rebuild(db, backup, template)
-                    db.execute("PRAGMA user_version=7")
+                    db.execute(f"PRAGMA user_version={access.HISTORY_VERSION}")
                 elif version == 6:
-                    db.execute("PRAGMA user_version=7")
+                    db.execute(f"PRAGMA user_version={access.HISTORY_VERSION}")
             saved.append((directory / "incomplete-history.sqlite", directory / path.name))
             if releases_path is not None:
                 ruri = releases_path.absolute().as_uri()
@@ -467,7 +666,7 @@ def migrate(folder):
                 ) as backup:
                     source.backup(backup)
                     backup.execute("PRAGMA query_only=ON")
-                    plan = _plan_releases(backup)
+                    plan = _plan_releases(backup, folder / "sources")
                 saved.append((directory / "incomplete-releases.sqlite",
                               directory / releases_path.name))
             if not already:
@@ -480,15 +679,45 @@ def migrate(folder):
                     db.execute("DROP TABLE disclosures")
                 db.execute("DELETE FROM settings WHERE name GLOB 'header_tab_names:*'")
             if plan is not None:
+                # Shared-history rows carry the same project key; an ID with no
+                # correspondence in the registry cannot be re-keyed safely.
+                if plan.get("drop_gas_projects") and "publication_intents" in tables(db):
+                    known = plan.get("known_gas_ids", set())
+                    unknown = {row[0] for row in db.execute(
+                        "SELECT DISTINCT project_id FROM publication_intents")} - known
+                    if unknown:
+                        raise ValueError("対応する案件を特定できない共有履歴があります．移行を止めます．")
                 _apply_releases(releases_db, plan)
+                if plan.get("gas_map") and "publication_intents" in tables(db):
+                    for old_id, identity in plan["gas_map"].items():
+                        db.execute("UPDATE publication_intents SET project_id=? WHERE project_id=?",
+                                   (identity, old_id))
+            # v5 was rebuilt from the current template and v6 was bumped
+            # above; v7 (and a v8 missing the table) only gains the new table.
+            _ensure_pre_send_table(db)
+            if version == 7:
+                db.execute(f"PRAGMA user_version={access.HISTORY_VERSION}")
             check(db)
             if releases_db is not None:
                 check(releases_db)
             for incomplete, final in saved:
                 incomplete.rename(final)
-            # Releases commits first; the history transaction commits on context
-            # exit. A crash between the two is recovered by re-running: both
-            # halves are idempotent and the marker guards history re-runs.
+            # Move the private GAS folders before either commit: a failed move
+            # rolls both transactions back and renames what already moved back.
+            # Committing history first keeps the registry's old-to-new mapping
+            # available on a re-run after a crash between the two commits (the
+            # folder rename is then already done and the plan resumes it).
+            moved = []
+            try:
+                for old_root, new_root in (plan.get("gas_moves", []) if plan else []):
+                    old_root.rename(new_root)
+                    moved.append((old_root, new_root))
+            except BaseException:
+                for old_root, new_root in reversed(moved):
+                    with suppress(OSError):
+                        new_root.rename(old_root)
+                raise
+            db.commit()
             if releases_db is not None:
                 releases_db.commit()
         except BaseException:
@@ -505,7 +734,7 @@ if __name__ == "__main__":
     if len(sys.argv) != 1 or not sys.stdin.isatty():
         sys.exit("引数を付けずに対話端末から実行してください．")
     if input("管理画面を閉じ，受信プロセスとすべての依頼が停止していることを確認してください．"
-             "履歴DBとGAS登録記録を現行形式へ移行するには yes と入力してください． ") != "yes":
+             "履歴DBとGAS登録記録とGAS配置フォルダを現行形式へ移行するには yes と入力してください． ") != "yes":
         sys.exit("移行を中止しました．")
     try:
         saved, saved_releases = migrate(access.home())

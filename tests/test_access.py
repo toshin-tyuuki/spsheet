@@ -29,7 +29,7 @@ class AccessTest(unittest.TestCase):
         with closing(sqlite3.connect(self.path)) as db:
             db.executescript("CREATE TABLE reservations (digest TEXT PRIMARY KEY);"
                              "INSERT INTO reservations VALUES('partial');")
-            for version in (*range(7), 8):
+            for version in (*range(8), 9):
                 with self.subTest(version=version):
                     db.execute(f"PRAGMA user_version={version}")
                     before = self.path.read_bytes()
@@ -38,6 +38,33 @@ class AccessTest(unittest.TestCase):
                     with self.assertRaises(access.UnsupportedHistory), access.read_history(None):
                         self.fail("unsupported history opened for reading")
                     self.assertEqual(self.path.read_bytes(), before)
+
+    def test_pre_send_values_round_trip_caps_and_expiry(self):
+        import time as _time
+        store = self.store()
+        attempt = store.create_attempt("book", "sheets_write", state="UNKNOWN")
+        payload = '{"v":1,"cells":[[0,0,0,{"stringValue":"old"}]]}'
+        self.assertTrue(store.record_pre_send_values(attempt, "book", payload))
+        self.assertEqual(store.pre_send_values(attempt), {"v": 1, "cells": [[0, 0, 0, {"stringValue": "old"}]]})
+        # Oversized payloads store nothing.
+        other = store.create_attempt("book", "sheets_write", state="UNKNOWN")
+        self.assertFalse(store.record_pre_send_values(other, "book", "x" * (access.PRE_SEND_MAX_BYTES + 1)))
+        self.assertIsNone(store.pre_send_values(other))
+        # Expired rows read as absent and are purged by the next record.
+        stale = store.create_attempt("book", "sheets_write", state="UNKNOWN")
+        self.assertTrue(store.record_pre_send_values(
+            stale, "book", payload, captured=int(_time.time()) - access.PRE_SEND_RETENTION_SECONDS - 1))
+        self.assertIsNone(store.pre_send_values(stale))
+        fresh = store.create_attempt("book", "sheets_write", state="DISPATCHING")
+        self.assertTrue(store.record_pre_send_values(fresh, "book", payload))
+        self.assertIsNone(store.db.execute(
+            "SELECT 1 FROM write_attempt_pre_values WHERE attempt_id=?", (stale,)).fetchone())
+        # Unknown attempts are rejected by the foreign key (the send path
+        # catches this and proceeds without evidence).
+        with self.assertRaises(sqlite3.IntegrityError):
+            store.record_pre_send_values("att-missing", "book", payload)
+        self.assertTrue(store.delete_pre_send_values(attempt))
+        self.assertIsNone(store.pre_send_values(attempt))
 
     def test_store_rejects_symlink_and_hardlink_without_changing_targets(self):
         target = self.folder / "external.sqlite"
@@ -93,10 +120,11 @@ class AccessTest(unittest.TestCase):
 
         with patch.object(access.Store, "_create_schema", fail), self.assertRaises(sqlite3.DatabaseError):
             self.store()
-        self.assertEqual(self.store().db.execute("PRAGMA user_version").fetchone(), (7,))
+        self.assertEqual(self.store().db.execute("PRAGMA user_version").fetchone(), (8,))
 
     def test_auxiliary_tables_join_the_schema_and_existing_v7_is_kept(self):
-        auxiliary = ("write_vetoes", "write_veto_labels", "write_veto_members", "retry_attempts")
+        auxiliary = ("write_vetoes", "write_veto_labels", "write_veto_members", "retry_attempts",
+                     "write_attempt_pre_values")
         store = self.store()
         tables = {name for name, in store.db.execute(
             "SELECT name FROM sqlite_master WHERE type='table'")}
@@ -175,7 +203,7 @@ class AccessTest(unittest.TestCase):
         self.assertEqual(store.auto_disclosure("a"), "limited")
         self.assertEqual(store.mode("a", "structure"), "許可")
         self.assertEqual(store.mode("a", "delete"), "禁止")
-        self.assertEqual(store.db.execute("PRAGMA user_version").fetchone(), (7,))
+        self.assertEqual(store.db.execute("PRAGMA user_version").fetchone(), (8,))
         for options, expected in (
             (dict(auto_disclosure="full"), "full"),
             (dict(auto_disclosure="limited"), "limited"),

@@ -9,6 +9,7 @@ import re
 import secrets
 
 FOLDERS = ("notes", "data", "reviewed", "changes")
+PROJECT_ID_FILE = ".spsheet-project-id"
 
 
 def component(name):
@@ -59,6 +60,47 @@ def project(name, *, create=False):
             direct(root / folder).is_dir() for folder in FOLDERS):
         raise ValueError("案件名とフォルダ構成を確認してください．新規作成には spsheet-read project init 案件名 を使います．")
     return root
+
+
+def _valid_project_id(identity):
+    return identity.startswith("project-") and identity[8:].isalnum()
+
+
+def project_id(project_folder, *, create=True, missing_message="案件IDがありません．"):
+    """The stable, non-secret ID kept in the project folder's marker file.
+
+    Renaming or moving the folder keeps the ID, so anything keyed by it outside
+    the folder does not change when the folder moves. create=False only reads
+    the existing marker; a missing or malformed marker is refused, never made.
+    """
+    root = project(project_folder.name)
+    marker = direct(root / PROJECT_ID_FILE)
+    if not create:
+        if marker.exists():
+            if marker.stat().st_nlink != 1:
+                raise ValueError("案件IDにハードリンクは使えません．")
+            identity = marker.read_text(encoding="ascii").strip()
+            if not _valid_project_id(identity):
+                raise ValueError("案件IDファイルの形式が正しくありません．")
+            return identity
+        raise ValueError(missing_message)
+    if marker.exists() and marker.stat().st_nlink != 1:
+        raise ValueError("案件IDにハードリンクは使えません．")
+    try:
+        identity = marker.read_text(encoding="ascii").strip()
+    except FileNotFoundError:
+        identity = ""
+    if not _valid_project_id(identity):
+        candidate = "project-" + secrets.token_hex(16)
+        try:
+            with open(direct(marker), "x", encoding="ascii", newline="\n") as out:
+                out.write(candidate + "\n")
+            identity = candidate
+        except FileExistsError:
+            identity = direct(marker).read_text(encoding="ascii").strip()
+            if not _valid_project_id(identity):
+                raise ValueError("案件IDファイルの形式が正しくありません．") from None
+    return identity
 
 
 def proposal_project(path):

@@ -46,48 +46,21 @@ def _identity(path, book):
     return os.path.normcase(str(path.absolute())), book
 
 
-PROJECT_ID_FILE = ".spsheet-project-id"
+PROJECT_ID_FILE = projects.PROJECT_ID_FILE
 
 
 def _pseudonym_identity(db, project):
-    """A stable, non-secret project ID kept inside the project folder, so renaming or moving the
-    folder keeps the same key. Absolute-path registry rows are moved by the migration script."""
-    root = projects.project(project.name)
-    marker = projects.direct(root / PROJECT_ID_FILE)
-    if marker.exists() and marker.stat().st_nlink != 1:
-        raise ValueError("仮名生成情報にハードリンクは使えません．")
-    try:
-        identity = marker.read_text(encoding="ascii").strip()
-    except FileNotFoundError:
-        identity = ""
-    if not identity.startswith("project-") or not identity[8:].isalnum():
-        candidate = "project-" + secrets.token_hex(16)
-        try:
-            with open(projects.direct(marker), "x", encoding="ascii", newline="\n") as out:
-                out.write(candidate + "\n")
-            identity = candidate
-        except FileExistsError:
-            identity = projects.direct(marker).read_text(encoding="ascii").strip()
-            if not identity.startswith("project-") or not identity[8:].isalnum():
-                raise ValueError("仮名生成情報のIDファイル形式が正しくありません．") from None
-    return identity
+    """The marker project ID (see projects.project_id), kept for the pseudonym call sites."""
+    return projects.project_id(project, create=True)
 
 
 def _pseudonym_identity_readonly(project):
-    """The existing project identity without writing the marker.
+    """The existing marker project ID without writing the marker.
 
     A project whose registry rows are still keyed by absolute path has no
     marker identity here; scripts/migrate_history.py moves those rows."""
-    root = projects.project(project.name)
-    marker = projects.direct(root / PROJECT_ID_FILE)
-    if marker.exists():
-        if marker.stat().st_nlink != 1:
-            raise ValueError("仮名生成情報にハードリンクは使えません．")
-        identity = marker.read_text(encoding="ascii").strip()
-        if not identity.startswith("project-") or not identity[8:].isalnum():
-            raise ValueError("仮名生成情報のIDファイル形式が正しくありません．")
-        return identity
-    raise ValueError("仮名生成情報がありません．")
+    return projects.project_id(project, create=False,
+                               missing_message="仮名生成情報がありません．")
 
 
 def project_pseudonyms(project, *, create=True):

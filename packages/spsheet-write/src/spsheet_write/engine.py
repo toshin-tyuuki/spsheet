@@ -8,10 +8,11 @@ import sqlite3
 import time
 from decimal import Decimal, InvalidOperation
 
-from spsheet_core import access, json_bytes
+from spsheet_core import access, column_number, json_bytes
 from spsheet_core import outcome
 from . import sheet_review
-from .changes import ChangePlan, OPERATIONS, ReviewError, SendRejected, approval_groups, destructive
+from .changes import (ChangePlan, OPERATIONS, ReviewError, SendRejected, approval_groups,
+                      destructive, entered)
 from .plan import proposal_fields
 
 
@@ -126,6 +127,75 @@ def _subset_plan(plan, prepared, selected):
                                    zip(prepared.group_fingerprints, selected, strict=True) if on)
     object.__setattr__(subset, "_prepared_veto", sub)
     return subset
+
+
+# Only plain value/formula writes to existing tabs can be judged from a
+# read-back against the pre-send values: every cell has one expected entered
+# value and one observed pre-send entered value. Append positions are decided
+# at send time, structural/format/name operations have fields-masked or
+# shifting read-backs, and writes to a tab created in the same plan have no
+# pre-send tab to observe, so those stay with the human decision.
+PRE_SEND_MAX_CELLS = 5000
+_PRE_SEND_KEYS = ("stringValue", "numberValue", "boolValue", "formulaValue")
+
+
+def _pre_send_payload(plan, reviewed):
+    """JSON text of userEnteredValue for every written cell, or None.
+
+    ``reviewed`` is the fresh snapshot validate() just accepted, so its
+    ``previous`` map is the last observation before dispatch. Any shape this
+    cannot certify returns None and the send proceeds without evidence.
+    """
+    try:
+        if not isinstance(plan, ChangePlan) or not plan.changes:
+            return None
+        previous = getattr(reviewed, "previous", None)
+        if not isinstance(previous, dict):
+            return None
+        cells, seen, total = [], set(), 0
+        for item in plan.changes:
+            if item.get("op") != "write" or item.get("sheet") not in plan.tabs:
+                return None
+            gid = plan.tabs[item["sheet"]]
+            rows = item.get("values")
+            match = re.fullmatch(
+                r"([A-Z]{1,3})([1-9][0-9]*)(?::([A-Z]{1,3})([1-9][0-9]*))?",
+                item.get("range", ""))
+            if type(gid) is not int or not match or not isinstance(rows, list) or not rows \
+                    or any(not isinstance(r, list) for r in rows):
+                return None
+            left, top, right, bottom = match.groups()
+            width = column_number(right or left) - column_number(left) + 1
+            height = int(bottom or top) - int(top) + 1
+            total += height * width
+            if len(rows) != height or any(len(r) != width for r in rows) or total > PRE_SEND_MAX_CELLS:
+                return None
+            for r in range(height):
+                for c in range(width):
+                    value = rows[r][c]
+                    if value is not None and type(value) not in (str, int, float, bool) \
+                            and not (isinstance(value, dict) and set(value) == {"formula"}):
+                        return None
+                    entered(value)  # certifies the approved value shape
+                    key = (gid, int(top) - 1 + r, column_number(left) - 1 + c)
+                    if key in seen:
+                        return None
+                    seen.add(key)
+                    cell = previous.get(key, {})
+                    if not isinstance(cell, dict):
+                        return None
+                    observed = cell.get("userEnteredValue") or {}
+                    if not isinstance(observed, dict) or len(observed) > 1 \
+                            or (observed and next(iter(observed)) not in _PRE_SEND_KEYS) \
+                            or ("numberValue" in observed
+                                and (type(observed["numberValue"]) not in (int, float)
+                                     or not math.isfinite(observed["numberValue"]))):
+                        return None
+                    cells.append([key[0], key[1], key[2], observed])
+        text = json.dumps({"v": 1, "cells": cells}, ensure_ascii=False, separators=(",", ":"))
+        return text if len(text.encode("utf-8")) <= access.PRE_SEND_MAX_BYTES else None
+    except Exception:
+        return None
 
 
 def classify(plan, managed):
@@ -452,6 +522,8 @@ class Store(access.Store):
                     raise sqlite3.DatabaseError("依頼の状態を確定できません．")
                 if not self.db.execute("UPDATE jobs SET status=? WHERE digest=?", (status, digest)).rowcount:
                     raise sqlite3.DatabaseError("受付状態を確定できません．")
+                if state != "UNKNOWN":  # Unknown keeps the evidence a read-back comparison needs.
+                    self.delete_pre_send_values(attempt_id)
             return True
         except sqlite3.Error as exc:
             access.record_error(exc)
@@ -480,6 +552,7 @@ class Store(access.Store):
                 if changed.rowcount != 1:
                     raise sqlite3.DatabaseError("受付状態を確定できません．")
                 self.release_append_reservation(attempt_id)
+                self.delete_pre_send_values(attempt_id)
                 if not applied:
                     # A retry also owns the original job. Only a partial selection has no job.
                     partial = self.db.execute(
@@ -493,7 +566,8 @@ class Store(access.Store):
             return False
 
     def start_send(self, digest, plan, *, attempt_id, automatic=False, retry_of=None,
-                   total_count=None, policy_snapshot=None, new_append_after=None, backup=False):
+                   total_count=None, policy_snapshot=None, new_append_after=None, backup=False,
+                   pre_send_values=None):
         # Plan-closed work (formula analysis, groups, append keys) runs here,
         # before the transaction. Inside BEGIN IMMEDIATE only SQL rechecks run:
         # policy revisions, veto rows and reservation ownership are re-read
@@ -561,6 +635,15 @@ class Store(access.Store):
                     (operation_count(plan), max((total_count or operation_count(plan))-operation_count(plan), 0),
                      attempt_id)).rowcount:
                 raise ReviewError("依頼の状態が変わったため送信を中止しました．", reason="history_db")
+            if pre_send_values is not None:
+                # Evidence never blocks a send: a failed insert rolls back to
+                # the savepoint and the attempt proceeds without it.
+                self.db.execute("SAVEPOINT pre_send_values")
+                try:
+                    self.record_pre_send_values(attempt_id, plan.spreadsheet_id, pre_send_values)
+                except sqlite3.Error:
+                    self.db.execute("ROLLBACK TO pre_send_values")
+                self.db.execute("RELEASE pre_send_values")
 
     def rejected(self, digest, plan, retry_of, attempt_id):
         """Close a send that Sheets refused. Nothing was applied, so the selection may be retried."""
@@ -579,6 +662,7 @@ class Store(access.Store):
                     "WHERE attempt_id=? AND state='DISPATCHING'", (attempt_id,)).rowcount:
                 raise sqlite3.DatabaseError("拒否された依頼の状態を確認できません．")
             self.release_append_reservation(attempt_id)
+            self.delete_pre_send_values(attempt_id)
 
     def sent(self, digest, plan, reviewed, gid, status, attempt_id):
         book = plan.spreadsheet_id
@@ -598,6 +682,7 @@ class Store(access.Store):
                     (attempt_id,)).rowcount:
                 raise sqlite3.DatabaseError("依頼の記録を確定できません．")
             self.release_append_reservation(attempt_id)
+            self.delete_pre_send_values(attempt_id)
 
     def mark_unrecorded(self, digest, attempt_id, *, applied):
         """Persist a known ACK or refusal without reclassifying it as an unknown send."""
@@ -614,6 +699,7 @@ class Store(access.Store):
                 raise sqlite3.DatabaseError("依頼の状態を確認できません．")
             if not self.db.execute("UPDATE jobs SET status=? WHERE digest=?", (status, digest)).rowcount:
                 raise sqlite3.DatabaseError("受付記録を確認できません．")
+            self.delete_pre_send_values(attempt_id)
 
 
 def operations(plan):
@@ -753,7 +839,8 @@ class Session:
                               backup=bool(reviewed.ticket.backups),
                               retry_of=self.retry_of, attempt_id=self.attempt_id,
                               total_count=self.total, policy_snapshot=self.policy_snapshot,
-                              new_append_after=self.new_append_after)
+                              new_append_after=self.new_append_after,
+                              pre_send_values=_pre_send_payload(plan, reviewed))
         self.approved_count = count
         self.submitted = plan, reviewed
         self.stage = "dispatch"
