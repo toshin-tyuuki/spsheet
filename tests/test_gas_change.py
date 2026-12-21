@@ -646,7 +646,7 @@ class GasChangeTest(OfflineProject):
         self.share("full", reveal_books={MASTER})
         self.assertEqual(gas_records.gas_disclosed_books(self.shared), sorted([BOUND, MASTER]))
         plain = gas_records.gas_originals(self.shared)
-        path = os.path.normcase(str(self.shared.absolute()))
+        path = self.shared.name
         with cell_exports._registry() as db, db:
             db.execute("UPDATE gas_originals SET files=? WHERE path=?", (json.dumps(plain), path))
         self.assertIs(gas_records.gas_disclosed_books(self.shared),
@@ -660,7 +660,7 @@ class GasChangeTest(OfflineProject):
         # A new-shape private record with revealed_books: null must not read back as
         # the old plain record (None), and the legacy accessors keep their names.
         plain = gas_records.gas_originals(self.shared)
-        path = os.path.normcase(str(self.shared.absolute()))
+        path = self.shared.name
         with cell_exports._registry() as db, db:
             db.execute("UPDATE gas_originals SET files=? WHERE path=?",
                        (json.dumps({"files": plain, "revealed_books": None}), path))
@@ -748,7 +748,7 @@ class GasChangeTest(OfflineProject):
         self.assertIs(gas_records.gas_disclosed_books(self.shared),
                       gas_records.INVALID_RECORDED_BOOKS)
         plain = gas_records.gas_originals(self.shared)
-        path = os.path.normcase(str(self.shared.absolute()))
+        path = self.shared.name
         with cell_exports._registry() as db, db:
             db.execute("UPDATE gas_originals SET files=? WHERE path=?",
                        (json.dumps({"files": plain, "revealed_books": None}), path))

@@ -249,7 +249,7 @@ class GasReviewVM:
             if names is not None and name not in names:
                 continue
             before = original.get(name, b"")
-            yield f"◆ {name}　{encoding_label(before)} → {encoding_label(data)}"
+            yield f"◆ {name}"
             yield from _diff_lines(before.decode("utf-8-sig"), data.decode("utf-8-sig"))
 
 
@@ -707,7 +707,7 @@ def review(change, on_export, on_failure=None):
         for child in root.winfo_children():
             if isinstance(child, tk.Toplevel):
                 child.destroy()
-        finish("確認画面で処理を継続できません．再出力せず，履歴と候補の有無を確認してください．")
+        finish("処理を継続できません．再出力せず，履歴と候補の有無を確認してください．")
         if on_failure:
             on_failure()
 
@@ -719,14 +719,22 @@ def review(change, on_export, on_failure=None):
     target = f"{change.title or 'スプレッドシート'}（{change.sid}）" if change.sid else change.plan.gas
     layout = review_frame.build(outer, "GAS変更候補を確認", [
         (f"案件　{change.project.name}　｜　対象　{target}", "CardStrong.TLabel"),
-        (f"提案の目的　{change.plan.purpose}", "Card.TLabel"),
-        ("候補の保存先　spsheetの非公開フォルダ．原本への取り込みと共有は別の操作です．", "CardHint.TLabel"),
+        (f"目的　{change.plan.purpose}", "Card.TLabel"),
+        ("出力先　非公開フォルダ（原本への反映と共有は別操作）", "CardHint.TLabel"),
     ])
     frame = layout.body
-    status = tk.StringVar(root, value="候補に含める変更を選んでください．原本と共有済みの内容は変わりません．")
+    encoding_info = {}
+
+    def encoding_tooltip():
+        if not encoding_info:
+            return ""
+        return "文字コード・改行形式（既存ファイルは維持）\n" + "\n".join(encoding_info.values())
+
+    status = tk.StringVar(root, value="候補に含める変更を選んでください．")
     status_label = ttk.Label(frame, textvariable=status, wraplength=1000)
     status_label.pack(side="bottom", anchor="w", pady=(6, 0))
     ui.wrap_to(status_label, frame, 40)
+    ui.tooltip(status_label, encoding_tooltip)
     feedback = Feedback(layout.options, [f"変更 {edit.number}" for edit in change.edits])
 
     body = ttk.PanedWindow(frame, orient="horizontal")
@@ -757,7 +765,9 @@ def review(change, on_export, on_failure=None):
     details.tag_configure("excluded", foreground=ui.MUTED, background=ui.SUBTLE)
     # Edits that meet in one file can combine into text no single edit shows (12 and 13 make 123).
     merged = ttk.Frame(pane)
-    ttk.Label(merged, text="同じファイルの複数の変更を合成した候補（原本との差分）", style="Strong.TLabel").pack(anchor="w")
+    merged_label = ttk.Label(merged, text="合成差分（同じファイルの複数変更）", style="Strong.TLabel")
+    merged_label.pack(anchor="w")
+    ui.tooltip(merged_label, "同じファイルの複数変更が隣り合うと，個別差分にない形になることがあります．候補に入る内容はこちらで確認してください．")
     combined = tk.Text(merged, wrap="none", font="TkFixedFont", height=10, background=ui.SUBTLE,
                        foreground=ui.INK, relief="flat", padx=10, pady=8, highlightthickness=1,
                        highlightbackground=ui.LINE)
@@ -787,14 +797,27 @@ def review(change, on_export, on_failure=None):
         details.insert("end", "\n")
         blocked = edit.number in vetoed
         if blocked:
-            details.insert("end", "却下済み　この変更は再依頼できません．管理画面で解除できます．\n", "remove")
+            details.insert("end", "却下済み（管理画面で解除するまで再依頼不可）\n", "remove")
         selected[edit.number] = tk.BooleanVar(root, value=not edit.problem and not blocked)
         # One hit target: the name toggles the edit and shows its diff. An edit that cannot apply
         # stays clickable for viewing, but its selection never changes.
-        ttk.Checkbutton(choices.inner, variable=selected[edit.number],
-                        text=f"変更 {edit.number}　{edit.file}（{'却下済み' if blocked else '適用不可' if edit.problem else kind}）",
-                        state="disabled" if blocked else "normal",
-                        command=lambda e=edit: show_edit(e)).pack(anchor="w", fill="x", pady=2)
+        tag = "却下済み" if blocked else "適用不可" if edit.problem else "新規" if edit.added else ""
+        label_text = f"変更 {edit.number}　{edit.file}" + (f"（{tag}）" if tag else "")
+        box = ttk.Checkbutton(choices.inner, variable=selected[edit.number], text=label_text,
+                              state="disabled" if blocked else "normal",
+                              command=lambda e=edit: show_edit(e))
+        box.pack(anchor="w", fill="x", pady=2)
+        notes = []
+        if blocked:
+            notes.append("管理画面で解除するまで再依頼できません．")
+        elif edit.problem:
+            notes.append(edit.problem)
+        if edit.hidden_removed:
+            notes.append(f"共有時に伏せた値を {edit.hidden_removed} 箇所削除します．")
+        if edit.substitutions:
+            notes.append("仮名を原本の値に戻します（詳細は右の差分を確認）．")
+        if notes:
+            ui.tooltip(box, "\n".join(notes))
     details.configure(state="disabled")
     initial_selection = frozenset(number for number, var in selected.items() if var.get())
 
@@ -818,14 +841,15 @@ def review(change, on_export, on_failure=None):
         apply_button.configure(state="disabled")
         reject_button.configure(state="normal" if numbers and on_reject is not None else "disabled")
         change.composed = None
+        encoding_info.clear()
         merged.pack_forget()
         if not numbers:
-            status.set("候補に含める変更を選んでください．原本と共有済みの内容は変わりません．")
+            status.set("候補に含める変更を選んでください．")
             return
         try:
             changed = change.compose(numbers)
         except ReviewError as exc:
-            status.set(f"この選択では出力できません　{exc}")
+            status.set(f"出力できません：{exc}")
             return
         shared_files = {name for name, count in Counter(
             edit.file for edit in change.edits if edit.number in numbers).items() if count > 1}
@@ -836,20 +860,28 @@ def review(change, on_export, on_failure=None):
                 combined.insert("end", line + "\n", diff_line_tag(line, heading=True))
             combined.configure(state="disabled")
             merged.pack(side="bottom", fill="both", expand=True, pady=(8, 0), before=details)
-        files = "，".join(f"{name}（{encoding_label(data)}）" for name, data in changed.files)
-        status.set(f"選択 {len(numbers)} / {len(change.edits)} 件　{files}．"
-                   "選んだ変更をすべて非公開の候補に反映します．原本と共有済みの内容は変わりません．")
+        for name, data in changed.files:
+            before = change.raw.get(name)
+            after_enc = encoding_label(data)
+            if before is None:
+                encoding_info[name] = f"{name}（新規）：{after_enc}"
+            else:
+                before_enc = encoding_label(before)
+                encoding_info[name] = (f"{name}：{after_enc}" if before_enc == after_enc
+                                       else f"{name}：{before_enc} → {after_enc}")
+        files = "，".join(name for name, _data in changed.files)
+        status.set(f"選択 {len(numbers)} / {len(change.edits)} 件：{files}")
         apply_button.configure(state="normal")
 
     def submit():
         changed, numbers = change.composed, chosen()
         if changed is None or changed.selection != tuple(sorted(n - 1 for n in numbers)):
-            status.set("選択が変わったため，候補を出力しませんでした．選んだ変更と差分をもう一度確認してください．")
+            status.set("選択が変わったため出力しませんでした．差分を確認し直してください．")
             return
         if not feedback.commit():
             return
         apply_button.configure(state="disabled")
-        status.set("候補を出力しています…")
+        status.set("候補を出力中…")
         root.update_idletasks()
         finish(on_export(changed, len(numbers)))
         folder = getattr(change, "exported_folder", None)
@@ -872,11 +904,11 @@ def review(change, on_export, on_failure=None):
                     root.clipboard_clear()
                     root.clipboard_append(text)
                 except (tk.TclError, UnicodeError):
-                    copy_status.configure(text="コピーできませんでした．保存済みの候補を開いてください．")
+                    copy_status.configure(text="コピーできませんでした．保存先の候補を開いてください．")
                 else:
-                    copy_status.configure(text=f"{path} をコピーしました．Apps Scriptのエディタに貼り付けてください．")
+                    copy_status.configure(text=f"{path} をコピーしました．Apps Scriptに貼り付けてください．")
 
-            ttk.Button(copy_row, text="候補コードをコピー", command=copy_candidate).pack(side="left", padx=8)
+            ttk.Button(copy_row, text="コードをコピー", command=copy_candidate).pack(side="left", padx=8)
             copy_status = ttk.Label(frame, style="Hint.TLabel")
             copy_status.pack(anchor="w")
             ui.wrap_to(copy_status, frame)
@@ -895,8 +927,8 @@ def review(change, on_export, on_failure=None):
         )
         consequence = ""
         if feedback_sent:
-            consequence = ("候補を出力せずに終了します．入力したAIへのメッセージは送信されます．"
-                           if texts else "候補を出力せずに終了します．同じ案を再送した場合は人の確認画面を開きます．")
+            consequence = ("候補は出力せず，AIへのメッセージは送信されます．"
+                           if texts else "候補を出力せずに閉じます．再送時はまた確認します．")
         return task_shell.confirm_discard(root, items, title="入力を破棄", consequence=consequence)
 
     def cancel():
@@ -917,14 +949,15 @@ def review(change, on_export, on_failure=None):
         if not numbers or on_reject is None:
             return
         labels = "，".join(str(number) for number in numbers)
-        if not messagebox.askyesno("変更案を却下", f"変更 {labels}を却下しますか？\n却下した変更は再依頼できません．",
-                                  parent=root, default="no"):
+        if not messagebox.askyesno("変更案を却下",
+                                   f"変更 {labels} を却下しますか？\n管理画面で解除するまで再依頼できません．",
+                                   parent=root, default="no"):
             return
         try:
             on_reject(numbers)
         except (sqlite3.Error, ValueError) as exc:
             access.record_error(exc)
-            messagebox.showerror("却下できません", "履歴の保存先を確認して，もう一度お試しください．", parent=root)
+            messagebox.showerror("却下できませんでした", "履歴の記録を確認してください．", parent=root)
             return
         vetoed.update(numbers)
         for number in numbers:
@@ -940,10 +973,15 @@ def review(change, on_export, on_failure=None):
         root.destroy()
 
     buttons = review_frame.decisions(layout, on_decline=cancel, on_reject=reject_selected,
-                                     on_execute=submit, execute_label="候補を出力する",
-                                     reject_effect="選択した変更を，管理画面で解除するまで出力しないよう記録します．")
+                                     on_execute=submit, execute_label="候補を出力",
+                                     reject_effect="管理画面で解除するまで出力しません．")
     decline, reject_button, apply_button = buttons["decline"], buttons["reject"], buttons["execute"]
     reject_button.configure(state="disabled")
+    ui.tooltip(reject_button, "選択した変更を却下します（管理画面で解除するまで出力しません）．")
+    ui.tooltip(apply_button, lambda: (
+        "選んだ変更を非公開フォルダへ候補出力します（原本・共有版は未変更）．"
+        + (f"\n{encoding_tooltip()}" if encoding_info else "")
+    ))
     root.after_idle(refresh)  # as a Tk callback, so an unexpected error reaches failed()
     shell.bind_window(close_confirmed, before_cancel=lambda: confirm_close(feedback_sent=False))
     try:

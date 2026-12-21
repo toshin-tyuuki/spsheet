@@ -19,8 +19,8 @@ from .sheet_review import ReviewSelection, apply_once, settle_review, target
 def target_text(plan, project, title=None, connected=True):
     """Which spreadsheet the ID points at: a same-named tab in another book must be told apart."""
     label = f"案件　{project}\n" if project else ""
-    name = (title if title is not None else "（現在の値を取得すると表示します）" if connected
-            else "（未接続のため表示できません）")
+    name = (title if title is not None else "（取得後に表示）" if connected
+            else "（未接続）")
     return label + f"スプレッドシート　{name}　対象ID　{plan.spreadsheet_id}"
 
 
@@ -63,29 +63,103 @@ def group_caption(plan, current, group, index, danger, rejected_groups):
     return f"{prefix}{heading}．{caption}"
 
 
+def group_reason(plan, current, group, analyses=None):
+    """Short explanation of why *group*'s operations are applied together, matching approval_groups."""
+    if len(group) < 2:
+        return ""
+    changes = plan.changes
+    pivot_sources = {item["source"] for item in changes if item["op"] == "pivot"}
+    sheet_owners, label_owners, range_owners = {}, {}, {}
+    pivot_links = set()
+    for i in group:
+        item = changes[i]
+        if "group" not in item or item["sheet"] not in plan.tabs or item["sheet"] in pivot_sources:
+            sheet_owners.setdefault(item["sheet"], set()).add(i)
+        if item["op"] == "pivot":
+            sheet_owners.setdefault(item["source"], set()).add(i)
+            pivot_links.add(item["source"])
+        if "group" in item:
+            label_owners.setdefault(item["group"], set()).add(i)
+        if item["op"] in ("redefine", "unname"):
+            range_owners.setdefault(item["id"], set()).add(i)
+
+    reasons = []
+    for name, members in sheet_owners.items():
+        if len(members) < 2:
+            continue
+        title = current.tab_title(name)
+        if name in pivot_links:
+            reasons.append(f"ピボットと元データ（{title}）の関連のため")
+        elif name not in plan.tabs:
+            reasons.append(f"新しいタブ（{name}）と関連操作のため")
+        else:
+            reasons.append(f"同じタブ（{title}）の操作のため")
+    for label, members in label_owners.items():
+        if len(members) >= 2:
+            reasons.append(f"同じグループ（{label}）のため")
+    if any(len(members) >= 2 for members in range_owners.values()):
+        reasons.append("同じ名前付き範囲の操作のため")
+
+    definitions = [(i, changes[i]) for i in group
+                   if changes[i]["op"] in ("add", "duplicate", "rename", "name", "redefine")]
+    if definitions:
+        from spsheet_get.formula import normalized_name, roles
+        from .changes import analyzed_expressions
+
+        refs = {}
+        cache = {} if analyses is None else analyses
+        for index, item in definitions:
+            kind = "sheet" if item["op"] in ("add", "duplicate", "rename") else "name"
+            target_name = item.get("title", item["sheet"]) if kind == "sheet" else item["name"]
+            refs.setdefault((kind, normalized_name(target_name)), set()).add(index)
+        direct_ref = uncertain_ref = False
+        for i in group:
+            for _expression, analysis in analyzed_expressions(changes[i], cache):
+                uncertain = bool(analysis.warnings)
+                for token, role, key in roles(analysis):
+                    if role in ("function", "unknown") or token.upper() in ("INDIRECT", "OFFSET"):
+                        uncertain = True
+                    if token.type in ("COL", "COL_START") and role != "variable":
+                        role, key = "name", str(token)
+                    if role in ("name", "sheet"):
+                        targets = refs.get((role, normalized_name(key)), ())
+                        if any(index != i for index in targets):
+                            direct_ref = True
+                if uncertain and any(index != i for index, _ in definitions):
+                    uncertain_ref = True
+        if direct_ref:
+            reasons.append("数式が変更対象のタブ・名前付き範囲を参照するため")
+        if uncertain_ref:
+            reasons.append("参照先を確定できない数式と定義変更を含むため")
+
+    if not reasons:
+        reasons.append("依存関係があるため")
+    return "一緒に適用する理由：" + "／".join(dict.fromkeys(reasons)) + "．\n選択・却下もこの単位で扱います．"
+
+
 def warning_banner(ticket, batch):
     risks = {
         "deletion_or_clear": f"削除・消去 {len(batch.deletions)} 件",
         "existing_value_overwrite": f"既存値の上書き {batch.overwrites} セル",
         "formula": "数式の入力あり",
-        "rich_text_loss": f"部分書式喪失の可能性 {len(batch.rich)} セル",
+        "rich_text_loss": f"部分書式が失われる可能性 {len(batch.rich)} セル",
     }
     danger = "deletion_or_clear" in ticket.warnings
-    return danger, "確認が必要な内容　" + "／".join(risks[k] for k in ticket.warnings)
+    return danger, "注意　" + "／".join(risks[k] for k in ticket.warnings)
 
 
 def review_notice(current, http, batch, ticket):
     if current.problem:
-        return "選択した変更を確認できません　" + current.problem + "　選択を見直してください．"
+        return "確認できません：" + current.problem + "　選択を見直してください．"
     if current.waiting():
-        return "選択に合わせて現在の値を取得しています…"
+        return "現在の値を取得中…"
     if http is None:
-        return "提案のみを表示しています．変更前のセルは適用画面で確認できます．"
+        return "プレビューのみ（変更前の値は未取得）．"
     if ticket is None:
-        return "適用する変更を選んでください．削除・消去は必要な場合だけ選びます．"
+        return "適用する変更を選んでください．"
     if not batch.requests:
-        return "入力内容が現在の値と同じです．変更はありません．"
-    return "選択した変更をまとめて適用します．適用した内容は，このスプレッドシートを共有しているほかの人にも表示されます．"
+        return "現在の値と同じです．変更はありません．"
+    return "選択した変更を適用します．適用内容は共有相手にも見えます．"
 
 
 def backup_available(current, backup_banned):
@@ -93,8 +167,8 @@ def backup_available(current, backup_banned):
 
 
 def execute_button_text(ticket, selected_count=None):
-    apply = f"選択した変更 {selected_count} 件を適用" if selected_count else "適用する"
-    return f"バックアップ {len(ticket.backups)} 枚を追加して{apply}" if ticket and ticket.backups else apply
+    apply = f"{selected_count} 件を適用" if selected_count else "適用する"
+    return f"バックアップ {len(ticket.backups)} 枚と {apply}" if ticket and ticket.backups else apply
 
 
 def reject_targets(groups, selected, rejected_groups, indices=None):
@@ -134,12 +208,11 @@ def reject_confirmation_text(captions, *, discards_input=False):
     """What rejecting *captions* will do, shown before anything is recorded."""
     listing = "\n".join(f"・{caption}" for caption in captions)
     text = (f"次の変更 {len(captions)} 件を却下します．\n{listing}\n"
-            "却下した変更は，同じ変更案を再送しても適用されません．\n"
-            "解除する場合は，管理画面で対象ファイルの「このファイルの却下」からこの却下を選んで解除してください．"
-            "解除後は人の確認を経て再送できます．")
+            "同じ変更案を再送しても適用されません．"
+            "解除は管理画面「このファイルの却下」から行います．")
     if discards_input:
-        text += ("\nこの操作で画面を閉じるため，選択した次回以降の設定は保存されずに失われます．"
-                 "入力したAIへのメッセージは記録されます．")
+        text += ("\n画面を閉じるため，次回以降の設定は保存されずに失われます．"
+                 "AIへのメッセージは記録されます．")
     return text
 
 
@@ -273,8 +346,8 @@ def footer_state(*, choosable, selected_count, group_count, shown, ticket, batch
                           else "Primary.TButton") if has_execute else None,
         "execute_state": ("normal" if shown and (batch is None or batch.requests)
                           else "disabled") if has_execute else None,
-        "reject_label": (f"選択した変更を却下（{len(targets)} 件）" if targets
-                         else "選択した変更を却下") if has_reject else None,
+        "reject_label": (f"選択を却下（{len(targets)} 件）" if targets
+                         else "選択を却下") if has_reject else None,
         "reject_state": ("normal" if targets else "disabled") if has_reject else None,
     }
 
@@ -323,7 +396,7 @@ def picker_row(parent, var, *, danger, on_toggle, on_reject=None):
                  None if b.instate(["disabled"]) else (v.set(not v.get()), on_toggle()))
     deny = None
     if on_reject is not None:
-        deny = ttk.Button(row, text="この変更を却下", command=on_reject)
+        deny = ttk.Button(row, text="却下", command=on_reject)
         deny.pack(side="right")
     return box, heading, deny
 
@@ -377,9 +450,11 @@ def confirm_impacts(root, ticket, spreadsheet_id, title=""):
     ui.wrap_to(warning, dialog, 32)
     footer = ttk.Frame(dialog)
     footer.pack(side="bottom", fill="x", padx=12, pady=12)
-    back = ttk.Button(footer, text="変更内容に戻る", command=dialog.destroy)
+    back = ttk.Button(footer, text="戻る", command=dialog.destroy)
     back.pack(side="left")
-    ttk.Button(footer, text="影響を承認して選択した変更を適用", style="Danger.TButton", command=accept).pack(side="right")
+    accept_btn = ttk.Button(footer, text="影響を承認して適用", style="Danger.TButton", command=accept)
+    accept_btn.pack(side="right")
+    ui.tooltip(accept_btn, "削除以外も含め，選択した変更全体を再照合して今回限り適用します．")
     body = ScrolledText(dialog, wrap="char", height=12)
     body.insert("1.0", f"スプレッドシート　{title}\n対象ID　{spreadsheet_id}\n\n" + "\n\n".join(ticket.impacts))
     body.configure(state="disabled")
@@ -477,6 +552,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
     perm_toggle = ttk.Button(toggle_row, text="＋ 次回以降の設定",
                              command=toggle_permissions)
     perm_toggle.pack(side="left")
+    ui.tooltip(perm_toggle, "適用成功後に保存します．選択を変えると「今回のみ」に戻ります．")
 
     status = ttk.Label(frame, wraplength=820, style="Status.TLabel")
     status.pack(side="bottom", anchor="w", pady=(1, 2))
@@ -485,6 +561,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
     book = target_label(layout.card, plan, project, current.title, connected=http is not None)
     book.configure(style="CardStrong.TLabel")
     book.pack_configure(pady=0)
+    ui.tooltip(book, "URLの /d/〜/ のIDと一致するか確認してください．同名の別ファイルと区別できます．")
     # Keep the project/title/ID card, but give its height back to the body at
     # the minimum window size: the shared frame's card padding is generous
     # for a two-line target line.
@@ -505,10 +582,12 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
     if http is not None and any(item["sheet"] in plan.tabs for item in plan.changes):
         # Display only: start_send checks the live rule again before sending.
         backup_banned = session is not None and session.store.mode(plan.spreadsheet_id, "create") == "禁止"
-        backup_box = ttk.Checkbutton(warn_anchor, text="バックアップを追加（タブの作成が禁止されているため使えません）"
-                                     if backup_banned else "バックアップを追加（選択した既存タブを変更前に複製し，非表示で保存）",
+        backup_box = ttk.Checkbutton(warn_anchor, text="バックアップを追加（禁止中）"
+                                     if backup_banned else "バックアップを追加",
                                      variable=backup, command=lambda: toggle_backup())
         backup_box.pack(anchor="w")
+        ui.tooltip(backup_box, "タブの作成が禁止されているため使えません．" if backup_banned
+                   else "選択した既存タブごとに変更前の非表示複製（_BACKUP_…）を作ります．この適用だけに含まれます．")
         controls.append(backup_box)
     rejected_groups = set()
     if choosable:
@@ -522,6 +601,8 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         for text, mode in (("すべて", "all"), ("削除・消去を除く", "safe"), ("解除", "none")):
             button = ttk.Button(bulk, text=text, command=lambda m=mode: set_all(m), padding=(8, 2))
             button.pack(side="left", padx=(0, 4))
+            if mode == "all":
+                ui.tooltip(button, "削除・消去を含む変更もすべて選びます（却下済みは除きます）．")
             controls.append(button)
         cards = ui.ScrollableFrame(picker)
         cards.canvas.configure(width=340, height=60)
@@ -530,9 +611,15 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
             box, heading, deny = picker_row(
                 cards.inner, var, danger=danger, on_toggle=lambda k=index: changed(k),
                 on_reject=(lambda k=index: reject_groups([k])) if session else None)
+            if len(group) > 1:
+                reason_fn = lambda g=group: group_reason(plan, current, g, analyses)
+                ui.tooltip(box, reason_fn)
+                ui.tooltip(heading, reason_fn)
             controls.append(box)
             boxes.append((box, heading, group, danger))
             if deny is not None:
+                ui.tooltip(deny, "この組の変更をまとめて却下します（管理画面で解除するまで適用されません）．"
+                           if len(group) > 1 else "この変更を却下します（管理画面で解除するまで適用されません）．")
                 controls.append(deny)
                 deny_buttons.append(deny)
         # The sash (not a resize binding) sizes the picker; each heading's
@@ -652,11 +739,13 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
     # Packed ahead of the expanding body so a short window shrinks the text, not these controls.
     pager.pack(side="bottom", fill="x", pady=(1, 0), before=body)
     query = tk.StringVar(root)
-    ttk.Label(pager, text="変更内容を検索").pack(side="left")
+    ttk.Label(pager, text="検索").pack(side="left")
     search = ttk.Entry(pager, textvariable=query, width=16)
     issues_only = tk.BooleanVar(root)
     search.pack(side="left", padx=(6, 10))
+    ui.tooltip(search, "差分を検索（Ctrl+Fで移動，Escで解除）．")
     page_label = ttk.Label(pager, style="Status.TLabel", wraplength=240)
+    ui.tooltip(page_label, "検索・絞り込みは表示だけを変え，選択中の変更は適用対象のままです．")
     page_index = 0
     debounce = reading = pending = focus_group = None
     # Set when this screen ends: delayed callbacks check it and drop their
@@ -850,7 +939,9 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
             read_latest()
         show()
 
-    ttk.Checkbutton(pager, text="注意だけ表示", variable=issues_only, command=schedule_render).pack(side="left")
+    issues_check = ttk.Checkbutton(pager, text="注意だけ表示", variable=issues_only, command=schedule_render)
+    issues_check.pack(side="left")
+    ui.tooltip(issues_check, "警告・削除の行だけ表示します（適用対象は変わりません）．")
     search_trace = query.trace_add("write", schedule_render)
 
     def clear_search(_event):
@@ -1001,7 +1092,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         create.destroy()
         create = None
         close.configure(state="disabled", text="閉じる")
-        status.configure(text="適用中です．このままお待ちください．")
+        status.configure(text="適用中…")
         root.protocol("WM_DELETE_WINDOW", lambda: None)
         # Finalize cycles from earlier Tk reviews on their owning thread before
         # the executor can trigger cyclic collection while preparing the request.
@@ -1033,11 +1124,17 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         buttons = review_frame.decisions(
             layout, on_decline=lambda: close_review(explicit=bool(session)), on_execute=submit, execute_label="適用する",
             on_reject=(lambda: reject_groups()) if session and groups else None,
-            reject_label="選択した変更を却下",
-            reject_effect="選択した変更を，管理画面で解除するまで送らないよう記録します．")
+            reject_label="選択を却下",
+            reject_effect="管理画面で解除するまで適用されません．")
         close, create = buttons["decline"], buttons["execute"]
         reject_button = buttons.get("reject")
+        ui.tooltip(create, lambda: (
+            f"非表示のバックアップ {len(current.reviewed.ticket.backups)} 枚を作ってから，選択した変更を適用します．"
+            if current.reviewed and current.reviewed.ticket and current.reviewed.ticket.backups
+            else "選択した変更を適用します．適用内容は共有相手にも見えます．"
+        ))
         if reject_button is not None:
+            ui.tooltip(reject_button, "選択中の変更を却下します（管理画面で解除するまで適用されません）．")
             controls.append(reject_button)
     else:
         close = ttk.Button(footer, text="閉じる", command=lambda: close_review(explicit=bool(session)))

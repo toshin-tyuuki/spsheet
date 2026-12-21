@@ -36,6 +36,7 @@ class Feedback:
         self._label_keys = list(self.labels)
         host = toggle_parent if toggle_parent is not None else self.frame
         self.toggle = ttk.Button(host, text="＋ AIへのメッセージ", command=self._toggle)
+        ui.tooltip(self.toggle, "確定・見送り時にAIへ添えるメモ（1件1行・500文字以内，合計4,000文字以内）．")
         if toggle_parent is not None:
             self.toggle.pack(side="left", padx=(6, 0))
         else:
@@ -127,7 +128,8 @@ class Feedback:
             try:
                 validate(items)
             except ValueError:
-                messagebox.showerror("AIへのメッセージ", "メッセージは1件につき1行で500文字以内，合計4,000文字以内で入力してください．",
+                messagebox.showerror("AIへのメッセージ",
+                                     "1件1行・500文字以内，合計4,000文字以内にしてください．\n改行や制御文字は使えません．",
                                      parent=self._dialog_parent())
                 return False
         messages.set(items or None)
@@ -147,7 +149,9 @@ class Feedback:
         from tkinter import messagebox
         self._remember()
         if any(self.entries.values()) and not messagebox.askokcancel(
-                "メッセージを破棄", "入力したメッセージを送らずに閉じますか？", parent=self._dialog_parent(), default="cancel"):
+                "メッセージを破棄",
+                "AIへのメッセージを送らずに閉じますか？\nキャンセルすると入力を残して戻ります．",
+                parent=self._dialog_parent(), default="cancel"):
             return False
         messages.set(None)
         return True

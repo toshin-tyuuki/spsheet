@@ -79,22 +79,22 @@ def unsaved_items(*, selection_changed=False, future_permission=False,
     return tuple(items)
 
 
-def discard_message(items, *, consequence="",
-                    cancel_note="キャンセルすると画面に戻り，入力と選択はそのまま残ります．"):
+_DEFAULT_CANCEL_NOTE = "キャンセルすると内容を残して戻ります．"
+
+
+def discard_message(items, *, consequence="", cancel_note=_DEFAULT_CANCEL_NOTE):
     """Build a single discard confirmation message listing every item at risk."""
     listing = "・".join(items)
-    parts = [f"次の内容は保存・送信されずに失われます：{listing}．"]
+    parts = [f"{listing}を保存・送信せず破棄して閉じますか？"]
     if consequence:
         parts.append(consequence)
-    parts.append("破棄して閉じますか？")
     if cancel_note:
         parts.append(cancel_note)
     return "\n".join(parts)
 
 
 def confirm_discard(parent, items, *, title="入力を破棄", consequence="",
-                    cancel_note="キャンセルすると画面に戻り，入力と選択はそのまま残ります．",
-                    ask=None):
+                    cancel_note=_DEFAULT_CANCEL_NOTE, ask=None):
     """Ask once before discarding *items*; default is Cancel. Empty *items* returns True."""
     items = tuple(item for item in items if item and str(item).strip())
     if not items:

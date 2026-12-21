@@ -201,13 +201,13 @@ class SheetsWriteAuditTest(unittest.TestCase):
         reviewed = cli.target(Mock(fetch_sheet_metadata=Mock(return_value=metadata())), proposal)
         batch = reviewed.batch
         ticket = reviewed.ticket
-        self.assertEqual(cli.warning_banner(ticket, batch), (False, "確認が必要な内容　"))
+        self.assertEqual(cli.warning_banner(ticket, batch), (False, "注意　"))
         self.assertEqual(cli.execute_button_text(ticket), "適用する")
         offline = sheet_review.ReviewSelection(proposal, cli.approval_groups(proposal), [False])
         self.assertEqual(cli.backup_available(offline, True), False)
         self.assertEqual(cli.backup_available(offline, False), False)
         self.assertEqual(cli.review_notice(offline, None, None, None),
-                         "提案のみを表示しています．変更前のセルは適用画面で確認できます．")
+                         "プレビューのみ（変更前の値は未取得）．")
         current = sheet_review.ReviewSelection(proposal, cli.approval_groups(proposal), [True])
         caption = cli.group_caption(proposal, current, [0], 0, True, set())
         self.assertIn("【削除・消去】", caption)
@@ -443,12 +443,12 @@ class SheetsWriteAuditTest(unittest.TestCase):
                     has_execute=True, has_reject=True, backup_ok=True)
         state = cli.footer_state(**base)
         self.assertEqual(state["summary"], "選択 1 / 2 件")
-        self.assertEqual(state["banner"], (False, "確認が必要な内容　数式の入力あり"))
+        self.assertEqual(state["banner"], (False, "注意　数式の入力あり"))
         self.assertEqual(state["close_label"], "今回は見送る")
-        self.assertEqual(state["execute_label"], "選択した変更 1 件を適用")
+        self.assertEqual(state["execute_label"], "1 件を適用")
         self.assertEqual(state["execute_state"], "normal")
         self.assertEqual(state["execute_style"], "Primary.TButton")
-        self.assertEqual(state["reject_label"], "選択した変更を却下（1 件）")
+        self.assertEqual(state["reject_label"], "選択を却下（1 件）")
         self.assertEqual(state["reject_state"], "normal")
         self.assertEqual(state["backup_state"], "normal")
         # An empty batch closes as 閉じる and cannot execute.
@@ -478,6 +478,67 @@ class SheetsWriteAuditTest(unittest.TestCase):
     def test_picker_sash_minimum(self):
         # 29px checkbox + 80px reject button + 160px heading + 6px scrollbar + 18px settling.
         self.assertEqual(cli.picker_sash_minimum(500, 200, 29, 80), 500 - 200 + 29 + 80 + 184)
+
+    def test_group_reason_explains_grouping_causes(self):
+        # Single op has no grouping reason.
+        single = plan(op("write", "明細", range="A1", values=[[1]]))
+        single_cur = sheet_review.ReviewSelection(single, cli.approval_groups(single), [True])
+        self.assertEqual(cli.group_reason(single, single_cur, [0]), "")
+
+        # New tab + write into it.
+        new_tab = plan(ADD, op("write", "入力", range="A1", values=[["項目"]]))
+        new_cur = sheet_review.ReviewSelection(new_tab, cli.approval_groups(new_tab), [True])
+        self.assertIn("新しいタブ（入力）", cli.group_reason(new_tab, new_cur, [0, 1]))
+
+        # Same existing tab without explicit group.
+        same_tab = plan(op("write", "明細", range="A1", values=[[1]]),
+                        op("write", "明細", range="A2", values=[[2]]))
+        same_cur = sheet_review.ReviewSelection(same_tab, cli.approval_groups(same_tab), [True])
+        self.assertIn("同じタブ（明細）", cli.group_reason(same_tab, same_cur, [0, 1]))
+
+        # Explicit group label across tabs.
+        labeled = ChangePlan(SID, "組", {"明細": 0, "別": 1}, [
+            op("write", "明細", range="A1", values=[[1]], group="集計更新"),
+            op("write", "別", range="A1", values=[[2]], group="集計更新"),
+        ])
+        lab_cur = sheet_review.ReviewSelection(labeled, cli.approval_groups(labeled), [True])
+        self.assertIn("同じグループ（集計更新）", cli.group_reason(labeled, lab_cur, [0, 1]))
+
+        # Same named range ID must not leak the raw ID.
+        from types import SimpleNamespace
+        ranged = SimpleNamespace(tabs={"明細": 0}, changes=[
+            op("redefine", range="A1:B2", name="単価", id="internal-range-99", group="a"),
+            op("unname", name="単価", id="internal-range-99", group="b"),
+        ])
+        rng_cur = SimpleNamespace(tab_title=lambda name: name)
+        rng_reason = cli.group_reason(ranged, rng_cur, [0, 1])
+        self.assertIn("同じ名前付き範囲", rng_reason)
+        self.assertNotIn("internal-range-99", rng_reason)
+
+        # Pivot + source tab should cite pivot relation without duplicating same-tab wording.
+        piv = plan(op("add", "部門別", rows=10, cols=5),
+                   op("pivot", "部門別", source="明細", area="A1:D10", groups=["A"], metrics=[["SUM", "D", "計"]]),
+                   op("write", "明細", range="A1", values=[[1]]))
+        piv_cur = sheet_review.ReviewSelection(piv, cli.approval_groups(piv), [True])
+        piv_reason = cli.group_reason(piv, piv_cur, [0, 1, 2])
+        self.assertIn("ピボットと元データ（明細）", piv_reason)
+        self.assertNotIn("同じタブ（明細）", piv_reason)
+
+        # Direct formula reference across explicit groups.
+        ref = ChangePlan(SID, "参照", {"明細": 0, "集計": 1}, [
+            op("add", "新明細", rows=5, cols=2, group="a"),
+            op("write", "集計", range="A1", values=[[{"formula": "=新明細!A1"}]], group="b"),
+        ])
+        ref_cur = sheet_review.ReviewSelection(ref, cli.approval_groups(ref), [True])
+        self.assertIn("数式が変更対象のタブ・名前付き範囲を参照", cli.group_reason(ref, ref_cur, [0, 1]))
+
+        # Uncertain formula (INDIRECT) with a tab definition.
+        dyn = ChangePlan(SID, "動的", {"明細": 0}, [
+            op("add", "補助", rows=5, cols=2, group="a"),
+            op("write", "明細", range="A1", values=[[{"formula": '=INDIRECT("補助!A1")'}]], group="b"),
+        ])
+        dyn_cur = sheet_review.ReviewSelection(dyn, cli.approval_groups(dyn), [True])
+        self.assertIn("参照先を確定できない数式", cli.group_reason(dyn, dyn_cur, [0, 1]))
 
     def test_modal_child_open_module_function(self):
         from spsheet_core.task_shell import mark_modeless, modal_child_open
@@ -731,7 +792,7 @@ class SheetsReviewGuiTest(unittest.TestCase):
                           if isinstance(w, ttk.Entry) and w.cget("textvariable"))
             search.insert(0, "zzz")  # schedules the 180ms search debounce
             deny = next(w for w in widgets(root) if isinstance(w, ttk.Button)
-                        and w.cget("text") == "この変更を却下")
+                        and w.cget("text") == "却下")
             row = deny.master
             checkbox = next(w for w in row.winfo_children() if isinstance(w, ttk.Checkbutton))
             checkbox.invoke()  # starts the slow re-read and its 50ms poll
@@ -804,7 +865,7 @@ class SheetsReviewGuiTest(unittest.TestCase):
             on_choice = session.options.call_args.kwargs["on_choice"]
             on_choice("詳細設定 1 件")
             deny = next(w for w in widgets(root) if isinstance(w, ttk.Button)
-                        and w.cget("text") == "この変更を却下")
+                        and w.cget("text") == "却下")
             checkbox = next(w for w in deny.master.winfo_children() if isinstance(w, ttk.Checkbutton))
             checkbox.invoke()  # selection change resets the saved choice
             pump(root, 2)
@@ -880,7 +941,7 @@ class SheetsReviewGuiTest(unittest.TestCase):
             pump(root, 3)
             # Change selection and enter an AI message.
             deny = next(w for w in widgets(root) if isinstance(w, ttk.Button)
-                        and w.cget("text") == "この変更を却下")
+                        and w.cget("text") == "却下")
             checkbox = next(w for w in deny.master.winfo_children() if isinstance(w, ttk.Checkbutton))
             var_name = str(checkbox.cget("variable"))
             before_val = bool(root.tk.getboolean(root.getvar(var_name)))
@@ -936,7 +997,7 @@ class SheetsReviewGuiTest(unittest.TestCase):
         def script(root, shell):
             pump(root, 3)
             deny = next(w for w in widgets(root) if isinstance(w, ttk.Button)
-                        and w.cget("text") == "この変更を却下")
+                        and w.cget("text") == "却下")
             checkbox = next(w for w in deny.master.winfo_children() if isinstance(w, ttk.Checkbutton))
             checkbox.invoke()
             pump(root, 2)
