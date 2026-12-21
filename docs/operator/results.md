@@ -4,7 +4,7 @@
 
 ## 結果の読み方
 
-開始時に標準エラーへ依頼番号 `R-…` が出て，終了時に標準出力へ1行のJSONが出る．依頼番号は検索用の乱数である．番号を知っていても，承認・再送・履歴閲覧の権限は得られない．結果には共有ファイルの本文，セル値，実行者専用のパスは含まれない．人が入力した申し送りは `feedback` に入る．
+開始時に標準エラーへ依頼番号 `R-…` が出て，終了時に標準出力へ1行のJSONが出る．依頼番号は検索用の乱数である．番号を知っていても，承認・再送・履歴閲覧の権限は得られない．結果には共有ファイルの本文，セル値，実行者専用のパスは含まれない．人が確認画面で入力した「AIへのメッセージ」は `feedback` に入る．
 
 ```json
 {"schema":"spsheet.result/7","command":"read","request_ref":"R-0123456789abcdef0123456789abcdef","status":"artifact_released","phase":"terminal","effect":"published","history":"recorded","retryability":"never_same_attempt","safe_next":"use_public_artifact_ref","selected_count":0,"unselected_count":0,"grant_result":"unchanged","public_artifact_ref":{"project":"案件A","scope":"structure","locator":"data/structure-20261215-123456-123456.json","sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}
@@ -121,11 +121,11 @@
 |gas_plan_stale / gas_source_changed / gas_redaction_changed / gas_candidate_acl / gas_publish_volume|以前に共有した版に対する案／原本の変化・照合不能／伏せ方の不一致／候補のアクセス制限／配置先が別ボリューム|
 |internal|内部エラー．実行者が `errors.log` を確認する|
 
-## 見送り・却下・申し送り
+## 見送り・却下・AIへのメッセージ
 
 - `skipped_cells` は共有を見送った提案セルの位置を示す．形式は `denied_cells` と同じである．見送りの理由や未共有の値を推測しない．
 - `denied_ops` は却下された変更を原案の1始まりの操作番号で示す．一緒に承認する単位の変更はまとめて却下され，含まれる操作番号がすべて入る．該当操作を再提案しない．`mixed` では `denied_ops` 以外の操作は見送りで，未送信である．
-- `feedback` は同じ `request_ref` の確認画面から返る任意の申し送りである．各要素の `target` は依頼全体なら0，個別なら原案の提案範囲・操作番号（1始まり）で，`text` が本文である．新たな開示・変更の承認には使わない．`feedback` の形式が不正な場合は結果に含めず，確定済みの結果を保持して `errors.log` に記録する．
+- `feedback` は同じ `request_ref` の確認画面から返る，任意の「AIへのメッセージ」である．各要素の `target` は依頼全体なら0，個別なら原案の提案範囲・操作番号（1始まり）で，`text` が本文である．新たな開示・変更の承認には使わない．`feedback` がなければ，メッセージはなかったものとして扱う．
 
 ## 受信プロセスを使う場合との関係
 

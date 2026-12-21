@@ -2,19 +2,21 @@
 
 ## 利用を始める
 
-初めて使う場合は[AIに導入を依頼する](../SETUP.md)．練習用シートで操作を試す場合は[クイックスタート](user/quickstart.md)を使う．
+次の順に読む．導入はAIに頼む（[導入手順](../SETUP.md)）か，自分で行う（[導入と初期設定](user/agent-installation.md)）かのどちらか一方でよい．
 
-| 用途 | 資料 |
-| --- | --- |
-| 導入，実行前フックの確認，Googleへの接続を設定する | [導入と初期設定](user/agent-installation.md) |
-| AIに何が見えるかを確認する | [数式とセル値の違い，シート名や文字を伏せる場合とシート名や文字も共有する場合の比較](user/reference.md#disclosure) |
-| 自分で取得・確認する | [数式や設定の取得](user/reference.md#structure) · [セルの選択](user/cells.md) · [共有前の確認](user/reference.md#review-output) |
-| スプレッドシートや独立型GASを探す | [棚卸し（人専用・`spsheet-auto inventory`）](user/inventory.md) |
-| GASを共有・変更する | [GASソースの共有と変更](user/gas.md) |
-| 変更案を確認・適用する | [変更案の確認と適用](user/write.md) |
-| 案件の保存先や出力を調べる | [読み取りリファレンス](user/reference.md) |
-| 許可や履歴を管理し，結果を照合する | [許可と依頼の記録](user/auto.md) |
-| 言葉の意味を調べる | [用語集](user/glossary.md) |
+| 順 | すること | 資料 |
+| --- | --- | --- |
+| 1 | 導入する（実行前フックの確認，Googleへの接続） | [導入と初期設定](user/agent-installation.md) |
+| 2 | 練習用シートで一通り試す | [クイックスタート](user/quickstart.md) |
+| 3 | セルの値を共有する | [セルの選択と共有](user/cells.md) |
+| 3 | 変更案を確認して適用する | [変更案の確認と適用](user/write.md) |
+| 3 | GASを共有・変更する | [GASソースの共有と変更](user/gas.md) |
+| 4 | 許可を設定する | [許可と依頼の記録](user/auto.md) |
+| 5 | 困ったとき（結果が分からない，適用前に止まった） | [依頼の記録で結果を確かめる](user/auto.md#書き込みと結果確認) · [適用前に止まったとき](user/write.md) |
+| 随時 | AIに何が渡るかを確かめる | [AIに渡る範囲の比較](user/reference.md#disclosure) |
+| 随時 | 自分で取得して確かめる | [数式や設定の取得](user/reference.md#structure) · [共有前の確認](user/reference.md#review-output) · [保存先](user/reference.md#保存先) |
+| 随時 | スプレッドシートや独立型GASを探す（人専用） | [棚卸し](user/inventory.md) |
+| 随時 | 言葉の意味を調べる（確認画面の共通の決まりも） | [用語集](user/glossary.md) |
 
 ## AIが参照する手順
 
