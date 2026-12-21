@@ -400,13 +400,73 @@ def discard_unpublished_gas_generation(project, label, release_id, state):
             db.execute("DELETE FROM gas_originals WHERE path=?", (release_id,))
 
 
+def _recorded_originals_well_formed(raw):
+    """Whether one stored gas_originals record parses as a digests record.
+
+    Both shapes gas_receipt writes are well-formed: the current
+    ``{"files": …, "revealed_books": …}`` and the older plain digests dict.
+    Anything else (unparseable JSON, a non-dict, non-hex digests, or a
+    revealed set that is not a list of distinct non-empty strings) is damage
+    a completion must never overwrite silently.
+    """
+    try:
+        record = json.loads(raw)
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(record, dict):
+        return False
+
+    def digests(value):
+        return isinstance(value, dict) and all(
+            isinstance(name, str) and name
+            and isinstance(sha, str) and re.fullmatch(r"[0-9a-fA-F]{64}", sha)
+            for name, sha in value.items())
+
+    if set(record) == {"files", "revealed_books"}:
+        books = record["revealed_books"]
+        return (digests(record["files"]) and isinstance(books, list)
+                and all(isinstance(book, str) and book for book in books)
+                and len(set(books)) == len(books))
+    return digests(record)
+
+
 def ensure_gas_receipt(folder, digest):
-    """Record the receipt digest unless a different one is already recorded."""
+    """Record the receipt digest unless a different one is already recorded.
+
+    Completing a missing receipt must not erase the originals record a
+    share already stored for this release: gas_receipt replaces that record
+    with its new one, and a completion has no new originals to store. An
+    existing record is therefore kept as-is, but only when it belongs to
+    this generation: it must be well-formed and a generation row for this
+    release must carry this same digest. A mismatched or damaged record
+    refuses the completion untouched, so reconciliation stops instead of
+    confirming over it. With no record there is nothing to keep, and the
+    receipt is recorded on its own as before.
+    """
     existing = gas_receipt(folder)
     if existing is not None:
         return existing == digest
-    gas_receipt(folder, digest, None)
-    return True
+    path = Path(folder).name
+    if not path:
+        raise ValueError("GASの共有した版のフォルダを確認してください．")
+    with _registry() as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS gas_releases (path TEXT PRIMARY KEY, digest TEXT)")
+        row = db.execute("SELECT digest FROM gas_releases WHERE path=?", (path,)).fetchone()
+        if row is not None:
+            return row[0] == digest
+        if _has_table(db, "gas_originals"):
+            original = db.execute("SELECT files FROM gas_originals WHERE path=?", (path,)).fetchone()
+            if original is not None:
+                if not _recorded_originals_well_formed(original[0]):
+                    return False
+                if not _has_table(db, "gas_release_generations"):
+                    return False
+                generations = [found[0] for found in db.execute(
+                    "SELECT digest FROM gas_release_generations WHERE release_id=?", (path,))]
+                if not generations or any(found != digest for found in generations):
+                    return False
+        db.execute("INSERT INTO gas_releases VALUES (?,?)", (path, digest))
+        return True
 
 
 def active_gas_release(project, label):

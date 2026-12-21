@@ -317,6 +317,88 @@ def publish(project, payload, *, name=None, prefix="cells", publisher=None):
     return path
 
 
+def reconcile_pending_cells(store, project):
+    """Settle pending_cells rows a process death during publish() left behind.
+
+    Called at the start of the next share, after the history intents are
+    settled (see publication.reconcile_pending), under the same execution
+    lock. A row is completed only when the pending row, the single history
+    intent for the same locator, the recording book and the placed file all
+    agree: the releases row is then supplemented and the pending row
+    deleted. A pending row whose file never appeared is deleted alone only
+    when the history side has not confirmed publication for the locator.
+    Anything else -- a mismatch, or information needed to judge that was
+    never saved -- is left untouched so verification keeps refusing it.
+    Best effort: an unreadable registry or history settles nothing.
+    """
+    try:
+        identity = gas_project_id(project, create=False)
+        with _registry_readonly() as db:
+            if _legacy_cell_tables(db):
+                return
+            if (_table_columns(db, "pending_cells") != _PENDING_COLUMNS
+                    or _table_columns(db, "releases") != _RELEASES_COLUMNS):
+                return
+            pending = [row[0] for row in db.execute(
+                "SELECT path FROM pending_cells WHERE project=? ORDER BY path", (identity,))]
+            releases = {path: (book, digest) for path, book, digest in db.execute(
+                "SELECT path,book,digest FROM releases WHERE project=?", (identity,))}
+    except (OSError, ValueError, sqlite3.Error):
+        return
+    for locator in pending:
+        try:
+            _reconcile_pending_cell(store, project, identity, locator, releases.get(locator))
+        except (OSError, ValueError, sqlite3.Error):
+            pass  # Left pending for the next share to reconcile.
+
+
+def _reconcile_pending_cell(store, project, identity, locator, recorded):
+    folder_name, separator, filename = locator.partition("/")
+    if separator != "/" or folder_name != "shared" or not filename or "/" in filename:
+        return
+    path = shared_path(project, filename)
+    rows = store.db.execute(
+        "SELECT i.scope,i.digest,i.state,a.book FROM publication_intents i "
+        "LEFT JOIN attempts a ON a.attempt_id=i.attempt_id "
+        "WHERE i.project_id=? AND i.locator=?", (identity, locator)).fetchall()
+    complete = None  # (book, digest) to record; None means delete the pending row only.
+    if not os.path.lexists(path):
+        if recorded is not None or any(state == "CONFIRMED" for _scope, _digest, state, _book in rows):
+            return
+    else:
+        if path.is_symlink() or path.is_junction() or not path.is_file() or path.stat().st_nlink != 1:
+            return
+        data = path.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        if len(rows) != 1:
+            return
+        scope, intent_digest, state, book = rows[0]
+        if scope not in ("cells", "header") or intent_digest != digest or not book:
+            return
+        if state not in ("PENDING", "CONFIRMED"):
+            return
+        try:
+            placed_book = json.loads(data)["spreadsheet_id"]
+        except (ValueError, TypeError, KeyError):
+            return
+        if placed_book != book:
+            return
+        if recorded is not None:
+            if recorded != (book, digest):
+                return
+        else:
+            complete = (book, digest)
+    with _registry() as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        if not db.execute("SELECT 1 FROM pending_cells WHERE project=? AND path=?",
+                          (identity, locator)).fetchone():
+            return
+        if complete is not None:
+            book, digest = complete
+            db.execute("INSERT INTO releases VALUES (?,?,?,?)", (identity, locator, book, digest))
+        db.execute("DELETE FROM pending_cells WHERE project=? AND path=?", (identity, locator))
+
+
 def read_shared(path, book):
     """Check the same bytes that will be parsed, even if a file is replaced afterwards.
 

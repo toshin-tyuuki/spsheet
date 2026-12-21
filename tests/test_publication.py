@@ -7,7 +7,7 @@ import sqlite3
 from unittest.mock import patch
 
 from offline import OfflineProject
-from spsheet_core import access
+from spsheet_core import access, projects
 from spsheet_get import cell_exports, cli, execution, gas
 from spsheet_get.publication import Publication
 
@@ -210,6 +210,111 @@ class PublicationTest(OfflineProject):
         self.assertEqual(store.publication_receipt(attempt)[-1], "CONFIRMED")
         self.assertEqual(store.attempt(attempt)[6], "PUBLISHED")
         self.assertEqual(store.attempt(attempt)[9], "published")
+
+    def _placed_cells(self, store, name):
+        book = "A" * 30
+        payload = {"format_version": 2, "spreadsheet_id": book, "cells": [
+            {"sheet": "Tab", "cell": "A1", "source": "input", "value_type": "string",
+             "value": "synthetic", "display_value": "synthetic"}]}
+        attempt = store.create_attempt(book, "read")
+        gate = Publication(store, attempt, self.project, "cells")
+        gate.check = lambda: None
+        path = cell_exports.publish(self.project, payload, name=name, publisher=gate)
+        return path, book, attempt, gate
+
+    def _crash_pending(self, path):
+        """The state a process death after linking the file leaves behind:
+        the intent stays PENDING, the releases row never committed, and the
+        pending_cells row is still there."""
+        identity = projects.project_id(self.project, create=False)
+        locator = f"shared/{path.name}"
+        with cell_exports._registry() as db, db:
+            db.execute("DELETE FROM releases WHERE project=? AND path=?", (identity, locator))
+            db.execute("INSERT OR IGNORE INTO pending_cells VALUES(?,?)", (identity, locator))
+        return identity, locator
+
+    def _registry_rows(self, identity, locator):
+        with cell_exports._registry() as db:
+            return (db.execute("SELECT project,path,book,digest FROM releases "
+                               "WHERE project=? AND path=?", (identity, locator)).fetchone(),
+                    db.execute("SELECT 1 FROM pending_cells WHERE project=? AND path=?",
+                               (identity, locator)).fetchone())
+
+    def _next_cells_share(self, store, book):
+        return Publication(store, store.create_attempt(book, "read"), self.project, "cells")
+
+    def test_next_share_supplements_release_after_crash_after_placement(self):
+        store = self.history()
+        path, book, attempt, _gate = self._placed_cells(store, "crash-after.json")
+        identity, locator = self._crash_pending(path)
+        with self.assertRaises(ValueError):
+            cell_exports.read_shared(path, book)
+        self._next_cells_share(store, book)
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        self.assertEqual(cell_exports.read_shared(path, book), path.read_bytes())
+        self.assertEqual(self._registry_rows(identity, locator),
+                         ((identity, locator, book, digest), None))
+        self.assertEqual(store.publication_receipt(attempt)[-1], "CONFIRMED")
+
+    def test_next_share_frees_name_after_crash_before_placement(self):
+        store = self.history()
+        path, book, attempt, _gate = self._placed_cells(store, "crash-before.json")
+        identity, locator = self._crash_pending(path)
+        path.unlink()
+        self._next_cells_share(store, book)
+        self.assertEqual(self._registry_rows(identity, locator), (None, None))
+        self.assertEqual(store.publication_receipt(attempt)[-1], "ABORTED")
+        # The name is usable again and the retry verifies.
+        gate = self._next_cells_share(store, book)
+        gate.check = lambda: None
+        payload = {"format_version": 2, "spreadsheet_id": book, "cells": [
+            {"sheet": "Tab", "cell": "A1", "source": "input", "value_type": "string",
+             "value": "synthetic", "display_value": "synthetic"}]}
+        path = cell_exports.publish(self.project, payload, name="crash-before.json", publisher=gate)
+        self.assertEqual(cell_exports.read_shared(path, book), path.read_bytes())
+
+    def test_next_share_leaves_pending_when_placed_bytes_differ(self):
+        store = self.history()
+        path, book, attempt, _gate = self._placed_cells(store, "crash-differ.json")
+        identity, locator = self._crash_pending(path)
+        path.write_bytes(b"different")
+        self._next_cells_share(store, book)
+        self.assertEqual(self._registry_rows(identity, locator), (None, (1,)))
+        self.assertEqual(store.publication_receipt(attempt)[-1], "PENDING")
+        with self.assertRaises(ValueError):
+            cell_exports.read_shared(path, book)
+
+    def test_next_share_leaves_pending_when_file_present_without_intent(self):
+        store = self.history()
+        path, book, attempt, _gate = self._placed_cells(store, "crash-nointent.json")
+        identity, locator = self._crash_pending(path)
+        with store.db:
+            store.db.execute("DELETE FROM publication_intents WHERE attempt_id=?", (attempt,))
+        self._next_cells_share(store, book)
+        self.assertEqual(self._registry_rows(identity, locator), (None, (1,)))
+        with self.assertRaises(ValueError):
+            cell_exports.read_shared(path, book)
+
+    def test_next_share_frees_pending_without_file_or_intent(self):
+        store = self.history()
+        path, book, attempt, _gate = self._placed_cells(store, "crash-never.json")
+        identity, locator = self._crash_pending(path)
+        with store.db:
+            store.db.execute("DELETE FROM publication_intents WHERE attempt_id=?", (attempt,))
+        path.unlink()
+        self._next_cells_share(store, book)
+        self.assertEqual(self._registry_rows(identity, locator), (None, None))
+
+    def test_next_share_leaves_pending_when_confirmed_but_file_missing(self):
+        store = self.history()
+        path, book, attempt, gate = self._placed_cells(store, "crash-confirmed.json")
+        gate.complete("PUBLISHED", "published")
+        self.assertEqual(store.publication_receipt(attempt)[-1], "CONFIRMED")
+        identity, locator = self._crash_pending(path)
+        path.unlink()
+        self._next_cells_share(store, book)
+        self.assertEqual(self._registry_rows(identity, locator), (None, (1,)))
+        self.assertEqual(store.publication_receipt(attempt)[-1], "CONFIRMED")
 
 
 class HandoffTest(OfflineProject):

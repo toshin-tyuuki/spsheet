@@ -27,6 +27,7 @@ SECTIONS = {"formulas": "数式", "errors": "エラー", "formula_analysis_issue
             "cell_formats": "直接書式", "data_validations": "入力規則", "conditional_formats": "条件付き書式",
             "setting_dependencies": "規則内の式の依存", "merges": "結合セル",
             "protected_ranges": "保護範囲", "filter_views": "フィルタ表示", "tables": "表", "pivot_tables": "ピボットテーブル",
+            "charts": "グラフ", "banded_ranges": "交互の背景色",
             "row_groups": "行グループ", "column_groups": "列グループ"}
 
 
@@ -174,6 +175,9 @@ def render_sheet(sheet: dict, page: dict | None = None, searched: bool = False) 
         lines.append("ピボットテーブル　未取得")
     elif not page:
         lines.append("ピボットテーブル　0件")
+    for section in ("charts", "banded_ranges"):
+        if sheet.get(section):
+            lines += ["", "## " + SECTIONS[section], *map(compact.flat, sheet[section])]
     if sheet.get("tables"):
         lines += ["", "## 表", *[compact.flat(item) for item in sheet["tables"] if isinstance(item, dict)]]
     if sheet.get("row_groups"):

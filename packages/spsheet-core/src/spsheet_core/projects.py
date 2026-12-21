@@ -107,7 +107,7 @@ def project_id(project_folder, *, create=True, missing_message="案件IDがあ�
         candidate = "project-" + secrets.token_hex(16)
         try:
             with open(direct(marker), "x", encoding="ascii", newline="\n") as out:
-                out.write(candidate + "\n")
+                write_synced(out, candidate + "\n")
             identity = candidate
         except FileExistsError:
             identity = direct(marker).read_text(encoding="ascii").strip()

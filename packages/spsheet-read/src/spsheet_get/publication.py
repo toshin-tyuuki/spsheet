@@ -108,6 +108,11 @@ def reconcile_pending(store, project):
         return
     for attempt_id, scope, locator, digest in rows:
         _reconcile_intent(db, root, identity, attempt_id, scope, locator, digest)
+    # The cell registry's pending_cells rows settle against the intents
+    # above: a share interrupted after its file was placed but before its
+    # releases row committed is completed here, and a share interrupted
+    # before placement frees its pending name.
+    cell_exports.reconcile_pending_cells(store, project)
 
 
 class Publication:

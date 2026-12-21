@@ -58,7 +58,7 @@ uv run --locked --no-sync spsheet-read show projects/案件名/data/structure-�
 ```
 
 - 概要には各シートの `sheet_id`，大きさ，数式とエラーの数，参照先，名前付き範囲の `namedRangeId` が出る．`--sheet` には概要に出る名前（シート名や文字を伏せる場合は仮名）を指定する．`sheet_id` は使えない．
-- `--section` は `formulas`（既定），`errors`，`formula_analysis_issues`，`cell_formats`，`data_validations`，`conditional_formats`，`setting_dependencies`，`merges`，`protected_ranges`，`filter_views`，`tables`，`pivot_tables`，`row_groups`，`column_groups` から一つ選ぶ．`--section`，`--search`，`--offset`，`--limit`，`--cursor` には `--sheet` がちょうど1件必要である．
+- `--section` は `formulas`（既定），`errors`，`formula_analysis_issues`，`cell_formats`，`data_validations`，`conditional_formats`，`setting_dependencies`，`merges`，`protected_ranges`，`filter_views`，`tables`，`charts`，`banded_ranges`，`pivot_tables`，`row_groups`，`column_groups` から一つ選ぶ．`--section`，`--search`，`--offset`，`--limit`，`--cursor` には `--sheet` がちょうど1件必要である．
 - 次のページがあると `--cursor` が表示される．続きは同じ文書・シート・節・検索条件に `--cursor` を付け，`--offset`・`--limit` は外す．文書の内容が変わるとカーソルは無効になる．
 - `--json` でJSONとして出せる．`show` は共有履歴（`reviewed_cells` と来歴）を表示しない．
 

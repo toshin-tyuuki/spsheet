@@ -925,8 +925,7 @@ def _reconcile_unresolved_generations(project, label, parent, releases, archive,
             if json.loads(raw).get("release_id") != release_id:
                 raise ValueError("release mismatch")
             retained = archive / projects.component(release_id)
-            if os.path.lexists(retained):
-                _verify_tree(projects.direct(retained), digest)
+            _verify_tree(projects.direct(retained), digest)
         except Exception:
             raise PublicationRejected(
                 f"前回の共有の結果が不明な版（{release_id}）があります．共有フォルダは削除していません．"

@@ -45,6 +45,33 @@ class ShowCommandTest(unittest.TestCase):
     def setUp(self):
         self.document = real_structure_output()
 
+    def test_chart_and_banding_sections_survive_compaction(self):
+        raw = raw_structure_output()
+        sheet = raw["spreadsheets"][0]["sheets"][0]
+        sheet["charts"] = [{"chartId": 1, "spec": {"title": "合成グラフ"}}]
+        sheet["banded_ranges"] = [{"bandedRangeId": 42}]
+        document = compact.to_v2(raw)
+        for section, expected in (("charts", "合成グラフ"), ("banded_ranges", "42")):
+            code, out, err = run_show(document, "--sheet", "名簿", "--section", section)
+            self.assertEqual(code, 0, err)
+            self.assertIn(expected, out)
+        document["spreadsheets"][0]["sheets"][0]["charts"][0]["unexpected"] = "unknown"
+        self.assertEqual(run_show(document)[0], 1)
+
+    def test_unlisted_text_inside_charts_and_banding_is_refused(self):
+        for section, item in (("charts", {"chart_id": 1, "series_axis_titles": [{"text": "合成の秘密"}]}),
+                              ("banded_ranges", {"banded_range_id": 1, "row_properties": {"memo": "合成の秘密"}})):
+            with self.subTest(section=section):
+                document = compact.to_v2(raw_structure_output())
+                sheet = document["spreadsheets"][0]["sheets"][0]
+                sheet[section] = [item]
+                code, out, _ = run_show(document)
+                self.assertEqual(code, 1)
+                self.assertNotIn("合成の秘密", out)
+        sheet["banded_ranges"] = [{"banded_range_id": 1, "row_properties": {
+            "headerColorStyle": {"themeColor": "ACCENT1"}, "firstBandColor": {"red": 1}}}]
+        self.assertEqual(run_show(document)[0], 0)
+
     def test_without_a_sheet_it_prints_a_short_overview(self):
         code, out, err = run_show(self.document)
         self.assertEqual((code, err), (0, ""))

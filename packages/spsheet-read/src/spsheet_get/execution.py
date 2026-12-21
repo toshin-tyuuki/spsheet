@@ -336,6 +336,10 @@ def publish_gas(store, project, bundle, pseudonyms, *, publisher):
 
 def _perform(store, kind, args, mode, before_publish, policy):
     sid = args.spreadsheet_id
+    real_header_names = False
+
+    def allow_header_names():
+        return store.mode(sid, "structure") == "許可" and store.auto_disclosure(sid) == "full"
 
     def check():
         if policy and (store.policy_revision(sid) != policy.book_rev or store.global_revision() != policy.global_rev):
@@ -351,6 +355,8 @@ def _perform(store, kind, args, mode, before_publish, policy):
 
     def fence():
         check()
+        if real_header_names and not allow_header_names():
+            raise Rejected("タブ名の開示許可が変更されたか期限が切れたため，共有を中止しました．", "policy_changed")
         if not policy and store.global_revision() != before_publish.basis["global_rev"]:
             raise Rejected("管理設定が変更されました．", "policy_changed")
         if kind == "gas" and references.changed(set(bundle.disclosed_books()) - {sid}):
@@ -523,18 +529,11 @@ def _perform(store, kind, args, mode, before_publish, policy):
             if not all(included(gid, area, headers) for gid, area in ranges):
                 raise Rejected("指定行の許可範囲が変更されました．", "policy_changed")
             sheet_ids_map = {title: gid for title, gid in grid_sheets}
-            # Registered ranges follow the structure auto approval: the real tab
-            # name is included only when structure is effectively allowed with
-            # the full auto range. The check() fence compares the snapshot
-            # revision (structure rule, expiry, pause and auto value), so a
-            # concurrent change stops publication here as well; reading the
-            # live mode here also keeps a grant that expired during the fetch
-            # from widening the tab name.
-            header_mask = not (store.mode(sid, "structure") == "許可"
-                               and store.auto_disclosure(sid) == "full")
+            # Expiry does not bump the revision. Recheck real names at publication.
+            real_header_names = allow_header_names()
             sheet_labels = None
             pseudonyms = None
-            if header_mask:
+            if not real_header_names:
                 pseudonyms = cell_exports.project_pseudonyms(args.project)
                 pseudonyms.remember(sid, {
                     "sheets": [{"name": title, "sheet_id": gid} for title, gid in grid_sheets],

@@ -1028,6 +1028,65 @@ class SearchResultsUsableTest(unittest.TestCase):
                                                   results_generation=3, search_generation=3))
 
 
+class StaleRevalidationTest(unittest.TestCase):
+    def test_still_matching_search_keys_rechecks_loaded_values_only(self):
+        store = SelectionStore()
+        store.reset(SID, ["S"])
+        store.update(CellRange("S", 1, 1, 3, 1), [
+            string("S", "A1", "対象"), string("S", "A2", "対象y"), string("S", "A3", "別物")])
+        store.mark_loaded(CellRange("S", 1, 1, 4, 1))  # A4 is loaded and blank; A9 was never loaded
+        matches = {("S", 1, 1): string("S", "A1", "対象"),
+                   ("S", 2, 1): string("S", "A2", "対象x"),
+                   ("S", 3, 1): string("S", "A3", "対象"),
+                   ("S", 4, 1): string("S", "A4", "対象"),
+                   ("S", 9, 1): string("S", "A9", "対象")}
+        kept, excluded = rcl.still_matching_search_keys(list(matches), matches, "対象", "部分一致", store)
+        self.assertEqual(set(kept), {("S", 1, 1), ("S", 2, 1), ("S", 9, 1)})
+        self.assertEqual(excluded, 2)
+
+    def test_still_matching_search_keys_rechecks_regex_changes(self):
+        store = SelectionStore()
+        store.reset(SID, ["S"])
+        store.update(CellRange("S", 1, 1, 2, 1), [
+            string("S", "A1", "N7654321"), string("S", "A2", "別物")])
+        matches = {("S", 1, 1): string("S", "A1", "N1234567"),
+                   ("S", 2, 1): string("S", "A2", "N1234567")}
+        kept, excluded = rcl.still_matching_search_keys(list(matches), matches, r"^N[0-9]{7}$", "正規表現", store)
+        self.assertEqual(set(kept), {("S", 1, 1)})
+        self.assertEqual(excluded, 1)
+
+    def test_regex_mask_revalidation_skips_stale_and_flags_changed_unmatched(self):
+        store = SelectionStore()
+        store.reset(SID, ["S"])
+        store.update(CellRange("S", 1, 1, 3, 1), [
+            string("S", "A1", "one"), string("S", "A2", "two"), string("S", "A3", "three")])
+        keys = [("S", 1, 1), ("S", 2, 1), ("S", 3, 1)]
+        captured = [store.get(*key) for key in keys]
+        store.update(CellRange("S", 1, 1, 1, 1), [string("S", "A1", "changed")])
+        store.update(CellRange("S", 3, 1, 3, 1), [string("S", "A3", "changed")])
+        apply_keys, stale_keys = rcl.regex_mask_revalidation(keys, captured, [0, 1], store)
+        self.assertEqual(apply_keys, [("S", 2, 1)])
+        self.assertEqual(stale_keys, [("S", 1, 1), ("S", 3, 1)])
+
+    def test_selection_snapshot_detects_only_target_changes(self):
+        store = SelectionStore()
+        store.reset(SID, ["S"])
+        store.update(CellRange("S", 1, 1, 2, 2), [
+            string("S", "A1", "one"), string("S", "A2", "two"), string("S", "B1", "other")])
+        store.set_selected([("S", 1, 1), ("S", 2, 1)], True)
+        snapshot = rcl.selection_snapshot(store)
+        self.assertFalse(rcl.selection_snapshot_changed(store, snapshot))
+        store.update(CellRange("S", 1, 2, 1, 2), [string("S", "B1", "changed-elsewhere")])
+        self.assertFalse(rcl.selection_snapshot_changed(store, snapshot))
+        store.update(CellRange("S", 1, 1, 1, 1), [string("S", "A1", "one")])
+        self.assertFalse(rcl.selection_snapshot_changed(store, snapshot))
+        grouped = rcl.selection_snapshot(store)
+        store.apply_groups({("S", 1, 1): "受講者"})
+        self.assertTrue(rcl.selection_snapshot_changed(store, grouped))
+        store.update(CellRange("S", 1, 1, 1, 1), [string("S", "A1", "changed")])
+        self.assertTrue(rcl.selection_snapshot_changed(store, snapshot))
+
+
 class SheetSwitchTest(unittest.TestCase):
     def setUp(self):
         self.app = object.__new__(CellReview)
@@ -1360,7 +1419,7 @@ class CellInteractionTest(unittest.TestCase):
             app.on_close()
         self.assertEqual(app.unsaved_at_close, 1)
 
-    def test_file_and_share_freeze_the_confirmed_snapshot(self):
+    def test_file_and_share_stop_when_selection_changes_during_confirm(self):
         app = self.app
         project = app.project
         saved = Path(self.enterContext(tempfile.TemporaryDirectory())) / "r.json"
@@ -1377,10 +1436,11 @@ class CellInteractionTest(unittest.TestCase):
                   mock.patch.object(app, "choose_destination", return_value=saved),
                   mock.patch.object(review_cells, "CommandDialog")):
                 app.save()
-                payload = app.release[0] if share else json.loads(saved.read_bytes())
-                self.assertEqual([c["cell"] for c in payload["cells"]], ["A1", "A2"])
+                self.assertIsNone(app.release)
+                self.assertFalse(saved.exists())
                 self.assertEqual(app.store.count, 1)
-                self.assertEqual(app.saves, [(SID, frozenset({("S", 1, 1), ("S", 2, 1)}))])
+                self.assertEqual(app.saves, [])
+                self.assertIn("変わりました", app.status.get())
 
     def test_blank_only_selection_can_reach_share_confirmation(self):
         self.select_sample("C1")
@@ -1562,7 +1622,6 @@ class CellInteractionTest(unittest.TestCase):
                 self.assertEqual(store.selected_keys(), before)
                 with mock.patch.object(review_cells, "ConfirmDialog") as dialog:
                     def accept():
-                        store.clear()
                         return "share"
                     dialog.return_value.show.side_effect = accept
                     app.save()

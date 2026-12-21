@@ -33,6 +33,7 @@ VALUE_TYPES = {"string": "文字列", "number": "数値", "boolean": "真偽値"
 
 CATEGORIES = (
     ("title", "文書名"),
+    ("chart", "グラフの題名・副題・軸名"),
     ("sheet", "シート名"),
     ("named_range", "名前付き範囲の名前"),
     ("literal", "数式内の文字列"),
@@ -50,6 +51,7 @@ KNOWN_TOP = {"format_version", "extracted_at_utc", "spreadsheets", "unfollowed_i
 KNOWN_SPREADSHEET = {"spreadsheet_id", "title", "overview", "named_ranges", "sheets", "headers",
                      "locale", "time_zone", "auto_recalc", "default_format", "theme"}
 KNOWN_SHEET = {
+    "charts", "banded_ranges",
     "name", "sheet_id", "type", "hidden", "rows", "cols", "frozen_rows", "frozen_cols", "extra_properties",
     "right_to_left", "tab_color", "hide_gridlines",
     "pivot_tables", "cell_formats", "conditional_formats", "data_validations", "dependencies", "dynamic_references",
@@ -60,12 +62,17 @@ KNOWN_SHEET = {
 RULE_NON_TEXT = {"ranges", "type", "strict", "dropdown"}
 # Keys an item of each list may have. Validations and conditional formats are free-form, but their text is always listed.
 KNOWN_ITEM_KEYS = {
+    "charts": {"chart_id", "title", "subtitle", "kind", "legend_position", "domain_axis_titles",
+               "series_axis_titles", "sources", "anchor"},
+    "banded_ranges": {"banded_range_id", "range", "row_properties", "column_properties"},
     "formulas": {"formula", "count", "ranges"},
     "errors": {"type", "count", "ranges", "ranges_omitted", "by_column"},
     "dependencies": {"reference", "ranges"},
     "formula_analysis_issues": {"cell", "unparsed", "warnings", "resolution", "classification"},
     "setting_dependencies": {"location", "dependencies"},
 }
+KNOWN_BANDING_KEYS = {part + suffix for part in ("headerColor", "firstBandColor", "secondBandColor", "footerColor")
+                      for suffix in ("", "Style")}
 KNOWN_NAMED_RANGE_KEYS = {"namedRangeId", "name", "range"}
 # Sections of a sheet that must be lists (the first group is checked item by item through KNOWN_ITEM_KEYS).
 LIST_SECTIONS = ("cell_formats", "data_validations", "conditional_formats", "dynamic_references",
@@ -300,6 +307,18 @@ def collect(document, *, unknown_only: bool = False) -> Report:
                         report.note_unknown(f"シートの {section} の項目 {key}")
             _add_text(report, "sheet", sheet, "name")
             title = sheet.get("name") if isinstance(sheet.get("name"), str) else ""
+            for chart in _list(report, sheet, "charts"):
+                if isinstance(chart, dict):
+                    for key in ("title", "subtitle"):
+                        _add_text(report, "chart", chart, key, title)
+                    for key in ("domain_axis_titles", "series_axis_titles"):
+                        for axis in _list(report, chart, key):
+                            _add_text(report, "chart", {key: axis}, key, title)
+            for item in _list(report, sheet, "banded_ranges"):
+                for key in ("row_properties", "column_properties"):
+                    colors = item.get(key) if isinstance(item, dict) else None
+                    if colors is not None and not (isinstance(colors, dict) and colors.keys() <= KNOWN_BANDING_KEYS):
+                        report.note_unknown(f"シートの banded_ranges の {key} の中の項目")
             _add_rule_text(report, "other", sheet.get("extra_properties"), f"{title} のシート設定")
 
             for item in _list(report, sheet, "formulas"):

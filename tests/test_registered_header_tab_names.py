@@ -46,6 +46,25 @@ class RegisteredHeaderTabNamesTest(OfflineProject):
         self.assertEqual((cell["sheet"], cell["sheet_id"]), ("Tab", 0))
         self.assertEqual(self.store.auto_disclosure(SID), "full")
 
+    def test_structure_expires_after_real_name_selection(self):
+        from spsheet_get import execution
+
+        expiry = int(time.time()) + 3600
+        self.register(("許可", expiry), "full")
+        self.fetch.side_effect = [METADATA, VALUES]
+        build = execution.approved_payload
+
+        def expire(*args, **kwargs):
+            self.assertIsNone(kwargs["sheet_labels"])
+            payload = build(*args, **kwargs)
+            self.enterContext(patch("time.time", return_value=expiry + 1))
+            return payload
+
+        with patch.object(execution, "approved_payload", side_effect=expire) as make:
+            self.assertNotEqual(read.main(REQUEST), 0)
+            make.assert_called_once()
+        self.assertFalse(list(self.output.glob("*.json")))
+
     def test_masked_when_structure_auto_is_limited(self):
         self.register(("許可", 0), "limited")
         saved, cell = self.run_request()

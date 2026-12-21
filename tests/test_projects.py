@@ -275,3 +275,18 @@ class ProjectTest(unittest.TestCase):
         else:
             with self.assertRaises(ValueError):
                 projects.read_project_id(self.root)
+
+    def test_project_id_creation_is_synced_and_exclusive(self):
+        marker = self.root / projects.PROJECT_ID_FILE
+        self.assertFalse(marker.exists())
+        with patch.object(projects.os, "fsync", wraps=projects.os.fsync) as fsync:
+            identity = projects.project_id(self.root)
+        self.assertTrue(fsync.called)
+        self.assertEqual(marker.read_text(encoding="ascii"), identity + "\n")
+        self.assertEqual(projects.project_id(self.root), identity)
+        # An empty or malformed marker is refused, never silently recreated.
+        for bad in ("", "bad-format"):
+            marker.write_text(bad, encoding="ascii")
+            with self.assertRaises(ValueError):
+                projects.project_id(self.root)
+            self.assertEqual(marker.read_text(encoding="ascii"), bad)

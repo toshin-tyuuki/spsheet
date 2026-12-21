@@ -1894,11 +1894,26 @@ class CellReview:
         if not chosen:
             self.status.set("追加する一致行がありません．一覧で一致行を選んでください．")
             return
+        kept, excluded = review_cells_logic.still_matching_search_keys(
+            list(chosen), run.matches, run.query, run.mode, self.store)
+        if excluded:
+            kept_set = set(kept)
+            for key in list(chosen):
+                if key not in kept_set:
+                    run.matches.pop(key, None)
+            self._rebuild_search_matches()
+            if index == getattr(self, "_search_active", 0):
+                self._refresh_search_results()
+            self._sync_search_panel()
+        if not kept:
+            self.status.set(f"検索条件に合わなくなった {excluded} 件を除いたため，追加する行がありません．再検索してください．")
+            return
+        chosen = {key: run.matches[key] for key in kept if key in run.matches}
         result_keys = view.result_keys(chosen)
         if not result_keys:
             self.status.set("追加する列が指定されていません．一致の表示だけを残します．")
             return
-        self._add_ranges(result_ranges(result_keys))
+        self._add_ranges(result_ranges(result_keys), search_excluded=excluded)
 
     def add_selected_search_result_columns(self, index: int | None = None) -> None:
         if index is None:
@@ -1961,7 +1976,7 @@ class CellReview:
             return
         self._add_ranges(valid, mask_proposal=self._active_mask_proposal())
 
-    def _add_ranges(self, areas, *, mask_proposal=None) -> None:
+    def _add_ranges(self, areas, *, mask_proposal=None, search_excluded=0) -> None:
         def finish():
             overwrite_masks = True
             # Explicit proposal coordinates are fixed before chunking; value-type
@@ -1997,7 +2012,8 @@ class CellReview:
                                    "proposed_targets": proposed_targets,
                                    "overwrite_masks": overwrite_masks,
                                    "rules": mask_proposal.mask_rules if mask_proposal else (),
-                                   "rule_index": 0, "rule_chunk": 0, "timer": None}
+                                   "rule_index": 0, "rule_chunk": 0, "timer": None,
+                                   "search_excluded": search_excluded}
             button = getattr(self, "cancel_load_button", None)
             if button is not None:
                 button.configure(text="追加中止")
@@ -2069,12 +2085,14 @@ class CellReview:
                     continue
                 keys = [key for key in self.store.selectable_keys_in(chunk) if area.contains(key)
                         and self.store.get(*key).value_type in ("string", "number")]
-                values = [str(self.store.get(*key).value) for key in keys]
+                captured = [self.store.get(*key) for key in keys]
+                values = [str(candidate.value) for candidate in captured]
                 if not values:
                     continue
                 self.status.set(f"{job['label']} の仮名化条件を照合中…")
 
-                def complete(indices, exc, *, current=job, matched_keys=keys, name=group):
+                def complete(indices, exc, *, current=job, matched_keys=keys,
+                             captured_candidates=captured, name=group):
                     if self._selection_job is not current or getattr(self, "_screen_closing", False):
                         return
                     if exc is not None:
@@ -2083,10 +2101,19 @@ class CellReview:
                         detail = str(exc) if isinstance(exc, ValueError) else "仮名化条件を照合できませんでした．"
                         self.status.set(f"追加と仮名化を元に戻しました．{detail}")
                         return
+                    # A reload may have replaced a cell while the worker ran:
+                    # its captured index no longer proves the current value
+                    # matches, so stale cells are neither masked nor left
+                    # selected under the stale intent.
+                    apply_keys, stale_keys = review_cells_logic.regex_mask_revalidation(
+                        matched_keys, captured_candidates, indices, self.store)
+                    if stale_keys:
+                        self.store.set_selected(stale_keys, False)
+                        current["added"] = max(0, current["added"] - len(stale_keys))
                     overwrite = current.get("overwrite_masks", True)
                     matches = {
-                        matched_keys[index]: name for index in indices
-                        if overwrite or not self.store.is_masked(matched_keys[index])
+                        key: name for key in apply_keys
+                        if overwrite or not self.store.is_masked(key)
                     }
                     current["masked"] += sum(not self.store.is_masked(key) for key in matches)
                     self.store.apply_groups(matches, proposed=True)
@@ -2114,8 +2141,10 @@ class CellReview:
                 button.configure(text="読み込み中止")
             self._show_cancel_load(False)
             self.refresh_selection()
+            excluded_note = (f"検索条件に合わなくなった {job['search_excluded']} 件を除きました．"
+                             if job.get("search_excluded") else "")
             self.status.set(f"{job['label']}：{self.target_label}に {job['added']} 件追加．範囲内の対象は計 {job['selected']} 件"
-                            f"（仮名 {job['masked']} 件）．Ctrl+Z で元に戻せます．")
+                            f"（仮名 {job['masked']} 件）．{excluded_note}Ctrl+Z で元に戻せます．")
 
     def _open_sheet(self, sheet: SheetInfo, start: tuple[int, int] = (1, 1), highlight: CellRange | None = None) -> None:
         self.current = sheet
@@ -3241,6 +3270,7 @@ class CellReview:
         spreadsheet_id = self.store.spreadsheet_id
         selected_keys = self.store.selected_keys()
         candidates = tuple(self.store.selected_candidates())
+        confirmed_snapshot = review_cells_logic.selection_snapshot(self.store)
         sheet_labels = None
         mask_names = bool(getattr(self, "mask_sheet_names", False))
         name_choice = bool(self.share and getattr(self, "sheet_name_choice", False))
@@ -3291,6 +3321,9 @@ class CellReview:
             return
         if self.store.spreadsheet_id != spreadsheet_id or extract_spreadsheet_id(self.id_text.get()) != spreadsheet_id:
             self.status.set("確認中に対象が変わりました．保存せず中止しました．")
+            return
+        if review_cells_logic.selection_snapshot_changed(self.store, confirmed_snapshot):
+            self.status.set("確認中に選択またはセルの内容が変わりました．共有・保存せず中止しました．最新の内容で確認し直してください．")
             return
         if self.share:
             if action == "share":

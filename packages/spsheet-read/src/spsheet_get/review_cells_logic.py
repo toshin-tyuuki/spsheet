@@ -15,10 +15,10 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from .cell_args import SearchSuggestion, Suggestion, result_columns as parse_result_columns
-from .cell_search import value_matches
+from .cell_search import match_candidates, value_matches
 from .cell_search_panel import normalize_search_suggestions
 from .cell_selection import (
-    Candidate, SheetInfo, parse_range, proposal_keys, ranges_union_size, resolve_range,
+    Candidate, SheetInfo, parse_range, proposal_keys, ranges_union_size, resolve_range, split_cell,
 )
 
 
@@ -168,6 +168,82 @@ def search_results_usable(hits, originals, store, *, results_generation, search_
     if not hits or results_generation != search_generation:
         return False
     return all(key in originals and store.get(*key) == originals[key] for key in hits)
+
+
+def still_matching_search_keys(keys, matches, query, mode, store):
+    """Re-check search-proposal matches against the newest values already loaded.
+
+    A match whose search cell was reloaded into ``store`` must still satisfy
+    ``query``/``mode``. Unchanged cells keep the original result without
+    re-running a regex, and cells with no loaded value yet (a search fetch
+    never enters the store) keep theirs because no newer value is on hand;
+    that fetches nothing. A cell whose tile is loaded but now blank no
+    longer matches. Returns the kept keys and how many were excluded.
+    """
+    requested = list(keys)
+    kept: list = []
+    changed: list[Candidate] = []
+    for key in requested:
+        current = store.get(*key)
+        if current is None:
+            if not store.is_loaded(*key):
+                kept.append(key)
+            continue
+        if current == matches.get(key):
+            kept.append(key)
+        else:
+            changed.append(current)
+    if changed:
+        try:
+            found = match_candidates(changed, query, mode)
+        except Exception:
+            found = {}
+        kept.extend(
+            (candidate.sheet, *split_cell(candidate.cell))
+            for candidate in changed
+            if (candidate.sheet, *split_cell(candidate.cell)) in found
+        )
+    return kept, len(requested) - len(kept)
+
+
+def regex_mask_revalidation(keys, captured, matched_indices, store):
+    """Split captured regex matches by whether the cell still holds the captured value.
+
+    Indices came from values snapshot before the worker ran; a tile reload in
+    between can replace a cell. Unchanged matched cells keep their result.
+    Every changed cell (matched or not) is stale: its apply-time value was
+    never evaluated, so it must not be masked from the stale result, and the
+    caller takes it out of the selection instead of sharing it unmasked
+    under the stale intent. Returns (keys to mask, stale keys).
+    """
+    matched = {keys[index] for index in matched_indices if 0 <= index < len(keys)}
+    apply_keys = []
+    stale_keys = []
+    for key, candidate in zip(keys, captured):
+        if store.get(*key) != candidate:
+            stale_keys.append(key)
+        elif key in matched:
+            apply_keys.append(key)
+    return apply_keys, stale_keys
+
+
+def selection_snapshot(store):
+    """Freeze the confirmed selection: keys with mask groups, and each target cell's candidate."""
+    keys = store.selected_keys()
+    return keys, {key: store.get(*key) for key, _group in keys}
+
+
+def selection_snapshot_changed(store, snapshot) -> bool:
+    """True when the selection, mask groups or target values differ from ``snapshot``.
+
+    Reloading unrelated tiles (or the same values) leaves this False; a
+    reload that drops or changes a shared cell makes it True even if the
+    caller still holds the payload built before confirmation.
+    """
+    keys, values = snapshot
+    if store.selected_keys() != keys:
+        return True
+    return any(store.get(*key) != candidate for key, candidate in values.items())
 
 
 def denial_candidates(store, areas, bounds: dict[str, tuple[int, int]]) -> list[tuple[str, int, int]]:
