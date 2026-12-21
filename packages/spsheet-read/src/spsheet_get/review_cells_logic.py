@@ -1,0 +1,381 @@
+"""Tk-independent decisions, formatting and save-data helpers for the cell review screen.
+
+Nothing here opens a window or touches Tk: the screen in ``review_cells``
+supplies widgets and calls these functions with plain values and the
+selection store.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+import json
+import os
+import re
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+from .cell_args import SearchSuggestion, Suggestion, result_columns as parse_result_columns
+from .cell_search import value_matches
+from .cell_search_panel import normalize_search_suggestions
+from .cell_selection import (
+    Candidate, SheetInfo, parse_range, proposal_keys, ranges_union_size, resolve_range,
+)
+
+
+def one_line(text: str, limit: int) -> str:
+    flat = re.sub(r"[\r\n\t]+", " ", str(text))
+    return flat if len(flat) <= limit else flat[: limit - 1] + "…"
+
+
+def stored_text(candidate: Candidate) -> str:
+    if not candidate.selectable:
+        return "—"
+    return json.dumps(candidate.value, ensure_ascii=False, allow_nan=False)
+
+
+def write_payload(destination: str | Path, payload: dict) -> None:
+    """Write the approved JSON, refusing to overwrite an existing file."""
+    with open(destination, "x", encoding="utf-8", newline="\n") as output:
+        json.dump(payload, output, ensure_ascii=False, indent=2, allow_nan=False)
+        output.write("\n")
+
+
+def quoted(path: str | Path) -> str:
+    """Quote a path as one literal argument for the platform's shell.
+
+    Windows pastes into PowerShell, which also treats ‘ ’ ‚ ‛ as single quotes
+    and escapes each by doubling; POSIX shells need ``'\\''``.
+    """
+    text = str(path)
+    if os.name == "nt":
+        return "'" + re.sub("(['\u2018\u2019\u201a\u201b])", r"\1\1", text) + "'"
+    return "'" + text.replace("'", "'\\''") + "'"
+
+
+def merged_path(saved: Path) -> Path:
+    folder = saved.parent
+    if folder.name == "reviewed" and folder.parent.parent == Path.cwd() / "projects":
+        folder = folder.parent / "data"
+    return folder / f"structure-{saved.name}"
+
+
+def follow_up_command(spreadsheet_id: str, saved: Path, project: Path | None = None) -> str:
+    result = merged_path(saved)
+    if project:
+        return (
+            f"uv run --locked --no-sync spsheet-read structure {spreadsheet_id} "
+            f"--project {quoted(project.name)} --reviewed-cells {quoted(saved.name)} "
+            f"-o {quoted(result.name)}"
+        )
+    return (
+        f'uv run --locked --no-sync spsheet-read structure {spreadsheet_id} '
+        f'--reviewed-cells {quoted(saved)} -o {quoted(result)}'
+    )
+
+
+def proposal_issues(store, areas, bounds=None) -> list[str]:
+    """Disjoint counts over the union. Only the human sees why an item is absent."""
+    if not areas:
+        return []
+    proposed = proposal_keys(areas)
+    missing = Counter()
+    shared = 0
+    for key in proposed:
+        if store.is_selected(key):
+            shared += 1
+            continue
+        candidate = store.get(*key)
+        sheet, row, col = key
+        if bounds is not None and (sheet not in bounds or row > bounds[sheet][0] or col > bounds[sheet][1]):
+            reason = "未取得"
+        elif candidate is None:
+            reason = "空欄" if store.is_loaded(*key) else "未取得"
+        elif candidate.selectable and candidate.value_type != "blank":
+            reason = "未選択"
+        else:
+            reason = {"blank": "空欄", "uncalculated": "未計算", "error": "エラー"}.get(candidate.value_type, "非対応")
+        missing[reason] += 1
+    issues = []
+    outside = store.count - shared
+    if outside:
+        issues.append(f"AIの提案範囲外のセルが {outside} 件含まれています．")
+    if missing:
+        counts = "，".join(f"{kind} {missing[kind]} 件"
+                          for kind in ("未取得", "空欄", "未計算", "エラー", "非対応", "未選択") if missing[kind])
+        issues.append(f"提案内 {shared}/{len(proposed)} 件．対象に含まれない位置：{counts}．")
+    return issues
+
+
+@dataclass(frozen=True)
+class MaskReport:
+    """Distinct counts for mask targets so excluded and unchanged cells are not implied as changed."""
+
+    added_changed: int = 0
+    unadded_changed: int = 0
+    unchanged: int = 0
+    blank_excluded: int = 0
+    boolean_excluded: int = 0
+    other_excluded: int = 0
+    added_total: int = 0
+    unadded_total: int = 0
+
+
+def mask_change_report(store, areas, targets, changed, *, selected_only=False,
+                       fully_loaded=False, clear=False) -> MaskReport:
+    """Count actual changes split by selected/unselected cells and by excluded value kinds."""
+    areas = tuple(areas or ())
+    changed_keys = set(changed)
+    selected = set(store.selected_keys_in_areas(areas)) if areas else set()
+    added_changed = sum(1 for key in changed_keys if key in selected) if areas else len(changed_keys)
+    unadded_changed = len(changed_keys) - added_changed
+    if selected_only:
+        candidates = [(key, store.get(*key)) for key in selected]
+        blank = sum(1 for _, candidate in candidates
+                    if candidate is not None and candidate.value_type == "blank")
+        boolean = sum(1 for _, candidate in candidates
+                      if candidate is not None and candidate.value_type == "boolean")
+        other = sum(1 for _, candidate in candidates if candidate is None or candidate.value_type not in (
+            "number", "string", "blank", "boolean"))
+        maskable = sum(1 for _, candidate in candidates
+                       if candidate is not None and candidate.value_type in ("number", "string"))
+        unchanged = max(0, maskable - sum(1 for key in changed_keys if key in selected))
+        added_total = len(selected)
+        unadded_total = max(0, ranges_union_size(areas) - added_total) if areas else 0
+        return MaskReport(added_changed, unadded_changed, unchanged, blank, boolean, other,
+                          added_total, unadded_total)
+    known_keys = set(store.known_keys_in_areas(areas)) if areas else set(store._cells)
+    values = {key: store.get(*key) for key in known_keys}
+    maskable_keys = {key for key, candidate in values.items()
+                     if candidate is not None and candidate.value_type in ("number", "string")}
+    boolean = sum(1 for candidate in values.values()
+                  if candidate is not None and candidate.value_type == "boolean")
+    blank_known = sum(1 for candidate in values.values()
+                      if candidate is not None and candidate.value_type == "blank")
+    other = sum(1 for candidate in values.values() if candidate is None or candidate.value_type not in (
+        "number", "string", "blank", "boolean"))
+    blank = blank_known + (max(0, ranges_union_size(areas) - len(known_keys))
+                           if fully_loaded and areas else 0)
+    target_keys = set(targets)
+    unchanged = len(maskable_keys - target_keys) if clear else len(target_keys - changed_keys)
+    added_total = len(selected)
+    unadded_total = max(0, ranges_union_size(areas) - len(selected)) if areas else 0
+    return MaskReport(added_changed, unadded_changed, max(0, unchanged), blank, boolean, other,
+                      added_total, unadded_total)
+
+
+def search_results_usable(hits, originals, store, *, results_generation, search_generation) -> bool:
+    """True only when results belong to the current search conditions and cell values are unchanged."""
+    if not hits or results_generation != search_generation:
+        return False
+    return all(key in originals and store.get(*key) == originals[key] for key in hits)
+
+
+def denial_candidates(store, areas, bounds: dict[str, tuple[int, int]]) -> list[tuple[str, int, int]]:
+    """Return unselected proposed keys that exist within known sheet grid bounds."""
+    return sorted(
+        key for key in proposal_keys(areas)
+        if not store.is_selected(key)
+        and key[0] in bounds
+        and 1 <= key[1] <= bounds[key[0]][0]
+        and 1 <= key[2] <= bounds[key[0]][1]
+    )
+
+
+def resolve_suggestion(suggestion: Suggestion, sheets: list[SheetInfo]) -> Suggestion:
+    """Resolve sheet_id-based ranges/notes/groups against loaded sheets for human review."""
+    if not suggestion.ranges and not suggestion.search_suggestions:
+        return suggestion
+    resolved_ranges = []
+    mapping = {}
+    for area in suggestion.ranges:
+        resolved = resolve_range(area, sheets) if area.sheet_id is not None else area
+        target = resolved if resolved is not None else area
+        resolved_ranges.append(target)
+        mapping[area] = target
+    resolved_notes = tuple((mapping.get(area, resolve_range(area, sheets) or area), note)
+                           for area, note in suggestion.notes)
+    resolved_groups = tuple((resolve_range(area, sheets) or area if area.sheet_id is not None else area, name)
+                            for area, name in suggestion.groups)
+    resolved_rules = tuple((resolve_range(area, sheets) or area, group, mode, query)
+                           for area, group, mode, query in suggestion.mask_rules)
+    # Search areas stay a separate field: they never join ranges, denials or reports.
+    resolved_searches = tuple(
+        replace(item, area=resolve_range(item.area, sheets) or item.area) for item in suggestion.search_suggestions)
+    return replace(suggestion, ranges=tuple(resolved_ranges), notes=resolved_notes, groups=resolved_groups,
+                   mask_rules=resolved_rules, search_suggestions=resolved_searches)
+
+
+def mask_result_text(report: MaskReport, clear: bool, scope: str) -> str:
+    excluded = []
+    if report.blank_excluded:
+        excluded.append(f"空欄{report.blank_excluded}件")
+    if report.boolean_excluded:
+        excluded.append(f"真偽値{report.boolean_excluded}件")
+    if report.other_excluded:
+        excluded.append(f"その他{report.other_excluded}件")
+    excluded_text = "・".join(excluded)
+    if not (report.added_changed or report.unadded_changed):
+        details = []
+        if scope == "added":
+            details.append(f"範囲内の追加済み {report.added_total} 件")
+            if report.unadded_total:
+                details.append(f"未追加 {report.unadded_total} 件は変更なし")
+        if report.unchanged:
+            details.append(f"変更不要 {report.unchanged} 件")
+        if excluded_text:
+            details.append(f"対象外 {excluded_text}")
+        return "変更はありません．" + ("，".join(details) + "．" if details else "仮名化できるのは文字列と数値です．")
+    if clear:
+        if scope == "added":
+            parts = [f"追加済み{report.added_changed}件の仮名化を解除"]
+            if report.unadded_total:
+                parts.append(f"未追加{report.unadded_total}件は変更なし")
+            if report.unchanged:
+                parts.append(f"仮名なし{report.unchanged}件")
+            if excluded_text:
+                parts.append(f"対象外 {excluded_text}")
+            return "．".join(parts) + "（Ctrl+Z で元に戻せます）"
+        return (f"追加済み{report.added_changed}件と未追加{report.unadded_changed}件の仮名化を解除しました"
+                "（Ctrl+Z で元に戻せます）")
+    if scope == "added":
+        parts = [f"追加済み{report.added_changed}件を仮名化"]
+        if report.unadded_total:
+            parts.append(f"未追加{report.unadded_total}件は変更なし")
+        if report.unchanged:
+            parts.append(f"変更不要{report.unchanged}件")
+        if excluded_text:
+            parts.append(f"対象外 {excluded_text}")
+        return "．".join(parts) + "（Ctrl+Z で戻せます）"
+    parts = [f"追加済み{report.added_changed}件と未追加{report.unadded_changed}件に設定",
+             "後から追加するセルにも適用"]
+    if report.unchanged:
+        parts.append(f"変更不要{report.unchanged}件")
+    if excluded_text:
+        parts.append(f"対象外 {excluded_text}")
+    return "．".join(parts) + "（Ctrl+Z で戻せます）"
+
+
+def existing_mask_conflicts(store, areas, mask_proposal: Suggestion) -> set[tuple[str, int, int]]:
+    """Selectable keys in ``areas`` already masked under a different group than the proposal."""
+    target_keys = {key for area in areas for key in store.selectable_keys_in(area)}
+    conflicts: set[tuple[str, int, int]] = set()
+    for key, name in store.mask_targets(mask_proposal.groups).items():
+        if key in target_keys and store.is_masked(key) and store.group_for(key) != name:
+            conflicts.add(key)
+    for rule_area, group, mode, query in mask_proposal.mask_rules:
+        for key in target_keys:
+            if not rule_area.contains(key) or not store.is_masked(key) or store.group_for(key) == group:
+                continue
+            candidate = store.get(*key)
+            if not candidate or candidate.value_type not in ("string", "number"):
+                continue
+            # A regex match is known only after the timed bulk check at apply
+            # time, so every existing different-group mask here is a conflict.
+            if mode == "正規表現":
+                conflicts.add(key)
+            elif value_matches(candidate.value, query, mode):
+                conflicts.add(key)
+    return conflicts
+
+
+def search_status_text(view, run) -> str:
+    """Status line for one search proposal from its view and run (``run`` may be None)."""
+    if view.error:
+        return view.error
+    if run is None:
+        return "未開始（対象と条件を確認して開始してください）"
+    done, total, found = run.progress
+    if run.is_running:
+        return f"検索中… {done}/{total} バッチ，一致 {found} 件"
+    if run.is_complete:
+        return "完了しました．一致するセルはありません（全範囲を検索済み）" if not found else f"完了しました．一致 {found} 件"
+    if run.error == "中止":
+        return f"中止しました（{done}/{total} バッチまで）。一致 {found} 件は暫定です"
+    return f"途中で失敗しました（{done}/{total} バッチ）。一致 {found} 件は暫定です"
+
+
+def edited_search_view(base, area_text, mode, query, columns_text, sheets):
+    """Re-validate the panel's edited fields; edits never touch the selection."""
+    try:
+        area = parse_range(area_text.strip(), max_cells=None)
+    except ValueError:
+        return replace(base, error="検索範囲はシート指定の1列のA1範囲で入力してください．")
+    text = columns_text.replace("，", ",").replace("、", ",").replace(" ", "").upper()
+    if text:
+        try:
+            columns = parse_result_columns(text)
+        except ValueError:
+            return replace(base, error="追加する列は，A,F のような列文字で入力してください．")
+    else:
+        columns = ()
+    edited = SearchSuggestion(area, mode, query, columns)
+    return normalize_search_suggestions([edited], sheets)[0]
+
+
+def cell_review_unsaved_items(
+    *,
+    selection_changed: bool = False,
+    unadded_masks: bool = False,
+    ignore_proposed_masks: bool = False,
+    denials_changed: bool = False,
+    search_edited: bool = False,
+    feedback_texts=(),
+    feedback_sent: bool = False,
+) -> tuple[str, ...]:
+    """Items that closing the cell review screen without sharing/saving would lose."""
+    from spsheet_core import task_shell
+
+    extras = []
+    if unadded_masks:
+        extras.append("未追加セルの仮名化")
+    if ignore_proposed_masks:
+        extras.append("AIの仮名化提案の無視設定")
+    if denials_changed:
+        extras.append("却下候補の選択")
+    if search_edited:
+        extras.append("検索提案の入力")
+    return task_shell.unsaved_items(
+        selection_changed=selection_changed,
+        feedback_texts=feedback_texts,
+        feedback_sent=feedback_sent,
+        extras=extras,
+    )
+
+
+def search_editors_changed(views, editor_values, format_columns) -> bool:
+    """True when any search-proposal field differs from its normalized starting value."""
+    for index, view in enumerate(views or ()):
+        values = editor_values.get(index)
+        if not values:
+            continue
+        initial = {
+            "area": view.area.a1,
+            "query": view.query,
+            "mode": view.mode,
+            "columns": format_columns(view.result_columns),
+        }
+        if any(values.get(key) != expected for key, expected in initial.items()):
+            return True
+    return False
+
+
+def outcome_report(suggestion: Suggestion, saves: list, unsaved: int) -> str:
+    """What became of the AI's suggestion, for the AI: counts only, no cell values or paths."""
+    mine = [keys for sid, keys in saves if suggestion.spreadsheet_id in (None, sid)]
+    union = set().union(*mine) if mine else set()
+    lines = ["review-cells の結果（セルの値とファイルの場所は含まない）:"]
+    lines.append(f"- 保存: {len(mine)} 回，計 {len(union)} セル" if mine else "- 保存: なし（保存せずに閉じた，または別のスプレッドシートだけを保存した）")
+    inside: set = set()
+    for requested in suggestion.ranges:
+        cells = {key for key in union if key[0] == requested.sheet
+                 and requested.first_row <= key[1] <= requested.last_row
+                 and requested.first_col <= key[2] <= requested.last_col}
+        inside |= cells
+        lines.append(f"- 提案 {requested.a1}: " + (f"{len(cells)}/{requested.size} セルを保存" if cells else "保存なし"))
+    if suggestion.ranges and union - inside:
+        lines.append(f"- 提案範囲の外で保存: {len(union - inside)} セル")
+    if unsaved:
+        lines.append(f"- 保存されないまま閉じた選択: {unsaved} 件")
+    if mine:
+        lines.append("- 手動保存したファイルは自分で確認する．AIからの依頼では共有を別途確定する")
+    return "\n".join(lines)

@@ -8,9 +8,10 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from spsheet_get import review_cells as rc
-from spsheet_get.cell_selection import Candidate, CellRange, SelectionStore, cell, proposal_group_targets
-from spsheet_get.review_cells import CellReview, SheetInfo
+from spsheet_get.cell_args import Suggestion
+from spsheet_get.cell_grid import GridView
+from spsheet_get.cell_selection import Candidate, CellRange, SelectionStore, SheetInfo, cell, proposal_group_targets
+from spsheet_get.review_cells import CellReview
 
 SID = "abcdefghijklmnopqrstuvwxyz0123456789ABCD"
 
@@ -107,7 +108,7 @@ class VisibleFetchPriorityTest(unittest.TestCase):
 
 class HoverPartialUpdateTest(unittest.TestCase):
     def make_grid(self):
-        grid = object.__new__(rc.GridView)
+        grid = object.__new__(GridView)
         grid.sheet = SheetInfo("S", rows=100, cols=4)
         grid.n_rows, grid.n_cols = 100, 4
         grid.cell_h, grid.head_h = 20, 20
@@ -188,7 +189,7 @@ class ChunkMaskSnapshotTest(unittest.TestCase):
         app._screen_closing = False
         app._load_ranges_then = lambda areas, on_complete, **kwargs: on_complete()
 
-        suggestion = rc.Suggestion(SID, (area,), groups=((area, "生徒"),))
+        suggestion = Suggestion(SID, (area,), groups=((area, "生徒"),))
         with mock.patch.object(store, "mask_targets", wraps=store.mask_targets) as mask_targets:
             app._add_ranges([area], mask_proposal=suggestion)
         self.assertEqual(mask_targets.call_count, 1)
@@ -227,7 +228,7 @@ class ChunkMaskSnapshotTest(unittest.TestCase):
         app._screen_closing = False
         app._load_ranges_then = lambda areas, on_complete, **kwargs: on_complete()
 
-        suggestion = rc.Suggestion(SID, (area,), groups=((area, "生徒"),))
+        suggestion = Suggestion(SID, (area,), groups=((area, "生徒"),))
         with mock.patch.object(store, "mask_targets", wraps=store.mask_targets) as mask_targets:
             app._add_ranges([area], mask_proposal=suggestion)
         self.assertEqual(mask_targets.call_count, 1)
@@ -278,6 +279,89 @@ assert cell_fetch.fetch_book_sheets(Client(), SID)[1][0].id == 7
         root = Path(__file__).resolve().parent.parent
         result = subprocess.run([sys.executable, "-c", script], cwd=root, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_unsaved_items_helpers_for_cell_and_structure_reviews(self):
+        from spsheet_get import review_cells_logic as rcl, structure_disclosure
+        from spsheet_get.cell_args import SearchSuggestion
+        from spsheet_get.cell_selection import column_label, parse_range
+        from spsheet_get.cell_search_panel import SearchSuggestionView
+
+        # Structure disclosure review
+        self.assertEqual(
+            structure_disclosure.structure_unsaved_items(choice="limited", auto_grant="once"),
+            (),
+        )
+        self.assertEqual(
+            structure_disclosure.structure_unsaved_items(choice="full", auto_grant="once"),
+            ("選択の変更",),
+        )
+        self.assertEqual(
+            structure_disclosure.structure_unsaved_items(
+                choice="limited", allow_manage=False, auto_grant="allow",
+            ),
+            (),
+        )
+        self.assertEqual(
+            structure_disclosure.structure_unsaved_items(
+                choice="full", allow_manage=True, auto_grant="allow",
+                feedback_texts=("メモ",), feedback_sent=False,
+            ),
+            ("選択の変更", "次回以降の設定", "AIへのメッセージ"),
+        )
+        self.assertEqual(
+            structure_disclosure.structure_unsaved_items(
+                choice="limited", allow_manage=True, auto_grant="allow",
+                feedback_texts=("メモ",), feedback_sent=True,
+            ),
+            ("次回以降の設定",),
+        )
+        self.assertEqual(
+            structure_disclosure.structure_unsaved_items(
+                choice="limited", feedback_texts=("   ",), feedback_sent=False,
+            ),
+            (),
+        )
+
+        # Cell review
+        self.assertEqual(rcl.cell_review_unsaved_items(), ())
+        self.assertEqual(
+            rcl.cell_review_unsaved_items(
+                selection_changed=True,
+                unadded_masks=True,
+                ignore_proposed_masks=True,
+                denials_changed=True,
+                search_edited=True,
+                feedback_texts=("連絡事項",),
+                feedback_sent=False,
+            ),
+            ("選択の変更", "AIへのメッセージ", "未追加セルの仮名化",
+             "AIの仮名化提案の無視設定", "却下候補の選択", "検索提案の入力"),
+        )
+        self.assertEqual(
+            rcl.cell_review_unsaved_items(
+                selection_changed=True,
+                feedback_texts=("連絡事項",),
+                feedback_sent=True,
+            ),
+            ("選択の変更",),
+        )
+
+        # Search-proposal editor drift check
+        view = SearchSuggestionView(
+            SearchSuggestion(parse_range("'名簿'!A2:A10"), "部分一致", "山田", (2, 3))
+        )
+        fmt = lambda cols: ",".join(column_label(col) for col in cols)
+        base = {0: {"area": "'名簿'!A2:A10", "query": "山田", "mode": "部分一致", "columns": "B,C"}}
+        self.assertFalse(rcl.search_editors_changed([view], base, fmt))
+        self.assertTrue(rcl.search_editors_changed(
+            [view], {0: {**base[0], "query": "佐藤"}}, fmt
+        ))
+        self.assertTrue(rcl.search_editors_changed(
+            [view], {0: {**base[0], "mode": "正規表現"}}, fmt
+        ))
+        self.assertTrue(rcl.search_editors_changed(
+            [view], {0: {**base[0], "columns": "B"}}, fmt
+        ))
 
 
 if __name__ == "__main__":

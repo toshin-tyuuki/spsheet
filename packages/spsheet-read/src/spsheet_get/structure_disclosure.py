@@ -2,9 +2,24 @@
 from __future__ import annotations
 
 
-def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level=None, title="",
-                                 reviewed_cells=None, allow_manage=False, auto_fetch_title=True, detail_reason=None):
-    """Confirm a structure read, separating this-run level, stored limit and auto-read default."""
+def structure_unsaved_items(*, choice, initial_choice="limited",
+                            allow_manage=False, auto_grant="once",
+                            feedback_texts=(), feedback_sent=False):
+    """Items that closing the structure disclosure screen without fetching would lose."""
+    from spsheet_core import task_shell
+
+    return task_shell.unsaved_items(
+        selection_changed=choice != initial_choice,
+        future_permission=bool(allow_manage and auto_grant == "allow"),
+        feedback_texts=feedback_texts,
+        feedback_sent=feedback_sent,
+    )
+
+
+def _choose_structure_disclosure(project, spreadsheet_id, *, auto_level=None, title="",
+                                 reviewed_cells=None, allow_manage=False, auto_fetch_title=True,
+                                 reason=None, detail_requested=False):
+    """Confirm a structure read, choosing this run's level only."""
     import tkinter as tk
     from tkinter import ttk
     from spsheet_core import access_scopes, permissions as perm, review_style as ui
@@ -19,11 +34,15 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
 
     from spsheet_core import review_frame
 
-    outer = ttk.Frame(root, padding=20)
+    outer = ttk.Frame(root, padding=(16, 10))
     outer.pack(fill="both", expand=True)
     layout = review_frame.build(outer, "AIに渡す数式・設定を確認",
                                 [(f"案件　{project}", "CardStrong.TLabel")], scroll=True)
-    footer, frame, card, options = layout.footer, layout.body, layout.card, layout.options
+    footer, frame, card, options, toggles = (
+        layout.footer, layout.body, layout.card, layout.options, layout.toggles
+    )
+    layout.card.pack_configure(pady=(4, 6))
+    layout.card.configure(padding=(10, 6))
     title_var = tk.StringVar(
         root,
         value=f"ファイル名　{title}" if title else (
@@ -35,90 +54,94 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
     if reviewed_cells:
         ttk.Label(card, text=f"結合する共有済みセル　{reviewed_cells.name}", style="CardHint.TLabel",
                   wraplength=540).pack(anchor="w", pady=(2, 0))
-    limit_label = perm._disclosure_label(maximum)
-    auto_label = perm._disclosure_label(auto_level)
-    ttk.Label(
-        card,
-        text=f"現在の管理設定　渡せる範囲の上限：{limit_label}　／　確認なしで取得するときに渡す範囲：{auto_label}",
-        style="CardHint.TLabel", wraplength=540,
-    ).pack(anchor="w", pady=(4, 0))
-    if detail_reason:
-        ttk.Label(card, text=f"AIが今回だけシート名や文字も渡すことを求める理由（AIの記述）　{detail_reason}",
-                  wraplength=540).pack(anchor="w", pady=(4, 0))
     for label in card.winfo_children():
-        ui.wrap_to(label, card, 28)
+        if isinstance(label, ttk.Label):
+            ui.wrap_to(label, card, 28)
 
-    # Disclosure level for THIS run (always allows choosing either limited or full)
-    level_box = ttk.LabelFrame(frame, text="今回の取得でAIに渡す範囲", padding=(12, 8))
-    level_box.pack(fill="x", pady=(0, 10))
+    if reason:
+        badge = "シート名や文字も共有する希望" if detail_requested else ""
+        reason_box, _reason_text, _reason_toggle = review_frame.reason_block(
+            frame, reason, badge=badge, collapsed_lines=3, max_lines=8,
+        )
+        reason_box.pack(fill="x", pady=(0, 6))
+
+    # Disclosure level for THIS run (always starts masked; marks AI's requested choice).
+    preferred = "full" if detail_requested else "limited"
+    level_box = ttk.LabelFrame(frame, text="今回共有する内容", padding=(10, 6))
+    level_box.pack(fill="x", pady=(0, 4))
     choice = tk.StringVar(root, value="limited")
-    ttk.Radiobutton(
-        level_box,
-        text="シート名や文字を伏せる（今回のみ）　シート名，数式内の文字列，設定値が対象",
-        variable=choice, value="limited",
-    ).pack(anchor="w")
-    ttk.Radiobutton(
-        level_box,
-        text="シート名や文字も渡す（今回のみ）　シート名，数式内の文字列，設定値も含める",
-        variable=choice, value="full",
-    ).pack(anchor="w", pady=(5, 0))
+    for value, heading, example, pad in (
+        ("limited", "シート名や文字を伏せる（今回のみ）",
+         "例：=IF(B2=\"•••\",0,C2)（タブ名は仮名・設定値は伏せる）", 0),
+        ("full", "シート名や文字も共有する（今回のみ）",
+         "例：=IF(B2=\"返品\",0,C2)（タブ名・文字列・設定値も共有）", 6),
+    ):
+        row = ttk.Frame(level_box)
+        row.pack(fill="x", anchor="w", pady=(pad, 0))
+        radio = ttk.Radiobutton(row, text=heading, variable=choice, value=value)
+        radio.pack(side="left")
+        if value == preferred:
+            badge_style = "WarnStrong.TLabel" if detail_requested else "Proposal.TLabel"
+            ttk.Label(row, text="AIの希望", style=badge_style, padding=(6, 0)).pack(side="left", padx=(6, 0))
+        desc_label = ttk.Label(level_box, text=example, style="Hint.TLabel", wraplength=440)
+        desc_label.pack(anchor="w", padx=(22, 0))
+        ui.wrap_to(desc_label, level_box, 48)
 
-    banner = ttk.Frame(level_box, style="Card.TFrame", padding=(10, 6))
-    banner.pack(fill="x", pady=(8, 0))
+    banner = ttk.Frame(level_box, style="Card.TFrame", padding=(8, 4))
+    banner.pack(fill="x", pady=(6, 0))
     banner_text = tk.StringVar(root)
     banner_label = ttk.Label(banner, textvariable=banner_text, style="CardHint.TLabel", wraplength=520)
     banner_label.pack(anchor="w")
     ui.wrap_to(banner_label, banner, 24)
 
-    # Separate management-level policy controls (optional)
-    update_limit_var = tk.BooleanVar(root, value=False)
+    # Separate management-level policy controls (optional, normal reads only)
     auto_grant_var = tk.StringVar(root, value="once")
     grant_duration_var = tk.StringVar(root, value="30日")
     auto_default_var = tk.StringVar(root, value=perm._disclosure_label(auto_level))
-    limit_check = None
-    auto_default_combo = None
-    grant_dur_combo = None
+    policy_sub_controls = []
 
-    toggle_row = ttk.Frame(options)
-    toggle_row.pack(fill="x")
+    toggle_row = ttk.Frame(toggles)
+    toggle_row.pack(fill="x", pady=(6, 0))
+    policy_summary_var = tk.StringVar(root, value="")
+    policy_summary_label = ttk.Label(toggles, textvariable=policy_summary_var,
+                                     style="Hint.TLabel", wraplength=480)
+    ui.wrap_to(policy_summary_label, toggles, 8)
     if allow_manage:
         def toggle_policy():
             if policy_box.winfo_manager():
                 policy_box.pack_forget()
             else:
-                policy_box.pack(fill="x", pady=(6, 4), after=toggle_row)
+                policy_box.pack(fill="x", pady=(4, 4))
             sync_ui()
 
         toggle = ttk.Button(toggle_row, command=toggle_policy)
         toggle.pack(side="left")
-        policy_box = ttk.LabelFrame(options, text="このファイルの今後の設定", padding=(12, 8))
+        policy_box = ttk.LabelFrame(options, text="次回からの自動承認", padding=(12, 8))
 
-        limit_check = ttk.Checkbutton(policy_box, variable=update_limit_var)
-        limit_check.pack(anchor="w")
-
-        ttk.Separator(policy_box, orient="horizontal").pack(fill="x", pady=8)
         ttk.Radiobutton(
             policy_box, variable=auto_grant_var, value="once",
-            text="次回も毎回確認する（現在の設定を維持）",
+            text="次回も毎回確認する",
         ).pack(anchor="w")
-        grant_row = ttk.Frame(policy_box)
-        grant_row.pack(fill="x", pady=(4, 0))
         ttk.Radiobutton(
-            grant_row, variable=auto_grant_var, value="allow",
-            text="今後の構造取得を確認せずに許可する",
-        ).pack(side="left")
-        ttk.Label(grant_row, text="期限", style="Hint.TLabel").pack(side="left", padx=(10, 4))
-        grant_dur_combo = ttk.Combobox(
-            grant_row, textvariable=grant_duration_var, state="readonly", width=8,
-            values=tuple(perm.DURATIONS),
-        )
-        grant_dur_combo.pack(side="left")
-        ttk.Label(grant_row, text="確認なしで渡す範囲", style="Hint.TLabel").pack(side="left", padx=(10, 4))
-        auto_default_combo = ttk.Combobox(
-            grant_row, textvariable=auto_default_var, state="readonly", width=18,
-            values=(perm.DISCLOSURE_LIMITED, perm.DISCLOSURE_FULL),
-        )
-        auto_default_combo.pack(side="left")
+            policy_box, variable=auto_grant_var, value="allow",
+            text="次回から確認なしで自動承認する",
+        ).pack(anchor="w", pady=(4, 0))
+        sub_box = ttk.Frame(policy_box, padding=(20, 4, 0, 0))
+        sub_box.pack(fill="x")
+        dur_row = ttk.Frame(sub_box)
+        dur_row.pack(fill="x")
+        ttk.Label(dur_row, text="期限", style="Hint.TLabel").pack(side="left", padx=(0, 8))
+        for duration in perm.DURATIONS:
+            radio = ttk.Radiobutton(dur_row, text=duration, variable=grant_duration_var, value=duration)
+            radio.pack(side="left", padx=(0, 6))
+            policy_sub_controls.append(radio)
+        ttk.Label(sub_box, text="自動承認する内容", style="Hint.TLabel").pack(anchor="w", pady=(6, 2))
+        auto_row = ttk.Frame(sub_box)
+        auto_row.pack(fill="x")
+        for label in (perm.DISCLOSURE_LIMITED, perm.DISCLOSURE_FULL):
+            radio = ttk.Radiobutton(auto_row, text=label, variable=auto_default_var, value=label)
+            radio.pack(side="left", padx=(0, 8))
+            policy_sub_controls.append(radio)
 
     from spsheet_core.feedback import Feedback
     feedback = Feedback(options, toggle_parent=toggle_row)
@@ -133,54 +156,25 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
             banner.configure(style="CardRow.TFrame")
             banner_label.configure(style="CardHint.TLabel")
             banner_text.set("式に直接書かれた数値とタブIDは残ります．")
-        banner_text.set(banner_text.get() + (" 共有済みの値とシート名も含みます．" if reviewed_cells
-                                            else " 通常のセル値は含みません．"))
-        if limit_check is not None:
-            if selected == "full" and maximum != "full":
-                limit_check.configure(
-                    text="次回以降の選択肢として，このファイルの渡せる範囲の上限も「シート名や文字も渡す」に更新する",
-                    state="normal",
-                )
-            elif selected == "limited" and maximum == "full":
-                limit_check.configure(
-                    text="このファイルの渡せる範囲の上限を「シート名や文字を伏せる」に引き下げる（外したままなら上限「シート名や文字も渡す」を維持）",
-                    state="normal",
-                )
-            else:
-                if update_limit_var.get():
-                    update_limit_var.set(False)
-                limit_check.configure(
-                    text=f"管理上の渡せる範囲の上限は現在「{limit_label}」のまま維持します",
-                    state="disabled",
-                )
-        if grant_dur_combo is not None and auto_default_combo is not None:
+        banner_text.set(banner_text.get() + (" 結合した共有済みの値とシート名も含みます．" if reviewed_cells
+                                            else " 通常のセル値は含まれません．"))
+        if policy_sub_controls:
             allowing = auto_grant_var.get() == "allow"
-            summary = []
-            if update_limit_var.get():
-                summary.append("上限を" + perm._disclosure_label(selected) + "に変更")
-            if allowing:
-                summary.append(f"確認なしで取得 {auto_default_var.get()}・{grant_duration_var.get()}")
-            toggle.configure(text=("− " if policy_box.winfo_manager() else "＋ ") +
-                             "次回以降の設定" + ("　" + " / ".join(summary) if summary else ""))
-            grant_dur_combo.configure(state="readonly" if allowing else "disabled")
-            future_limit = selected if update_limit_var.get() else maximum
-            if not allowing:
-                auto_default_combo.configure(state="disabled")
-            elif future_limit != "full":
-                if auto_default_var.get() != perm.DISCLOSURE_LIMITED:
-                    auto_default_var.set(perm.DISCLOSURE_LIMITED)
-                auto_default_combo.configure(state="disabled")
+            toggle.configure(text=("− " if policy_box.winfo_manager() else "＋ ") + "次回からの自動承認")
+            if allowing and not policy_box.winfo_manager():
+                policy_summary_var.set(f"自動承認　{auto_default_var.get()}・{grant_duration_var.get()}")
+                if not policy_summary_label.winfo_manager():
+                    policy_summary_label.pack(anchor="w", pady=(2, 0))
             else:
-                auto_default_combo.configure(state="readonly")
+                policy_summary_var.set("")
+                if policy_summary_label.winfo_manager():
+                    policy_summary_label.pack_forget()
+            # The future auto range is the person's explicit choice above.
+            state = "normal" if allowing else "disabled"
+            for control in policy_sub_controls:
+                control.configure(state=state)
 
-    def on_choice_change(*_args):
-        if limit_check is not None:
-            # A one-time disclosure exception must not silently become a saved limit.
-            update_limit_var.set(False)
-        sync_ui()
-
-    choice.trace_add("write", on_choice_change)
-    update_limit_var.trace_add("write", sync_ui)
+    choice.trace_add("write", sync_ui)
     auto_grant_var.trace_add("write", sync_ui)
     grant_duration_var.trace_add("write", sync_ui)
     auto_default_var.trace_add("write", sync_ui)
@@ -202,9 +196,44 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
 
     result = None
 
+    def confirm_close(*, feedback_sent=False):
+        if getattr(shell, "committed", False):
+            return True
+        from spsheet_core import task_shell
+
+        feedback_texts = feedback.pending_texts()
+        items = structure_unsaved_items(
+            choice=choice.get(),
+            allow_manage=allow_manage,
+            auto_grant=auto_grant_var.get(),
+            feedback_texts=feedback_texts,
+            feedback_sent=feedback_sent,
+        )
+        consequence = ""
+        if feedback_sent:
+            consequence = (
+                "今回は取得せずに終了します．入力したAIへのメッセージは送信されます．"
+                if feedback_texts else "今回は取得せずに終了します．"
+            )
+        return task_shell.confirm_discard(root, items, title="入力を破棄", consequence=consequence)
+
     def finish(accepted=None):
         nonlocal result
-        if not (feedback.discard() if accepted is None else feedback.commit()):
+        if accepted is False:
+            if getattr(shell, "committed", False) or getattr(shell, "_cancelling", False):
+                return
+            shell._cancelling = True
+            try:
+                if not confirm_close(feedback_sent=True):
+                    return
+                if not feedback.commit():
+                    return
+                shell.mark_committed()
+                root.destroy()
+            finally:
+                shell._cancelling = False
+            return
+        if not feedback.commit():
             return
         if accepted == "reject":
             result = {"rejected": True}
@@ -212,27 +241,26 @@ def _choose_structure_disclosure(project, spreadsheet_id, maximum, *, auto_level
             selected = choice.get()
             grant = None
             auto_pref = None
-            update_limit = None
-            if allow_manage:
-                if update_limit_var.get() and selected != maximum:
-                    update_limit = selected
-                if auto_grant_var.get() == "allow":
-                    grant = ("許可", perm.expiry(grant_duration_var.get()))
-                    effective_limit = update_limit or maximum
-                    auto_pref = "full" if (effective_limit == "full" and auto_default_var.get() == perm.DISCLOSURE_FULL) else "limited"
+            if allow_manage and auto_grant_var.get() == "allow":
+                grant = ("許可", perm.expiry(grant_duration_var.get()))
+                auto_pref = "full" if auto_default_var.get() == perm.DISCLOSURE_FULL else "limited"
             result = {
                 "disclosure": selected,
-                "update_limit": update_limit,
                 "grant": grant,
                 "auto_disclosure": auto_pref,
                 "title": fetched_title,
             }
+        shell.mark_committed()
+        root.destroy()
+
+    def close_confirmed():
+        feedback.clear()
+        shell.mark_committed()
         root.destroy()
 
     review_frame.decisions(layout, on_decline=lambda: finish(False), on_reject=lambda: finish("reject"),
                            on_execute=lambda: finish(True), execute_label="取得する")
-    root.bind("<Escape>", lambda _e: finish())
-    root.protocol("WM_DELETE_WINDOW", finish)
+    shell.bind_window(close_confirmed, before_cancel=lambda: confirm_close(feedback_sent=False))
     try:
         shell.wait()
         return result

@@ -144,24 +144,32 @@ class OnDemandTest(OfflineProject):
             return metadata()
 
         self.writer.return_value.fetch_sheet_metadata.side_effect = pause
-        self.assertEqual(write.send(proposal), 1)
+        self.assertEqual(write.send(proposal).code, 1)
         self.writer.return_value.batch_update.assert_not_called()
         self.assertTrue(self.store.paused())
 
     def test_detail_reason_required(self):
-        for reason in (" ", "a\nb", "a" * 201):
-            with self.subTest(reason=reason), self.assertRaises(execution.Rejected):
-                execution.read_request("structure", self.request[2:] + ["--request-detail", reason])
+        with self.assertRaises(execution.Rejected):
+            execution.read_request("structure", self.request[2:] + ["--request-detail"])
+        for reason in (" ", "a\nb", "a" * 601):
+            with self.subTest(kind="structure", reason=reason), self.assertRaises(execution.Rejected):
+                execution.read_request("structure", self.request[2:] + ["--reason", reason])
+            with self.subTest(kind="gas", reason=reason), self.assertRaises(execution.Rejected):
+                execution.read_request("gas", ["--project", "demo", "--id", SID, "--reason", reason])
+        with self.assertRaises(execution.Rejected):
+            execution.read_request("gas", ["--project", "demo", "--id", SID, "--verify", "--reason", "照合理由"])
 
     def test_detail_request_confirms_once_without_grant(self):
-        from spsheet_auto.cli import attempt_notes
+        from spsheet_auto.dashboard_data import attempt_notes
         self.store.update(SID, {"structure": ("許可", 0)})
-        request = self.request + ["--request-detail", "比較文字列の確認"]
-        decision = dict(disclosure="full", update_limit=None, grant=None)
+        request = self.request + ["--request-detail", "--reason", "比較文字列の確認"]
+        decision = dict(disclosure="full", grant=None)
         with patch.object(execution, "_choose_structure_disclosure", return_value=decision) as choose, \
                 patch.object(execution.structure, "extract", return_value=("{}", 0)) as fetch:
             self.assertEqual(read.main(request), 0)
-            self.assertEqual(choose.call_args.kwargs["detail_reason"], request[-1])
+            self.assertEqual(choose.call_args.args, ("demo", SID))
+            self.assertEqual(choose.call_args.kwargs["reason"], request[-1])
+            self.assertTrue(choose.call_args.kwargs["detail_requested"])
             self.assertFalse(choose.call_args.kwargs["allow_manage"])
             self.assertEqual(fetch.call_args.args[1].disclosure, "full")
             attempt, encoded = self.store.db.execute("SELECT attempt_id,basis FROM publication_intents").fetchone()
@@ -171,7 +179,8 @@ class OnDemandTest(OfflineProject):
             self.assertTrue(basis["detail_requested"])
             self.assertNotIn(request[-1], json.dumps(basis, ensure_ascii=False))
             self.assertIn("渡す（人が確認", attempt_notes(self.store, attempt))
-            self.assertEqual(read.main(self.request), 0)
+            # A plain --reason without --request-detail keeps auto-approval behavior.
+            self.assertEqual(read.main(self.request + ["--reason", "通常の確認"]), 0)
             self.assertEqual(fetch.call_args.args[1].disclosure, "limited")
             automatic, = self.store.db.execute("SELECT attempt_id FROM publication_intents WHERE attempt_id<>?",
                                                 (attempt,)).fetchone()
@@ -184,9 +193,9 @@ class OnDemandTest(OfflineProject):
             self.assertEqual(fetch.call_count, 2)
 
     def test_detail_request_can_limit_full_auto_and_rechecks_revocation(self):
-        self.store.update(SID, {"structure": ("許可", 0)}, disclosure="full", auto_disclosure="full")
-        request = self.request + ["--request-detail", "比較条件の確認"]
-        decision = dict(disclosure="limited", update_limit=None, grant=None)
+        self.store.update(SID, {"structure": ("許可", 0)}, auto_disclosure="full")
+        request = self.request + ["--request-detail", "--reason", "比較条件の確認"]
+        decision = dict(disclosure="limited", grant=None)
         def revoke(*args, **kwargs):
             self.store.update(SID, {"structure": ("禁止", 0)})
             return dict(decision, disclosure="full")
@@ -204,14 +213,16 @@ class OnDemandTest(OfflineProject):
         from spsheet_core import outcome
 
         request = {"schema": outcome.SCHEMA, "request_ref": "R-" + "1" * 32,
-                   "payload": {"read": "structure", "args": self.request[2:] + ["--request-detail", "比較条件"]}}
+                   "payload": {"read": "structure",
+                               "args": self.request[2:] + ["--request-detail", "--reason", "比較条件"]}}
         with patch.object(access.time, "time", return_value=1000) as clock:
             self.store.update(SID, {"structure": ("許可", 1010)})
 
             def expire(*args, **kwargs):
-                self.assertEqual(kwargs["detail_reason"], "比較条件")
+                self.assertEqual(kwargs["reason"], "比較条件")
+                self.assertTrue(kwargs["detail_requested"])
                 clock.return_value = 1010
-                return dict(disclosure="full", update_limit=None, grant=None)
+                return dict(disclosure="full", grant=None)
 
             with patch.object(execution, "_choose_structure_disclosure", side_effect=expire) as choose:
                 code, wire = server.dispatch(request)
@@ -220,27 +231,37 @@ class OnDemandTest(OfflineProject):
             self.assertEqual(json.loads(wire)["reason"], "policy_changed")
             self.reader.assert_not_called()
 
+        # Verify --reason also passes through server.dispatch for GAS requests.
+        gas_request = {"schema": outcome.SCHEMA, "request_ref": "R-" + "2" * 32,
+                       "payload": {"read": "gas",
+                                   "args": ["--project", "demo", "--id", SID, "--reason", "通知条件を確認するため"]}}
+        with patch.object(execution.gas, "review", return_value=None) as gas_review:
+            code, _wire = server.dispatch(gas_request)
+        gas_review.assert_called_once()
+        self.assertEqual(gas_review.call_args.kwargs["reason"], "通知条件を確認するため")
+        self.assertNotEqual(code, 0)
+
     def test_revoke_structure_while_confirming(self):
         def deny(*_, **__):
             self.store.update(SID, {"structure": ("禁止", 0)})
-            return {"disclosure": "limited", "update_limit": None, "grant": None, "auto_disclosure": None, "title": ""}
+            return {"disclosure": "limited", "grant": None, "auto_disclosure": None, "title": ""}
 
         with patch.object(execution, "_choose_structure_disclosure", side_effect=deny):
             self.assertEqual(read.main(self.request), 1)
         self.reader.assert_not_called()
 
     def test_downgrade_during_fetch_discards_full_output(self):
-        self.store.update(SID, {"structure": ("許可", 0)}, disclosure="full", auto_disclosure="full")
+        self.store.update(SID, {"structure": ("許可", 0)}, auto_disclosure="full")
 
         def downgrade(_client, args, _reviewed, *, titles):
             self.assertEqual(args.disclosure, "full")
-            self.store.update(SID, {}, disclosure="limited")
+            self.store.update(SID, {}, auto_disclosure="limited")
             return "private-canary", 0
 
         with patch.object(execution.structure, "extract", side_effect=downgrade) as extract:
             self.assertEqual(read.main(self.request), 1)
             extract.assert_called_once()
-        self.assertEqual(self.store.disclosure(SID), "limited")
+        self.assertEqual(self.store.auto_disclosure(SID), "limited")
         self.assertEqual(self.store.history()[0][2], "取得中止")
         self.assertNotIn("private-canary", self.out.getvalue() + self.err.getvalue())
         self.assertFalse(list((self.project / "data").iterdir()))
@@ -258,6 +279,61 @@ class OnDemandTest(OfflineProject):
         with patch.object(execution, "_review_cells", side_effect=revoke):
             self.assertEqual(read.main(request), 1)
         self.assertNotIn("private.json", self.out.getvalue() + self.err.getvalue())
+
+    def test_manual_cell_review_offers_one_time_sheet_names_without_changing_settings(self):
+        # Manual review defaults to pseudonyms plus tab IDs and offers including the
+        # real tab names this time only; the stored settings never change either way.
+        request = ["request", "cells", "--project", "demo", "--id", SID, "--suggest", "Tab!A1"]
+        before = self.store.snapshot_policy(SID)
+        with patch.object(execution, "_review_cells",
+                          return_value={"ok": False, "status": "見送り"}) as review:
+            self.assertEqual(read.main(request), 1)
+        review.assert_called_once()
+        self.assertTrue(review.call_args.kwargs["sheet_name_choice"])
+        self.assertTrue(review.call_args.kwargs["mask_sheet_names"])
+        after = self.store.snapshot_policy(SID)
+        self.assertEqual(after.auto_preference, before.auto_preference)
+
+    def test_header_outside_registered_range_uses_manual_sheet_name_choice(self):
+        self.store.update(SID, {"header": ("許可", 0)}, headers=[(0, 1, 1, 2)])
+        props = {"title": "Tab", "sheetType": "GRID", "sheetId": 0, "gridProperties": {"rowCount": 1, "columnCount": 3}}
+        self.reader.return_value.http_client.fetch_sheet_metadata.return_value = {
+            "spreadsheetId": SID, "sheets": [{"properties": props}]}
+        with patch.object(execution, "_review_cells",
+                          return_value={"ok": False, "status": "見送り"}) as review:
+            self.assertEqual(read.main(
+                ["request", "header", "--project", "demo", "--id", SID, "--suggest", "Tab!C1"]), 1)
+        review.assert_called_once()
+        self.assertTrue(review.call_args.kwargs["sheet_name_choice"])
+        self.assertEqual(self.store.mode(SID, "header"), "許可")
+
+    def test_registered_header_auto_follows_structure_auto(self):
+        # The registered auto range shows the real tab name only when the
+        # structure grant is effectively allowed with the full auto range.
+        self.store.update(SID, {"header": ("許可", 0)}, headers=[(0, 1, 1, 2)])
+        request = ["request", "header", "--project", "demo", "--id", SID, "--suggest", "Tab!A1"]
+        props = {"title": "Tab", "sheetType": "GRID", "sheetId": 0, "gridProperties": {"rowCount": 1, "columnCount": 2}}
+        metadata = {"spreadsheetId": SID, "sheets": [{"properties": props}]}
+        values = {"spreadsheetId": SID, "sheets": [{"properties": props, "data": [{"rowData": [
+            {"values": [{"userEnteredValue": {"stringValue": "synthetic-heading"}}]}]}]}]}
+        fetch = self.reader.return_value.http_client.fetch_sheet_metadata
+        fetch.side_effect = [metadata, values] * 3
+        output = self.project / "shared"
+        output.mkdir()
+        seen = set()
+        for structure, auto, real in ((("許可", 0), "full", True),
+                                      (("許可", 0), "limited", False),
+                                      (("確認", 0), "full", False)):
+            self.store.update(SID, {"structure": structure}, auto_disclosure=auto)
+            self.assertEqual(read.main(request), 0)
+            saved, = [p for p in output.glob("*.json") if p.name not in seen]
+            seen.add(saved.name)
+            cell, = json.loads(saved.read_text(encoding="utf-8"))["cells"]
+            self.assertEqual(cell["sheet_id"], 0)
+            if real:
+                self.assertEqual(cell["sheet"], "Tab")
+            else:
+                self.assertNotIn('"Tab"', saved.read_text(encoding="utf-8"))
 
     def test_search_only_request_publishes_only_the_confirmed_cells(self):
         command = ["request", "cells", "--project", "demo", "--id", SID,
@@ -323,26 +399,38 @@ class OnDemandTest(OfflineProject):
         self.assertEqual(self.store.history()[0][2], "見送り")
         self.assertFalse(list((self.project / "shared").glob("*")))
 
-    def test_limited_read_never_locks_out_full_disclosure(self):
-        # Only an explicit update changes the ceiling, not a narrower one-time read.
+    def test_structure_choice_never_changes_stored_settings(self):
+        # A one-time choice, limited or full, changes neither the stored auto
+        # preference nor the mode. Only an explicit future grant does.
         def extract(_client, args, _reviewed, *, titles):
             self.assertEqual(args.disclosure, requested)
             titles[SID] = "合成ブック"
             return "{}", 0
 
-        for requested, update, ceiling in (
-            ("limited", None, "limited"), ("full", "full", "full"),
-            ("limited", None, "full"), ("full", None, "full"),
-        ):
-            decision = dict(disclosure=requested, update_limit=update, grant=None,
-                            auto_disclosure=None, title="合成ブック" if update else "")
-            with self.subTest(requested=requested, update=update), \
+        for requested in ("limited", "full"):
+            decision = dict(disclosure=requested, grant=None, auto_disclosure=None, title="合成ブック")
+            before = self.store.snapshot_policy(SID).auto_preference
+            with self.subTest(requested=requested), \
                     patch.object(execution, "_choose_structure_disclosure", return_value=decision), \
                     patch.object(execution.structure, "extract", side_effect=extract) as fetch:
                 self.assertEqual(read.main(self.request), 0)
                 fetch.assert_called_once()
-                self.assertEqual(self.store.disclosure(SID), ceiling)
+                self.assertEqual(self.store.snapshot_policy(SID).auto_preference, before)
+                self.assertEqual(self.store.mode(SID, "structure"), "確認")
                 self.assertEqual(self.store.book_title(SID), "合成ブック")
+
+    def test_explicit_future_auto_full_is_effective_on_the_next_read(self):
+        decision = dict(disclosure="limited", grant=("許可", 0), auto_disclosure="full", title="")
+        with patch.object(execution, "_choose_structure_disclosure", return_value=decision), \
+                patch.object(execution.structure, "extract", return_value=("{}", 0)):
+            self.assertEqual(read.main(self.request), 0)
+        self.assertEqual(self.store.mode(SID, "structure"), "許可")
+        effective = self.store.auto_disclosure(SID)
+        self.assertEqual(effective, "full")
+        self.assertEqual(self.store.snapshot_policy(SID).auto, "full")
+        with patch.object(execution.structure, "extract", return_value=("{}", 0)) as fetch:
+            self.assertEqual(read.main(self.request), 0)
+            self.assertEqual(fetch.call_args.args[1].disclosure, effective)
 
     def test_rejected_structure_read_blocks_the_ai_until_released(self):
         with patch.object(execution, "_choose_structure_disclosure", return_value={"rejected": True}), \
@@ -356,50 +444,74 @@ class OnDemandTest(OfflineProject):
         again.assert_not_called()
         self.assertTrue(self.store.read_vetoed(SID, "structure"))
 
-    def test_structure_dialog_distinguishes_this_read_ceiling_and_future_grant(self):
+    def test_structure_dialog_separates_this_read_and_future_grant(self):
+        import tkinter as tk
         from tkinter import ttk
+        from spsheet_core import permissions as perm
         tk_root().destroy()
 
-        def drive(root):
-            root.update()
-            radios = {w.cget("value"): w for w in widgets(root) if isinstance(w, ttk.Radiobutton)}
-            self.assertIn("limited", radios)
-            radios["full"].invoke()
-            root.update()
-            limit = next(w for w in widgets(root) if isinstance(w, ttk.Checkbutton))
-            self.assertFalse(limit.instate(["selected"]))
-            if save_limit:
-                limit.invoke()
-            if grant:
-                radios["allow"].invoke()
-                root.update()
-            if not (save_limit or grant) and os.environ.get("SPSHEET_CAPTURE_TK") == "1" and os.name == "nt":
-                from tk_screenshot import capture_tk_window
-                radios["limited"].invoke()
-                root.title("spsheet-test-structure-review")
-                capture_tk_window(root, "structure-review.png")
-                radios["full"].invoke()
-            next(w for w in widgets(root) if isinstance(w, ttk.Button) and w.cget("text") == "取得する").invoke()
+        for name, kwargs, grant_auto in (
+            ("plain", dict(allow_manage=True), None),
+            ("reason", dict(allow_manage=True, reason="数式の構造を確認するため"), None),
+            ("grant", dict(allow_manage=True), "full"),
+            ("detail", dict(allow_manage=False, reason="あ" * 200, detail_requested=True), None),
+        ):
+            with self.subTest(name=name):
+                def drive(root):
+                    root.update()
+                    radios = {w.cget("value"): w for w in widgets(root) if isinstance(w, ttk.Radiobutton)}
+                    # The default stays on the masked side, whatever was stored before.
+                    self.assertTrue(radios["limited"].instate(["selected"]))
+                    self.assertFalse([w for w in widgets(root) if isinstance(w, ttk.Checkbutton)])
+                    self.assertFalse([w.cget("text") for w in widgets(root)
+                                      if isinstance(w, ttk.Label) and "上限" in w.cget("text")])
+                    if name == "detail":
+                        # A one-time detail request offers no future setting, and the long
+                        # reason stays within three lines with the full text one toggle away.
+                        self.assertNotIn("allow", radios)
+                        reason, = [w for w in widgets(root) if isinstance(w, tk.Text)]
+                        self.assertEqual(reason.cget("height"), 3)
+                        self.assertEqual(reason.get("1.0", "end-1c"), "あ" * 200)
+                        self.assertTrue(any(isinstance(w, ttk.Button) and w.cget("text") == "全文を表示"
+                                            for w in widgets(root)))
+                    else:
+                        self.assertIn("allow", radios)
+                        if name == "reason":
+                            reason, = [w for w in widgets(root) if isinstance(w, tk.Text)]
+                            self.assertEqual(reason.get("1.0", "end-1c"), "数式の構造を確認するため")
+                        else:
+                            self.assertFalse([w for w in widgets(root) if isinstance(w, tk.Text)])
+                    radios["full"].invoke()
+                    root.update()
+                    if grant_auto:
+                        radios["allow"].invoke()
+                        root.update()
+                        radios[perm.DISCLOSURE_FULL].invoke()
+                        root.update()
+                    if name == "plain" and os.environ.get("SPSHEET_CAPTURE_TK") == "1" and os.name == "nt":
+                        from tk_screenshot import capture_tk_window
+                        radios["limited"].invoke()
+                        root.title("spsheet-test-structure-review")
+                        capture_tk_window(root, "structure-review.png")
+                        radios["full"].invoke()
+                    next(w for w in widgets(root) if isinstance(w, ttk.Button) and w.cget("text") == "取得する").invoke()
 
-        for save_limit, grant in ((False, False), (True, False), (False, True)):
-            with self.subTest(save_limit=save_limit, grant=grant):
                 decision = run_with_driver(drive, lambda: execution._choose_structure_disclosure(
-                    "demo", SID, "limited", title="合成台帳", allow_manage=True, auto_fetch_title=False))
+                    "demo", SID, title="合成台帳", auto_fetch_title=False, **kwargs))
                 self.assertEqual(decision["disclosure"], "full")
-                self.assertEqual(decision["update_limit"], "full" if save_limit else None)
-                if grant:
+                if grant_auto:
                     self.assertEqual(decision["grant"][0], "許可")
-                    self.assertEqual(decision["auto_disclosure"], "limited")
+                    self.assertEqual(decision["auto_disclosure"], "full")
                 else:
                     self.assertIsNone(decision["grant"])
+                    self.assertIsNone(decision["auto_disclosure"])
 
-    def test_concurrent_downgrade_aborts_even_when_started_with_stored_full(self):
-        self.store.update(SID, {}, disclosure="full")
+    def test_concurrent_policy_change_aborts_a_confirmed_full_read(self):
+        self.store.update(SID, {}, auto_disclosure="full")
 
         def downgrade_during_confirm(*_args, **_kwargs):
-            self.store.update(SID, {}, disclosure="limited")
-            return {"disclosure": "full", "update_limit": None, "grant": None,
-                    "auto_disclosure": None, "title": ""}
+            self.store.update(SID, {}, auto_disclosure="limited")
+            return {"disclosure": "full", "grant": None, "auto_disclosure": None, "title": ""}
 
         with patch.object(execution, "_choose_structure_disclosure", side_effect=downgrade_during_confirm), \
                 patch.object(execution.structure, "extract", return_value=("{}", 0)) as extract:
@@ -408,12 +520,13 @@ class OnDemandTest(OfflineProject):
         self.assertEqual(list((self.project / "data").iterdir()), [])
 
     def test_deferred_auto_grant_is_not_saved_when_structure_fetch_fails(self):
-        decision = dict(disclosure="limited", update_limit=None, grant=("許可", 0),
-                        auto_disclosure="limited", title="")
+        decision = dict(disclosure="limited", grant=("許可", 0), auto_disclosure="full", title="")
         with patch.object(execution, "_choose_structure_disclosure", return_value=decision), \
                 patch.object(execution.structure, "extract", side_effect=RuntimeError("synthetic-api-error")):
             self.assertEqual(read.main(self.request), 1)
         self.assertEqual(self.store.mode(SID, "structure"), "確認")
+        self.assertEqual(self.store.auto_disclosure(SID), "limited")
+        self.assertEqual(self.store.snapshot_policy(SID).auto, "limited")
 
     def test_log_failure_after_save_withholds_success(self):
         self.store.update(SID, {"structure": ("許可", 0)})

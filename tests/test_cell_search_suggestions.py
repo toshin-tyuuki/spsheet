@@ -1,15 +1,32 @@
 """Search suggestions on the cell review screen: confirmation, progress, cancel, no early selection."""
+from pathlib import Path
 import threading
 import unittest
 from unittest import mock
 
-from spsheet_get import cell_search, review_cells as rc
+from spsheet_get import cell_search, review_cells, review_cells_logic as rcl
+from spsheet_get.cell_args import SearchSuggestion, Suggestion
 from spsheet_get.cell_search_panel import SearchRun, normalize_search_suggestions, result_keys_for, result_ranges
-from spsheet_get.review_cells import CellRange, CellReview, SearchSuggestion, SheetInfo
-from tk_support import pump, tk_root
+from spsheet_get.cell_selection import CellRange, SheetInfo, parse_range, split_cell
+from spsheet_get.review_cells import CellReview
+from tk_support import pump, tk_root, widgets
 
 SID = "abcdefghijklmnopqrstuvwxyz0123456789ABCD"
 SHEETS = (SheetInfo("名簿", 100, 26, id=7), SheetInfo("評価", 30, 5, id=8))
+
+
+def clipped_full_rows(app) -> int:
+    """Fully visible grid rows: ancestor-clipped body height less its 2px
+    frame, floored by cell height (grid.window() counts partial rows)."""
+    body = app.grid.body
+    top, bottom = body.winfo_rooty(), body.winfo_rooty() + body.winfo_height()
+    ancestor = body.master
+    while ancestor is not None:
+        if ancestor.winfo_height() > 1:
+            top = max(top, ancestor.winfo_rooty())
+            bottom = min(bottom, ancestor.winfo_rooty() + ancestor.winfo_height())
+        ancestor = getattr(ancestor, "master", None)
+    return max(0, (max(0, bottom - top) - 2) // app.grid.cell_h)
 
 
 def item(area, query="対象行", mode="完全一致", result_columns=(2, 3)):
@@ -31,6 +48,7 @@ class NormalizeTest(unittest.TestCase):
             item(CellRange("名簿", 2, 1, 4, 1), mode="あいまい"),
             item(CellRange("名簿", 2, 1, 4, 1), query=""),
             item(CellRange("名簿", 2, 1, 4, 1), query="x" * 201),
+            item(CellRange("名簿", 2, 1, 4, 1), mode="正規表現", query="("),
             item(CellRange("名簿", 2, 1, 4, 1), result_columns=(0,)),
             item(CellRange("名簿", 2, 1, 4, 1), result_columns=(True,)),
             item(CellRange("名簿", 2, 1, 4, 1), result_columns=tuple(range(1, 28))),
@@ -96,10 +114,10 @@ class SearchRunTest(unittest.TestCase):
         self.assertEqual(run.matches, {})
 
     def test_resolve_suggestion_keeps_search_out_of_ranges(self):
-        suggestion = rc.Suggestion(
-            ranges=(rc.parse_range("'評価'!A1:B2"),),
+        suggestion = Suggestion(
+            ranges=(parse_range("'評価'!A1:B2"),),
             search_suggestions=(item(CellRange("", 2, 1, 4, 1, sheet_id=7)),))
-        resolved = rc.resolve_suggestion(suggestion, list(SHEETS))
+        resolved = rcl.resolve_suggestion(suggestion, list(SHEETS))
         self.assertEqual([area.sheet for area in resolved.ranges], ["評価"])
         self.assertEqual(resolved.search_suggestions[0].area.sheet, "名簿")
 
@@ -113,7 +131,7 @@ def fake_client(sheets, log):
                                                "gridProperties": {"rowCount": s.rows, "columnCount": s.cols}}}
                                for s in sheets]}
         sheet_part, cells_part = params["ranges"].rsplit("!", 1)
-        first, last = (rc.split_cell(part.strip("$")) for part in cells_part.split(":"))
+        first, last = (split_cell(part.strip("$")) for part in cells_part.split(":"))
         requested = CellRange(sheet_part.strip("'").replace("''", "'"), first[0], first[1], last[0], last[1])
         rows = []
         for r in range(requested.first_row, requested.last_row + 1):
@@ -215,11 +233,11 @@ class SearchSuggestionScreenTest(unittest.TestCase):
         self.worker = QueueWorker()
         self.sheets = list(SHEETS)
 
-    def make_app(self, items, suggestion=None):
+    def make_app(self, items, suggestion=None, share=False):
         if suggestion is None:
-            suggestion = rc.Suggestion(search_suggestions=tuple(items))
+            suggestion = Suggestion(search_suggestions=tuple(items))
         self.app = CellReview(self.root, client_factory=lambda: fake_client(self.sheets, self.log),
-                              worker=self.worker, suggestion=suggestion)
+                              worker=self.worker, suggestion=suggestion, share=share)
         return self.app
 
     def drain(self):
@@ -390,7 +408,7 @@ class SearchSuggestionScreenTest(unittest.TestCase):
         self.make_app([self.search_item(result_columns=(2,))])
         self.load_book()
         app = self.app
-        with mock.patch.object(rc, "fetch_candidates", side_effect=RuntimeError("合成失敗")):
+        with mock.patch.object(review_cells, "fetch_candidates", side_effect=RuntimeError("合成失敗")):
             app.start_search_suggestion(0)
             self.drain()
         run = app._search_runs[0]
@@ -422,14 +440,146 @@ class SearchSuggestionScreenTest(unittest.TestCase):
         self.assertEqual(app._search_editors[11]["query"].get(), "条件11")
         self.assertEqual(app._search_active, 11)
 
+    def test_search_window_keeps_grid_visible_and_reopens_with_state(self):
+        item = self.search_item(result_columns=(2,))
+        self.make_app(None, suggestion=Suggestion(
+            SID, (parse_range("'名簿'!A1:B2"),), search_suggestions=(item,)))
+        self.load_book()
+        app = self.app
+        self.assertIsNotNone(app._search_window)
+        self.assertLess(app.search_proposal.winfo_height(), 60)        # launcher only, not the old 280px panel
+        for width, height, minimum_rows in ((1280, 820, 5), (1024, 650, 3), (730, 550, 3)):
+            self.root.geometry(f"{width}x{height}")
+            pump(self.root, 4)
+            self.assertGreaterEqual(clipped_full_rows(app), minimum_rows,
+                                    f"{width}x{height}")
+            start = app._search_buttons["start"]
+            self.assertTrue(start.winfo_viewable())
+            self.assertGreaterEqual(start.winfo_width(), start.winfo_reqwidth() - 2)
+
+        with mock.patch.object(cell_search, "search_batches", row_batches()):
+            app.start_search_suggestion(0)
+            self.drain()
+        self.assertEqual(app._search_results.size(), 2)
+        app._close_search_window()
+        pump(self.root, 2)
+        self.assertIsNone(app._search_window)
+        self.assertTrue(app._search_launch_button.winfo_viewable())
+        app.open_search_window()
+        pump(self.root, 3)
+        self.assertIsNotNone(app._search_window)
+        self.assertEqual(app._search_results.size(), 2)                # results survive a re-open
+        self.assertGreaterEqual(app._search_buttons["start"].winfo_width(),
+                                app._search_buttons["start"].winfo_reqwidth() - 2)
+
+        app._search_editors[0]["query"].set("対象行x")                  # editing invalidates the old results
+        pump(self.root, 2)
+        self.assertTrue(app._search_buttons["add_all"].instate(["disabled"]))
+        app.add_search_result_columns(0)
+        self.drain()
+        self.assertEqual(self.selected_keys(), set())
+        app._search_editors[0]["query"].set("対象行")
+        pump(self.root, 2)
+        self.assertFalse(app._search_buttons["add_all"].instate(["disabled"]))
+        app.add_search_result_columns(0)
+        self.drain()
+        self.assertEqual(self.selected_keys(), {("名簿", 2, 2), ("名簿", 3, 2)})
+
+    def test_search_proposal_does_not_follow_another_book_with_same_tab(self):
+        sid_b = "B" * 40
+        proposal = item(CellRange("", 2, 1, 4, 1, sheet_id=7), result_columns=(2,))
+        self.make_app(None, suggestion=Suggestion(SID, search_suggestions=(proposal,)))
+        self.load_book()
+        app = self.app
+        self.assertEqual(app.store.spreadsheet_id, SID)
+        self.assertTrue(app._search_views[0].valid)
+        self.assertIsNotNone(app._search_window)
+
+        # Another book whose tab has the same name and sheet_id 7: the old
+        # proposal must not resolve, launch, run or add columns there.
+        app.id_text.set(sid_b)
+        app.on_id_submit()
+        self.drain()
+        self.assertEqual(app.store.spreadsheet_id, sid_b)
+        self.assertEqual(app._search_views, ())
+        self.assertIsNone(app._search_window)
+        self.assertIsNone(app._search_launch_button)
+        self.assertEqual(app._search_runs, {})
+        self.assertEqual(app._search_result_selection, {})
+        self.assertEqual(app._search_editors, {})
+        self.assertEqual(app.grid.matches, set())
+        fetched = len(self.log)
+        app.start_search_suggestion(0)                    # direct calls, too
+        app.add_search_result_columns(0)
+        app.add_selected_search_result_columns(0)
+        self.drain()
+        self.assertEqual(len(self.log), fetched)
+        self.assertEqual(self.worker.jobs, [])
+        self.assertEqual(app.store.count, 0)
+
+        # Back in the suggested book the proposal re-displays and works.
+        app.id_text.set(SID)
+        app.on_id_submit()
+        self.drain()
+        self.assertTrue(app._search_views[0].valid)
+        self.assertIsNotNone(app._search_launch_button)
+        self.assertTrue(app._search_launch_button.winfo_viewable())
+        with mock.patch.object(cell_search, "search_batches", row_batches()):
+            app.start_search_suggestion(0)
+            self.drain()
+        self.assertTrue(app._search_runs[0].is_complete)
+        app.add_search_result_columns(0)
+        self.drain()
+        self.assertEqual(self.selected_keys(), {("名簿", 2, 2), ("名簿", 3, 2)})
+        app._close_search_window()                        # same-book re-display
+        pump(self.root, 2)
+        self.assertIsNone(app._search_window)
+        app.open_search_window()
+        pump(self.root, 3)
+        self.assertIsNotNone(app._search_window)
+        self.assertEqual(app._search_results.size(), 2)
+
+    def test_share_window_keeps_two_full_grid_rows_and_search_window_fits_640(self):
+        proposal = item(CellRange("", 2, 1, 4, 1, sheet_id=7), result_columns=(2, 3))
+        suggestion = Suggestion(
+            SID, (CellRange("名簿", 2, 1, 4, 1),), "理由を確認します．" * 8,
+            project=Path("projects/合成案件"), search_suggestions=(proposal,))
+        self.make_app(None, suggestion=suggestion, share=True)
+        self.load_book()
+        app = self.app
+        app.review_feedback.set_visible(True)              # AI message expanded
+        app.status.set("長い通知です．同一の文を繰り返します．" * 12)
+        pump(self.root, 4)
+        for width, height in ((730, 550), (820, 550), (1024, 650)):
+            self.root.geometry(f"{width}x{height}")
+            pump(self.root, 6)
+            self.assertGreaterEqual(clipped_full_rows(app), 2, f"{width}x{height}")
+            self.assertIn("合成案件", app._compact_id_var.get())
+            self.assertTrue(app._compact_id_label.winfo_viewable())
+        window = app._search_window
+        self.assertIsNotNone(window)
+        window.geometry("640x420")
+        pump(self.root, 4)
+        self.assertGreaterEqual(window.winfo_width(), 630)
+        self.assertGreaterEqual(window.winfo_height(), 410)
+        editors = [w for w in widgets(window) if w.__class__.__name__ in ("Entry", "Combobox", "Radiobutton")]
+        self.assertGreaterEqual(len(editors), 6)
+        for control in editors + list(app._search_buttons.values()):
+            self.assertTrue(control.winfo_viewable())
+            self.assertGreaterEqual(control.winfo_width(), control.winfo_reqwidth() - 2)
+            self.assertGreaterEqual(control.winfo_rootx(), window.winfo_rootx())
+            self.assertLessEqual(control.winfo_rootx() + control.winfo_width(),
+                                 window.winfo_rootx() + window.winfo_width() + 2)
+        self.assertEqual(app._search_editors[0]["columns"].get(), "B,C")
+
     def test_suggestion_attribute_is_passed_through_the_constructor(self):
-        suggestion = rc.Suggestion(SID, search_suggestions=(self.search_item(),))
+        suggestion = Suggestion(SID, search_suggestions=(self.search_item(),))
         self.make_app(None, suggestion=suggestion)
         self.drain()
         self.assertEqual(self.app.store.spreadsheet_id, SID)
         self.assertTrue(self.app._search_views[0].valid)
         self.assertEqual(self.app.active_suggestion().ranges, ())
-        self.assertNotIn("A2:A4", rc.outcome_report(suggestion, [], 0))
+        self.assertNotIn("A2:A4", rcl.outcome_report(suggestion, [], 0))
 
 
 if __name__ == "__main__":

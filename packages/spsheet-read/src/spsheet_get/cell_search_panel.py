@@ -11,10 +11,8 @@ from dataclasses import dataclass, replace
 
 from spsheet_core import column as column_label
 
-from .cell_args import MAX_SEARCH_COLUMNS, MAX_SEARCH_ROWS, SEARCH_MODES, SearchSuggestion
-from .cell_selection import MAX_COLUMN, Candidate, CellRange, resolve_range
-
-MAX_QUERY_CHARS = 200
+from .cell_args import MAX_SEARCH_ROWS, SearchSuggestion, validate_search_suggestion
+from .cell_selection import Candidate, CellRange, resolve_range
 
 
 @dataclass(frozen=True)
@@ -62,23 +60,23 @@ def normalize_search_suggestions(items, sheets=()) -> tuple[SearchSuggestionView
     views = []
     for suggestion in items or ():
         area = suggestion.area
+        kind = validate_search_suggestion(area, suggestion.mode, suggestion.query, suggestion.result_columns)
         error = None
-        if not isinstance(area, CellRange) or area.first_col != area.last_col:
-            error = "検索範囲は1列で指定してください．"
-        elif area.last_row > MAX_SEARCH_ROWS:
-            error = f"検索範囲は{MAX_SEARCH_ROWS:,}行以内で指定してください．"
-        elif suggestion.mode not in SEARCH_MODES:
+        if kind == "area":
+            error = (f"検索範囲は{MAX_SEARCH_ROWS:,}行以内で指定してください．"
+                     if isinstance(area, CellRange) and area.first_col == area.last_col
+                     else "検索範囲は1列で指定してください．")
+        elif kind == "mode":
             error = "検索条件の種別を確認してください．"
-        elif not isinstance(suggestion.query, str) or not 1 <= len(suggestion.query) <= MAX_QUERY_CHARS \
-                or not suggestion.query.isprintable():
+        elif kind == "query":
             error = "検索語を確認してください．"
+        elif kind == "regex":
+            error = "検索語の正規表現を確認してください．"
+        elif kind == "columns":
+            error = "追加する列を確認してください．"
         columns = suggestion.result_columns
         if error is None:
-            if (not isinstance(columns, tuple) or len(columns) > MAX_SEARCH_COLUMNS
-                    or any(type(col) is not int or not 1 <= col <= MAX_COLUMN for col in columns)):
-                error = "追加する列を確認してください．"
-            else:
-                columns = tuple(dict.fromkeys(columns))
+            columns = tuple(dict.fromkeys(columns))
         resolved = suggestion
         if error is None:
             found = resolve_range(area, sheets) if sheets else None
