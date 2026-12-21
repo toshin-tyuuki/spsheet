@@ -251,6 +251,50 @@ class HistoryMigrationTest(unittest.TestCase):
                 self.assertEqual(path.read_bytes(), before)
                 self.assertEqual(list(folder.glob("backup-*")), [])
 
+    def test_v6_v7_v8_core_column_drift_stops_without_changes(self):
+        # The v6/v7/v8 paths advance the version without rebuilding, so a
+        # core table whose columns drifted from the current template must
+        # stop the migration untouched, at the same level as v5.
+        for version in (6, 7, 8):
+            with self.subTest(version=version):
+                folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+                path = folder / "history.sqlite"
+                _legacy_v7(path)
+                _sql(path, f"""
+                    PRAGMA user_version={version};
+                    DROP TABLE books;
+                    CREATE TABLE books (book TEXT PRIMARY KEY);
+                """)
+                before = path.read_bytes()
+                with self.assertRaises(ValueError):
+                    migration.migrate(folder)
+                self.assertEqual(path.read_bytes(), before)
+                self.assertEqual(list(folder.glob("backup-*")), [])
+
+    def test_disclosure_materialization_bumps_only_changed_books(self):
+        # Materializing the legacy effective disclosure pref bumps the book
+        # policy revision only where the stored pref actually changes: the
+        # book pinned at limited by its ceiling (full -> limited) and a
+        # ceiling-only book gaining a limited row change; books whose pref
+        # already equals the effective value keep their revision.
+        _legacy_v7(self.path)
+        _sql(self.path, """
+            INSERT INTO policy_rev VALUES('book-inconsistent',5);
+            INSERT INTO policy_rev VALUES('book-full',3);
+            INSERT INTO disclosures VALUES('book-ceiling-only','full');
+        """)
+        migration.migrate(self.folder)
+        with closing(sqlite3.connect(self.path)) as db:
+            revs = dict(db.execute("SELECT book,rev FROM policy_rev"))
+            prefs = dict(db.execute("SELECT book,auto_level FROM disclosure_prefs"))
+        self.assertEqual(revs.get("book-inconsistent"), 6)
+        self.assertEqual(revs.get("book-full"), 3)
+        self.assertNotIn("book-independent", revs)
+        self.assertNotIn("book-limited-auto", revs)
+        self.assertEqual(revs.get("book-ceiling-only"), 1)
+        self.assertEqual(prefs["book-ceiling-only"], "limited")
+        self.assertEqual(prefs["book-inconsistent"], "limited")
+
     def test_unresolved_v2_append_stops_without_changes(self):
         _legacy_v7(self.path)
         key = "append:v2:" + "a" * 64
@@ -511,6 +555,15 @@ class ReleasesMigrationTest(unittest.TestCase):
         self.assertEqual(state["keys"], {identity: b"k" * 32})
         self.assertEqual((self.project / ".spsheet-project-id").read_text(encoding="ascii").strip(),
                          identity)
+
+    def test_created_marker_is_written_synced(self):
+        (self.project / ".spsheet-project-id").unlink()
+        with patch.object(migration.projects, "write_synced",
+                          wraps=migration.projects.write_synced) as synced:
+            migration.migrate(self.folder)
+        self.assertTrue(synced.called)
+        identity = (self.project / ".spsheet-project-id").read_text(encoding="ascii").strip()
+        self.assertEqual(self._releases()["keys"], {identity: b"k" * 32})
 
     def test_key_conflict_stops_both_databases(self):
         with closing(sqlite3.connect(self.releases)) as db:
@@ -789,6 +842,17 @@ class GasPlacementMigrationTest(unittest.TestCase):
         with closing(sqlite3.connect(self.path)) as db:
             return db.execute("SELECT project_id FROM publication_intents").fetchone()[0]
 
+    def test_multiple_generations_keep_one_active_release(self):
+        previous = "rel-" + "d" * 32
+        _sql(self.releases, "INSERT INTO gas_release_generations VALUES(?,?,?,?,?,?)",
+             self.old_id, self.label, previous, self.shared_path.replace(self.release_id, previous),
+             "b" * 64, "PUBLISHED")
+        migration.migrate(self.folder)
+        state = self._state()
+        self.assertEqual([row[:3] for row in state["gas_release_generations"]],
+                         [(self.identity, self.label, rid) for rid in (previous, self.release_id)])
+        self.assertEqual(state["gas_active_releases"], [(self.identity, self.label, self.release_id)])
+
     def test_old_placement_moves_and_records_are_rekeyed(self):
         migration.migrate(self.folder)
         self.assertFalse(self.old_root.exists())
@@ -889,6 +953,20 @@ class GasPlacementMigrationTest(unittest.TestCase):
         self.assertEqual(
             (self.folder / "sources" / identity / "bound-folder" / "gas" / "Code.gs")
             .read_text(encoding="utf-8"), "synthetic original\n")
+
+    def test_old_placement_spreadsheet_mismatch_stops_without_changes(self):
+        # The bound folder still sits under the old placement root, so the
+        # spreadsheet.json mismatch check must find it there (a rooted
+        # remainder path must not discard the placement root).
+        (self.drop / "spreadsheet.json").write_text(
+            json.dumps({"spreadsheet_id": "differentBookForMigrationTest000000002",
+                        "title": "synthetic"}), encoding="utf-8")
+        before = self.releases.read_bytes()
+        with self.assertRaises(ValueError):
+            migration.migrate(self.folder)
+        self.assertEqual(self.releases.read_bytes(), before)
+        self.assertTrue(self.old_root.is_dir())
+        self.assertFalse(self.new_root.exists())
 
     def test_destination_collision_stops_without_changes(self):
         self.new_root.mkdir(parents=True)

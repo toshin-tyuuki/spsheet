@@ -31,7 +31,7 @@ import sqlite3
 import sys
 import tempfile
 
-from spsheet_core import access
+from spsheet_core import access, projects
 
 POST_V5_TABLES = frozenset({"write_vetoes", "write_veto_members", "write_veto_labels",
                             "write_attempt_pre_values", "attempt_proposals",
@@ -92,9 +92,18 @@ _REQUIRED_TABLES = {
 }
 
 
-def validate_v6_v7(db, version):
+def validate_v6_v7(db, version, template=None):
     if not _REQUIRED_TABLES <= tables(db):
         raise ValueError("履歴DBのテーブル構成が異なります．")
+    if template is not None:
+        # These paths only advance the version (no rebuild), so the core
+        # tables must already match the current template column for column,
+        # at the same level validate_v5 checks. The v6/v7/v8 schemas in the
+        # git tags define these tables identically, so a legitimate
+        # database of any of those versions passes.
+        for name in sorted(_REQUIRED_TABLES):
+            if _columns(db, name) != _columns(template, name):
+                raise ValueError(f"{name} の列定義が異なります．")
     check(db)
     if db.execute("SELECT id FROM policy_global").fetchall() != [(1,)]:
         raise ValueError("許可設定の版を確認できません．")
@@ -263,6 +272,11 @@ def _apply_semantics(db, state=None):
         effective = "full" if prefs.get(book) == "full" and (
             ceilings.get(book, "limited") == "full" or book in independent) else "limited"
         db.execute("INSERT OR REPLACE INTO disclosure_prefs VALUES(?,?)", (book, effective))
+        if effective != prefs.get(book):
+            # The stored permission-relevant value actually changed (the
+            # normal update path bumps the revision on exactly this
+            # before/after difference); unchanged books keep their revision.
+            db.execute("INSERT INTO policy_rev VALUES(?,1) ON CONFLICT(book) DO UPDATE SET rev=rev+1", (book,))
     db.execute("DELETE FROM settings WHERE name GLOB 'auto_full_independent:*'")
     # The dedicated registered-range tab-name choice is gone: ranges now follow
     # the structure auto approval, so the stored rows are discarded (a range
@@ -592,7 +606,10 @@ def _plan_gas(db, present, plan, identity_for, sources_dir):
             raise ValueError("GAS原本の登録が配置フォルダの外を指しています．移行を止めます．")
         existing_root = new_root if os.path.lexists(new_root) else old_root
         if os.path.lexists(existing_root):
-            record = Path(new_path) if folded.startswith(new_base) else existing_root / Path(str(path)[len(old_base):])
+            # Strip the separator: joining a rooted remainder on Windows
+            # would discard existing_root and miss the bound folder.
+            tail = str(path)[len(old_base):].lstrip("\\/")
+            record = Path(new_path) if folded.startswith(new_base) else existing_root / tail
             meta = record / "spreadsheet.json"
             if meta.is_file() and not _is_link_path(meta):
                 try:
@@ -619,7 +636,7 @@ def _plan_gas(db, present, plan, identity_for, sources_dir):
         seen = {}
         for row in sources[name]:
             project = plan["gas_map"].get(row[0], row[0])
-            key = (project, row[1])
+            key = (project, row[1], row[2]) if name == "gas_release_generations" else (project, row[1])
             if key in seen and seen[key] != row:
                 raise ValueError("案件IDへ読み替えたGAS登録が衝突します．移行を止めます．")
             seen[key] = row
@@ -660,16 +677,16 @@ def _apply_releases(db, plan):
         with open(marker, "x", encoding="ascii", newline="\n") as out:
             # Record before writing: a failed write can still leave the file.
             plan.setdefault("created_markers", []).append((marker, identity))
-            out.write(identity + "\n")
+            projects.write_synced(out, identity + "\n")
     for legacy, identity in plan["key_moves"]:
         db.execute("UPDATE project_keys SET project=? WHERE project=?", (identity, legacy))
     for legacy in plan["drop_keys"]:
         db.execute("DELETE FROM project_keys WHERE project=?", (legacy,))
     if plan["has_index"]:
         for identity, (legacies, merged) in plan["index_merges"].items():
-            projects = (identity, *legacies)
-            marks = ",".join("?" for _ in projects)
-            db.execute(f"DELETE FROM name_index WHERE project IN ({marks})", projects)
+            keys = (identity, *legacies)
+            marks = ",".join("?" for _ in keys)
+            db.execute(f"DELETE FROM name_index WHERE project IN ({marks})", keys)
             for slot, entries in merged.items():
                 db.execute("INSERT OR REPLACE INTO name_index VALUES (?,?,?)",
                            (identity, slot, json.dumps(entries, ensure_ascii=False)))
@@ -721,7 +738,7 @@ def migrate(folder):
         if version == 5:
             validate_v5(db, template)
         else:
-            validate_v6_v7(db, version)
+            validate_v6_v7(db, version, template)
         already = _migrated(db)
         if not already:
             validate_semantics(db, version)
@@ -745,7 +762,7 @@ def migrate(folder):
                 if version == 5:
                     validate_v5(backup, template)
                 else:
-                    validate_v6_v7(backup, version)
+                    validate_v6_v7(backup, version, template)
                 if not already:
                     validate_semantics(backup, version)
                 backup.execute("PRAGMA query_only=ON")
