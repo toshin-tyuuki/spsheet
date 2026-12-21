@@ -1,6 +1,6 @@
 ---
 name: spsheet-access
-description: spsheet で許可されたスプレッドシートの構造・見出し・セル値・GASを取得，照合する．変更案の保存と，委任された送信も扱う．
+description: spsheet で許可されたスプレッドシートの構造・指定した行の値・セル値・GASを取得，照合する．変更案の保存と，委任された送信も扱う．
 ---
 
 # spsheet-access

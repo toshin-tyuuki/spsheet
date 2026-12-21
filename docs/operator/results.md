@@ -114,7 +114,7 @@
 |gas_patch_mismatch|GASの変更前の文字列が共有版にない・一意でない，または対象ファイルが合わない|
 |retry_available|同じ案に適用・候補出力のない履歴がある．以前の停止位置や，今回が再送されたことは意味しない|
 |already_submitted|同じ変更案を受付済み．以前の依頼を人が照合する|
-|cells_release_mismatch|共有セル・見出しの照合失敗．再共有せず人に記録の確認を依頼する|
+|cells_release_mismatch|共有セル・行範囲の値の照合失敗．再共有せず人に記録の確認を依頼する|
 |gas_release_missing / gas_release_acl / gas_receipt_missing / gas_history_unconfirmed / gas_release_mismatch|GAS照合の失敗．共有した版なし／アクセス制限を確認できない／共有記録なし／履歴未確定／内容不一致・共有元を特定できない|
 |protection / interrupted / local_io|保護状態を確認できず受付停止／中断／ローカル入出力の失敗|
 |selection_changed / observation_changed / payload_mismatch / approval_mismatch|選択／観測前提／送信内容／承認表示・注意事項の不一致．人の再確認が必要|
@@ -124,7 +124,7 @@
 ## 見送り・却下・申し送り
 
 - `skipped_cells` は共有を見送った提案セルの位置を示す．形式は `denied_cells` と同じである．見送りの理由や未共有の値を推測しない．
-- `denied_ops` は却下された変更を原案の1始まりの操作番号で示す．該当操作を再提案しない．`mixed` では `denied_ops` 以外の操作は見送りで，未送信である．
+- `denied_ops` は却下された変更を原案の1始まりの操作番号で示す．一緒に承認する単位の変更はまとめて却下され，含まれる操作番号がすべて入る．該当操作を再提案しない．`mixed` では `denied_ops` 以外の操作は見送りで，未送信である．
 - `feedback` は同じ `request_ref` の確認画面から返る任意の申し送りである．各要素の `target` は依頼全体なら0，個別なら原案の提案範囲・操作番号（1始まり）で，`text` が本文である．新たな開示・変更の承認には使わない．`feedback` の形式が不正な場合は結果に含めず，確定済みの結果を保持して `errors.log` に記録する．
 
 ## 受信プロセスを使う場合との関係

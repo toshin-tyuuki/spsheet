@@ -1,6 +1,6 @@
 ---
 name: spsheet-access
-description: spsheet で許可されたスプレッドシートの構造・見出し・セル値・GASを取得，照合する．変更案の保存と，委任された送信も扱う．
+description: spsheet で許可されたスプレッドシートの構造・指定した行の値・セル値・GASを取得，照合する．変更案の保存と，委任された送信も扱う．
 ---
 
 # 取得・照合・変更案の送信
@@ -14,8 +14,8 @@ description: spsheet で許可されたスプレッドシートの構造・見�
 | 目的 | コマンドと指定方法 |
 | --- | --- |
 | 全タブの数式・設定 | [`spsheet-read request structure`](../../../docs/operator/read.md) の直後にURLから抜き出したファイルIDを置く．`--id` は付けない |
-| 列の意味を特定 | [`spsheet-read request header`](../../../docs/operator/cells.md) に `--id` と `--suggest "sheet_id:42!A1:D1"`．各範囲は1行 |
-| 入力値や計算結果を確認 | [`spsheet-read request cells`](../../../docs/operator/cells.md#依頼のしかた) に `--id` と，`--suggest`（1範囲200セル以内，最大12件）または `--search-suggest`（単一列の範囲と結果列，最大12件）を指定する．目的と必要な理由を示す．検索提案の指定と例は[検索で一致する行の列を依頼する](../../../docs/operator/cells.md#検索で一致する行の列を依頼する)を参照する．人が選んだ値だけを使う |
+| 列の意味や指定した行の値を取得 | [`spsheet-read request header`](../../../docs/operator/cells.md) に `--id` と `--suggest "sheet_id:42!A1:D1"`．各範囲は1行．値が見出し行である必要はない |
+| 入力値や計算結果を確認 | [`spsheet-read request cells`](../../../docs/operator/cells.md#依頼のしかた) に `--id` と，`--suggest`（1範囲200セル以内，最大12件）または `--search-suggest`（単一列の範囲と結果列，最大12件）を，どちらか一方または併用して指定する．目的と必要な理由を示す．検索提案の指定と例は[検索で一致する行の列を依頼する](../../../docs/operator/cells.md#検索で一致する行の列を依頼する)を参照する．人が選んだ値だけを使う |
 | GASの共有・照合 | [spsheet-gas](../spsheet-gas/SKILL.md) に従い `spsheet-read request gas` を使う |
 | 保存した構造を検査・閲覧 | [`spsheet-read check` と `show`](../../../docs/operator/read.md#出力を読む) |
 | 依存関係の一覧を作る | [`spsheet-read dependencies`](../../../docs/operator/read.md#依存関係の一覧をまとめる) に，人が指定したPythonリポジトリ・共有済み構造JSON・照合済みGASのmanifestを明示する．Googleには接続せず，Pythonも実行しない．依存関係の一覧の提案はそのまま実行せず，対象と範囲を見直してから既存の `request` に進む |
@@ -28,7 +28,9 @@ description: spsheet で許可されたスプレッドシートの構造・見�
 - 構造で分かる範囲を先に調べる．今回の結果は `public_artifact_ref` で特定する．再開時は[読んでよい出力](../../../docs/operator/read.md#読んでよい出力)に従い，メモにある構造JSONはSHA-256と既定出力の判定を確かめる．
 - セル値は今回の結果，人が指定した共有済みファイル，同一案件・同一目的の続きでメモの `locator` と `sha256` が特定するファイルに限る．後二者は同じ種類の依頼に `--verify ファイル名` を付けて[照合](../../../docs/operator/cells.md#共有済みファイルを再び使う)し，`verified` と参照の一致を確認してから読む．GASの新規共有（`artifact_released`）は返された `public_artifact_ref` をそのまま使える．既存の共有を再利用・再開するときと変更案の作成前は `--verify` で照合する．
 - 案件内の構造は `data/`，共有セルは `shared/`，共有GASは `sources/` にある．`shared/` や原本を探さない．個人保存先と `reviewed/` は読まない．`--changes`，`-o`，`--save-as`，`--reviewed-cells`，`header`・`cells` の `--verify` はファイル名だけを渡す．
-- 数式の文字列などが伏せられているときは，対象と必要性を伝え，[今回だけシート名や文字も渡すよう依頼](../../../docs/operator/read.md#one-time-detail)する．継続許可の拡大は求めない．人が「シート名や文字を伏せる」を選んだらその範囲で進める．
+- 依頼理由（`--reason`）には「何を調べるのか」「どの情報が必要なのか」「その情報がなければ何を判断できないのか」を簡潔に書く（改行なしの600文字以内）．例：「月次合計の数式が返品を除外しているか確認するため，数式内の条件文字列を調べます．」チャットで画面の操作方法を逐一説明しなくてよい．
+- 数式の文字列などが伏せられているときは，対象と理由を伝え，[今回だけシート名や文字も共有するよう依頼](../../../docs/operator/read.md#one-time-detail)する（`--request-detail --reason "..."`）．自動承認する内容や継続許可の拡大は求めない．人が「シート名や文字を伏せる」を選んだらその範囲で進める．
+- セル共有のタブ名も，確認画面で人が今回だけ実名を含めるか決めるもので，値の仮名化や個人用の保存とは独立している．仮名とタブIDで特定できる場合は実名を求めない．登録した行範囲の自動取得でタブ名を渡すかは構造の自動承認に従う（構造が実効で「許可」かつ自動承認する内容が「渡す」のときだけ本名）．
 
 ## 追加で依頼するとき
 

@@ -6,7 +6,7 @@ AIに実装やテストを依頼するときは [spsheet-dev](../../.agents/skil
 
 ## 開発と検証
 
-ロックファイルに記録された依存関係を用意し，全テストと依存関係の監査を実行する．
+ロックファイルに記録された依存関係を用意し，全テストと依存関係の監査を実行する．全テストは[開発用の環境](#開発用の環境)に限って実行する．フックの試験（`tests/test_guard.py`）がリポジトリのフック設定を読むためである．通常の環境では，フックの設定を読まないテストファイルだけを個別に実行する．
 
 ```text
 uv sync --locked
@@ -15,24 +15,36 @@ uv audit --locked
 git diff --check
 ```
 
-テストは，何を読み・承認し・送信し・公開し・記録するかという契約，安全性，健全性に限る．画面の配置，ボタンの文言，クリック手順に依存するテストは新たに置かない．画面に関わる安全上の判断（既定の選択など）は関数に切り出して試験する．既存の画面テストは，変更で壊れた場合や対象の機能がなくなった場合に限って書き換えるか削除する．
-
-通常のテストは画面を開かず，GUIテストはスキップされる．Tkとデスクトップ環境でGUIテストを実行するときは，`SPSHEET_RUN_GUI_TESTS=1` を設定した統合テスト実行（同じ `unittest discover` コマンド）に限る．GUIテストではウィンドウが前面に出ることがある．Windowsで合成画面を撮影する場合は，`SPSHEET_CAPTURE_TK=1` を設定して次を実行する．撮影先は `docs/_build/screenshots/` で，対象窓の識別条件は[撮影ヘルパー](../../tests/tk_screenshot.py)にある．
+テストファイルを個別に実行するときも `discover` を使い，`-p` でファイルを指定する．テストは `tk_support` などの補助を `tests/` 直下から読み込むため，`python -m unittest tests.test_write` の形では読み込みに失敗する．
 
 ```text
-uv run --locked --no-sync python tests/test_review_cells.py
-uv run --locked --no-sync python tests/test_policy_ui.py
-uv run --locked --no-sync python tests/_manage_ui_probe.py
-uv run --locked --no-sync python -m unittest discover -s tests -k test_structure_dialog_distinguishes -k test_review_window_outcomes_match
+uv run --locked --no-sync python -m unittest discover -s tests -p test_write.py
 ```
 
-後の2つは数式・設定の取得画面（`structure-review.png`）と変更確認画面（`write-review.png`）を撮る．
+テストは，何を読み・承認し・送信し・公開し・記録するかという契約，安全性，健全性に限る．画面の配置，ボタンの文言，クリック手順に密に結合したテストは置かない．画面に関わる安全上の判断（既定の選択など）は関数に切り出して試験する．検出力が変わらない範囲であれば，既存テストの書き換えや，準備処理の共通化などのリファクタリングを認める．
+
+通常のテストは画面を開かず，GUIテストはスキップされる．Tkとデスクトップ環境でGUIテストを実行するときは，`SPSHEET_RUN_GUI_TESTS=1` を設定して同じ `discover` コマンドで実行する．GUIテストではウィンドウが前面に出ることがある．
+
+Windowsで合成画面を撮影する場合は，`SPSHEET_CAPTURE_TK=1` を設定して次を実行する．撮影先は `docs/_build/screenshots/` で，対象窓の識別条件は[撮影ヘルパー](../../tests/tk_screenshot.py)にある．
+
+| 撮影されるファイル | 実行するもの |
+| --- | --- |
+| `cells-review.png`，`cell-states.png` | `-p test_review_cells.py` |
+| `policy-expired-permission.png` | `-p test_policy_ui.py` |
+| `structure-review.png` | `-p test_on_demand.py -k test_structure_dialog_separates_this_read_and_future_grant` |
+| `write-review.png` | `-p test_auto.py -k test_review_window_outcomes_match_screen_result_and_history` |
+| `gas-share-review.png` | `-p test_gas.py -k test_window_shares_only_after_confirmation` |
+| `manage-review.png` と `synthetic-permissions-*.png` | `uv run --locked --no-sync python tests/_manage_ui_probe.py` |
+
+`-p` で始まる行は `uv run --locked --no-sync python -m unittest discover -s tests` に続けて指定する．GAS候補の確認画面（`gas-review.png`）を撮る試験はない．
+
+利用者向けの画面画像（`docs/user/images/`）は，画面を変えたときに作り直す．上の撮影結果を確認してから同名で置き換えるか，`scripts/sample_ui.py <画面名>` で合成データの画面を開いて撮影する．画面名は `cells`，`structure`，`gas`，`write`，`manage` である．タイトルの「【サンプル】」は撮影前に確認し，実データが写っていないことを確かめる．
 
 性能測定は[数式解析と合成ベンチマーク](formula.md)，構文の根拠は[Google Sheets数式の公開資料](sheets-syntax.md)を参照する．
 
 ## 開発用の環境
 
-通常環境では `packages/*/src/` と実行前フック本体・設定を変更できない．本体やフックを修正する場合は，人が専用端末で `SPSHEET_GUARD_DEV=1` を設定して起動した開発用AIを使う．AI自身で環境を切り替えない．この変数はユーザー共通の設定に保存しない．開発時は鍵や許可データを読めないOSユーザーを使う．作業後は専用端末を閉じ，変更をコミットした後に通常環境で[フックを再確認する](../user/agent-installation.md#hooks)．
+通常環境では `packages/*/src/` と実行前フック本体・設定を変更できない．本体やフックを修正する場合は，人が専用端末で `SPSHEET_GUARD_DEV=1` を設定して起動した開発用AIを使う．AI自身で環境を切り替えない．この変数はユーザー共通の設定に保存しない．開発時は鍵や許可データを読めないOSユーザーを使う．作業後は専用端末を閉じる．コミットは人が依頼した場合に限り，AIはこの手順を理由にコミットしない．変更がコミットされた後，人が通常環境で[フックを再確認する](../user/agent-installation.md#hooks)．
 
 開発環境は任意コードを実行できる．実案件のオンライン依頼や管理画面は起動せず，鍵・許可・承認データにも触れない．詳しい判定と保護範囲は[実行前フックの設計](hooks.md)にある．
 
@@ -40,7 +52,7 @@ uv run --locked --no-sync python -m unittest discover -s tests -k test_structure
 
 ## 依存関係の保守
 
-Python 3.14以降を使う．直接使うライブラリは該当パッケージで宣言する．棚卸しスクリプトのOAuth依存 `google-auth-oauthlib` は `spsheet-core` の直接依存に含めず，ルートの任意依存 `inventory` で管理する．棚卸しを使う環境では `uv sync --locked --extra inventory` で同期する（現行の gspread が推移的に要求するため，通常の同期でもインストールされる）．更新時は `uv lock --upgrade-package パッケージ名` で対象を絞り，`uv sync --locked`，全テスト，必要な性能測定を行う．`uv.lock` を更新し，利用者に影響する変更と更新手順を[変更履歴](../../CHANGELOG.md)に記す．
+Python 3.14以降を使う．直接使うライブラリは該当パッケージで宣言する．棚卸しコマンド（`spsheet-auto inventory` と結果確認の `spsheet-auto inventory-results`）のOAuth依存 `google-auth-oauthlib` は `spsheet-auto` の任意依存 `inventory` で管理する．棚卸しを使う環境では `uv sync --locked --package spsheet-auto --extra inventory` で同期する（現行の gspread が推移的に要求するため，通常の同期でもインストールされる）．更新時は `uv lock --upgrade-package パッケージ名` で対象を絞り，`uv sync --locked`，全テスト，必要な性能測定を行う．`uv.lock` を更新し，利用者に影響する変更と更新手順を[変更履歴](../../CHANGELOG.md)に記す．
 
 ## パッケージ
 
@@ -56,6 +68,7 @@ Python 3.14以降を使う．直接使うライブラリは該当パッケージ
 - 読み取り出力を変える場合は，抽出，シート名や文字を伏せる処理，検査，表示，未対応形式の拒否を追う．
 - 変更・適用経路は入力検査，許可判定，人の確認，送信直前の再照合を確認する．
 - 保存先や実行ロックは一時ディレクトリに分離し，失敗時の既存データを保つ回帰試験を追加する．
+- 保存形式（履歴DB，共有記録，仮名の索引など）の互換を切るのは，互換を維持するコストが大きく，移行スクリプトを用意することで保守性を向上できる場合に限る．旧形式の処理は本体に残さず [`scripts/migrate_history.py`](../../scripts/migrate_history.py) に移し，どの旧版からも一度で移せること，失敗時に元のデータを変えないこと，再実行しても安全なことを合成DBで試験する．本体は旧形式を検出したら移行を促して止める．手順は[DBの更新と復旧](integration-db.md)と[変更履歴](../../CHANGELOG.md)に記す．
 - ハーネスの設定を変える場合は公式資料と照合し，合成イベント試験と実際のハーネスでの確認を区別する．
 - 利用者向け，実行AI向け，設計資料のうち影響するものを更新し，リンクと操作例を実装に照合する．
 
