@@ -895,6 +895,77 @@ class FolderTest(OfflineProject):
         self.assertEqual(len(copies), 1)
         self.assertTrue((copies[0] / "Code.gs").is_file())
 
+    def test_second_publish_recovers_exposed_unconfirmed_generation(self):
+        bundle, pseudonyms = self._publish_bundle()
+        label = pseudonyms.spreadsheet(BOUND)[1:-1]
+
+        def expose_then_fail(path, digest, expose):
+            expose()
+            raise RuntimeError("synthetic failure after exposure")
+
+        with self.assertRaises(gas.PublicationUncertain):
+            gas.publish(self.project, bundle, pseudonyms, publisher=expose_then_fail)
+        releases = self.project / "sources" / label / "releases"
+        exposed = next(releases.iterdir())
+        exposed_bytes = (exposed / "Code.gs").read_bytes()
+        [(release_id, _path, digest, state)] = gas_records.unresolved_gas_generations(self.project, label)
+        self.assertEqual((release_id, state), (exposed.name, "READY"))
+        gas_records.gas_release(self.project, label, release_id, exposed, digest,
+                                "VISIBLE_UNCONFIRMED", expected="READY")
+        current = gas.publish(self.project, bundle, pseudonyms,
+                              publisher=lambda path, digest, expose: expose())
+        self.assertNotEqual(current, exposed)
+        # The exposed folder was confirmed, never deleted, and superseded.
+        self.assertEqual((exposed / "Code.gs").read_bytes(), exposed_bytes)
+        with gas_records._registry() as db:
+            states = dict(db.execute(
+                "SELECT release_id,state FROM gas_release_generations").fetchall())
+        self.assertEqual(states, {exposed.name: "PUBLISHED", current.name: "PUBLISHED"})
+        active = gas_records.active_gas_release(self.project, label)
+        self.assertEqual(active[0].name, current.name)
+        archive = gas.private_root(self.project) / "archive"
+        self.assertTrue((archive / exposed.name / "Code.gs").is_file())
+
+    def test_second_publish_discards_generation_whose_folder_was_lost(self):
+        bundle, pseudonyms = self._publish_bundle()
+        label = pseudonyms.spreadsheet(BOUND)[1:-1]
+
+        def expose_then_lose(path, digest, expose):
+            expose()
+            shutil.rmtree(path)
+            raise RuntimeError("synthetic failure after loss")
+
+        with self.assertRaises(gas.PublicationUncertain):
+            gas.publish(self.project, bundle, pseudonyms, publisher=expose_then_lose)
+        lost_id = next((gas.private_root(self.project) / "archive").iterdir()).name
+        current = gas.publish(self.project, bundle, pseudonyms,
+                              publisher=lambda path, digest, expose: expose())
+        self.assertEqual(current.name, next((self.project / "sources" / label / "releases").iterdir()).name)
+        self.assertEqual(gas_records.unresolved_gas_generations(self.project, label), [])
+        self.assertIsNone(gas_records.gas_receipt(self.project / "sources" / label / "releases" / lost_id))
+        self.assertTrue((gas.private_root(self.project) / "archive" / lost_id / "Code.gs").is_file())
+
+    def test_unverifiable_exposed_generation_still_blocks_and_keeps_folder(self):
+        bundle, pseudonyms = self._publish_bundle()
+        label = pseudonyms.spreadsheet(BOUND)[1:-1]
+
+        def expose_then_fail(path, digest, expose):
+            expose()
+            raise RuntimeError("synthetic failure after exposure")
+
+        with self.assertRaises(gas.PublicationUncertain):
+            gas.publish(self.project, bundle, pseudonyms, publisher=expose_then_fail)
+        releases = self.project / "sources" / label / "releases"
+        exposed = next(releases.iterdir())
+        (exposed / "Code.gs").write_bytes(b"tampered synthetic\n")
+        with self.assertRaises(gas.PublicationRejected) as failure:
+            gas.publish(self.project, bundle, pseudonyms,
+                        publisher=lambda path, digest, expose: expose())
+        self.assertEqual(failure.exception.reason, "gas_release_mismatch")
+        self.assertIn(exposed.name, str(failure.exception))
+        self.assertEqual((exposed / "Code.gs").read_bytes(), b"tampered synthetic\n")
+        self.assertEqual([path.name for path in releases.iterdir()], [exposed.name])
+
     def test_publish_staging_collision_keeps_the_existing_folder(self):
         bundle, pseudonyms = self._publish_bundle()
         real_mkdir = Path.mkdir

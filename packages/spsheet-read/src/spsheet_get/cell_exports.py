@@ -9,7 +9,10 @@ import sqlite3
 
 from spsheet_core import access, json_bytes, projects
 
-from .gas_records import _has_table, _home, _readonly_row, _registry, _registry_readonly, gas_project_id
+from .gas_records import (
+    LEGACY_PSEUDONYM_MESSAGE, _has_table, _home, _legacy_pseudonym_keys,
+    _readonly_row, _registry, _registry_readonly, gas_project_id,
+)
 
 
 def _encode(payload):
@@ -42,15 +45,68 @@ def _create_key_tables(db):
     db.execute("CREATE TABLE IF NOT EXISTS name_index (project TEXT, slot TEXT, entries TEXT, PRIMARY KEY(project, slot))")
 
 
-def _identity(path, book):
-    return os.path.normcase(str(path.absolute())), book
+# Cell releases are keyed by the marker project ID and the project-relative
+# locator (shared/<name>), like GAS generations: moving or renaming the
+# project folder keeps the ID and the relative position, so past receipts
+# still verify. Rows keyed by the folder's absolute path exist only until
+# scripts/migrate_history.py re-keys them; the body only refuses them.
+_RELEASES_COLUMNS = ["project", "path", "book", "digest"]
+_PENDING_COLUMNS = ["project", "path"]
+_LEGACY_CELL_MESSAGE = "旧形式のセル共有記録があります．scripts/migrate_history.py で移行してください．"
+
+
+def _table_columns(db, name):
+    return [row[1] for row in db.execute(f'PRAGMA table_info("{name}")')]
+
+
+def _legacy_cell_tables(db):
+    """True when releases/pending_cells still carry the old absolute-path shape."""
+    for name, columns in (("releases", _RELEASES_COLUMNS), ("pending_cells", _PENDING_COLUMNS)):
+        present = _table_columns(db, name)
+        if present and present != columns:
+            return True
+    return False
+
+
+def _legacy_cell_registration():
+    """Whether the existing registry still holds old-shape cell tables (read-only)."""
+    try:
+        with _registry_readonly() as db:
+            return _legacy_cell_tables(db)
+    except (OSError, ValueError, sqlite3.Error):
+        return False
+
+
+def _cell_project_id(project, *, create):
+    """The marker project ID for cell receipts; old-shape tables stop creation."""
+    identity = gas_project_id(project, create=create)
+    if create:
+        with _registry() as db:
+            if _legacy_cell_tables(db):
+                raise ValueError(_LEGACY_CELL_MESSAGE)
+    return identity
 
 
 PROJECT_ID_FILE = projects.PROJECT_ID_FILE
 
 
 def _pseudonym_identity(db, project):
-    """The marker project ID (see projects.project_id), kept for the pseudonym call sites."""
+    """The marker project ID (see projects.project_id), kept for the pseudonym call sites.
+
+    A legacy absolute-path key row for this folder stops marker/key creation
+    and prompts the one-shot migration, so a pre-migration run can never add
+    a second key beside the legacy one. The same key already registered
+    under the marker ID keeps working; the migration drops the legacy row."""
+    legacy = _legacy_pseudonym_keys(db, projects.project(project.name))
+    if legacy:
+        try:
+            identity = projects.project_id(project, create=False)
+        except ValueError:
+            raise ValueError(LEGACY_PSEUDONYM_MESSAGE) from None
+        row = db.execute("SELECT key FROM project_keys WHERE project=?", (identity,)).fetchone()
+        if row is None or any(key != row[0] for _project, key in legacy):
+            raise ValueError(LEGACY_PSEUDONYM_MESSAGE)
+        return identity
     return projects.project_id(project, create=True)
 
 
@@ -193,21 +249,26 @@ def publish(project, payload, *, name=None, prefix="cells", publisher=None):
     path.parent.mkdir(mode=0o700, exist_ok=True)
     raw = _encode(payload)
     digest = hashlib.sha256(raw).hexdigest()
+    identity = (_cell_project_id(project, create=True), f"shared/{path.name}",
+                payload["spreadsheet_id"])
     with _registry() as db:
         try:
-            db.execute("CREATE TABLE IF NOT EXISTS releases (path TEXT PRIMARY KEY, book TEXT, digest TEXT)")
-            identity = _identity(path, payload["spreadsheet_id"])
+            db.execute("""CREATE TABLE IF NOT EXISTS releases (
+                project TEXT NOT NULL, path TEXT NOT NULL, book TEXT, digest TEXT,
+                PRIMARY KEY(project,path))""")
 
             def forget_pending():
-                db.execute("DELETE FROM pending_cells WHERE path=?", identity[:1])
+                db.execute("DELETE FROM pending_cells WHERE project=? AND path=?", identity[:2])
                 db.commit()
 
             db.execute("BEGIN IMMEDIATE")
-            if os.path.lexists(path) or db.execute("SELECT 1 FROM releases WHERE path=?", identity[:1]).fetchone():
+            if os.path.lexists(path) or db.execute(
+                    "SELECT 1 FROM releases WHERE project=? AND path=?", identity[:2]).fetchone():
                 raise FileExistsError
-            db.execute("CREATE TABLE IF NOT EXISTS pending_cells(path TEXT PRIMARY KEY)")
+            db.execute("""CREATE TABLE IF NOT EXISTS pending_cells (
+                project TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY(project,path))""")
             try:
-                db.execute("INSERT INTO pending_cells VALUES (?)", identity[:1])
+                db.execute("INSERT INTO pending_cells VALUES (?,?)", identity[:2])
             except sqlite3.IntegrityError:
                 raise FileExistsError from None
             db.commit()
@@ -224,7 +285,7 @@ def publish(project, payload, *, name=None, prefix="cells", publisher=None):
                     forget_pending()
                 raise
             try:
-                db.execute("INSERT INTO releases VALUES (?,?,?)", (*identity, digest))
+                db.execute("INSERT INTO releases VALUES (?,?,?,?)", (*identity, digest))
                 forget_pending()
             except BaseException:
                 # The file is already visible but has no confirmed receipt. Withdraw
@@ -262,10 +323,13 @@ def read_shared(path, book):
     Read-only: a missing registry or releases table is simply no receipt, so
     verifying an unshared file creates no home, database file or table.
     """
+    if _legacy_cell_registration():
+        raise ValueError(_LEGACY_CELL_MESSAGE)
     try:
         path = shared_path(path.parent.parent, path.name)
-        receipt = _readonly_row("releases", "SELECT digest FROM releases WHERE path=? AND book=?",
-                                _identity(path, book))
+        receipt = _readonly_row(
+            "releases", "SELECT digest FROM releases WHERE project=? AND path=? AND book=?",
+            (_cell_project_id(path.parent.parent, create=False), f"shared/{path.name}", book))
         if receipt and path.is_file() and path.stat().st_nlink == 1:
             data = path.read_bytes()
             if receipt[0] == hashlib.sha256(data).hexdigest():

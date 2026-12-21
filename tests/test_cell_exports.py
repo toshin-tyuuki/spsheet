@@ -1,4 +1,5 @@
 """No real keys, approval records, spreadsheets or project directories."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -124,25 +125,49 @@ class PublicationTest(OfflineProject):
         self.assertEqual(path.name, "retryable.json")
         self.assertTrue(path.exists())
 
-    def test_pseudonym_identity_does_not_migrate_db_if_marker_creation_fails(self):
+    def test_legacy_pseudonym_key_stops_before_marker_or_new_key(self):
         other = projects.project("marker-fail", create=True)
         legacy = os.path.normcase(str(other.absolute()))
         with cell_exports._registry() as db, db:
             db.execute("CREATE TABLE IF NOT EXISTS project_keys (project TEXT PRIMARY KEY, key BLOB NOT NULL)")
             db.execute("INSERT INTO project_keys VALUES (?, ?)", (legacy, b"k" * 32))
-        marker = other / cell_exports.PROJECT_ID_FILE
-        real_open = open
-
-        def fail_marker(path, mode="r", *args, **kwargs):
-            if Path(path) == marker and "x" in mode:
-                raise OSError("cannot create marker")
-            return real_open(path, mode, *args, **kwargs)
-
-        with patch("builtins.open", side_effect=fail_marker):
-            with self.assertRaises(OSError):
-                cell_exports.project_pseudonyms(other)
+        with self.assertRaisesRegex(ValueError, "migrate_history"):
+            cell_exports.project_pseudonyms(other)
+        self.assertFalse((other / cell_exports.PROJECT_ID_FILE).exists())
         with cell_exports._registry() as db:
-            self.assertIsNotNone(db.execute("SELECT 1 FROM project_keys WHERE project=?", (legacy,)).fetchone())
+            self.assertEqual(
+                db.execute("SELECT project, key FROM project_keys").fetchall(),
+                [(legacy, b"k" * 32)])
+
+    def test_legacy_pseudonym_key_blocks_gas_identity_and_import(self):
+        other = projects.project("legacy-gas", create=True)
+        legacy = os.path.normcase(str(other.absolute()))
+        with cell_exports._registry() as db, db:
+            db.execute("CREATE TABLE IF NOT EXISTS project_keys (project TEXT PRIMARY KEY, key BLOB NOT NULL)")
+            db.execute("INSERT INTO project_keys VALUES (?, ?)", (legacy, b"k" * 32))
+        with self.assertRaisesRegex(ValueError, "migrate_history"):
+            cell_exports.gas_project_id(other)
+        names = cell_exports.project_pseudonyms(self.project)
+        exported = cell_exports.export_project_pseudonyms(self.project)
+        with self.assertRaisesRegex(ValueError, "migrate_history"):
+            cell_exports.import_project_pseudonyms(other, exported)
+        self.assertFalse((other / cell_exports.PROJECT_ID_FILE).exists())
+        with cell_exports._registry() as db:
+            # Only this project's own key row and the legacy row exist.
+            self.assertEqual(db.execute("SELECT count(*) FROM project_keys").fetchone(), (2,))
+            self.assertEqual(
+                db.execute("SELECT key FROM project_keys WHERE project=?", (legacy,)).fetchone(),
+                (b"k" * 32,))
+
+    def test_legacy_key_matching_the_marker_key_keeps_working(self):
+        names = cell_exports.project_pseudonyms(self.project)
+        label = names.cell_value("ID", "string", "synthetic")
+        identity = projects.project_id(self.project, create=False)
+        legacy = os.path.normcase(str(self.project.absolute()))
+        with cell_exports._registry() as db, db:
+            key, = db.execute("SELECT key FROM project_keys WHERE project=?", (identity,)).fetchone()
+            db.execute("INSERT INTO project_keys VALUES (?, ?)", (legacy, key))
+        self.assertEqual(cell_exports.project_pseudonyms(self.project).cell_value("ID", "string", "synthetic"), label)
 
     def test_confirmed_release_is_bound_to_file_project_and_book(self):
         with patch.object(execution, "_review_cells", return_value=self.review):
@@ -257,10 +282,12 @@ class PublicationTest(OfflineProject):
                 cell_exports.publish(self.project, self.payload, name="second-commit.json")
         target = self.project / "shared" / "second-commit.json"
         self.assertFalse(target.exists())
-        identity = os.path.normcase(str(target.absolute()))
+        key = (projects.project_id(self.project, create=False), "shared/second-commit.json")
         with real_registry() as db:
-            self.assertIsNone(db.execute("SELECT 1 FROM pending_cells WHERE path=?", (identity,)).fetchone())
-            self.assertIsNone(db.execute("SELECT 1 FROM releases WHERE path=?", (identity,)).fetchone())
+            self.assertIsNone(db.execute(
+                "SELECT 1 FROM pending_cells WHERE project=? AND path=?", key).fetchone())
+            self.assertIsNone(db.execute(
+                "SELECT 1 FROM releases WHERE project=? AND path=?", key).fetchone())
         # The name is free again and the retry publishes a verifiable file.
         path = cell_exports.publish(self.project, self.payload, name="second-commit.json")
         self.assertEqual(cell_exports.read_shared(path, SID), path.read_bytes())
@@ -285,3 +312,57 @@ class PublicationTest(OfflineProject):
             with self.assertRaises(sqlite3.OperationalError):
                 cell_exports.publish(self.project, self.payload, name="orphan.json")
         self.assertFalse((self.project / "shared" / "orphan.json").exists())
+
+    def test_confirmed_release_survives_project_move(self):
+        with patch.object(execution, "_review_cells", return_value=self.review):
+            self.assertEqual(cli.main(self.request), 0)
+        target = self.project / "shared/selection.json"
+        raw, digest = target.read_bytes(), hashlib.sha256(target.read_bytes()).hexdigest()
+        self.project.rename(self.project.with_name("moved-demo"))
+        moved = projects.project("moved-demo")
+        self.assertEqual(cell_exports.read_shared(moved / "shared/selection.json", SID), raw)
+        path, verified, doc = cell_exports.verify_shared(moved, "selection.json", SID, kind="cells")
+        self.assertEqual((verified, len(doc["cells"])), (digest, 1))
+        self.assertEqual(path, moved / "shared/selection.json")
+
+    def test_legacy_release_rows_prompt_migration_then_verify_after_move(self):
+        from contextlib import closing
+
+        from scripts import migrate_history as migration
+
+        with patch.object(execution, "_review_cells", return_value=self.review):
+            self.assertEqual(cli.main(self.request), 0)
+        target = self.project / "shared/selection.json"
+        raw = target.read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        legacy_path = os.path.normcase(str(target.absolute()))
+        with closing(sqlite3.connect(self.home / "releases.sqlite")) as db, db:
+            db.execute("DROP TABLE releases")
+            db.execute("CREATE TABLE releases (path TEXT PRIMARY KEY, book TEXT, digest TEXT)")
+            db.execute("INSERT INTO releases VALUES (?,?,?)", (legacy_path, SID, digest))
+            db.execute("DROP TABLE pending_cells")
+            db.execute("CREATE TABLE pending_cells (path TEXT PRIMARY KEY)")
+            db.execute("INSERT INTO pending_cells VALUES (?)", (legacy_path,))
+        # The body never falls back to old rows: reads and new shares stop
+        # and prompt the one-shot migration instead.
+        with self.assertRaisesRegex(ValueError, "migrate_history"):
+            cell_exports.read_shared(target, SID)
+        with self.assertRaisesRegex(ValueError, "migrate_history"):
+            cell_exports.publish(self.project, self.payload, name="another.json")
+        migration.migrate(self.home)
+        identity = projects.project_id(self.project, create=False)
+        with closing(sqlite3.connect(self.home / "releases.sqlite")) as db:
+            self.assertEqual(db.execute("SELECT * FROM releases").fetchall(),
+                             [(identity, "shared/selection.json", SID, digest)])
+            self.assertEqual(db.execute("SELECT * FROM pending_cells").fetchall(),
+                             [(identity, "shared/selection.json")])
+        self.project.rename(self.project.with_name("moved-demo"))
+        moved = projects.project("moved-demo")
+        self.assertEqual(cell_exports.read_shared(moved / "shared/selection.json", SID), raw)
+        _path, verified, doc = cell_exports.verify_shared(moved, "selection.json", SID, kind="cells")
+        self.assertEqual((verified, len(doc["cells"])), (digest, 1))
+        # Re-running the migration changes nothing.
+        migration.migrate(self.home)
+        with closing(sqlite3.connect(self.home / "releases.sqlite")) as db:
+            self.assertEqual(db.execute("SELECT * FROM releases").fetchall(),
+                             [(identity, "shared/selection.json", SID, digest)])

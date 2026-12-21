@@ -261,8 +261,13 @@ class HistoryMigrationTest(unittest.TestCase):
             self.assertEqual(store.append_history(BOOK, canonical), ("applied", "att-single"))
             store.set_paused(False)
             self.assertEqual(store.mode(BOOK, "append"), "許可")  # provable: no tightening
-            # The deliberate identical re-entry keeps working on the restored key.
-            self.assertIsNotNone(store.claim_new_append(alias, "att-single"))
+            # The deliberate identical re-entry keeps working on the restored key:
+            # claim the screen attempt, then record the screen permission for it.
+            digest = store.claim_duplicate_review(alias)
+            self.assertIsNotNone(digest)
+            self.assertEqual(
+                store.authorize_duplicate_append(store.attempt_for(digest), alias, "att-single"),
+                canonical)
 
     def test_multi_operation_applied_v2_key_tightens_append_to_confirmation(self):
         # Two tabs in non-canonical proposal order: the canonical digest cannot
@@ -295,7 +300,7 @@ class HistoryMigrationTest(unittest.TestCase):
             # The semantic key itself cannot be restored for this key, and the
             # deliberate re-entry authorization stays unavailable (safe side).
             self.assertEqual(store.append_history(BOOK, canonical), ("none", None))
-            self.assertIsNone(store.claim_new_append(plan, "att-multi"))
+            self.assertIsNone(store.claim_duplicate_review(plan))
 
     def test_multi_operation_rejected_v2_key_does_not_tighten_append(self):
         _legacy_v7(self.path)
@@ -466,6 +471,184 @@ class ReleasesMigrationTest(unittest.TestCase):
             migration.migrate(self.folder)
         self.assertNotIn(migration.MIGRATED_MARKER, _settings(self.path))
 
+    def _second_spelling(self):
+        # The resolved path without normcase: a different stored string that
+        # still names the same folder (the drive-letter case differs).
+        return str(self.project.resolve())
+
+    def test_multiple_legacy_keys_merge_into_one_identity(self):
+        legacy2 = self._second_spelling()
+        self.assertNotEqual(legacy2, self.legacy)
+        with closing(sqlite3.connect(self.releases)) as db:
+            with db:
+                db.execute("INSERT INTO project_keys VALUES(?,?)", (legacy2, b"k" * 32))
+                db.execute("INSERT INTO project_keys VALUES(?,?)", (self.identity, b"k" * 32))
+                db.execute("INSERT INTO name_index VALUES(?,?,?)",
+                           (self.identity, "sheets", json.dumps({"digest-0": "label-0"})))
+                db.execute("INSERT INTO name_index VALUES(?,?,?)",
+                           (legacy2, "sheets", json.dumps({"digest-2": "label-2"})))
+                db.execute("INSERT INTO name_index VALUES(?,?,?)",
+                           (legacy2, "named", json.dumps({"digest-3": "label-3"})))
+        migration.migrate(self.folder)
+        state = self._releases()
+        self.assertEqual(state["keys"], {self.identity: b"k" * 32})
+        self.assertEqual(state["index"], {
+            (self.identity, "sheets"): {"digest-0": "label-0", "digest-1": "label-1",
+                                        "digest-2": "label-2"},
+            (self.identity, "named"): {"digest-3": "label-3"},
+        })
+
+    def test_multiple_legacy_keys_without_identity_row_move_once(self):
+        (self.project / ".spsheet-project-id").unlink()
+        legacy2 = self._second_spelling()
+        self.assertNotEqual(legacy2, self.legacy)
+        with closing(sqlite3.connect(self.releases)) as db:
+            with db:
+                db.execute("INSERT INTO project_keys VALUES(?,?)", (legacy2, b"k" * 32))
+                db.execute("INSERT INTO name_index VALUES(?,?,?)",
+                           (legacy2, "named", json.dumps({"digest-3": "label-3"})))
+        migration.migrate(self.folder)
+        state = self._releases()
+        ((identity, _slot), _entries), = [item for item in state["index"].items()
+                                          if item[0][1] == "named"]
+        self.assertEqual(state["keys"], {identity: b"k" * 32})
+        self.assertEqual(state["index"][(identity, "sheets")], {"digest-1": "label-1"})
+        self.assertEqual(
+            (self.project / ".spsheet-project-id").read_text(encoding="ascii").strip(), identity)
+
+    def test_conflicting_legacy_keys_stop_without_changes(self):
+        legacy2 = self._second_spelling()
+        with closing(sqlite3.connect(self.releases)) as db:
+            with db:
+                db.execute("INSERT INTO project_keys VALUES(?,?)", (legacy2, b"x" * 32))
+        before = self._releases()
+        with self.assertRaises(ValueError):
+            migration.migrate(self.folder)
+        self.assertEqual(self._releases(), before)
+        self.assertNotIn(migration.MIGRATED_MARKER, _settings(self.path))
+
+    def test_collided_new_key_stops_then_human_removal_recovers(self):
+        with closing(sqlite3.connect(self.releases)) as db:
+            with db:
+                db.execute("INSERT INTO project_keys VALUES(?,?)", (self.identity, b"x" * 32))
+                db.execute("INSERT INTO name_index VALUES(?,?,?)",
+                           (self.identity, "sheets", json.dumps({"digest-9": "label-9"})))
+        before = self._releases()
+        with self.assertRaisesRegex(ValueError, "衝突"):
+            migration.migrate(self.folder)
+        self.assertEqual(self._releases(), before)
+        # The person keeps the legacy key side and re-runs the migration.
+        with closing(sqlite3.connect(self.releases)) as db:
+            with db:
+                db.execute("DELETE FROM project_keys WHERE project=?", (self.identity,))
+                db.execute("DELETE FROM name_index WHERE project=?", (self.identity,))
+        migration.migrate(self.folder)
+        state = self._releases()
+        self.assertEqual(state["keys"], {self.identity: b"k" * 32})
+        self.assertEqual(state["index"], {(self.identity, "sheets"): {"digest-1": "label-1"}})
+
+    def test_failure_after_apply_removes_created_marker(self):
+        (self.project / ".spsheet-project-id").unlink()
+        with patch.object(migration, "_ensure_pre_send_table", side_effect=RuntimeError("synthetic")):
+            with self.assertRaises(RuntimeError):
+                migration.migrate(self.folder)
+        self.assertFalse((self.project / ".spsheet-project-id").exists())
+        self.assertNotIn(migration.MIGRATED_MARKER, _settings(self.path))
+        self.assertEqual(self._releases()["keys"], {self.legacy: b"k" * 32})
+
+    def test_releases_commit_failure_is_partial_and_rerun_completes(self):
+        real_connect = sqlite3.connect
+        fired = []
+
+        class FailReleasesCommit(sqlite3.Connection):
+            def commit(self):
+                if not fired:
+                    fired.append(True)
+                    raise sqlite3.OperationalError("synthetic releases commit failure")
+                return super().commit()
+
+        def flaky_connect(*args, **kwargs):
+            uri = str(args[0]) if args else ""
+            if "releases.sqlite" in uri and "mode=rw" in uri:
+                kwargs["factory"] = FailReleasesCommit
+            return real_connect(*args, **kwargs)
+
+        with patch.object(sqlite3, "connect", flaky_connect):
+            with self.assertRaises(migration.PartialMigrationError) as failure:
+                migration.migrate(self.folder)
+        self.assertIn("再実行", str(failure.exception))
+        # The history DB is migrated; the registry still holds the legacy row.
+        self.assertEqual(_settings(self.path)[migration.MIGRATED_MARKER], 1)
+        self.assertEqual(self._releases()["keys"], {self.legacy: b"k" * 32})
+        migration.migrate(self.folder)
+        state = self._releases()
+        self.assertEqual(state["keys"], {self.identity: b"k" * 32})
+        self.assertEqual(state["index"], {(self.identity, "sheets"): {"digest-1": "label-1"}})
+
+
+class CellReleaseMigrationTest(unittest.TestCase):
+    """Old absolute-path cell receipts move to (project ID, shared/<name>)."""
+
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.path = self.folder / "history.sqlite"
+        self.releases = self.folder / "releases.sqlite"
+        _legacy_v7(self.path)
+        self.project = Path(self.enterContext(tempfile.TemporaryDirectory())) / "proj"
+        (self.project / "shared").mkdir(parents=True)
+        self.identity = "project-" + "ab" * 16
+        (self.project / ".spsheet-project-id").write_text(self.identity + "\n", encoding="ascii")
+        self.shared = self.project / "shared" / "selected.json"
+        self.shared.write_bytes(b'{"synthetic": true}\n')
+        self.digest = hashlib.sha256(self.shared.read_bytes()).hexdigest()
+        self.legacy = os.path.normcase(str(self.shared.absolute()))
+        self.pending = os.path.normcase(str((self.project / "shared" / "inflight.json").absolute()))
+        with closing(sqlite3.connect(self.releases)) as db:
+            with db:
+                db.executescript("""
+                    CREATE TABLE releases (path TEXT PRIMARY KEY, book TEXT, digest TEXT);
+                    CREATE TABLE pending_cells (path TEXT PRIMARY KEY);
+                """)
+                db.execute("INSERT INTO releases VALUES (?,?,?)", (self.legacy, BOOK, self.digest))
+                db.execute("INSERT INTO pending_cells VALUES (?)", (self.pending,))
+
+    def _rows(self):
+        with closing(sqlite3.connect(self.releases)) as db:
+            return (sorted(db.execute("SELECT * FROM releases").fetchall()),
+                    sorted(db.execute("SELECT * FROM pending_cells").fetchall()))
+
+    def test_old_cell_rows_rekeyed_and_rerun_is_noop(self):
+        migration.migrate(self.folder)
+        expected = ([(self.identity, "shared/selected.json", BOOK, self.digest)],
+                    [(self.identity, "shared/inflight.json")])
+        self.assertEqual(self._rows(), expected)
+        migration.migrate(self.folder)
+        self.assertEqual(self._rows(), expected)
+
+    def test_missing_project_folder_stops_without_changes(self):
+        gone = os.path.normcase(str((self.folder / "gone" / "shared" / "x.json").absolute()))
+        with closing(sqlite3.connect(self.releases)) as db:
+            with db:
+                db.execute("INSERT INTO releases VALUES (?,?,?)", (gone, BOOK, "a" * 64))
+        before_history, before_releases = self.path.read_bytes(), self.releases.read_bytes()
+        with self.assertRaises(ValueError):
+            migration.migrate(self.folder)
+        self.assertEqual(self.path.read_bytes(), before_history)
+        self.assertEqual(self.releases.read_bytes(), before_releases)
+
+    def test_conflicting_rekey_stops_without_changes(self):
+        clone = Path(self.enterContext(tempfile.TemporaryDirectory())) / "proj-clone"
+        (clone / "shared").mkdir(parents=True)
+        (clone / ".spsheet-project-id").write_text(self.identity + "\n", encoding="ascii")
+        clash = os.path.normcase(str((clone / "shared" / "selected.json").absolute()))
+        with closing(sqlite3.connect(self.releases)) as db:
+            with db:
+                db.execute("INSERT INTO releases VALUES (?,?,?)", (clash, BOOK, "b" * 64))
+        before = self.releases.read_bytes()
+        with self.assertRaises(ValueError):
+            migration.migrate(self.folder)
+        self.assertEqual(self.releases.read_bytes(), before)
+
 
 class GasPlacementMigrationTest(unittest.TestCase):
     """The old absolute-path GAS placement moves to the marker-ID placement."""
@@ -609,6 +792,42 @@ class GasPlacementMigrationTest(unittest.TestCase):
         self.assertTrue(old_root2.is_dir())
         self.assertIn(self.old_id, {row[0] for row in self._state()["gas_sources"]})
         self.assertEqual(self._history_project_id(), self.old_id)
+
+    def test_history_commit_failure_after_moves_reruns_to_completion(self):
+        (self.project / ".spsheet-project-id").unlink()
+        real_connect = sqlite3.connect
+        fired = []
+
+        class FailHistoryCommit(sqlite3.Connection):
+            def commit(self):
+                if not fired:
+                    fired.append(True)
+                    raise sqlite3.OperationalError("synthetic history commit failure")
+                return super().commit()
+
+        def flaky_connect(*args, **kwargs):
+            uri = str(args[0]) if args else ""
+            if "history.sqlite" in uri and "mode=rw" in uri:
+                kwargs["factory"] = FailHistoryCommit
+            return real_connect(*args, **kwargs)
+
+        with patch.object(sqlite3, "connect", flaky_connect):
+            with self.assertRaises(sqlite3.OperationalError):
+                migration.migrate(self.folder)
+        self.assertNotIn(migration.MIGRATED_MARKER, _settings(self.path))
+        self.assertEqual(self._history_project_id(), self.old_id)
+        # The folders already moved under the marker this run created; the
+        # marker stays so the re-run resumes under the same identity.
+        identity = (self.project / ".spsheet-project-id").read_text(encoding="ascii").strip()
+        self.assertTrue((self.folder / "sources" / identity / "bound-folder").is_dir())
+        self.assertFalse(self.old_root.exists())
+        migration.migrate(self.folder)
+        self.assertEqual(self._history_project_id(), identity)
+        state = self._state()
+        self.assertEqual(state["gas_sources"][0][0], identity)
+        self.assertEqual(
+            (self.folder / "sources" / identity / "bound-folder" / "gas" / "Code.gs")
+            .read_text(encoding="utf-8"), "synthetic original\n")
 
     def test_destination_collision_stops_without_changes(self):
         self.new_root.mkdir(parents=True)

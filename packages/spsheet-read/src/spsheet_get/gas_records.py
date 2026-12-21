@@ -10,6 +10,7 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import sqlite3
 
@@ -84,6 +85,44 @@ def _readonly_row(table, sql, params=(), *, missing=None):
     return row
 
 
+LEGACY_PSEUDONYM_MESSAGE = "旧形式の仮名鍵があります．scripts/migrate_history.py で移行してください．"
+_MARKER_ID = re.compile(r"project-[0-9A-Za-z]+")
+
+
+def _legacy_pseudonym_keys(db, root):
+    """(project, key) rows still keyed by this folder's absolute path.
+
+    Old spellings of the same folder (different case, separators or a
+    resolved symlink target) name the same project, so paths are compared
+    after resolution, exactly as the migration re-keys them."""
+    if not _has_table(db, "project_keys"):
+        return []
+    target = os.path.normcase(str(root.resolve()))
+    found = []
+    for project, key in db.execute("SELECT project, key FROM project_keys"):
+        if not isinstance(project, str) or _MARKER_ID.fullmatch(project):
+            continue
+        candidate = Path(project)
+        if not candidate.is_absolute():
+            continue
+        try:
+            resolved = os.path.normcase(str(candidate.resolve()))
+        except OSError:
+            resolved = os.path.normcase(str(candidate.absolute()))
+        if resolved == target or os.path.normcase(project) == target:
+            found.append((project, key))
+    return found
+
+
+def _legacy_pseudonym_keys_readonly(root):
+    """The legacy pseudonym keys for root from a read-only registry open."""
+    try:
+        with _registry_readonly() as db:
+            return _legacy_pseudonym_keys(db, root)
+    except (OSError, ValueError, sqlite3.Error):
+        return []
+
+
 def _legacy_gas_project_id(root):
     """The pre-migration registry ID for this folder, read without registering anything.
 
@@ -113,13 +152,26 @@ def gas_project_id(project, *, create=True):
         return projects.project_id(
             project, create=False, missing_message="案件のGAS登録がありません．")
     legacy = _legacy_gas_project_id(root)
+    try:
+        identity = projects.project_id(project, create=False)
+    except ValueError:
+        identity = None
+    if legacy is not None and legacy != identity:
+        raise ValueError("旧形式のGAS登録があります．scripts/migrate_history.py で移行してください．")
+    legacy_keys = _legacy_pseudonym_keys_readonly(root)
+    if legacy_keys:
+        # A marker created now would mint a second pseudonym key beside the
+        # legacy row and the one-shot migration could never merge the two.
+        # The same key under both names is fine: the migration drops the
+        # legacy row and keeps the marker identity.
+        if identity is None:
+            raise ValueError(LEGACY_PSEUDONYM_MESSAGE)
+        row = _readonly_row("project_keys",
+                            "SELECT key FROM project_keys WHERE project=?", (identity,))
+        if row is None or any(key != row[0] for _project, key in legacy_keys):
+            raise ValueError(LEGACY_PSEUDONYM_MESSAGE)
+        return identity
     if legacy is not None:
-        try:
-            identity = projects.project_id(project, create=False)
-        except ValueError:
-            identity = None
-        if legacy != identity:
-            raise ValueError("旧形式のGAS登録があります．scripts/migrate_history.py で移行してください．")
         return identity
     return projects.project_id(project, create=True)
 
@@ -305,6 +357,56 @@ def gas_release(project, label, release_id, folder, digest, state, *, expected=N
                     raise ValueError("共有を確定する前の版は有効化できません．")
                 db.execute("INSERT INTO gas_active_releases VALUES (?,?,?) ON CONFLICT(project,label) "
                            "DO UPDATE SET release_id=excluded.release_id", (identity, label, release_id))
+
+
+def unresolved_gas_generations(project, label):
+    """Non-PUBLISHED generations for one label: (release_id, path, digest, state).
+
+    Read-only: a missing registry or table simply has no unresolved rows."""
+    try:
+        identity = gas_project_id(project, create=False)
+    except ValueError:
+        return []
+    try:
+        with _registry_readonly() as db:
+            if not _has_table(db, "gas_release_generations"):
+                return []
+            return db.execute(
+                "SELECT release_id,path,digest,state FROM gas_release_generations "
+                "WHERE project=? AND label=? AND state!='PUBLISHED' ORDER BY release_id",
+                (identity, label)).fetchall()
+    except (OSError, ValueError, sqlite3.Error):
+        return []
+
+
+def discard_unpublished_gas_generation(project, label, release_id, state):
+    """Drop a READY/VISIBLE_UNCONFIRMED generation and its receipt rows.
+
+    Only for a generation whose final folder is gone: nothing is visible,
+    so discarding the rows cannot hide shared files (the private archive
+    copy is kept by the caller)."""
+    if state not in ("READY", "VISIBLE_UNCONFIRMED"):
+        raise ValueError("GASの共有状態を指定の状態に変更できません．")
+    identity = gas_project_id(project)
+    with _registry() as db, db:
+        changed = db.execute(
+            "DELETE FROM gas_release_generations WHERE project=? AND label=? "
+            "AND release_id=? AND state=?", (identity, label, release_id, state)).rowcount
+        if changed != 1:
+            raise ValueError("GASの共有状態が変わりました．")
+        if _has_table(db, "gas_releases"):
+            db.execute("DELETE FROM gas_releases WHERE path=?", (release_id,))
+        if _has_table(db, "gas_originals"):
+            db.execute("DELETE FROM gas_originals WHERE path=?", (release_id,))
+
+
+def ensure_gas_receipt(folder, digest):
+    """Record the receipt digest unless a different one is already recorded."""
+    existing = gas_receipt(folder)
+    if existing is not None:
+        return existing == digest
+    gas_receipt(folder, digest, None)
+    return True
 
 
 def active_gas_release(project, label):

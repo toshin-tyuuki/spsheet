@@ -6,7 +6,9 @@ v5・v6・v7・v8のどの版の履歴DBからでも現行形式へ移す．送�
 実効値のまま明示値へ固定し（旧「渡せる範囲の上限」の表と登録行専用の
 タブ名設定は捨てる．タブ名は移行後に構造の自動承認に従う），
 旧GAS共有記録は無効化して再共有を要する状態にし，
-旧絶対パスで登録された仮名の鍵と索引は案件IDへ移す．
+旧絶対パスで登録された仮名の鍵と索引は案件IDへ移す．旧絶対パス鍵の
+セル共有記録（releases・pending_cells）も案件IDと案件からの相対位置
+（shared/<ファイル名>）へ読み替える．
 GASの配置フォルダ（原本の置き場所・候補・保管用複製を含む非公開領域）は旧鍵の
 フォルダから案件IDのフォルダへ実際に移動し，GASの登録記録と共有履歴の案件鍵を
 案件IDへ読み替える．共有した版の記録は絶対パスでなく案件フォルダからの相対位置
@@ -18,12 +20,13 @@ GASの配置フォルダ（原本の置き場所・候補・保管用複製を�
 未解決の旧追記試行や競合など変換できない記録があれば，元のDBを変えずに止まる．
 再実行しても安全である（移行済みのDBでは何も変えない）．
 """
-from contextlib import closing, suppress
+from contextlib import closing
 from pathlib import Path
 import json
 import os
 import re
 import secrets
+import shutil
 import sqlite3
 import sys
 import tempfile
@@ -37,6 +40,10 @@ PROJECT_ID_FILE = ".spsheet-project-id"
 _READ_LABELS = frozenset(access.Store.READ_VETOES.values())
 _PROJECT_ID = re.compile(r"project-[0-9A-Za-z]+")
 _AUTO_INDEPENDENT_PREFIX = "auto_full_independent:"
+
+
+class PartialMigrationError(RuntimeError):
+    """The history DB committed but releases.sqlite did not; a re-run finishes it."""
 
 
 def check(db):
@@ -377,6 +384,51 @@ def _validate_drop_tree(root):
             claimed.add(sid)
 
 
+def _plan_cells(db, present, plan, identity_for):
+    """Plan re-keying old absolute-path cell receipts to (project ID, shared/<name>).
+
+    A row whose project folder cannot be identified from its recorded path,
+    or two rows that would land on the same new key with different contents,
+    stop the migration before anything is written.
+    """
+    shapes = (("releases", ["path", "book", "digest"], ["project", "path", "book", "digest"]),
+              ("pending_cells", ["path"], ["project", "path"]))
+
+    def locator_for(path_text):
+        path = Path(path_text or "")
+        if not path.is_absolute() or path.parent.name != "shared" or not path.name:
+            raise ValueError("旧絶対パスで登録されたセル共有記録の位置を特定できません．移行を止めます．")
+        root = path.parent.parent
+        if _is_link_path(root):
+            raise ValueError("旧絶対パスで登録されたセル共有記録の案件フォルダがリンクになっています．移行を止めます．")
+        if root.exists():
+            root = root.resolve()
+        return identity_for(root), f"shared/{path.name}"
+
+    for name, old_columns, new_columns in shapes:
+        if name not in present:
+            continue
+        columns = [row[1] for row in _columns(db, name)]
+        if columns == new_columns:
+            continue
+        if columns != old_columns:
+            raise ValueError(f"{name} の列定義が未知の形式です．移行を止めます．")
+        moves = plan["cell_release_moves"] if name == "releases" else plan["cell_pending_moves"]
+        plan["rebuild_releases" if name == "releases" else "rebuild_pending"] = True
+        seen = {}
+        rows = db.execute(f"SELECT * FROM {name}").fetchall()
+        for row in rows:
+            identity, locator = locator_for(row[0])
+            converted = (identity, locator, *row[1:])
+            key = (identity, locator)
+            if key in seen:
+                if seen[key] != converted[2:]:
+                    raise ValueError("旧絶対パスのセル共有記録が衝突します．移行を止めます．")
+                continue
+            seen[key] = converted[2:]
+            moves.append(converted)
+
+
 def _plan_releases(db, sources_dir=None):
     """Validate releases.sqlite and return the conversion plan (no writes yet)."""
     present = tables(db)
@@ -396,13 +448,17 @@ def _plan_releases(db, sources_dir=None):
             "index_merges": {}, "has_index": "name_index" in present,
             "gas_map": {}, "gas_moves": [], "gas_source_paths": [],
             "gas_generation_paths": [], "gas_receipt_keys": [],
+            "cell_release_moves": [], "cell_pending_moves": [],
+            "rebuild_releases": False, "rebuild_pending": False,
             "drop_gas_projects": False, "known_gas_ids": set()}
     identities = {}
 
     def identity_for(root):
-        # One marker identity per project root, shared by the pseudonym and GAS
-        # conversions (a fresh marker is planned once, created in _apply_releases).
-        key = str(root)
+        # One marker identity per project root, shared by the pseudonym, GAS
+        # and cell-release conversions (a fresh marker is planned once,
+        # created in _apply_releases). The same folder recorded under
+        # differently spelled absolute paths must share one identity.
+        key = os.path.normcase(str(root.resolve())) if root.exists() else os.path.normcase(str(root))
         if key not in identities:
             identity, fresh = _marker_identity(root)
             identities[key] = identity
@@ -420,6 +476,16 @@ def _plan_releases(db, sources_dir=None):
     if "name_index" in present:
         for project, slot, entries in db.execute("SELECT project,slot,entries FROM name_index"):
             index.setdefault(project, {})[slot] = json.loads(entries)
+    # Several legacy spellings can name one folder (and one marker identity):
+    # accumulate the surviving key and the merged index per identity across
+    # the whole loop, or later spellings would overwrite earlier merges and
+    # orphan their index rows. The first legacy key moves; same-key repeats
+    # are dropped, and any genuinely different key stops the migration --
+    # either key may already have produced shared documents, so a person
+    # picks the side to keep (see the collision message) and re-runs.
+    planned_keys = {}
+    merged_indexes = {}
+    legacies_by_identity = {}
     for legacy in sorted(p for p in keys if not _PROJECT_ID.fullmatch(p or "")):
         root = Path(legacy or "")
         if not root.is_absolute():
@@ -427,19 +493,31 @@ def _plan_releases(db, sources_dir=None):
         identity = identity_for(root)
         if identity == legacy:
             continue
-        if identity in keys:
-            if keys[identity] != keys[legacy]:
-                raise ValueError("旧絶対パスの仮名鍵と案件IDの仮名鍵が衝突します．移行を止めます．")
+        existing = planned_keys.get(identity, keys.get(identity))
+        if existing is not None:
+            if existing != keys[legacy]:
+                raise ValueError(
+                    "旧絶対パスの仮名鍵と案件IDの仮名鍵が衝突します．"
+                    "すべての処理を停止し，releases.sqlite を保全したうえで，残したい鍵の project_keys 行だけを残し，"
+                    "もう一方の project_keys 行とその name_index 行を削除してから，再実行してください．"
+                    "削除した鍵で共有した文書は再共有が必要です．移行を止めます．")
             plan["drop_keys"].append(legacy)
         else:
             plan["key_moves"].append((legacy, identity))
-        merged = dict(index.get(identity, {}))
+            planned_keys[identity] = keys[legacy]
+        merged = merged_indexes.get(identity)
+        if merged is None:
+            merged = {slot: dict(entries) for slot, entries in index.get(identity, {}).items()}
+            merged_indexes[identity] = merged
         for slot, entries in index.get(legacy, {}).items():
             current = merged.get(slot, {})
             if any(d in current and current[d] != label for d, label in entries.items()):
                 raise ValueError("旧絶対パスの仮名索引が案件IDの索引と衝突します．移行を止めます．")
             merged[slot] = {**current, **entries}
-        plan["index_merges"][identity] = (legacy, merged)
+        legacies_by_identity.setdefault(identity, []).append(legacy)
+    for identity, merged in merged_indexes.items():
+        plan["index_merges"][identity] = (tuple(legacies_by_identity[identity]), merged)
+    _plan_cells(db, present, plan, identity_for)
     _plan_gas(db, present, plan, identity_for, sources_dir)
     return plan
 
@@ -562,18 +640,35 @@ def _plan_gas(db, present, plan, identity_for, sources_dir):
 
 
 def _apply_releases(db, plan):
+    if plan.get("rebuild_releases"):
+        db.execute("""CREATE TABLE releases_new (
+            project TEXT NOT NULL, path TEXT NOT NULL, book TEXT, digest TEXT,
+            PRIMARY KEY(project,path))""")
+        db.executemany("INSERT INTO releases_new VALUES (?,?,?,?)", plan["cell_release_moves"])
+        db.execute("DROP TABLE releases")
+        db.execute("ALTER TABLE releases_new RENAME TO releases")
+    if plan.get("rebuild_pending"):
+        db.execute("""CREATE TABLE pending_cells_new (
+            project TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY(project,path))""")
+        db.executemany("INSERT INTO pending_cells_new VALUES (?,?)", plan["cell_pending_moves"])
+        db.execute("DROP TABLE pending_cells")
+        db.execute("ALTER TABLE pending_cells_new RENAME TO pending_cells")
     for path in plan["drop_gas"]:
         db.execute("DELETE FROM gas_originals WHERE path=?", (path,))
     for marker, identity in plan["markers"]:
         with open(marker, "x", encoding="ascii", newline="\n") as out:
+            # Record before writing: a failed write can still leave the file.
+            plan.setdefault("created_markers", []).append((marker, identity))
             out.write(identity + "\n")
     for legacy, identity in plan["key_moves"]:
         db.execute("UPDATE project_keys SET project=? WHERE project=?", (identity, legacy))
     for legacy in plan["drop_keys"]:
         db.execute("DELETE FROM project_keys WHERE project=?", (legacy,))
     if plan["has_index"]:
-        for identity, (legacy, merged) in plan["index_merges"].items():
-            db.execute("DELETE FROM name_index WHERE project IN (?,?)", (identity, legacy))
+        for identity, (legacies, merged) in plan["index_merges"].items():
+            projects = (identity, *legacies)
+            marks = ",".join("?" for _ in projects)
+            db.execute(f"DELETE FROM name_index WHERE project IN ({marks})", projects)
             for slot, entries in merged.items():
                 db.execute("INSERT OR REPLACE INTO name_index VALUES (?,?,?)",
                            (identity, slot, json.dumps(entries, ensure_ascii=False)))
@@ -634,6 +729,12 @@ def migrate(folder):
         plan = None
         releases_db = None
         disclosure_state = None
+        history_committed = False
+        # True once the folder layout no longer matches the uncommitted DB
+        # rows (all moves done, or a rename-back failed): created markers
+        # must then stay so a re-run resumes under the same identity.
+        moves_settled_away = False
+        backups_started = False
         try:
             # A second connection reads the committed snapshot while writers are excluded.
             with closing(sqlite3.connect(uri + "?mode=ro", uri=True)) as source, closing(
@@ -700,6 +801,7 @@ def migrate(folder):
             check(db)
             if releases_db is not None:
                 check(releases_db)
+            backups_started = True
             for incomplete, final in saved:
                 incomplete.rename(final)
             # Move the private GAS folders before either commit: a failed move
@@ -713,16 +815,41 @@ def migrate(folder):
                     old_root.rename(new_root)
                     moved.append((old_root, new_root))
             except BaseException:
+                restored = True
                 for old_root, new_root in reversed(moved):
-                    with suppress(OSError):
+                    try:
                         new_root.rename(old_root)
+                    except OSError:
+                        restored = False
+                # Fully restored: markers may go. Otherwise some folders stay
+                # at the new identity and a re-run must resume under it.
+                moves_settled_away = not restored
                 raise
+            moves_settled_away = bool(moved)
             db.commit()
+            history_committed = True
             if releases_db is not None:
-                releases_db.commit()
+                try:
+                    releases_db.commit()
+                except BaseException as exc:
+                    raise PartialMigrationError(
+                        "履歴DBは移行済みですが，releases.sqlite の確定に失敗しました．"
+                        "処理を停止したまま scripts/migrate_history.py を再実行してください．"
+                        "移行は完了していません．") from exc
         except BaseException:
             if releases_db is not None:
                 releases_db.rollback()
+            if not history_committed and not moves_settled_away and plan is not None:
+                # Both transactions roll back and the folder layout is the
+                # original one, so markers created by this run go with them.
+                for marker, identity in plan.get("created_markers", []):
+                    try:
+                        if marker.read_text(encoding="ascii").strip() == identity:
+                            marker.unlink()
+                    except (OSError, ValueError):
+                        pass
+            if not history_committed and not backups_started:
+                shutil.rmtree(directory, ignore_errors=True)
             raise
         finally:
             if releases_db is not None:
@@ -740,6 +867,8 @@ if __name__ == "__main__":
         saved, saved_releases = migrate(access.home())
     except access.Busy:
         sys.exit("ほかの処理が実行中です．移行を中止しました．")
+    except PartialMigrationError as exc:
+        sys.exit(str(exc))
     except (OSError, sqlite3.Error, ValueError) as exc:
         sys.exit(f"移行を完了できませんでした．{exc}")
     print(f"移行が完了しました．旧DBの保存先　{saved}")

@@ -836,6 +836,48 @@ class PublicationUncertain(OSError):
     """A generation became visible, but the active release was not confirmed."""
 
 
+def _reconcile_unresolved_generations(project, label, parent, releases, archive):
+    """Settle generations a failed or crashed publish left behind.
+
+    A generation whose final folder is gone became nothing visible now:
+    drop its rows and keep the private archive copy. A visible folder that
+    still matches its recorded digest and the retained copy exactly is
+    confirmed and activated; shared files are never deleted. Anything else
+    blocks with the release named, for a person to reconcile."""
+    for release_id, _path, digest, state in gas_records.unresolved_gas_generations(project, label):
+        final = projects.direct(releases / projects.component(release_id))
+        if not os.path.lexists(final):
+            gas_records.discard_unpublished_gas_generation(project, label, release_id, state)
+            continue
+        try:
+            raw, _files = _verify_tree(final, digest)
+            if json.loads(raw).get("release_id") != release_id:
+                raise ValueError("release mismatch")
+            retained = archive / projects.component(release_id)
+            if os.path.lexists(retained):
+                _verify_tree(projects.direct(retained), digest)
+        except Exception:
+            raise PublicationRejected(
+                f"前回の共有の結果が不明な版（{release_id}）があります．共有フォルダは削除していません．"
+                "内容を管理者が照合してください．", "gas_release_mismatch") from None
+        if not verify_release_acl((parent, releases, final, *final.rglob("*"))):
+            raise PublicationRejected(
+                f"前回の共有の結果が不明な版（{release_id}）があります．共有フォルダは削除していません．"
+                "アクセス制限を管理者が照合してください．", "gas_release_acl")
+        try:
+            if not gas_records.ensure_gas_receipt(final, digest):
+                raise ValueError("receipt mismatch")
+            if state == "READY":
+                gas_records.gas_release(project, label, release_id, final, digest,
+                                        "VISIBLE_UNCONFIRMED", expected="READY")
+            gas_records.gas_release(project, label, release_id, final, digest,
+                                    "PUBLISHED", expected="VISIBLE_UNCONFIRMED", activate=True)
+        except (ValueError, sqlite3.Error):
+            raise PublicationRejected(
+                f"前回の共有の結果が不明な版（{release_id}）があります．共有フォルダは削除していません．"
+                "共有記録を管理者が照合してください．", "gas_receipt_missing") from None
+
+
 def publish(project, bundle, pseudonyms, *, publisher) -> Path:
     """Publish one immutable generation and switch the private active pointer last."""
     try:
@@ -870,6 +912,7 @@ def publish(project, bundle, pseudonyms, *, publisher) -> Path:
     archive.mkdir(mode=0o700, exist_ok=True)
     if not verify_release_acl((archive,)):
         raise PublicationRejected("共有前のGASを保管する非公開フォルダを確認してください．", "gas_release_acl")
+    _reconcile_unresolved_generations(project, bundle.label, parent, releases, archive)
     may_be_visible = False
     # Only directories this attempt itself created may be cleaned up on failure;
     # a failed mkdir (e.g. a collision) must never delete a pre-existing folder.
@@ -908,6 +951,10 @@ def publish(project, bundle, pseudonyms, *, publisher) -> Path:
             except (OSError, ValueError):
                 raise PublicationRejected(_READER_MESSAGE, "gas_release_acl") from None
         gas_records.gas_release(project, bundle.label, release_id, final, digest, "READY")
+        # Record the receipt before exposure: after a crash, the generation,
+        # its recorded digest and this receipt prove what was meant to become
+        # visible, and the next share can confirm it without the old bundle.
+        gas_records.gas_receipt(final, digest, bundle.originals, bundle.disclosed_books())
 
         def expose():
             nonlocal may_be_visible
@@ -916,12 +963,13 @@ def publish(project, bundle, pseudonyms, *, publisher) -> Path:
             staging.rename(final)
 
         publisher(final, digest, expose)
-        if not verify_release_acl((parent, releases, final, *final.rglob("*"))):
-            raise PublicationUncertain("GASの共有先から見える可能性があります．アクセス制限を管理者が確認してください．")
+        # The rename took effect: record visibility before any later check
+        # can fail, so the generation state stays truthful.
         gas_records.gas_release(project, bundle.label, release_id, final, digest,
                                 "VISIBLE_UNCONFIRMED", expected="READY")
+        if not verify_release_acl((parent, releases, final, *final.rglob("*"))):
+            raise PublicationUncertain("GASの共有先から見える可能性があります．アクセス制限を管理者が確認してください．")
         _verify_tree(final, digest)
-        gas_records.gas_receipt(final, digest, bundle.originals, bundle.disclosed_books())
         gas_records.gas_release(project, bundle.label, release_id, final, digest,
                                 "PUBLISHED", expected="VISIBLE_UNCONFIRMED", activate=True)
     except BaseException as exc:
