@@ -40,7 +40,7 @@ def run_local_environment_checks(root=None, *, checks_fn=None):
     return checks_fn(**kwargs)
 
 
-FOOTER_DEFAULT = "この画面を閉じても設定は維持されます．"
+FOOTER_DEFAULT = ""
 # Indexed by "the conflict was an expiry".
 UNSAVED_NOTICES = ("編集中に設定が変わったため保存していません．", "期限が切れた許可を含むため保存していません．")
 
@@ -76,13 +76,31 @@ def dashboard(store, *, auto_fetch=True):
     close_button.pack(side="right")
 
     # Top header & global pause banner
+    from . import diagnostics
+
     top = ttk.Frame(outer)
     top.pack(fill="x", pady=(0, 8))
     ttk.Label(top, text="許可の管理", style="Title.TLabel").pack(side="left")
     env_check_button = ttk.Button(top, text="動作環境を確認")
     env_check_button.pack(side="right")
+    ui.tooltip(
+        env_check_button,
+        "作業フォルダ，Python，パッケージ，確認画面，実行前フック，動作モード，履歴DBの版と未解決件数を確認します．"
+        "鍵や実シートへの接続は検査しません．",
+    )
     env_status = tk.StringVar(root)
     env_status_label = ttk.Label(top, name="env_status", textvariable=env_status, style="Hint.TLabel", padding=(6, 3))
+    mode_badge_text, mode_tip_text, mode_ok = diagnostics.runtime_mode_badge(
+        hook_issue="開発用の環境です．" if diagnostics.protection.developing() else None,
+    )
+    mode_state = {"tip": mode_tip_text}
+    mode_var = tk.StringVar(root, value=mode_badge_text)
+    mode_label = ttk.Label(
+        top, name="runtime_mode_badge", textvariable=mode_var,
+        style="Hint.TLabel" if mode_ok else "Warn.TLabel", padding=(6, 3),
+    )
+    mode_label.pack(side="right", padx=(0, 8))
+    ui.tooltip(mode_label, lambda: mode_state["tip"])
 
     banner = ttk.Frame(outer, style="Card.TFrame", padding=(10, 6))
     banner.pack(fill="x", pady=(0, 10))
@@ -93,34 +111,82 @@ def dashboard(store, *, auto_fetch=True):
     notebook = ttk.Notebook(outer, name="dashboard_tabs")
     notebook.pack(fill="both", expand=True)
     from spsheet_core import projects
-    from spsheet_get import cell_exports
     from tkinter import filedialog
 
     names_tab = ttk.Frame(notebook, name="tab_names", padding=16)
-    ttk.Label(names_tab, text="案件の仮名生成情報を移出・取り込みます．ファイルを共有できる人は，元の値から仮名を照合できる可能性があります．",
-              wraplength=800, style="Hint.TLabel").pack(anchor="w", pady=(0, 10))
+    ttk.Label(
+        names_tab,
+        text="このファイルを渡した相手は，元の値から仮名を照合できる可能性があります．信頼できる相手とだけ共有してください．",
+        wraplength=800, style="Hint.TLabel",
+    ).pack(anchor="w", pady=(0, 10))
     project_name = tk.StringVar(root)
     project_row = ttk.Frame(names_tab)
     project_row.pack(fill="x")
     ttk.Label(project_row, text="案件").pack(side="left")
-    project_box = ttk.Entry(project_row, textvariable=project_name)
+    project_box = ttk.Combobox(project_row, name="pseudonym_project", textvariable=project_name, state="readonly")
     project_box.pack(side="left", fill="x", expand=True, padx=8)
+    pseudonym_status_var = tk.StringVar(root, value="案件を選んでください．")
+    pseudonym_status = ttk.Label(
+        names_tab, name="pseudonym_status", textvariable=pseudonym_status_var,
+        style="Hint.TLabel", wraplength=800, justify="left",
+    )
+    pseudonym_status.pack(anchor="w", pady=(8, 0))
+    ui.wrap_to(pseudonym_status, names_tab, 32)
+
+    def refresh_pseudonym_status(*_args):
+        selected = project_name.get()
+        if not project_box.cget("values"):
+            pseudonym_status_var.set("案件がありません．先にAIに案件の作成を依頼してから「一覧を更新」を押してください．")
+            export_names_button.configure(state="disabled")
+            import_names_button.configure(state="disabled")
+            return
+        info = dashboard_data.project_pseudonym_status(selected)
+        pseudonym_status_var.set(info["message"])
+        export_names_button.configure(state="normal" if info["state"] == "present" else "disabled")
+        import_names_button.configure(state="normal" if selected else "disabled")
+
+    def refresh_project_list():
+        names = [name for name, _last in projects.list_projects()]
+        current = project_name.get()
+        project_box.configure(values=names)
+        if current in names:
+            project_name.set(current)
+        elif names:
+            project_name.set(names[0])
+        else:
+            project_name.set("")
+        refresh_pseudonym_status()
+
+    refresh_projects_button = ttk.Button(
+        project_row, name="pseudonym_refresh", text="一覧を更新", command=refresh_project_list,
+    )
+    refresh_projects_button.pack(side="right")
 
     def export_names():
-        if not project_name.get():
+        selected = project_name.get()
+        if not selected:
             return
         path = filedialog.asksaveasfilename(parent=root, title="仮名生成情報を保存",
                                             defaultextension=".json", filetypes=[("JSON", "*.json")])
         if path:
             try:
-                dashboard_data.save_project_pseudonyms(project_name.get(), path)
+                info = dashboard_data.save_project_pseudonyms(selected, path)
             except FileExistsError:
                 messagebox.showerror("保存できません", "同名のファイルがあります．別の名前を指定してください．", parent=root)
             except (OSError, ValueError) as exc:
                 messagebox.showerror("保存できません", str(exc), parent=root)
+            else:
+                messagebox.showinfo(
+                    "書き出しました",
+                    f"案件「{info['project']}」の仮名生成情報を書き出しました．\n"
+                    f"仮名の索引：{info['entries']}件（{info['slots']}分類）\n"
+                    f"ファイルサイズ：{info['bytes']:,}バイト",
+                    parent=root,
+                )
 
     def import_names():
-        if not project_name.get():
+        selected = project_name.get()
+        if not selected:
             return
         path = filedialog.askopenfilename(parent=root, title="仮名生成情報を選択",
                                           filetypes=[("JSON", "*.json")])
@@ -131,16 +197,29 @@ def dashboard(store, *, auto_fetch=True):
                     raw = stream.read(max_bytes + 1)
                 if len(raw) > max_bytes:
                     raise ValueError("ファイルが大きすぎます（上限16MB）．")
-                cell_exports.import_project_pseudonyms(projects.project(project_name.get()), raw)
+                info = dashboard_data.import_project_pseudonyms_summary(selected, raw)
             except (OSError, ValueError) as exc:
                 messagebox.showerror("取り込めません", str(exc), parent=root)
             else:
-                messagebox.showinfo("取り込みました", "案件の仮名生成情報を取り込みました．", parent=root)
+                refresh_pseudonym_status()
+                messagebox.showinfo(
+                    "取り込みました",
+                    f"案件「{info['project']}」に{info['mode_label']}しました．\n"
+                    f"ファイル内の仮名索引：{info['file_entries']}件（{info['file_slots']}分類）／"
+                    f"{info['bytes']:,}バイト\n"
+                    f"取り込み後の合計：{info['total_entries']}件（{info['total_slots']}分類）",
+                    parent=root,
+                )
 
     actions = ttk.Frame(names_tab)
     actions.pack(anchor="w", pady=10)
-    ttk.Button(actions, text="ファイルに書き出す", command=export_names).pack(side="left")
-    ttk.Button(actions, text="ファイルから取り込む", command=import_names).pack(side="left", padx=8)
+    export_names_button = ttk.Button(actions, text="ファイルに書き出す", command=export_names, state="disabled")
+    export_names_button.pack(side="left")
+    import_names_button = ttk.Button(actions, text="ファイルから取り込む", command=import_names, state="disabled")
+    import_names_button.pack(side="left", padx=8)
+    ui.tooltip(export_names_button, "選択した案件の仮名生成情報を新しいJSONファイルに保存します．同名ファイルは上書きしません．")
+    ui.tooltip(import_names_button, "受け取った仮名生成情報（上限16MB）を取り込みます．別の情報がある案件は上書きできません．")
+    project_name.trace_add("write", refresh_pseudonym_status)
 
     # --- Tab 1: Permissions & Disclosure (primary view) ---
     perm_tab = ttk.Frame(notebook, name="tab_permissions", padding=(0, 8, 0, 0))
@@ -155,7 +234,9 @@ def dashboard(store, *, auto_fetch=True):
     add_entry.pack(side="left", fill="x", expand=True, padx=(8, 6))
     add_button = ttk.Button(add_bar, text="追加して開く", style="Soft.TButton")
     add_button.pack(side="left")
-    ttk.Label(add_bar, text="URL または ID を貼り付け", style="Hint.TLabel").pack(side="left", padx=(8, 0))
+    add_tip = "スプレッドシートのURL（/spreadsheets/d/…）またはIDを貼り付けてEnterか「追加して開く」を押します．"
+    ui.tooltip(add_entry, add_tip)
+    ui.tooltip(add_button, add_tip)
 
     paned = ttk.Frame(perm_tab)
     paned.pack(fill="both", expand=True)
@@ -213,6 +294,8 @@ def dashboard(store, *, auto_fetch=True):
 
     veto_from_files = ttk.Button(meta_actions, text="このファイルの却下")
     veto_from_files.pack(side="right", padx=(0, 6))
+    ui.tooltip(veto_from_files, "却下した取得や変更案を確認・解除します．")
+    ui.tooltip(fetch_meta_button, "Googleからファイル名とタブ一覧を読み込み直します（セル値は取得しません）．")
     ttk.Button(meta_actions, text="ブラウザで開く", command=open_book_of_editor).pack(side="right", padx=(0, 6))
     ttk.Button(meta_actions, text="IDをコピー", command=copy_book_of_editor).pack(side="right", padx=(0, 6))
 
@@ -243,18 +326,28 @@ def dashboard(store, *, auto_fetch=True):
 
     hist_bar = ttk.Frame(hist_tab)
     hist_bar.pack(fill="x", pady=(0, 6))
-    ttk.Label(hist_bar, text="検索", style="Hint.TLabel").pack(side="left")
+    hist_search_label = ttk.Label(hist_bar, text="検索", style="Hint.TLabel")
+    hist_search_label.pack(side="left")
     hist_filter = tk.StringVar(root)
-    ttk.Entry(hist_bar, name="history_filter", textvariable=hist_filter, width=28).pack(side="left", padx=(6, 10))
+    hist_filter_entry = ttk.Entry(hist_bar, name="history_filter", textvariable=hist_filter, width=28)
+    hist_filter_entry.pack(side="left", padx=(6, 10))
+    search_tip = (
+        "ファイル名・ID・状態・種類・番号の一部で部分一致検索します．\n"
+        "完全な番号（依頼番号・履歴ID・提案参照）を入力すると完全一致で検索します．"
+    )
+    ui.tooltip(hist_search_label, search_tip)
+    ui.tooltip(hist_filter_entry, search_tip)
     hist_status_row = ttk.Frame(hist_tab)
     hist_status_row.pack(fill="x", pady=(0, 6))
     ttk.Label(hist_status_row, text="結果", style="Hint.TLabel").pack(side="left")
     hist_status_filter = tk.StringVar(root, value="すべて")
-    hist_status_group, _hist_status_buttons = ui.segmented_choice(
+    hist_status_group, hist_status_buttons = ui.segmented_choice(
         hist_status_row, hist_status_filter, tuple(dashboard_data.HISTORY_FILTERS),
         command=lambda: load_history_page(reset=True), name="hist_status_filter",
     )
     hist_status_group.pack(side="left", padx=(6, 0))
+    ui.tooltip(hist_status_buttons["結果不明"], "送信中・結果不明・履歴未確定・共有の結果不明を表示します．")
+    ui.tooltip(hist_status_buttons["見送り・禁止・停止"], "送信拒否・適用前の停止・見送り・却下を表示します．")
     hist_actions = ttk.Frame(hist_tab)
     hist_actions.pack(fill="x", pady=(0, 8))
     hist_refs = ttk.Frame(hist_actions)
@@ -265,29 +358,39 @@ def dashboard(store, *, auto_fetch=True):
     history_more.pack(side="right", padx=(6, 0))
     copy_diagnostic = ttk.Button(hist_bar, text="診断情報をコピー")
     copy_diagnostic.pack(side="right", padx=(6, 0))
+    ui.tooltip(
+        copy_diagnostic,
+        "spsheetの版，OS，結論，開発者向けの記録コードをコピーします．"
+        "シートID・依頼番号・本文・ローカルパスは含めません．",
+    )
     attempt_details = ttk.Button(hist_refs, text="依頼の詳細", state="disabled")
     attempt_details.pack(side="left")
     open_from_hist = ttk.Button(hist_refs, text="選択したファイルの権限を開く", style="Soft.TButton", state="disabled")
     open_from_hist.pack(side="left", padx=(6, 0))
     open_sheet = ttk.Button(hist_refs, text="シートを開く", style="Soft.TButton", state="disabled")
     open_sheet.pack(side="left", padx=(6, 0))
-    copy_reference = ttk.Button(hist_refs, text="依頼番号をコピー", state="disabled")
+    ui.tooltip(open_sheet, "対象のシートをブラウザで開きます（独立型スクリプトでは使えません）．")
+    copy_reference = ttk.Button(hist_refs, name="copy_reference_button", text="番号をコピー", state="disabled")
     copy_reference.pack(side="right")
     copy_book_id = ttk.Button(hist_refs, text="IDをコピー", state="disabled")
     copy_book_id.pack(side="right", padx=(0, 6))
+    ui.tooltip(copy_book_id, "スプレッドシートIDをコピーします．")
     ttk.Label(hist_recovery, text="復旧・照合", style="Hint.TLabel").pack(side="left", padx=(0, 8))
     review_again = ttk.Button(hist_recovery, text="変更案を人が再確認", style="Soft.TButton", state="disabled")
     review_again.pack(side="left")
+    ui.tooltip(review_again, "未送信の変更案を確認画面で開き直します．適用済みや結果不明の行では使えません．")
     compare_result = ttk.Button(hist_recovery, text="現在値と提案を照合", state="disabled")
     compare_result.pack(side="left", padx=(6, 0))
+    ui.tooltip(compare_result, "シートを変更せず，現在の値と元の提案を比較します．一致だけでは適用を証明できません．")
     restore_veto = ttk.Button(hist_recovery, text="却下を解除", state="disabled")
     restore_veto.pack(side="left", padx=(6, 0))
+    ui.tooltip(restore_veto, "選んだファイルの却下記録を確認・解除します．解除しても送信や出力は行いません．")
 
     hist_table = table(hist_tab, (
         ("date", "日時", 150, False),
         ("status", "結果", 125, False),
         ("ops", "内容", 165, True),
-        ("reference", "依頼番号", 185, True),
+        ("reference", "履歴ID・依頼番号", 185, True),
         ("name", "ファイル名", 155, True),
         ("id", "スプレッドシートID", 190, True),
     ), minwidth=80, name="history_table")
@@ -296,7 +399,9 @@ def dashboard(store, *, auto_fetch=True):
     hist_table.tag_configure("attention", foreground=ui.DANGER_FG, background=ui.DANGER_BG)
 
     state = {"selected_book": None, "switching_book": False, "editor": None, "summaries": [],
-             "comparing": False, "history_context": None, "history_job": None}
+             "comparing": False, "history_context": None, "history_job": None,
+             "copy_ref_tip": dashboard_data.copy_reference_tooltip((), "")}
+    ui.tooltip(copy_reference, lambda: state["copy_ref_tip"])
     history_rows, row_actions = [], {}
     tabs_cache, fetching, failed = {}, set(), set()
     meta_worker = ThreadWorker(root, interval_ms=80, serialize=False)
@@ -480,7 +585,7 @@ def dashboard(store, *, auto_fetch=True):
             state["editor"] = None
             ttk.Label(
                 editor_host,
-                text="登録済みのスプレッドシートはありません．\n上の欄にURLかIDを入力し，「追加して開く」を押してください．取得や変更を依頼したファイルもここに表示されます．",
+                text="登録済みのスプレッドシートはありません．\n上の欄にURLかIDを入力して「追加して開く」を押してください．",
                 style="Hint.TLabel", wraplength=480, justify="left",
             ).pack(anchor="nw", pady=16)
 
@@ -494,6 +599,7 @@ def dashboard(store, *, auto_fetch=True):
         load_history_page(reset=True)
 
     def schedule_history_search(*_args):
+        sync_copy_reference_button()
         cancel_history_search()
         state["history_job"] = root.after(dashboard_data.HISTORY_SEARCH_DELAY_MS, run_history_search)
 
@@ -580,6 +686,7 @@ def dashboard(store, *, auto_fetch=True):
         if target:
             open_book(target, force=True)
         load_history_page(reset=True, titles=titles)
+        refresh_project_list()
 
     def on_book_select(_event=None):
         if state["switching_book"]:
@@ -617,6 +724,12 @@ def dashboard(store, *, auto_fetch=True):
         sel = hist_table.selection()
         return row_actions.get(sel[0], (None, ())) if sel else (None, ())
 
+    def sync_copy_reference_button():
+        _attempt_id, refs = selected_history()
+        query = hist_filter.get()
+        copy_reference.configure(text=dashboard_data.copy_reference_label(refs, query))
+        state["copy_ref_tip"] = dashboard_data.copy_reference_tooltip(refs, query)
+
     def on_hist_select(_event=None):
         attempt_id, refs = selected_history()
         selected_row = next((row for row in history_rows if row[0] == attempt_id), None)
@@ -628,6 +741,7 @@ def dashboard(store, *, auto_fetch=True):
                                        comparing=state["comparing"])
         for name, enabled in states.items():
             buttons[name].configure(state="normal" if enabled else "disabled")
+        sync_copy_reference_button()
 
     def copy_selected_book_id():
         attempt_id, _ = selected_history()
@@ -704,6 +818,7 @@ def dashboard(store, *, auto_fetch=True):
             from spsheet_write.changes import load_plan
             plan = load_plan(Path(path))
             selected = dashboard_data.prepare_unresolved_write(store, attempt_id, plan)
+            pre_values = store.pre_send_values(attempt_id)
         except Exception as exc:
             messagebox.showerror("照合できません", f"変更案を照合できませんでした（{type(exc).__name__}）．", parent=root)
             return
@@ -723,6 +838,26 @@ def dashboard(store, *, auto_fetch=True):
                 footer_status.set("現在値と提案の照合が終わりました．")
                 row = store.attempt(attempt_id)
                 if not row or row[6] not in ("UNKNOWN", "DISPATCHING"):
+                    return
+                verdict = dashboard_data.resolution_verdict(result)
+                if verdict is not None:
+                    # Strong read-back evidence only; recorded through the same
+                    # exclusive, atomic path as a person's verified answer.
+                    try:
+                        recorded = dashboard_data.record_resolution(store, attempt_id, row[6], applied=verdict)
+                    except access.Busy:
+                        messagebox.showerror("記録できません", "別の依頼を処理中です．終了後に再度照合してください．", parent=root)
+                        return
+                    except (OSError, ValueError, sqlite3.Error):
+                        messagebox.showerror("記録できません", "実行ロックと履歴の保存先を確認してください．", parent=root)
+                        return
+                    if not recorded:
+                        messagebox.showerror("記録できません", "状態が変わりました．履歴を読み込み直してください．", parent=root)
+                    else:
+                        footer_status.set("照合結果を記録しました．"
+                                          + ("反映されていたことを確認しました．" if verdict
+                                             else "反映されていなかったことを確認しました．"))
+                    load_history_page(reset=True)
                     return
                 answer = messagebox.askyesnocancel(
                     "照合結果を記録",
@@ -747,7 +882,8 @@ def dashboard(store, *, auto_fetch=True):
 
         def work():
             from spsheet_core import google
-            return dashboard_data.compare_prepared_write(plan, selected, lambda: google.reader().http_client)
+            return dashboard_data.compare_prepared_write(plan, selected, lambda: google.reader().http_client,
+                                                         pre_values=pre_values)
 
         compare_worker.submit(work, finish_comparison)
 
@@ -833,13 +969,78 @@ def dashboard(store, *, auto_fetch=True):
         if reference:
             root.clipboard_clear()
             root.clipboard_append(reference)
-            footer_status.set("依頼番号をコピーしました．")
+            kind = dashboard_data.reference_kind(reference) or "番号"
+            footer_status.set(f"{kind}をコピーしました．")
 
     def show_attempt_details():
         attempt_id, _ = selected_history()
         row = store.attempt(attempt_id) if attempt_id else None
-        if row:
-            messagebox.showinfo("依頼の詳細", dashboard_data.attempt_detail_text(store, row), parent=root)
+        if not row:
+            return
+        summary_text, developer_text = dashboard_data.attempt_detail_sections(store, row)
+        dialog = tk.Toplevel(root, name="attempt_detail_dialog")
+        dialog.title("依頼の詳細")
+        dialog.transient(root)
+        ui.fit_window(dialog, 580, 360, min_width=460, min_height=260)
+        body = ttk.Frame(dialog, padding=16)
+        body.pack(fill="both", expand=True)
+        footer_bar = ttk.Frame(body)
+        footer_bar.pack(side="bottom", fill="x", pady=(10, 0))
+        summary_label = ttk.Label(
+            body, name="detail_summary_text", text=summary_text, justify="left", wraplength=540,
+        )
+        summary_label.pack(anchor="w", fill="x")
+        ui.wrap_to(summary_label, body, 36)
+
+        toggle_row = ttk.Frame(body)
+        toggle_row.pack(fill="x", pady=(12, 4))
+        dev_frame = ttk.Frame(body, name="detail_developer_frame")
+        dev_text = tk.Text(
+            dev_frame, name="detail_developer_text", height=9, wrap="word",
+            relief="solid", borderwidth=1, background=ui.SUBTLE, foreground=ui.INK,
+            padx=8, pady=6,
+        )
+        dev_text.insert("1.0", developer_text)
+        dev_text.configure(state="disabled")
+        ui.scroll_when_needed(dev_text)
+        dev_text.pack(side="left", fill="both", expand=True)
+
+        expanded = {"open": False}
+
+        def copy_developer():
+            root.clipboard_clear()
+            root.clipboard_append(developer_text)
+            footer_status.set("開発者向けの詳細をコピーしました．")
+
+        copy_dev_button = ttk.Button(toggle_row, text="詳細をコピー", command=copy_developer)
+
+        def toggle_developer():
+            expanded["open"] = not expanded["open"]
+            if expanded["open"]:
+                toggle_button.configure(text="開発者向けの詳細を隠す")
+                copy_dev_button.pack(side="right")
+                dev_frame.pack(fill="both", expand=True, pady=(4, 0))
+                ui.fit_window(dialog, max(dialog.winfo_width(), 580), max(dialog.winfo_height(), 480))
+            else:
+                toggle_button.configure(text="開発者向けの詳細を表示")
+                copy_dev_button.pack_forget()
+                dev_frame.pack_forget()
+                ui.fit_window(dialog, max(dialog.winfo_width(), 580), 340)
+
+        toggle_button = ttk.Button(
+            toggle_row, name="detail_toggle", text="開発者向けの詳細を表示", command=toggle_developer,
+        )
+        toggle_button.pack(side="left")
+        ui.tooltip(toggle_button, "内部コード，依頼番号，履歴ID，提案参照，共有記録のハッシュを表示します．")
+
+        from spsheet_core.task_shell import modal_child_open
+        close_btn = ttk.Button(footer_bar, text="閉じる", command=dialog.destroy)
+        close_btn.pack(side="right")
+        dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
+        dialog.bind("<Escape>", lambda _e: None if modal_child_open(dialog) else dialog.destroy())
+        close_btn.focus_set()
+        dialog.grab_set()
+        dialog.wait_window()
 
     def open_selected_history_book(_event=None):
         sel = hist_table.selection()
@@ -868,6 +1069,14 @@ def dashboard(store, *, auto_fetch=True):
             )
             return
         badge, report, all_ok = dashboard_data.environment_check_summary(rows)
+        hook_row = next((row for row in rows if row[0] == "実行前フックの保護対象"), None)
+        if hook_row is not None:
+            mode_badge, mode_tip, mode_is_ok = diagnostics.runtime_mode_badge(
+                hook_issue=None if hook_row[1] else hook_row[2],
+            )
+            mode_var.set(mode_badge)
+            mode_state["tip"] = mode_tip
+            mode_label.configure(style="Hint.TLabel" if mode_is_ok else "Warn.TLabel")
         env_status.set(badge)
         env_status_label.configure(style="Ok.TLabel" if all_ok else "Warn.TLabel")
         if not env_status_label.winfo_manager():
@@ -923,6 +1132,11 @@ def dashboard(store, *, auto_fetch=True):
     hist_table.bind("<Double-1>", open_selected_history_book)
     open_from_hist.configure(command=open_selected_history_book)
 
+    def on_tab_changed(_event=None):
+        if notebook.select() == str(names_tab):
+            refresh_project_list()
+
+    notebook.bind("<<NotebookTabChanged>>", on_tab_changed, add="+")
     env_check_button.configure(command=check_environment)
     pause_button.configure(command=toggle_pause)
     refresh_button.configure(command=refresh)

@@ -227,6 +227,83 @@ class ManageTest(unittest.TestCase):
             dashboard_data.compare_unresolved_write(self.store, attempt_id, bad, reader)
         reader.assert_not_called()
 
+    def test_three_way_comparison_decides_only_on_strong_evidence(self):
+        plan = ChangePlan(SID, "合成比較", {"sheet_id:4": 4}, [
+            {"op": "write", "sheet": "sheet_id:4", "range": "B2", "values": [["新"]]},
+            {"op": "write", "sheet": "sheet_id:4", "range": "D2", "values": [["別"]]},
+        ])
+        ref = fingerprint(plan)
+        attempt_id = self.store.create_attempt(SID, "sheets_write", proposal_ref=ref, state="UNKNOWN",
+                                               selected_count=2)
+        self.store.db.execute("INSERT INTO reservation_owners VALUES(?,?,?,?)",
+                              ("reservation-digest", attempt_id, ref, json.dumps(engine.selected_op_ids(plan))))
+        metadata = {"spreadsheetId": SID, "sheets": [{"properties": {
+            "sheetId": 4, "title": "明細", "sheetType": "GRID"}}]}
+
+        def response(value, column):
+            return {"spreadsheetId": SID, "sheets": [{"properties": {
+                "sheetId": 4, "title": "明細", "sheetType": "GRID"}, "data": [{
+                    "startRow": 1, "startColumn": column, "rowData": [{"values": [
+                        {"userEnteredValue": {"stringValue": value}}]}]}]}]}
+
+        def compare(pre_cells, first, second):
+            if pre_cells is not None:
+                self.store.record_pre_send_values(
+                    attempt_id, SID, json.dumps({"v": 1, "cells": pre_cells}))
+            with patch("spsheet_write.changes.observe",
+                       side_effect=[metadata, response(first, 1), response(second, 3)]):
+                return dashboard_data.compare_unresolved_write(self.store, attempt_id, plan, object())
+
+        old = [[4, 1, 1, {"stringValue": "旧"}], [4, 1, 3, {"stringValue": "前の別"}]]
+        applied = compare(old, "新", "別")
+        self.assertEqual([row[2] for row in applied],
+                         [dashboard_data.PRE_APPLIED_LABEL] * 2)
+        self.assertIs(dashboard_data.resolution_verdict(applied), True)
+        not_applied = compare(old, "旧", "前の別")
+        self.assertEqual([row[2] for row in not_applied],
+                         [dashboard_data.PRE_NOT_APPLIED_LABEL] * 2)
+        self.assertIs(dashboard_data.resolution_verdict(not_applied), False)
+        # Mixed evidence, a third-party value, and no informative cell all
+        # stay with the person.
+        self.assertIsNone(dashboard_data.resolution_verdict(compare(old, "新", "前の別")))
+        third = compare(old, "書き換え", "別")
+        self.assertTrue(third[0][2].startswith("判定不能"))
+        self.assertIsNone(dashboard_data.resolution_verdict(third))
+        same = [[4, 1, 1, {"stringValue": "新"}], [4, 1, 3, {"stringValue": "別"}]]
+        unchanged = compare(same, "新", "別")
+        self.assertEqual(unchanged[0][2], "判定不能（送信前の値が提案値と同じです）")
+        self.assertIsNone(dashboard_data.resolution_verdict(unchanged))
+        partial = compare([[4, 1, 1, {"stringValue": "旧"}]], "新", "別")
+        self.assertEqual(partial[1][2], "判定不能（送信前の値の記録にないセルがあります）")
+        self.assertIsNone(dashboard_data.resolution_verdict(partial))
+        # Without recorded pre-send values the two-value labels stand and
+        # no verdict is offered.
+        self.store.delete_pre_send_values(attempt_id)
+        self.assertIsNone(self.store.pre_send_values(attempt_id))
+        fallback = compare(None, "新", "別")
+        self.assertEqual([row[2] for row in fallback], ["現在値と提案値が一致"] * 2)
+        self.assertIsNone(dashboard_data.resolution_verdict(fallback))
+
+    def test_auto_resolution_records_once_and_drops_pre_send_values(self):
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(access, "home", return_value=Path(folder)))
+        plan = ChangePlan(SID, "合成", {"入力": 4},
+                          [{"op": "write", "sheet": "入力", "range": "A1", "values": [["新"]]}])
+        digest = self.store.claim(plan)
+        attempt_id = self.store.attempt_for(digest)
+        self.store.transition_attempt(attempt_id, "PREPARED", "REVIEW")
+        self.store.start_send(digest, plan, attempt_id=attempt_id, pre_send_values=json.dumps(
+            {"v": 1, "cells": [[4, 0, 0, {"stringValue": "旧"}]]}))
+        self.assertTrue(self.store.close_attempt(digest, attempt_id, "結果未確認", "UNKNOWN"))
+        self.assertIsNotNone(self.store.pre_send_values(attempt_id))  # UNKNOWN keeps it.
+        self.assertTrue(dashboard_data.record_resolution(self.store, attempt_id, "UNKNOWN", applied=True))
+        self.assertIsNone(self.store.pre_send_values(attempt_id))  # Settled: dropped.
+        self.assertEqual(self.store.attempt(attempt_id)[6], "APPLIED")
+        # Duplicate prevention is intact: no retry, and a second record is refused.
+        self.assertFalse(dashboard_data.record_resolution(self.store, attempt_id, "UNKNOWN", applied=False))
+        self.assertIsNone(self.store.claim_retry(plan))
+        self.assertIsNone(self.store.claim(plan))
+
     def test_compare_preparation_does_not_open_a_google_client(self):
         plan = ChangePlan(SID, "合成比較", {"sheet_id:4": 4}, [
             {"op": "write", "sheet": "sheet_id:4", "range": "B2", "values": [["合成"]]}])
@@ -619,17 +696,32 @@ class ManageTest(unittest.TestCase):
                 for control in widgets(window):
                     if isinstance(control, ttk.Button):
                         self.assertTrue(control.winfo_ismapped(), control.cget("text"))
+                find_named(window, "scope_input_mode")
+                a1_radio = next(
+                    w for w in widgets(find_named(window, "scope_input_mode"))
+                    if isinstance(w, ttk.Radiobutton) and str(w.cget("value")) == "a1"
+                )
+                a1_radio.invoke()
                 entry = find_named(window, "scope_range")
+                confirm = find_named(window, "scope_confirm")
+                add_btn = find_named(window, "scope_add")
                 self.assertEqual(entry.get(), "")
                 entry.insert(0, "B1:D1")
-                find_button(window, "行範囲を追加").invoke()
+                window.update()
+                self.assertTrue(add_btn.instate(["disabled"]))
+                confirm.invoke()
+                window.update()
+                add_btn.invoke()
                 find_button(window, "このタブへの追記を許可").invoke()
                 tree = find_named(window, "scope_tree")
                 self.assertIn("受付", tree_row(tree, tree.get_children()[0])["target"])
                 tree.selection_set(*tree.get_children())
                 find_button(window, "選択した許可を削除").invoke()
                 self.assertEqual(tree.get_children(), ())
-                find_button(window, "行範囲を追加").invoke()
+                entry.insert(0, "B1:D1")
+                window.update()
+                confirm.invoke()
+                add_btn.invoke()
                 find_button(window, "このタブへの追記を許可").invoke()
                 find_button(window, "下書きに反映").invoke()
             else:
@@ -715,7 +807,9 @@ class ManageTest(unittest.TestCase):
             hist_pane = find_named(notebook, "tab_history")
             hist_btn = find_button(hist_pane, "選択したファイルの権限を開く")
             self.assertTrue(hist_btn.winfo_ismapped())
-            for label in ("依頼番号をコピー", "依頼の詳細", "診断情報をコピー", "IDをコピー",
+            copy_btn = find_named(hist_pane, "copy_reference_button")
+            self.assertTrue(copy_btn.winfo_ismapped())
+            for label in ("依頼の詳細", "診断情報をコピー", "IDをコピー",
                           "シートを開く", "変更案を人が再確認", "現在値と提案を照合", "却下を解除"):
                 control = find_button(hist_pane, label)
                 self.assertTrue(control.winfo_ismapped(), label)
@@ -734,28 +828,45 @@ class ManageTest(unittest.TestCase):
                 self.assertEqual([tree_row(table, i)["status"] for i in matches], [label])
                 table.selection_set(matches[0])
                 root.update()
-                find_button(root, "依頼番号をコピー").invoke()
+                self.assertEqual(copy_btn.cget("text"), "提案参照をコピー")
+                copy_btn.invoke()
                 copied.assert_called_with(reference)
                 hist_filter.delete(0, "end")
             wait_until(root, lambda: find_button(root, "依頼の詳細").instate(["disabled"]))
             # Redrawing the list clears the selection, so row actions must be disabled too.
-            for label in ("依頼の詳細", "依頼番号をコピー", "選択したファイルの権限を開く"):
+            for label in ("依頼の詳細", "選択したファイルの権限を開く"):
                 self.assertTrue(find_button(root, label).instate(["disabled"]), label)
-            for label, expected in (
-                ("結果不明", ("UNKNOWN", "再送せず", "未選択", "1件")),
-                ("共有済み", ("data/structure-20261215-123456-123456.json", "共有の記録", "CONFIRMED", "d" * 64)),
+            self.assertTrue(copy_btn.instate(["disabled"]))
+            for label, summary_expected, dev_expected in (
+                ("結果不明", ("再送せず", "未選択", "1件"), ("UNKNOWN",)),
+                ("共有済み", ("共有しました",), ("data/structure-20261215-123456-123456.json", "共有の記録", "CONFIRMED", "d" * 64)),
             ):
                 table.selection_set(tree_find(table, "status", label))
                 root.update()
-                with patch("tkinter.messagebox.showinfo") as detail:
-                    find_button(root, "依頼の詳細").invoke()
-                    detail.assert_called_once()
-                    for text in expected:
-                        self.assertIn(text, detail.call_args.args[1])
-                    if label == "結果不明":
-                        self.assertNotIn("共有の記録", detail.call_args.args[1])
-                        find_button(root, "依頼番号をコピー").invoke()
-                        copied.assert_called_with(request_ref)
+
+                def inspect_detail(dialog=None, *, _summary=summary_expected, _dev=dev_expected, _label=label):
+                    dialog = find_named(root, "attempt_detail_dialog")
+                    summary_text = find_named(dialog, "detail_summary_text").cget("text")
+                    for text in _summary:
+                        self.assertIn(text, summary_text)
+                    self.assertNotIn("UNKNOWN", summary_text)
+                    self.assertNotIn("CONFIRMED", summary_text)
+                    find_named(dialog, "detail_toggle").invoke()
+                    root.update()
+                    dev_box = find_named(dialog, "detail_developer_text")
+                    dev_text = dev_box.get("1.0", "end")
+                    for text in _dev:
+                        self.assertIn(text, dev_text)
+                    if _label == "結果不明":
+                        self.assertNotIn("共有の記録", dev_text)
+                    find_button(dialog, "閉じる").invoke()
+
+                root.after(20, inspect_detail)
+                find_button(root, "依頼の詳細").invoke()
+                if label == "結果不明":
+                    self.assertEqual(copy_btn.cget("text"), "依頼番号をコピー")
+                    copy_btn.invoke()
+                    copied.assert_called_with(request_ref)
             table.selection_set(tree_find(table, "status", "結果不明"))
             root.update()
             with patch.object(root, "clipboard_clear"), patch.object(root, "clipboard_append") as copied_id, \
@@ -852,7 +963,7 @@ class ManageTest(unittest.TestCase):
         self.assertEqual(ok_badge, "環境: OK（2/2）")
         self.assertIn("OK　作業フォルダ", ok_report)
         self.assertNotIn("unused-guidance", ok_report)
-        self.assertIn("鍵，ユーザー設定，許可履歴，実シートへの接続は検査していません．", ok_report)
+        self.assertIn(diagnostics.BOUNDARY_NOTICE, ok_report)
 
         warn_badge, warn_report, warn_state = dashboard_data.environment_check_summary([
             ("作業フォルダ", True, "unused-guidance"),
@@ -862,12 +973,99 @@ class ManageTest(unittest.TestCase):
         self.assertEqual(warn_badge, "環境: 要対応 1件（1/2）")
         self.assertIn("要対応　実行前フックの保護対象", warn_report)
         self.assertIn("保護対象を確認してください．", warn_report)
-        self.assertIn("鍵，ユーザー設定，許可履歴，実シートへの接続は検査していません．", warn_report)
+        self.assertIn(diagnostics.BOUNDARY_NOTICE, warn_report)
 
         empty_badge, empty_report, empty_state = dashboard_data.environment_check_summary([])
         self.assertFalse(empty_state)
         self.assertIn("確認項目なし", empty_badge)
         self.assertIn("実シートへの接続は検査していません", empty_report)
+
+    def test_reference_labels_and_detail_sections_hide_internal_codes_from_summary(self):
+        req = "R-" + "a" * 32
+        att = "att-" + "b" * 32
+        prop = "c" * 64
+        self.assertEqual(dashboard_data.reference_kind(req), "依頼番号")
+        self.assertEqual(dashboard_data.reference_kind(att), "履歴ID")
+        self.assertEqual(dashboard_data.reference_kind(prop), "提案参照")
+        self.assertIsNone(dashboard_data.reference_kind(""))
+        refs = (req, att, prop)
+        self.assertEqual(dashboard_data.copy_reference_label(refs, ""), "依頼番号をコピー")
+        self.assertEqual(dashboard_data.copy_reference_label(refs, att.upper()), "履歴IDをコピー")
+        self.assertEqual(dashboard_data.copy_reference_label(refs, prop), "提案参照をコピー")
+        self.assertEqual(dashboard_data.copy_reference_label((), ""), "番号をコピー")
+        self.assertIn("提案参照", dashboard_data.copy_reference_tooltip(refs, prop))
+
+        attempt_id = self.store.create_attempt(
+            "book", "sheets_write", request_ref=req, proposal_ref=prop,
+            state="UNKNOWN", selected_count=2, unselected_count=1,
+        )
+        self.store.set_attempt_reason(attempt_id, "connection", "dispatch")
+        summary, developer = dashboard_data.attempt_detail_sections(self.store, self.store.attempt(attempt_id))
+        self.assertIn("再送せず", summary)
+        self.assertIn("提案 3件（選択 2件・未選択 1件）", summary)
+        for hidden in ("UNKNOWN", "connection", "dispatch", req, attempt_id, prop):
+            self.assertNotIn(hidden, summary)
+            self.assertIn(hidden, developer)
+
+        pending = self.store.create_attempt("book", "sheets_write", state="HISTORY_PENDING")
+        with self.store.db:
+            self.store.db.execute("UPDATE attempts SET effect='none' WHERE attempt_id=?", (pending,))
+        pending_summary, _ = dashboard_data.attempt_detail_sections(self.store, self.store.attempt(pending))
+        self.assertIn("送信は拒否されました", pending_summary)
+
+        gas_attempt = self.store.create_attempt("book", "gas", state="DISPATCHING")
+        self.store.db.execute("INSERT INTO gas_candidate_intents VALUES(?,?,?,?,?,?)",
+                              (gas_attempt, "cand-1", "a" * 64, "rel-base", "INTENT", 1))
+        gas_summary, gas_dev = dashboard_data.attempt_detail_sections(self.store, self.store.attempt(gas_attempt))
+        self.assertIn("再出力しないでください", gas_summary)
+        self.assertNotIn("INTENT", gas_summary)
+        self.assertIn("cand-1", gas_dev)
+
+    def test_pseudonym_status_and_import_summary_never_expose_secret_key(self):
+        from spsheet_core import projects
+        from spsheet_get import cell_exports
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            workspace = root / "workspace"
+            workspace.mkdir()
+            home = root / "home"
+            with patch.object(access, "home", return_value=home), chdir(workspace):
+                src = projects.project("src", create=True)
+                dst = projects.project("dst", create=True)
+                self.assertEqual(dashboard_data.project_pseudonym_status("src")["state"], "missing")
+                self.assertFalse(home.exists())
+
+                names = cell_exports.project_pseudonyms(src)
+                names.index.setdefault("sheet", {})["digest-a"] = "シート_1"
+                names.updated.add("sheet")
+                cell_exports.save_index(src, names)
+
+                status = dashboard_data.project_pseudonym_status("src")
+                self.assertEqual((status["state"], status["slots"], status["entries"]), ("present", 1, 1))
+                bundle_path = root / "bundle.json"
+                exported = dashboard_data.save_project_pseudonyms("src", bundle_path)
+                self.assertEqual((exported["project"], exported["slots"], exported["entries"]), ("src", 1, 1))
+                self.assertNotIn("key", exported)
+
+                raw = bundle_path.read_bytes()
+                imported = dashboard_data.import_project_pseudonyms_summary("dst", raw)
+                self.assertEqual(imported["mode_label"], "新規に取り込み")
+                self.assertEqual((imported["file_entries"], imported["total_entries"]), (1, 1))
+                self.assertNotIn("key", imported)
+
+                reimported = dashboard_data.import_project_pseudonyms_summary("dst", raw)
+                self.assertEqual(reimported["mode_label"], "同じ鍵の情報を追加・照合")
+                self.assertEqual(reimported["total_entries"], 1)
+
+                other = projects.project("other", create=True)
+                cell_exports.project_pseudonyms(other)
+                with self.assertRaises(ValueError):
+                    dashboard_data.import_project_pseudonyms_summary("other", raw)
+
+                # Corrupt marker is reported as unknown rather than missing.
+                (dst / ".spsheet-project-id").write_text("bad-format", encoding="ascii")
+                self.assertEqual(dashboard_data.project_pseudonym_status("dst")["state"], "unknown")
 
     def test_run_local_environment_checks_probes_active_root_without_nested_tk(self):
         fake_root = Mock()

@@ -27,6 +27,68 @@ def duration_hint_text(choice):
             "すでに許可している操作を延長するには，その操作の「許可」を選び直してください．")
 
 
+def duration_short_hint(choice):
+    """Compact one-line summary for the expiry choice; full detail stays in the tooltip."""
+    if choice == "既存の期限を維持":
+        return "新規許可は30日で期限切れ"
+    if choice == "無期限":
+        return "取り消すまで有効"
+    return "選び直した「許可」に適用"
+
+
+def parse_numeric_header_range(row_text, first_col_text, last_col_text=""):
+    """Return (row, first_column, last_column) from 1-based ASCII integer strings."""
+    raw_row = row_text.strip()
+    raw_first = first_col_text.strip()
+    raw_last = last_col_text.strip() or raw_first
+    if not raw_row or not raw_first:
+        raise ValueError("行番号と開始列を1以上の半角整数で入力してください．")
+    for text in (raw_row, raw_first, raw_last):
+        if not text.isascii() or not text.isdigit():
+            raise ValueError("行番号と列番号は1以上の半角整数で入力してください．")
+    row, first, last = int(raw_row), int(raw_first), int(raw_last)
+    if row < 1 or first < 1 or last < 1:
+        raise ValueError("行番号と列番号は1以上で指定してください．")
+    if first > last:
+        raise ValueError("開始列は終了列以下にしてください．")
+    if last > access_scopes.MAX_COLUMN:
+        raise ValueError(f"列番号は {access_scopes.MAX_COLUMN} 以下で指定してください．")
+    return row, first, last
+
+
+def resolve_header_scope_input(*, input_mode, tab, a1_text="", row_text="",
+                               first_col_text="", last_col_text=""):
+    """Parse and bounds-check one header-range input against *tab*."""
+    if tab is None:
+        raise ValueError("タブ一覧が読み込まれていません．「タブ名を取得」を押して対象タブを選んでください．")
+    if input_mode == "numeric":
+        row, first, last = parse_numeric_header_range(row_text, first_col_text, last_col_text)
+    elif input_mode == "a1":
+        row, first, last = access_scopes.parse_header_range(a1_text)
+    else:
+        raise ValueError("入力方法を確認してください．")
+    if row > tab["rows"] or last > tab["columns"]:
+        raise ValueError(
+            f"指定範囲が「{tab['name']}」の大きさ（{tab['rows']}行×{tab['columns']}列）を超えています．"
+        )
+    return tab["id"], row, first, last
+
+
+def header_scope_interpretation(tab, row, first, last):
+    """Human-readable description of a resolved single-row header scope."""
+    first_label = access_scopes.column_label(first)
+    last_label = access_scopes.column_label(last)
+    if first == last:
+        return f"「{tab['name']}」（タブID {tab['id']}）の {row} 行目・{first} 列目（{first_label} 列 / {first_label}{row}）"
+    return (f"「{tab['name']}」（タブID {tab['id']}）の {row} 行目・{first}〜{last} 列目"
+            f"（{first_label} 列〜{last_label} 列 / {first_label}{row}:{last_label}{row}）")
+
+
+def scope_add_ready(resolved, confirmed_target):
+    """Only allow adding a continuous disclosure range once this exact target is confirmed."""
+    return resolved is not None and confirmed_target == resolved
+
+
 def expiry(duration):
     days = DURATIONS[duration]
     return int(time.time()) + days * 86400 if days else 0
@@ -50,13 +112,14 @@ def _disclosure_code(label):
 
 def scope_dialog_unsaved_items(initial_headers, current_headers,
                                initial_appends, current_appends, *,
-                               range_text=""):
+                               range_text="", row_text="", first_col_text="", last_col_text=""):
     """Return labels of scope-dialog edits that closing without applying would discard."""
     changed = (
         task_shell.selection_differs(set(initial_headers), set(current_headers))
         or task_shell.selection_differs(set(initial_appends), set(current_appends))
     )
-    return task_shell.unsaved_items(selection_changed=changed, input_text=range_text)
+    has_text = any(text.strip() for text in (range_text, row_text, first_col_text, last_col_text))
+    return task_shell.unsaved_items(selection_changed=changed, input_text="1" if has_text else "")
 
 
 def permissions_dialog_unsaved_items(dirty):
@@ -110,27 +173,34 @@ def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tab
     ttk.Label(outer, text="確認なしで取得・追記できる範囲", style="Subtitle.TLabel").pack(anchor="w")
     header_hint = ttk.Label(
         outer,
-        text="許可はタブIDで保存するため，タブ名の変更後も対象を特定できます．"
-             "指定した行範囲は見出し行かどうかに関わらず，その範囲のセル値が確認なしで渡ります．",
+        text="登録した行範囲は確認なしでセル値が渡ります．",
         style="Hint.TLabel", wraplength=600,
     )
     header_hint.pack(anchor="w", pady=(2, 8))
     ui.wrap_to(header_hint, outer, 40)
+    ui.tooltip(
+        header_hint,
+        "許可はタブIDで保存するため，タブ名の変更後も同じタブに適用されます．"
+        "見出し行かどうかに関わらず，指定した位置の現在値が確認なしで渡ります．",
+    )
 
     tabs = {tab["id"]: tab for tab in cached_tabs or ()}
     scope_names = {}
 
     rows: dict[str, tuple] = {}
     result = None
+    state = {"resolved": None, "confirmed": None}
 
     table_frame = ttk.Frame(outer)
-    tree = ttk.Treeview(table_frame, name="scope_tree", columns=("type", "target"), show="headings", height=5)
+    tree = ttk.Treeview(table_frame, name="scope_tree", columns=("type", "target"), show="headings", height=4)
     tree.heading("type", text="操作", anchor="w")
     tree.heading("target", text="タブと範囲", anchor="w")
     tree.column("type", width=205, stretch=False)
     tree.column("target", width=390)
     ui.scroll_when_needed(tree)
     tree.pack(side="left", fill="both", expand=True)
+
+    table_actions = ttk.Frame(outer)
 
     def tab_label(gid):
         tab = tabs.get(gid)
@@ -149,17 +219,31 @@ def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tab
             key = tree.insert("", "end", values=("末尾への追記", tab_label(gid)))
             rows[key] = ("append", gid)
 
+    def selected_tab():
+        selected = tab_var.get()
+        for gid, tab in tabs.items():
+            if selected == tab_label(gid):
+                return tab
+        return None
+
+    def selected_gid():
+        tab = selected_tab()
+        if tab is None:
+            raise ValueError("タブ一覧が読み込まれていません．「タブ名を取得」を押して対象タブを選んでください．")
+        return tab["id"], tab
+
     def apply_loaded_tabs(loaded):
         tabs.clear()
         tabs.update({tab["id"]: tab for tab in loaded})
         scope_names.update({tab["id"]: tab["name"] for tab in loaded})
         labels = [tab_label(gid) for gid in tabs]
         tab_choice.configure(values=labels)
-        if labels and tab_choice.get() not in labels:
-            tab_choice.set(labels[0])
+        if labels and tab_var.get() not in labels:
+            tab_var.set(labels[0])
         if on_tabs_loaded is not None:
             on_tabs_loaded(loaded)
         refresh_scopes()
+        update_interpretation()
 
     worker = ThreadWorker(scope, interval_ms=60)
     after_ids = {"load": None}
@@ -209,33 +293,173 @@ def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tab
     load_status = tk.StringVar(scope, value=initial_status)
     ttk.Label(load_row, textvariable=load_status, style="Hint.TLabel", wraplength=500).pack(side="left", padx=8)
 
-    choices = ttk.Frame(outer)
-    ttk.Label(choices, text="対象タブ").grid(row=0, column=0, sticky="w")
-    tab_choice = ttk.Combobox(choices, name="scope_tab", state="readonly", width=42)
-    tab_choice.grid(row=0, column=1, columnspan=2, sticky="ew", padx=(8, 0))
-    ttk.Label(choices, text="指定した行範囲（A1形式）").grid(row=1, column=0, sticky="w", pady=(7, 0))
-    range_entry = ttk.Entry(choices, name="scope_range")
-    range_entry.grid(row=1, column=1, sticky="ew", padx=(8, 8), pady=(7, 0))
-    ttk.Label(choices, text="例　B42:D42（Enterで追加）", style="Hint.TLabel").grid(row=2, column=0, sticky="w", pady=(7, 0))
+    tab_row = ttk.Frame(outer)
+    ttk.Label(tab_row, text="対象タブ").pack(side="left")
+    tab_var = tk.StringVar(scope)
+    tab_choice = ttk.Combobox(tab_row, name="scope_tab", textvariable=tab_var, state="readonly", width=34)
+    tab_choice.pack(side="left", fill="x", expand=True, padx=(8, 8))
+    append_button = ttk.Button(tab_row, text="このタブへの追記を許可")
+    append_button.pack(side="right")
+    ui.tooltip(append_button, "選んだタブの末尾へ確認なしで追記できる範囲として追加します．")
 
-    def selected_gid():
-        selected = tab_choice.get()
-        for gid, tab in tabs.items():
-            if selected == tab_label(gid):
-                return gid, tab
-        raise ValueError("タブ一覧が読み込まれていません．「タブ名を取得」を押して対象タブを選んでください．")
+    range_box = ttk.LabelFrame(outer, text="行範囲の追加", padding=(10, 6))
+    input_row = ttk.Frame(range_box)
+    input_row.pack(fill="x")
+    input_mode = tk.StringVar(scope, value="numeric")
+    mode_group, mode_buttons = ui.segmented_choice(
+        input_row, input_mode, (("数値で指定", "numeric"), ("A1形式", "a1")),
+        name="scope_input_mode",
+    )
+    mode_group.pack(side="left")
+    ui.tooltip(mode_buttons["numeric"], "行番号と列番号（A列=1，B列=2，…）を半角整数で入力します．")
+    ui.tooltip(mode_buttons["a1"], "例：B42:D42 のように1行分の範囲をA1形式で入力します．")
+
+    numeric_fields = ttk.Frame(input_row)
+    row_var = tk.StringVar(scope)
+    first_col_var = tk.StringVar(scope)
+    last_col_var = tk.StringVar(scope)
+    ttk.Label(numeric_fields, text="行").pack(side="left", padx=(10, 4))
+    row_entry = ttk.Entry(numeric_fields, name="scope_row", textvariable=row_var, width=6)
+    row_entry.pack(side="left")
+    ttk.Label(numeric_fields, text="開始列").pack(side="left", padx=(8, 4))
+    first_col_entry = ttk.Entry(numeric_fields, name="scope_col_start", textvariable=first_col_var, width=5)
+    first_col_entry.pack(side="left")
+    ttk.Label(numeric_fields, text="終了列").pack(side="left", padx=(8, 4))
+    last_col_entry = ttk.Entry(numeric_fields, name="scope_col_end", textvariable=last_col_var, width=5)
+    last_col_entry.pack(side="left")
+    ui.tooltip(first_col_entry, "A列は1，B列は2，…のように半角の数字で指定します．")
+    ui.tooltip(last_col_entry, "1列だけ指定するときは空欄でも構いません．")
+
+    a1_fields = ttk.Frame(input_row)
+    range_var = tk.StringVar(scope)
+    ttk.Label(a1_fields, text="範囲").pack(side="left", padx=(10, 4))
+    range_entry = ttk.Entry(a1_fields, name="scope_range", textvariable=range_var, width=20)
+    range_entry.pack(side="left", fill="x", expand=True)
+    ui.tooltip(range_entry, "例：B42:D42（1行分のみ）．入力後，解釈を確認して追加します．")
+
+    preview_var = tk.StringVar(scope, value="")
+    preview_label = ttk.Label(range_box, name="scope_preview", textvariable=preview_var,
+                              style="Hint.TLabel", wraplength=600, justify="left")
+    preview_label.pack(anchor="w", pady=(6, 4))
+    ui.wrap_to(preview_label, range_box, 28)
+
+    confirm_row = ttk.Frame(range_box)
+    confirm_row.pack(fill="x")
+    confirm_var = tk.BooleanVar(scope, value=False)
+    confirm_check = ttk.Checkbutton(
+        confirm_row, name="scope_confirm", text="解釈を確認した",
+        variable=confirm_var, state="disabled",
+    )
+    confirm_check.pack(side="left")
+    ui.tooltip(confirm_check, "上の解釈が意図した範囲か確かめてからチェックを入れます．入力を変えると外れます．")
+    add_button = ttk.Button(confirm_row, name="scope_add", text="行範囲を追加", state="disabled")
+    add_button.pack(side="right")
+
+    def sync_add_button():
+        ready = scope_add_ready(state["resolved"], state["confirmed"])
+        add_button.configure(state="normal" if ready else "disabled")
+
+    def update_interpretation(*_args):
+        mode = input_mode.get()
+        if mode == "numeric":
+            if a1_fields.winfo_manager():
+                a1_fields.pack_forget()
+            if not numeric_fields.winfo_manager():
+                numeric_fields.pack(side="left", fill="x", expand=True)
+            has_any = any(v.strip() for v in (row_var.get(), first_col_var.get(), last_col_var.get()))
+        else:
+            if numeric_fields.winfo_manager():
+                numeric_fields.pack_forget()
+            if not a1_fields.winfo_manager():
+                a1_fields.pack(side="left", fill="x", expand=True)
+            has_any = bool(range_var.get().strip())
+
+        tab = selected_tab()
+        if tab is None:
+            state["resolved"] = None
+            state["confirmed"] = None
+            confirm_var.set(False)
+            confirm_check.configure(state="disabled")
+            preview_var.set("タブ一覧を読み込むと範囲を指定できます．")
+            preview_label.configure(style="Hint.TLabel")
+            sync_add_button()
+            return
+
+        if not has_any:
+            state["resolved"] = None
+            state["confirmed"] = None
+            confirm_var.set(False)
+            confirm_check.configure(state="disabled")
+            if not preview_var.get().startswith("追加しました："):
+                preview_var.set("範囲を入力すると，ここに解釈結果が表示されます．")
+                preview_label.configure(style="Hint.TLabel")
+            sync_add_button()
+            return
+
+        try:
+            resolved = resolve_header_scope_input(
+                input_mode=mode, tab=tab, a1_text=range_var.get(),
+                row_text=row_var.get(), first_col_text=first_col_var.get(),
+                last_col_text=last_col_var.get(),
+            )
+        except ValueError as exc:
+            state["resolved"] = None
+            state["confirmed"] = None
+            confirm_var.set(False)
+            confirm_check.configure(state="disabled")
+            preview_var.set(str(exc))
+            preview_label.configure(style="ExpiryWarn.TLabel")
+            sync_add_button()
+            return
+
+        if state["confirmed"] != resolved:
+            state["confirmed"] = None
+            confirm_var.set(False)
+        state["resolved"] = resolved
+        confirm_check.configure(state="normal")
+        _gid, row_num, first_col, last_col = resolved
+        preview_var.set("解釈：" + header_scope_interpretation(tab, row_num, first_col, last_col))
+        preview_label.configure(style="Strong.TLabel")
+        sync_add_button()
+
+    def on_confirm_toggle():
+        if confirm_var.get() and state["resolved"] is not None:
+            state["confirmed"] = state["resolved"]
+        else:
+            state["confirmed"] = None
+            confirm_var.set(False)
+        sync_add_button()
 
     def add_header(_event=None):
-        try:
-            gid, tab = selected_gid()
-            row, first, last = access_scopes.parse_header_range(range_entry.get())
-            if row > tab["rows"] or last > tab["columns"]:
-                raise ValueError("指定範囲がタブの行数または列数を超えています．")
-        except ValueError as exc:
-            messagebox.showerror("範囲を確認してください", str(exc), parent=scope)
+        update_interpretation()
+        resolved = state["resolved"]
+        if not scope_add_ready(resolved, state["confirmed"]):
+            if resolved is not None:
+                messagebox.showinfo(
+                    "解釈を確認してください",
+                    "上の解釈結果を確認し，「解釈を確認した」にチェックを入れてから追加してください．",
+                    parent=scope,
+                )
+            elif any(v.strip() for v in (range_var.get(), row_var.get(), first_col_var.get(), last_col_var.get())):
+                messagebox.showerror("範囲を確認してください", preview_var.get(), parent=scope)
             return
-        scope_headers.add((gid, row, first, last))
+        tab = selected_tab()
+        gid, row_num, first_col, last_col = resolved
+        scope_headers.add(resolved)
         refresh_scopes()
+        state["resolved"] = None
+        state["confirmed"] = None
+        confirm_var.set(False)
+        range_var.set("")
+        row_var.set("")
+        first_col_var.set("")
+        last_col_var.set("")
+        tab_note = "渡す" if structure_auto_full else "伏せる"
+        preview_var.set(
+            f"追加しました：{header_scope_interpretation(tab, row_num, first_col, last_col)}（タブ名は現在：{tab_note}）"
+        )
+        preview_label.configure(style="Ok.TLabel")
+        update_interpretation()
 
     def add_append():
         try:
@@ -253,31 +477,43 @@ def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tab
                 (scope_headers if kind == "header" else scope_appends).discard(value)
         refresh_scopes()
 
-    range_entry.bind("<Return>", add_header)
-    ttk.Button(choices, text="行範囲を追加", command=add_header).grid(row=1, column=2, pady=(7, 0), sticky="ew")
-    ttk.Button(choices, text="このタブへの追記を許可", command=add_append).grid(
-        row=2, column=1, sticky="w", padx=(8, 0), pady=(7, 0))
-    ttk.Button(choices, text="選択した許可を削除",
-               command=lambda: remove_scopes(tree.selection())).grid(row=2, column=2, pady=(7, 0), sticky="ew")
-    choices.columnconfigure(1, weight=1)
+    confirm_check.configure(command=on_confirm_toggle)
+    add_button.configure(command=add_header)
+    append_button.configure(command=add_append)
+    remove_button = ttk.Button(table_actions, text="選択した許可を削除",
+                               command=lambda: remove_scopes(tree.selection()))
+    remove_button.pack(side="right")
+
+    for var in (tab_var, input_mode, row_var, first_col_var, last_col_var, range_var):
+        var.trace_add("write", update_interpretation)
+    for entry in (row_entry, first_col_entry, last_col_entry, range_entry):
+        entry.bind("<Return>", add_header)
 
     tab_name_hint = ttk.Label(
         outer,
-        text="タブ名は構造の自動承認に従う（現在："
-             + ("渡す" if structure_auto_full else "伏せる") + "）",
+        text="タブ名は構造の自動承認に従います（現在："
+             + ("渡す" if structure_auto_full else "伏せる") + "）．",
         style="Hint.TLabel", wraplength=600,
     )
     ui.wrap_to(tab_name_hint, outer, 40)
-    # Pack fixed controls from the bottom before the expanding table so none clip at 560px/480px.
-    tab_name_hint.pack(side="bottom", anchor="w", pady=(10, 0))
-    choices.pack(side="bottom", fill="x", pady=(8, 0))
+    ui.tooltip(
+        tab_name_hint,
+        "構造と数式の取得が実効で「許可」かつ「自動承認する内容」が「シート名や文字も共有する」のときだけ"
+        "実際のタブ名が渡り，それ以外では仮名になります．",
+    )
+    # Pack fixed controls from the bottom before the expanding table so none clip at minimum height.
+    tab_name_hint.pack(side="bottom", anchor="w", pady=(8, 0))
+    range_box.pack(side="bottom", fill="x", pady=(6, 0))
+    tab_row.pack(side="bottom", fill="x", pady=(6, 0))
     load_row.pack(side="bottom", fill="x", pady=(6, 0))
+    table_actions.pack(side="bottom", fill="x", pady=(4, 0))
     table_frame.pack(fill="both", expand=True)
 
     if tabs:
         apply_loaded_tabs(list(tabs.values()))
     else:
         refresh_scopes()
+        update_interpretation()
         if auto_load:
             after_ids["load"] = scope.after(40, load_tabs)
 
@@ -291,6 +527,9 @@ def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tab
             initial_headers, scope_headers,
             initial_appends, scope_appends,
             range_text=range_entry.get(),
+            row_text=row_var.get(),
+            first_col_text=first_col_var.get(),
+            last_col_text=last_col_var.get(),
         )
         return task_shell.confirm_discard(scope, items, title="入力を破棄")
 
@@ -318,14 +557,16 @@ def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tab
         scope.destroy()
 
     ttk.Button(footer, text="キャンセル", command=request_close).pack(side="left")
-    ttk.Button(footer, text="下書きに反映", style="Primary.TButton", command=save_scopes).pack(side="right")
+    apply_button = ttk.Button(footer, text="下書きに反映", style="Primary.TButton", command=save_scopes)
+    apply_button.pack(side="right")
     footer_hint = ttk.Label(
         footer,
-        text="「下書きに反映」は親画面の下書きを更新します．親画面で保存するまで許可は変わりません．",
+        text="親画面で保存するまで未反映",
         style="Hint.TLabel", wraplength=380,
     )
     footer_hint.pack(side="left", fill="x", expand=True, padx=(10, 10))
     ui.wrap_to(footer_hint, footer, 230)
+    ui.tooltip(apply_button, "「下書きに反映」は親画面の下書きを更新します．親画面で保存するまで許可は変わりません．")
     scope.protocol("WM_DELETE_WINDOW", request_close)
     scope.bind("<Escape>", request_escape)
     scope.grab_set()
@@ -440,10 +681,11 @@ class PermissionEditor(ttk.Frame):
             self.subtitle_label.pack(anchor="w", pady=(2, 0))
         notice = ttk.Label(
             header,
-            text="設定は全案件に共通です．禁止が1つでもある依頼は実行しません．数式入力・上書き・削除・任意セル・GASは毎回人が確認します．",
+            text="全案件に共通の設定です．禁止が1つでもある依頼は実行しません．",
             style="CardHint.TLabel", wraplength=540,
         )
         notice.pack(anchor="w", pady=(4, 0))
+        ui.tooltip(notice, "数式入力・上書き・削除・任意セルの値・GASの共有／変更は毎回人が確認します．")
         for label in (title_label, self.subtitle_label, notice):
             ui.wrap_to(label, header, 28)
 
@@ -455,7 +697,9 @@ class PermissionEditor(ttk.Frame):
             scope_row.pack(fill="x")
             self.scope_summary_var = tk.StringVar(self)
             ttk.Label(scope_row, textvariable=self.scope_summary_var).pack(side="left")
-            ttk.Button(scope_row, text="取得・追記できる範囲を設定", command=self.edit_scopes).pack(side="right")
+            scope_button = ttk.Button(scope_row, text="取得・追記できる範囲を設定", command=self.edit_scopes)
+            scope_button.pack(side="right")
+            ui.tooltip(scope_button, "確認なしで取得する行範囲や，末尾への追記を許可するタブを登録します．")
             self.scope_detail_var = tk.StringVar(self)
             scope_detail = ttk.Label(scope_box, textvariable=self.scope_detail_var, style="Hint.TLabel",
                                      wraplength=530, justify="left")
@@ -534,23 +778,28 @@ class PermissionEditor(ttk.Frame):
                 self.disclosure_hint = ttk.Label(panel, style="Hint.TLabel", wraplength=510)
                 self.disclosure_hint.pack(anchor="w", pady=(4, 0))
                 ui.wrap_to(self.disclosure_hint, panel, 28)
+                ui.tooltip(self.disclosure_hint, "通常のセル値は含めません．構造と数式の取得だけに適用します．")
         self._show_expiries()
         self._sync_disclosure_ui()
 
         # Duration row
         dur_box = ttk.Frame(box)
-        dur_box.pack(fill="x", pady=(2, 6))
-        ttk.Label(dur_box, text="許可の有効期限").pack(side="left")
+        dur_box.pack(fill="x", pady=(2, 2))
+        dur_label = ttk.Label(dur_box, text="許可の有効期限")
+        dur_label.pack(side="left")
         self.duration = tk.StringVar(self, value="既存の期限を維持" if self.rules else "30日")
+        hint_var = tk.StringVar(self, value=duration_short_hint(self.duration.get()))
+        self.duration.trace_add("write", lambda *_: hint_var.set(duration_short_hint(self.duration.get())))
         self.duration_control, self.duration_buttons = ui.segmented_choice(
             dur_box, self.duration, ("既存の期限を維持", *DURATIONS), name="duration_choice",
         )
         self.duration_control.pack(side="right")
-        hint_var = tk.StringVar(self, value=duration_hint_text(self.duration.get()))
-        self.duration.trace_add("write", lambda *_: hint_var.set(duration_hint_text(self.duration.get())))
-        duration_hint = ttk.Label(box, style="Hint.TLabel", wraplength=540, textvariable=hint_var)
-        duration_hint.pack(anchor="w")
-        ui.wrap_to(duration_hint, box, 8)
+        dur_short = ttk.Label(box, textvariable=hint_var, style="Hint.TLabel", wraplength=540)
+        dur_short.pack(anchor="w", pady=(0, 6))
+        ui.wrap_to(dur_short, box, 8)
+        full_duration_tip = lambda: duration_hint_text(self.duration.get())
+        for tip_widget in (dur_label, dur_short, *self.duration_buttons.values()):
+            ui.tooltip(tip_widget, full_duration_tip)
 
     def _on_always_reviewed_toggled(self, action):
         denied = self.always_reviewed_vars[action].get()
@@ -614,11 +863,11 @@ class PermissionEditor(ttk.Frame):
         if self.disclosure_hint is not None:
             if _disclosure_code(self.auto_disclosure_choice.get()) == "full":
                 self.disclosure_hint.configure(
-                    text="確認なしで構造を取得するときにもシート名，数式内の文字列，設定値を含めます．通常のセル値は含めません．"
+                    text="シート名・数式内の文字列・設定値も渡します．"
                 )
             else:
                 self.disclosure_hint.configure(
-                    text="確認なしで構造を取得するときはシート名や文字を伏せます．通常のセル値は含めません．"
+                    text="シート名や文字を伏せます．"
                 )
         self._refresh_scope_summary()
 
@@ -642,7 +891,7 @@ class PermissionEditor(ttk.Frame):
             lines.append(f"追記：{name}")
         if a_count > 3:
             lines.append(f"  ほか追記 {a_count - 3} 件")
-        self.scope_detail_var.set("\n".join(lines) if lines else "未登録（確認なしで取得や追記を許可する場合に登録します）")
+        self.scope_detail_var.set("\n".join(lines) if lines else "未登録")
 
     def update_cached_tabs(self, tabs, *, title=None):
         self.cached_tabs = list(tabs)

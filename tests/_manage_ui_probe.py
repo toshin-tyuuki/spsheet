@@ -6,14 +6,17 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 from spsheet_auto import cli
-from spsheet_core import access
+from spsheet_core import access, projects
 from spsheet_write.engine import Store as WriteStore
-from spsheet_core.permissions import PermissionEditor
+from spsheet_core.permissions import PermissionEditor, edit_scopes_dialog, permissions as permissions_dialog
 from tk_screenshot import capture_tk_window
 from tk_support import find_button, find_named, run_with_driver, select_tab, widgets
 
 WINDOWS = {"spsheet  |  許可の管理": "spsheet-test-permissions-dashboard",
-           "未保存の変更": "spsheet-test-permissions-dirty"}
+           "未保存の変更": "spsheet-test-permissions-dirty",
+           "依頼の詳細": "spsheet-test-attempt-detail",
+           "許可の設定": "spsheet-test-permissions-modal",
+           "範囲ごとの許可": "spsheet-test-scope-dialog"}
 original_title = tk.Wm.title
 
 
@@ -52,6 +55,9 @@ def probe():
                 return
             action(dialog)
 
+        root.geometry("1120x720")
+        root.update()
+        capture_tk_window(root, "manage-permissions-1120.png")
         root.geometry("1280x800")
         root.update()
         capture_tk_window(root, "synthetic-permissions-overview.png")
@@ -119,33 +125,104 @@ def probe():
                      else str(item.cget("text")) for item in widgets(root) if isinstance(item, ttk.Label)]
             if any(cli.UNSAVED_NOTICES[0] == text for text in shown):
                 raise AssertionError("the conflict notice stayed after the draft was discarded")
+            root.update_idletasks()
+            root.update()
             capture_tk_window(root, Path(__file__).resolve().parents[1] / "docs" / "_build" / "screenshots" / "manage-review.png")
+            root.geometry("1120x720")
+            root.update()
+            capture_tk_window(root, "manage-history-1120.png")
+            select_tab(notebook, "tab_names")
+            root.update()
+            capture_tk_window(root, "manage-names-1120.png")
+            select_tab(notebook, "tab_history")
+            history.selection_set(history.get_children()[0])
+            root.update()
             for label in ("診断情報をコピー", "IDをコピー", "シートを開く"):
                 action = find_button(root, label)
                 if action.instate(["disabled"]):
                     raise AssertionError(f"history action should be enabled for synthetic row: {label}")
+
+            def capture_detail(tries=50):
+                try:
+                    detail = find_named(root, "attempt_detail_dialog")
+                except LookupError:
+                    if not tries:
+                        raise
+                    root.after(100, capture_detail, tries - 1)
+                    return
+                capture_tk_window(detail, "synthetic-attempt-detail-closed.png")
+                find_named(detail, "detail_toggle").invoke()
+                detail.update()
+                capture_tk_window(detail, "synthetic-attempt-detail-open.png")
+                find_button(detail, "閉じる").invoke()
+                root.after(100, open_modal_dialogs)
+
+            def open_modal_dialogs():
+                tabs = [{"id": 21, "name": "受付", "rows": 100, "columns": 12}]
+
+                def capture_perm(tries=50):
+                    try:
+                        dlg = find_named(root, "permissions_dialog")
+                    except LookupError:
+                        if not tries:
+                            raise
+                        root.after(100, capture_perm, tries - 1)
+                        return
+                    capture_tk_window(dlg, "synthetic-permissions-dialog.png")
+                    find_button(dlg, "キャンセル").invoke()
+
+                root.after(100, capture_perm)
+                permissions_dialog(root, book, {}, store=store, cached_tabs=tabs, auto_load_scopes=False)
+
+                def capture_scope(tries=50):
+                    try:
+                        dlg = find_named(root, "scope_dialog")
+                    except LookupError:
+                        if not tries:
+                            raise
+                        root.after(100, capture_scope, tries - 1)
+                        return
+                    find_named(dlg, "scope_row").insert(0, "42")
+                    find_named(dlg, "scope_col_start").insert(0, "2")
+                    find_named(dlg, "scope_col_end").insert(0, "4")
+                    dlg.update()
+                    capture_tk_window(dlg, "synthetic-scope-dialog.png")
+                    find_named(dlg, "scope_row").delete(0, "end")
+                    find_named(dlg, "scope_col_start").delete(0, "end")
+                    find_named(dlg, "scope_col_end").delete(0, "end")
+                    find_button(dlg, "キャンセル").invoke()
+
+                root.after(100, capture_scope)
+                edit_scopes_dialog(root, book, {(21, 1, 1, 3)}, set(), cached_tabs=tabs, auto_load=False)
+
+                select_tab(notebook, "tab_permissions")
+                root.update()
+                editor = next(item for item in widgets(root) if isinstance(item, PermissionEditor))
+                editor.controls["structure"].set("禁止")
+
+                def discard_on_close(dialog):
+                    capture_tk_window(dialog, "synthetic-permissions-dirty-close.png")
+                    find_button(dialog, "変更を破棄").invoke()
+
+                root.after(100, on_dialog, discard_on_close)
+                find_button(root, "閉じる").invoke()
+
+            root.after(100, capture_detail)
             find_button(root, "依頼の詳細").invoke()
-            select_tab(notebook, "tab_permissions")
-            root.update()
-            editor = next(item for item in widgets(root) if isinstance(item, PermissionEditor))
-            editor.controls["structure"].set("禁止")
-
-            def discard_on_close(dialog):
-                capture_tk_window(dialog, "synthetic-permissions-dirty-close.png")
-                find_button(dialog, "変更を破棄").invoke()
-
-            root.after(100, on_dialog, discard_on_close)
-            find_button(root, "閉じる").invoke()
 
         root.after(500, dirty_refresh)
         return original_mainloop(root, *args, **kwargs)
 
     try:
-        with patch.object(tk.Wm, "title", test_title), \
+        # The user-guide image shows the normal setup, not this development terminal.
+        from spsheet_auto import diagnostics
+        with patch.object(diagnostics.protection, "developing", return_value=False), \
+             patch.object(tk.Wm, "title", test_title), \
              patch.object(messagebox, "showinfo", lambda *args, **kwargs: None), \
              chdir(temp.name), \
              patch.object(access, "home", return_value=Path(temp.name) / "private"):
-            run_with_driver(mainloop, lambda: cli.dashboard(store, auto_fetch=False))
+            projects.project("合成案件A", create=True)
+            run_with_driver(mainloop, lambda: cli.dashboard(store, auto_fetch=False), timeout_ms=45000)
         print("PASS: overview, F5 continue, book switch save, CAS conflict draft, "
               "unresolved history, close discard")
     finally:

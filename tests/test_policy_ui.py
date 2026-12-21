@@ -339,8 +339,127 @@ class PolicyEditorTest(unittest.TestCase):
             ),
             ("選択の変更", "入力した内容"),
         )
+        self.assertEqual(
+            permissions.scope_dialog_unsaved_items(
+                h1, set(h1), a1, set(a1), row_text="42",
+            ),
+            ("入力した内容",),
+        )
         self.assertEqual(permissions.permissions_dialog_unsaved_items(False), ())
         self.assertEqual(permissions.permissions_dialog_unsaved_items(True), ("選択の変更",))
+
+    def test_duration_hints_and_numeric_header_scope_helpers(self):
+        self.assertIn("30日", permissions.duration_short_hint("既存の期限を維持"))
+        self.assertIn("取り消すまで", permissions.duration_short_hint("無期限"))
+        self.assertIn("選び直した", permissions.duration_short_hint("7日"))
+        self.assertIn("毎回確認", permissions.duration_hint_text("7日"))
+
+        self.assertEqual(permissions.parse_numeric_header_range("42", "2", "4"), (42, 2, 4))
+        self.assertEqual(permissions.parse_numeric_header_range(" 5 ", "27", ""), (5, 27, 27))
+        for bad in (("0", "1", "2"), ("1", "0", "2"), ("1", "4", "2"), ("1", "1", "99999"),
+                    ("", "1", "2"), ("1", "A", "2"), ("４", "1", "2"), ("-1", "1", "2")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                permissions.parse_numeric_header_range(*bad)
+
+        tab = {"id": 21, "name": "受付", "rows": 10, "columns": 8}
+        resolved = permissions.resolve_header_scope_input(
+            input_mode="numeric", tab=tab, row_text="3", first_col_text="2", last_col_text="4",
+        )
+        self.assertEqual(resolved, (21, 3, 2, 4))
+        self.assertEqual(
+            permissions.resolve_header_scope_input(input_mode="a1", tab=tab, a1_text="B3:D3"),
+            resolved,
+        )
+        interpreted = permissions.header_scope_interpretation(tab, 3, 2, 4)
+        for part in ("受付", "21", "3 行目", "2〜4 列目", "B3:D3"):
+            self.assertIn(part, interpreted)
+        single = permissions.header_scope_interpretation(tab, 3, 2, 2)
+        self.assertIn("B3", single)
+        self.assertNotIn("〜", single)
+        with self.assertRaises(ValueError):
+            permissions.resolve_header_scope_input(
+                input_mode="numeric", tab=tab, row_text="11", first_col_text="1",
+            )
+        with self.assertRaises(ValueError):
+            permissions.resolve_header_scope_input(
+                input_mode="numeric", tab=tab, row_text="1", first_col_text="9",
+            )
+        with self.assertRaises(ValueError):
+            permissions.resolve_header_scope_input(
+                input_mode="numeric", tab=None, row_text="1", first_col_text="1",
+            )
+        self.assertFalse(permissions.scope_add_ready(None, None))
+        self.assertFalse(permissions.scope_add_ready(resolved, None))
+        self.assertFalse(permissions.scope_add_ready(resolved, (21, 4, 2, 4)))
+        self.assertTrue(permissions.scope_add_ready(resolved, resolved))
+
+    def test_scope_dialog_requires_interpretation_confirmation_and_resets_on_edit(self):
+        import tkinter as tk
+        from tk_support import find_button, find_named, pump
+
+        root = tk_root()
+        self.addCleanup(lambda: root.destroy() if root.winfo_exists() else None)
+        review_style.configure(root)
+        root.update()
+        tabs = [{"id": 21, "name": "受付", "rows": 10, "columns": 8}]
+
+        def wait_window(_parent, window):
+            pump(window, 3)
+            row_entry = find_named(window, "scope_row")
+            col_start = find_named(window, "scope_col_start")
+            col_end = find_named(window, "scope_col_end")
+            preview = find_named(window, "scope_preview")
+            confirm = find_named(window, "scope_confirm")
+            add_btn = find_named(window, "scope_add")
+            tree = find_named(window, "scope_tree")
+
+            row_entry.insert(0, "2")
+            col_start.insert(0, "2")
+            col_end.insert(0, "4")
+            pump(window, 2)
+            self.assertIn("B2:D2", preview.cget("text"))
+            self.assertIn("受付", preview.cget("text"))
+            self.assertTrue(confirm.instate(["!disabled"]))
+            self.assertTrue(add_btn.instate(["disabled"]))
+            # Pressing Enter before checking confirmation must not add the range.
+            with patch("tkinter.messagebox.showinfo"):
+                row_entry.event_generate("<Return>", when="tail")
+                pump(window, 2)
+            self.assertEqual(tree.get_children(), ())
+
+            confirm.invoke()
+            pump(window, 2)
+            self.assertTrue(add_btn.instate(["!disabled"]))
+            # Editing the range invalidates the prior confirmation.
+            row_entry.delete(0, "end")
+            row_entry.insert(0, "3")
+            pump(window, 2)
+            self.assertIn("B3:D3", preview.cget("text"))
+            self.assertTrue(add_btn.instate(["disabled"]))
+
+            # Out-of-bounds input disables confirmation and adding.
+            row_entry.delete(0, "end")
+            row_entry.insert(0, "99")
+            pump(window, 2)
+            self.assertTrue(confirm.instate(["disabled"]))
+            self.assertTrue(add_btn.instate(["disabled"]))
+
+            row_entry.delete(0, "end")
+            row_entry.insert(0, "3")
+            pump(window, 2)
+            confirm.invoke()
+            add_btn.invoke()
+            pump(window, 2)
+            self.assertEqual(len(tree.get_children()), 1)
+            self.assertIn("追加しました", preview.cget("text"))
+            self.assertIn("伏せる", preview.cget("text"))
+            find_button(window, "下書きに反映").invoke()
+
+        with patch.object(tk.Misc, "wait_window", wait_window):
+            result = permissions.edit_scopes_dialog(
+                root, "synthetic-book", set(), set(), cached_tabs=tabs, auto_load=False,
+            )
+        self.assertEqual(result[0], {(21, 3, 2, 4)})
 
     def test_scope_dialog_escape_and_apply_discard_guards(self):
         import tkinter as tk

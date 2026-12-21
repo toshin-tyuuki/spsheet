@@ -1,10 +1,14 @@
 """Tk-independent data, formatting and judgments for the management dashboard."""
+from contextlib import closing
 import json
 import re
+import sqlite3
 import time
 from pathlib import Path
 
-from spsheet_core import access, management_reads, outcome, quote_sheet
+from spsheet_core import access, management_reads, outcome, projects, quote_sheet
+
+from . import diagnostics
 
 
 RECOVERY = {
@@ -141,7 +145,7 @@ def history_page(store, query, *, status_class=None, cursor=None, context=None):
     return fetched[:HISTORY_PAGE_SIZE], len(fetched) > HISTORY_PAGE_SIZE
 
 
-def attempt_notes(store, attempt_id):
+def attempt_notes(store, attempt_id, *, include_codes=True):
     """What a read attempt fetched and why an attempt stopped, as detail lines."""
     lines = ""
     row = store.db.execute("SELECT basis FROM publication_intents WHERE attempt_id=? AND scope='structure'",
@@ -175,9 +179,11 @@ def attempt_notes(store, attempt_id):
     if reason:
         stage = store.attempt_stage(attempt_id)
         if stage in outcome.STAGES:
-            lines += f"\n段階　{labelled(outcome.STAGES, stage)}"
+            text = labelled(outcome.STAGES, stage) if include_codes else outcome.STAGES[stage]
+            lines += f"\n段階　{text}"
         if reason in outcome.REASONS:
-            lines += f"\n理由　{labelled(outcome.REASONS, reason)}"
+            text = labelled(outcome.REASONS, reason) if include_codes else outcome.REASONS[reason]
+            lines += f"\n理由　{text}"
     return lines
 
 
@@ -223,13 +229,111 @@ def record_resolution(store, attempt_id, current, *, applied):
         return store.resolve_write(attempt_id, current, applied=applied)
 
 
+def _count_index_entries(index):
+    """Return (slot_count, entry_count) for a pseudonym index mapping without touching keys."""
+    if not isinstance(index, dict):
+        return 0, 0
+    return len(index), sum(len(entries) for entries in index.values() if isinstance(entries, dict))
+
+
+def project_pseudonym_status(project_name):
+    """Read-only pseudonym status for one project. Never creates files or returns key bytes."""
+    if not project_name:
+        return {"state": "none", "slots": 0, "entries": 0, "message": "案件を選んでください．"}
+    try:
+        root = projects.project(project_name)
+        marker = projects.direct(root / ".spsheet-project-id")
+        if not marker.exists():
+            return {
+                "state": "missing", "slots": 0, "entries": 0,
+                "message": "状態：仮名生成情報はまだありません（取り込みできます）．",
+            }
+        if marker.stat().st_nlink != 1:
+            raise ValueError("hardlink")
+        identity = marker.read_text(encoding="ascii").strip()
+        if not identity.startswith("project-") or not identity[8:].isalnum():
+            raise ValueError("format")
+    except (OSError, ValueError):
+        return {
+            "state": "unknown", "slots": 0, "entries": 0,
+            "message": "状態：仮名生成情報の状態を確認できません．",
+        }
+
+    try:
+        registry = projects.direct(access.home() / "releases.sqlite")
+        if not registry.exists():
+            return {
+                "state": "missing", "slots": 0, "entries": 0,
+                "message": "状態：仮名生成情報はまだありません（取り込みできます）．",
+            }
+        if not registry.is_file() or registry.stat().st_nlink != 1:
+            raise ValueError("registry")
+        uri = registry.absolute().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as db:
+            if not db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_keys'"
+            ).fetchone():
+                return {
+                    "state": "missing", "slots": 0, "entries": 0,
+                    "message": "状態：仮名生成情報はまだありません（取り込みできます）．",
+                }
+            # Select 1 only — never load the secret key column into memory.
+            if db.execute("SELECT 1 FROM project_keys WHERE project=?", (identity,)).fetchone() is None:
+                return {
+                    "state": "missing", "slots": 0, "entries": 0,
+                    "message": "状態：仮名生成情報はまだありません（取り込みできます）．",
+                }
+            slots = entries = 0
+            if db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='name_index'"
+            ).fetchone():
+                for encoded, in db.execute("SELECT entries FROM name_index WHERE project=?", (identity,)):
+                    mapping = json.loads(encoded)
+                    if isinstance(mapping, dict):
+                        slots += 1
+                        entries += len(mapping)
+            return {
+                "state": "present", "slots": slots, "entries": entries,
+                "message": (
+                    f"状態：仮名生成情報があります（索引 {entries}件・{slots}分類）．"
+                    "別の情報では上書きできません．"
+                ),
+            }
+    except (OSError, ValueError, sqlite3.Error, json.JSONDecodeError):
+        return {
+            "state": "unknown", "slots": 0, "entries": 0,
+            "message": "状態：仮名生成情報の状態を確認できません．",
+        }
+
+
 def save_project_pseudonyms(project_name, path):
-    """Generate the bundle before publishing it as a new private file."""
-    from spsheet_core import projects
+    """Generate the bundle before publishing it as a new private file, returning safe counts."""
     from spsheet_get import cell_exports
 
     data = cell_exports.export_project_pseudonyms(projects.project(project_name))
     projects.write_new(Path(path), data, mode=0o600)
+    slots, entries = _count_index_entries(json.loads(data).get("index"))
+    return {"project": project_name, "slots": slots, "entries": entries, "bytes": len(data)}
+
+
+def import_project_pseudonyms_summary(project_name, raw):
+    """Import via cell_exports and return safe counts (never the key)."""
+    from spsheet_get import cell_exports
+
+    before = project_pseudonym_status(project_name)
+    cell_exports.import_project_pseudonyms(projects.project(project_name), raw)
+    file_slots, file_entries = _count_index_entries(json.loads(raw).get("index"))
+    after = project_pseudonym_status(project_name)
+    mode_label = "同じ鍵の情報を追加・照合" if before["state"] == "present" else "新規に取り込み"
+    return {
+        "project": project_name,
+        "mode_label": mode_label,
+        "file_slots": file_slots,
+        "file_entries": file_entries,
+        "total_slots": after["slots"],
+        "total_entries": after["entries"],
+        "bytes": len(raw),
+    }
 
 
 def history_title_updates(history_rows, row_actions, titles):
@@ -254,7 +358,7 @@ def diagnostic_text(attempt, *, version, platform_name, stage=None, reason=None)
 def environment_check_summary(rows):
     """Format local environment diagnostics into a short badge, report text, and status."""
     items = list(rows)
-    notice = "鍵，ユーザー設定，許可履歴，実シートへの接続は検査していません．"
+    notice = diagnostics.BOUNDARY_NOTICE
     if not items:
         return (
             "環境: 確認項目なし",
@@ -307,8 +411,51 @@ def prepare_unresolved_write(store, attempt_id, plan):
     return selected
 
 
-def compare_prepared_write(plan, selected, http):
-    """Compare verified selected operations with a fetched userEnteredValue grid; never infer success."""
+# Strong read-back evidence against the pre-send values recorded at dispatch:
+# the current value differs from what was there before the send and matches
+# what was approved (applied), or it is unchanged from before the send
+# (not applied). Anything else stays a human decision.
+PRE_APPLIED_LABEL = "反映を確認（送信前の値と異なり提案値と一致）"
+PRE_NOT_APPLIED_LABEL = "未反映を確認（送信前の値のまま）"
+
+
+def _pre_send_map(pre_values):
+    """{(sheetId, row, col): userEnteredValue} from a stored payload, or None."""
+    if not isinstance(pre_values, dict) or pre_values.get("v") != 1 \
+            or not isinstance(pre_values.get("cells"), list):
+        return None
+    mapping = {}
+    for entry in pre_values["cells"]:
+        if not (isinstance(entry, list) and len(entry) == 4
+                and type(entry[0]) is int and type(entry[1]) is int and type(entry[2]) is int
+                and isinstance(entry[3], dict)):
+            return None
+        key = (entry[0], entry[1], entry[2])
+        if key in mapping:
+            return None
+        mapping[key] = entry[3]
+    return mapping
+
+
+def resolution_verdict(result):
+    """True/False only when every compared operation carries strong evidence."""
+    if not result:
+        return None
+    statuses = [status for _number, _label, status in result]
+    if all(status == PRE_APPLIED_LABEL for status in statuses):
+        return True
+    if all(status == PRE_NOT_APPLIED_LABEL for status in statuses):
+        return False
+    return None
+
+
+def compare_prepared_write(plan, selected, http, *, pre_values=None):
+    """Compare verified selected operations with a fetched userEnteredValue grid.
+
+    With pre-send values, each write cell is classified against all three
+    values (before the send, approved, current); without them the historical
+    two-value comparison is reported and nothing is inferred.
+    """
     import re
 
     from spsheet_core import column_number
@@ -318,6 +465,7 @@ def compare_prepared_write(plan, selected, http):
 
     if callable(http):
         http = http()
+    pre_map = _pre_send_map(pre_values)
 
     sheets_by_id = None
     catalog_failed = False
@@ -392,6 +540,49 @@ def compare_prepared_write(plan, selected, http):
             continue
         current_by_position = {(y, x): data.get("userEnteredValue")
                                for y, x, data in grid_cells(sheets[0])}
+        if pre_map is not None:
+            gid = plan.tabs[tab]
+            applied_evidence = untouched_evidence = ambiguous = missing = invalid = False
+            for r in range(height):
+                for c in range(width):
+                    expected = rows[r][c]
+                    if expected is not None:
+                        try:
+                            expected = entered(expected)
+                        except ReviewError:
+                            invalid = True
+                            break
+                    else:
+                        expected = {}
+                    before = pre_map.get((gid, origin_row + r, origin_col + c))
+                    if before is None:
+                        missing = True
+                        break
+                    current = current_by_position.get((origin_row + r + 1, origin_col + c + 1)) or {}
+                    if before == expected:
+                        # Unchanged by this send either way; a third value is
+                        # somebody else's edit and proves nothing.
+                        ambiguous |= current != expected
+                    elif current == expected:
+                        applied_evidence = True
+                    elif current == before and expected != {"stringValue": ""}:
+                        # "" may read back as an empty cell, so only an exact
+                        # read-back is applied evidence for that approval.
+                        untouched_evidence = True
+                    else:
+                        ambiguous = True
+                if missing or invalid:
+                    break
+            results.append((number, item["range"],
+                            "判定不能（値または範囲が比較対象外）" if invalid else
+                            "判定不能（送信前の値の記録にないセルがあります）" if missing else
+                            "判定不能（現在値が送信前・提案のどちらとも合わないセルがあります）" if ambiguous else
+                            "判定不能（反映と未反映の両方を示すセルがあります）"
+                            if applied_evidence and untouched_evidence else
+                            PRE_APPLIED_LABEL if applied_evidence else
+                            PRE_NOT_APPLIED_LABEL if untouched_evidence else
+                            "判定不能（送信前の値が提案値と同じです）"))
+            continue
         equal, invalid = True, False
         for r in range(height):
             for c in range(width):
@@ -415,9 +606,14 @@ def compare_prepared_write(plan, selected, http):
 
 
 def compare_unresolved_write(store, attempt_id, plan, http):
-    """Compare selected set-value cells with a fetched userEnteredValue grid; never infer success."""
+    """Compare selected cells three-ways when pre-send values were recorded.
+
+    Without recorded values this is the historical two-value comparison and
+    ``resolution_verdict`` stays None, leaving the decision to the person.
+    """
     selected = prepare_unresolved_write(store, attempt_id, plan)
-    return compare_prepared_write(plan, selected, http)
+    return compare_prepared_write(plan, selected, http,
+                                  pre_values=store.pre_send_values(attempt_id))
 
 
 def _short_id(book):
@@ -485,17 +681,58 @@ def history_action_states(attempt_id, row, *, has_refs, comparing):
     }
 
 
+def reference_kind(ref):
+    """Return the human label for one generated reference value."""
+    if not ref:
+        return None
+    folded = ref.casefold()
+    if re.fullmatch(r"r-[0-9a-f]{32}", folded):
+        return "依頼番号"
+    if re.fullmatch(r"att-[0-9a-f]{32}", folded):
+        return "履歴ID"
+    if re.fullmatch(r"[0-9a-f]{64}", folded):
+        return "提案参照"
+    return "参照番号"
+
+
 def select_copy_reference(refs, query):
     """Prefer the reference that exactly matches the search text, else the first."""
     folded = query.strip().casefold()
     return next((ref for ref in refs if ref.casefold() == folded), refs[0] if refs else None)
 
 
+def copy_reference_label(refs, query=""):
+    """Button caption matching the exact reference copy_reference will copy."""
+    kind = reference_kind(select_copy_reference(refs, query))
+    return f"{kind}をコピー" if kind else "番号をコピー"
+
+
+def copy_reference_tooltip(refs, query=""):
+    """Explain which reference value the copy button copies and what it is for."""
+    ref = select_copy_reference(refs, query)
+    kind = reference_kind(ref)
+    if not ref:
+        return "選択した行の番号（依頼番号・履歴ID・提案参照）をコピーします．"
+    descriptions = {
+        "依頼番号": "AIからの依頼に付く番号です．照合や相談時に使います．",
+        "履歴ID": "この端末の履歴記録に付く番号です．",
+        "提案参照": "変更案の内容を識別する値です．",
+    }
+    return f"{kind}（{_short_id(ref)}）をコピーします．\n{descriptions.get(kind, 'この行の参照番号です．')}"
+
+
 def comparison_report(result):
     """Format compare_prepared_write output as the dialog text."""
     lines = [f"操作 {number}　{label}　{status}" for number, label, status in result]
-    lines.extend(("", "現在値と提案値の比較です．元の値を保存していないため，"
-                  "変更が適用されたかは判定できません．自動で再送しません．"))
+    if resolution_verdict(result) is not None:
+        lines.extend(("", "送信前の値・提案値・現在値を比べました．強い証拠がそろったため，"
+                      "このまま記録します．自動で再送しません．"))
+    elif any(status in (PRE_APPLIED_LABEL, PRE_NOT_APPLIED_LABEL) for _n, _l, status in result):
+        lines.extend(("", "送信前の値・提案値・現在値を比べました．すべての操作で強い証拠が"
+                      "そろっていないため，自動では記録しません．変更履歴も確認してください．"))
+    else:
+        lines.extend(("", "現在値と提案値の比較です．元の値を保存していないため，"
+                      "変更が適用されたかは判定できません．自動で再送しません．"))
     return "\n".join(lines)
 
 
@@ -531,21 +768,62 @@ def attempt_conclusion(state, effect, resolution, action=None, reason=None):
     return STATE_CONCLUSIONS.get(state, "状態を確認できません．記録上の詳細を確認してください．")
 
 
-def attempt_detail_text(store, row):
-    """Format the attempt detail dialog text for one history row."""
+def _summary_counts(action, selected, unselected):
+    if not selected and not unselected:
+        return ""
+    unit = "（GASの変更）" if action == "gas" else ""
+    if not selected:
+        return f"件数{unit}　提案 {unselected}件・承認記録なし"
+    return f"件数{unit}　提案 {selected + unselected}件（選択 {selected}件・未選択 {unselected}件）"
+
+
+def attempt_detail_sections(store, row):
+    """Split attempt details into (human_summary, developer_details)."""
     attempt_id = row[0]
     reason = store.attempt_reason(attempt_id) if row[6] == "DECLINED" else None
-    return (f"{attempt_conclusion(row[6], row[9], row[10], row[5], reason)}\n\n記録上の詳細\n"
-            f"状態　{attempt_state(row[6], row[9], row[5], reason)}（{row[6]}）\n依頼番号　{row[1] or '未設定'}\n"
-            f"履歴ID　{attempt_id}\n種類　{labelled(ATTEMPT_ACTIONS, row[5])}"
-            f"{attempt_notes(store, attempt_id)}\n"
-            f"{attempt_counts(row[5], row[7], row[8])}"
-            f"処理結果　{labelled(EFFECTS, row[9]) if row[9] else '結果不明'}"
-            + (f"\n照合結果　{labelled(RESOLUTIONS, row[10])}" if row[10] else "")
-            + ("\n\n送信は拒否されました．再送せず，履歴DBを確認してください．"
-               if row[6] == "HISTORY_PENDING" and row[9] == "none"
-               else f"\n\n{RECOVERY[row[6]]}" if row[6] in RECOVERY else "")
-            + attempt_evidence(store, attempt_id, row[6]))
+    summary_lines = [
+        attempt_conclusion(row[6], row[9], row[10], row[5], reason),
+        "",
+        f"状態　{attempt_state(row[6], row[9], row[5], reason)}",
+        f"種類　{ATTEMPT_ACTIONS.get(row[5], row[5])}",
+    ]
+    counts = _summary_counts(row[5], row[7], row[8])
+    if counts:
+        summary_lines.append(counts)
+    notes_plain = attempt_notes(store, attempt_id, include_codes=False).strip()
+    if notes_plain:
+        summary_lines.append(notes_plain)
+    if row[6] == "HISTORY_PENDING" and row[9] == "none":
+        summary_lines.extend(("", "送信は拒否されました．再送せず，履歴DBを確認してください．"))
+    elif row[6] in RECOVERY:
+        summary_lines.extend(("", RECOVERY[row[6]]))
+    candidate = store.gas_candidate_intent(attempt_id)
+    if candidate and candidate[3] == "INTENT":
+        summary_lines.extend(("", "出力の有無と内容を照合し，再出力しないでください．"))
+    else:
+        receipt = store.publication_receipt(attempt_id)
+        if receipt and receipt[4] == "PENDING":
+            summary_lines.extend(("", "すでに共有された可能性があります．再共有せず，共有先のファイルと共有記録を照合してください．"))
+
+    developer = (
+        f"状態　{attempt_state(row[6], row[9], row[5], reason)}（{row[6]}）\n"
+        f"依頼番号　{row[1] or '未設定'}\n"
+        f"履歴ID　{attempt_id}\n"
+        f"提案参照　{row[2] or 'なし'}\n"
+        f"種類　{labelled(ATTEMPT_ACTIONS, row[5])}"
+        f"{attempt_notes(store, attempt_id, include_codes=True)}\n"
+        f"{attempt_counts(row[5], row[7], row[8])}"
+        f"処理結果　{labelled(EFFECTS, row[9]) if row[9] else '結果不明'}"
+        + (f"\n照合結果　{labelled(RESOLUTIONS, row[10])}" if row[10] else "")
+        + attempt_evidence(store, attempt_id, row[6])
+    )
+    return "\n".join(summary_lines), developer
+
+
+def attempt_detail_text(store, row):
+    """Format the full attempt detail text (human summary followed by developer details)."""
+    summary, developer = attempt_detail_sections(store, row)
+    return f"{summary}\n\n開発者向けの詳細\n{developer}"
 
 
 def pause_banner_text(paused):
