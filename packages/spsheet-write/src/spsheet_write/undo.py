@@ -343,8 +343,11 @@ def build_undo_plan(payload, *, spreadsheet_id, tabs, purpose="適用した変�
     """Normal in-memory proposal restoring every recorded field.
 
     ``tabs`` maps existing tab names to gids (the inverse of the recorded
-    gids). The result is an ordinary ``ChangePlan`` of write/note ops only;
-    nothing is saved or sent here.
+    gids). The whole mapping is validated first, but only tabs recorded in
+    the payload enter the result: compiling with live metadata requires
+    every plan tab to be a GRID tab, so an unused non-GRID tab mixed into
+    ``tabs`` would otherwise stop the undo of unrelated GRID cells. Nothing
+    is saved or sent here.
     """
     parsed = parse_undo_payload(payload)
     try:
@@ -383,8 +386,10 @@ def build_undo_plan(payload, *, spreadsheet_id, tabs, purpose="適用した変�
         ops.sort(key=lambda entry: entry[:4])
         if not ops or len(ops) > _MAX_PLAN_CHANGES:
             raise ValueError
+        used_gids = {gid for gid, _row, _col, _observed in parsed.cells}
+        plan_tabs = {name: gid for name, gid in tabs.items() if gid in used_gids}
         try:
-            return ChangePlan(spreadsheet_id, purpose, dict(tabs), [op for *_, op in ops])
+            return ChangePlan(spreadsheet_id, purpose, plan_tabs, [op for *_, op in ops])
         except Exception:
             raise ValueError from None
     except ReviewError:

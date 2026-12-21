@@ -321,7 +321,8 @@ class RestoreAndConflictTest(unittest.TestCase):
             write("明細", "D2", [[None]]),
         ])
         self.assertTrue(all(op["op"] in ("write", "note") for op in restored.changes))
-        self.assertEqual(restored.tabs, TABS)
+        # Only the recorded tab enters the plan; unused tabs are dropped.
+        self.assertEqual(restored.tabs, {"明細": 0})
         self.assertEqual(restored.spreadsheet_id, SID)
 
     def test_restore_groups_rectangles_and_splits_notes_by_text(self):
@@ -542,6 +543,46 @@ class RestoreAndConflictTest(unittest.TestCase):
             undo.build_undo_plan(result.payload, spreadsheet_id=SID, tabs={"明細": 0})
         self.assertEqual(stopped.exception.reason, "request_invalid")
         self.assertNotIn("old", str(stopped.exception))
+
+    def test_unused_non_grid_tab_does_not_block_grid_undo(self):
+        # Regression: live_tabs() returns every sheet, including non-GRID
+        # object sheets. Before the fix such an unused tab entered the undo
+        # plan, and compiling with live metadata (which requires every plan
+        # tab to be GRID) stopped the undo of unrelated GRID cells.
+        from spsheet_write.changes import compile_changes
+
+        result = self.build([write("明細", "A1", [["new"]])],
+                            {(0, 0, 0): entered_cell({"stringValue": "old"})})
+        tabs = {"明細": 0, "チャート": 9}
+        meta = {"spreadsheetId": SID, "sheets": [
+            {"properties": {"sheetId": 0, "title": "明細", "sheetType": "GRID",
+                            "gridProperties": {"rowCount": 10, "columnCount": 5}}},
+            {"properties": {"sheetId": 9, "title": "チャート", "sheetType": "OBJECT"}},
+        ]}
+        restored = undo.build_undo_plan(result.payload, spreadsheet_id=SID, tabs=tabs)
+        self.assertEqual(restored.tabs, {"明細": 0})
+        self.assertEqual(restored.changes, [write("明細", "A1", [["old"]])])
+        batch = compile_changes(restored, meta)
+        self.assertEqual(len(batch.requests), 1)
+
+        # The target tab itself is still type-checked against live metadata.
+        object_target = {"spreadsheetId": SID, "sheets": [
+            {"properties": {"sheetId": 0, "title": "明細", "sheetType": "OBJECT"}},
+        ]}
+        with self.assertRaises(ReviewError) as stopped:
+            compile_changes(restored, object_target)
+        self.assertEqual(stopped.exception.reason, "target_changed")
+
+        # Whole-mapping validation is kept: duplicate gids, an unknown
+        # target gid and a bad book id still reject the whole plan.
+        for bad_tabs, book in (({"明細": 0, "複製": 0}, SID),
+                               ({"別": 1}, SID),
+                               ({"明細": 0, "チャート": 9}, "bad-book")):
+            with self.subTest(tabs=bad_tabs, book=book):
+                with self.assertRaises(ReviewError) as stopped:
+                    undo.build_undo_plan(result.payload, spreadsheet_id=book, tabs=bad_tabs)
+                self.assertEqual(stopped.exception.reason, "request_invalid")
+                self.assertNotIn("old", str(stopped.exception))
 
     def test_restore_plan_compiles_through_normal_path(self):
         from spsheet_write.changes import compile_changes
