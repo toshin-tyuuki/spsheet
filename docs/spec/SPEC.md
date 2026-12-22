@@ -7,7 +7,7 @@ profile: system
 mode: analysis
 status: draft
 created: 2026-12-17
-updated: 2026-12-22
+updated: 2026-12-23
 settings: ../../spec-settings.yaml
 requirements: []
 scope:
@@ -167,7 +167,7 @@ spsheet は直接実行と受信プロセス経由の実行で同じ関数を使
 | auto → read | `read` と `args` を再解析し `access.run` 内で `execute` |〔コード: auto/server.py，read/execution.py〕|
 | auto → write | 通常の変更案は `write` を提案に復元し `review` と `project` を `execute_local` に渡す．取り消しは元の依頼番号 `undo_ref` を `execute_undo_local` に渡し，実行側で復元案を作る |〔コード: auto/server.py，write/changes.py，write/undo_flow.py〕|
 | write → read | 数式の名前解決，共有セルの証跡，GASの共有した版・仮名の照合 |〔コード: write/changes.py，write/gas.py〕|
-| 棚卸し（auto）→ read | 構造の抽出（`structure.inspect_one`），数式とGASの参照解析，認証情報の検出（`gas_redact`），案件の仮名．受信プロセスは経由しない |〔コード: auto/inventory_fetch.py，auto/inventory_share.py〕|
+| 棚卸し（auto）→ read | 構造の抽出（`structure.inspect_one`），数式とGASの参照解析，認証情報を伏せる処理（`gas_redact`，`secret_text`），案件の仮名．受信プロセスは経由しない |〔コード: auto/inventory_fetch.py，auto/inventory_share.py〕|
 | 各実行側 → core | `PolicySnapshot`，試行ID，`Outcome`．書き込み用 `Store` が共通 `Store` を拡張 |〔コード: core/access.py，core/outcome.py，write/engine.py〕|
 | AIエージェント → core | `tool_name`/`tool_input` または `toolCall` のイベントJSONを受け，拒否を対応形式で返す（Antigravity形式では許可も明示） |〔コード: core/guard.py の main〕|
 
@@ -219,7 +219,7 @@ spsheet の機能を変更するときは，次の経路に沿って呼び出し
 | AI操作の実行前判定 |〔コード: core/guard.py → core/guard_syntax.py，core/protection.py〕| イベント解釈，構文解析，保護パス・人専用操作の拒否，判定不能時の拒否，モード別の境界，起動用コマンドの後に続く人専用操作の拒否，既定名の棚卸し結果と認証情報の拒否．依頼引数（`--reason`，`--request-detail`）の表が実装と一致するか |
 | 適用後の取り消し |〔コード: core/access.py → write/undo.py → write/undo_flow.py → write/engine.py，auto/cli.py〕| BR-029．保存期限・容量，競合時の停止，AIに返す情報，元の記録を削除する時点 |
 | 変更案の操作・却下 |〔コード: write/changes.py → write/engine.py → write/sheet_review.py → write/approval.py → core/google.py，auto/cli.py〕| 権限分類，承認単位（グループと照合キーはロック外で準備し，送信直前はDBを再照合），却下記録，送信内容，応答検査．Sheetsの却下は，確認後に下部ボタンでは選択中の変更だけ・行ボタンではその変更だけを対象に記録し，確認をやめれば却下もAIへのメッセージも記録しないか．列18,278・ブック総セル1,000万をバックアップ複製込みの送信順に検査し，バックアップ名が既存タブ・提案の新規タブと衝突しないか，確認表示まで同じコンパイル結果を使うか．既存値は用途に必要な項目だけを保持し，送信直前の照合は生の取得値から作る固定長のダイジェストで行い，保持しない項目の変化も検出するか（`tests/test_sheets_write_audit.py`） |
-| 棚卸しとフォルダの共有 |〔コード: auto/inventory.py → auto/inventory_fetch.py → read/structure.py，auto/inventory_links.py → read/gas_scope.py，auto/inventory_share.py → read/gas_redact.py，core/access.py〕| 本文の形式か関係の抽出規則を変えたら `RELATION_VERSION` を上げるか．禁止・却下したブックと，それに結び付いたGASを除くか．承認前と途中の状態を案件に置かないか．共有した構造を `spsheet-read show` で読めるか（見出しは別ファイルに分ける）．人専用コマンドを増やしたら `core/guard.py` の表と `tests/test_person_only.py` にも加えるか |
+| 棚卸しとフォルダの共有 |〔コード: auto/inventory.py → auto/inventory_fetch.py → read/structure.py，auto/inventory_links.py → read/gas_scope.py，auto/inventory_share.py → read/gas_redact.py・read/secret_text.py，core/access.py〕| 本文の形式か関係の抽出規則を変えたら `RELATION_VERSION` を上げるか．禁止・却下したブックと，それに結び付いたGASを除くか．承認前と途中の状態を案件に置かないか．共有した構造を `spsheet-read show` で読めるか（見出しは別ファイルに分ける）．人専用コマンドを増やしたら `core/guard.py` の表と `tests/test_person_only.py` にも加えるか |
 | GAS共有時のファイル形式 |〔コード: read/gas.py → read/gas_redact.py → read/gas_scope.py，read/gas_records.py → write/gas.py〕| 名前と値の解決を `gas_scope` だけで行い，棚卸しと同じ結果になるか．部分共有，共有した版と原本の対応，却下記録，候補の配置結果．変更案の受理時に共有元と仮名生成情報を読み取り専用で照合し，未共有なら登録を作らず拒否するか．共有時に詳細表示したブックの集合は実行側の非公開記録にだけ保存し，共有manifestには形式識別子だけを置くか．形式識別子と記録が一致しない場合や旧形式の共有は，開示範囲を推測せず止めて再共有を求めるか．確認開始から候補確定まで，詳細表示した参照先の設定版の変化で止まるか．候補の実体と記録用ハッシュを同じ生成結果から作り，配置の失敗・結果不明時は既存の配置と復旧用の複製を残すか．静的テンプレートも通常の文字列と同じ開示判定を使うか |
 | セル確認・構造開示 |〔コード: read/cell_fetch.py，read/cell_search.py，read/cell_search_panel.py，read/cell_selection.py，read/review_cells_logic.py → read/review_cells.py，read/execution.py，read/structure_disclosure.py〕| 可視範囲を覆うタイルを検索・先読みより先に読むか，検索提案は共有候補を変えず一致行の指定列だけを通常の選択経路で追加するか，一括追加中の値更新でも提案座標の仮名化を保つか，取得と開示画面がTk非依存でimportできるか（`tests/test_cell_review_headless.py`） |
 | 確認画面の終了操作 |〔コード: core/task_shell.py，core/feedback.py → read/structure_disclosure.py，read/review_cells.py，read/gas.py，write/cli.py，write/gas.py，core/permissions.py〕| Esc・×・見送りで失われる入力や選択があれば1回だけ確認し（既定はキャンセル），確定後は確認しないか．モーダルな子画面の表示中は Esc を子画面に任せ，補助ウィンドウ（`mark_modeless`）は対象外か．見送りでは「AIへのメッセージ」を送信するため破棄対象に数えないか |
@@ -455,3 +455,4 @@ spsheet 本体の変更履歴は [CHANGELOG](../../CHANGELOG.md) を参照する
 | 2026-12-22 | なし | Q-003を解決し，応答の整合性の根拠を自前の検査と結果不明の扱いに限定．Q-014に公式資料で分かった範囲を反映し，確認事項を実環境の1回の走査に限定．利用者向け文書の分割（`separation.md`，`inventory-advanced.md`）に参照先を合わせた | Claude |
 | 2026-12-22 | なし | 棚卸し共有の公開直前の排他，`--folder` と個別指定の併用禁止を分冊へ反映 | Claude |
 | 2026-12-22 | なし | GASの名前解決の共通化（`gas_scope`），グラフの参照範囲，取り消し用データの読み取り専用の参照，管理画面の履歴の分離（`dashboard_history`）を本編と分冊へ反映 | Claude |
+| 2026-12-23 | なし | GASの追えない値を伏せる側に倒す解決規則，変更案の差分の作業量の予算，構造の取得と棚卸しで共通の認証情報の伏せ処理（`secret_text`），グラフの確認提案，取り消しの表示条件を本編と分冊へ反映 | Claude |
