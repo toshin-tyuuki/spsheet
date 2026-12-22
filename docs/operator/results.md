@@ -105,7 +105,9 @@
 |google_server / google_other|Google側の 5xx／その他の応答|
 |connection|Googleとの通信失敗|
 |review_ui|確認画面を開けない|
-|history_db|履歴DBの読み書き失敗|
+|history_access|履歴DBの保存先を開けないか，書き込めない．AIのサンドボックスを疑う．[対処](#履歴dbで止まったとき)|
+|history_version|履歴DBの形式が，このspsheetの版と合わない．[対処](#履歴dbで止まったとき)|
+|history_db|履歴DBのその他の読み書き失敗|
 |read_arguments_invalid / write_arguments_invalid|読み取り依頼・変更案の送信前の入力不備．[入力不備の修正](#入力不備の修正)|
 |request_invalid|依頼・変更案の形式や指定値が不正|
 |target_changed|対象のタブ・範囲が見つからないか，現在の構造と一致しない|
@@ -120,6 +122,13 @@
 |selection_changed / observation_changed / payload_mismatch / approval_mismatch|選択／観測前提／送信内容／承認表示・注意事項の不一致．人の再確認が必要|
 |gas_plan_stale / gas_source_changed / gas_redaction_changed / gas_candidate_acl / gas_publish_volume|以前に共有した版に対する案／原本の変化・照合不能／伏せ方の不一致／候補のアクセス制限／配置先が別ボリューム|
 |internal|内部エラー．実行者が `errors.log` を確認する|
+
+### 履歴DBで止まったとき
+
+`stage=history` で `rejected` なら，処理は始まっておらず，シートの変更も共有もない．AIは再試行せず，次の内容を人に伝える．
+
+- `history_access`：AIのコマンドを制限するサンドボックスが，ホームの `.spsheet-auto` への書き込みを止めている可能性がある．人の端末で `spsheet-auto manage` が普通に開くなら，その可能性が高い．人に[サンドボックスの対処](../user/agent-installation.md#sandbox)を頼む．履歴DBの移行や削除を勧めない．AIは保存先やサンドボックスの設定を変えない．
+- `history_version`：人に `spsheet-auto check` の実行を頼む．移行が必要と表示された場合だけ，[移行手順](../developer/integration-db.md#更新時の手順)を案内する．
 
 ## 見送り・却下・AIへのメッセージ
 

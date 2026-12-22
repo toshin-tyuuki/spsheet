@@ -28,6 +28,7 @@
 | 変更を適用する前に止まった | [適用前に止まったとき](user/write.md#適用前に止まったとき) |
 | Googleに接続できない | [接続を確かめる](user/agent-installation.md#check) |
 | AIの操作が拒否された | [操作が拒否されたとき](user/agent-installation.md#操作が拒否されたとき) |
+| AIからの依頼だけが「履歴DBの保存先を開けない」（`history_access`）で止まる | [AIのサンドボックスを確かめる](user/agent-installation.md#sandbox) |
 | 新しい版に更新する | AIに[更新手順](../SETUP.md#更新)を頼む |
 
 ## 管理者・詳しい利用者

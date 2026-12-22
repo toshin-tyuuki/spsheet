@@ -178,7 +178,9 @@ class HistoryMigrationTest(unittest.TestCase):
         _legacy_v7(self.path)
         migration.migrate(self.folder)
         before = self.path.read_bytes()
-        migration.migrate(self.folder)
+        backups = list(self.folder.glob("backup-*"))
+        self.assertEqual(migration.migrate(self.folder), (None, None))
+        self.assertEqual(list(self.folder.glob("backup-*")), backups)
         self.assertEqual(self.path.read_bytes(), before)
         # The materialized explicit values must not be recomputed on rerun.
         store = access.Store(self.path)
@@ -199,7 +201,7 @@ class HistoryMigrationTest(unittest.TestCase):
             INSERT INTO settings VALUES('header_tab_names:book-full',1);
         """,
         )
-        migration.migrate(self.folder)
+        self.assertIsNotNone(migration.migrate(self.folder)[0])
         with closing(sqlite3.connect(self.path)) as db:
             self.assertIsNone(
                 db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='disclosures'").fetchone()

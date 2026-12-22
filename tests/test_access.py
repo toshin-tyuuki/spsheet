@@ -581,6 +581,30 @@ class AccessTest(unittest.TestCase):
             self.assertEqual(db.execute("SELECT mode FROM rules").fetchone(), ("許可",))
             self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='jobs'").fetchone())
 
+    def test_an_old_history_and_a_blocked_folder_have_different_reasons(self):
+        def stopped():
+            callback = Mock()
+            with redirect_stderr(io.StringIO()):
+                result = access.run(callback)
+            callback.assert_not_called()
+            self.assertEqual((result.status, result.stage), ("rejected", "history"))
+            return result.reason
+
+        with patch.object(access, "exclusive", side_effect=PermissionError("synthetic")):
+            self.assertEqual(stopped(), "history_access")
+        self.path.mkdir()  # SQLite cannot open a folder.
+        self.assertEqual(stopped(), "history_access")
+        self.path.rmdir()
+        self.store().db.close()
+        self.path.chmod(0o400)
+        self.addCleanup(self.path.chmod, 0o600)
+        if not os.access(self.path, os.W_OK):  # A privileged user can still write.
+            self.assertEqual(stopped(), "history_access")
+        self.path.chmod(0o600)
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("PRAGMA user_version=7")
+        self.assertEqual(stopped(), "history_version")
+
     def test_auto_disclosure_defaults_to_limited_and_keeps_existing_access(self):
         store = self.store()
         store.update("a", {"structure": ("許可", 0), "delete": ("禁止", 0)})

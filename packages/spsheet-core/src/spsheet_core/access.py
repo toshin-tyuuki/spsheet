@@ -1334,6 +1334,8 @@ def run(callback, *, store_class=Store, manage=False, report=print):
     except Exception as error:
         exc = error
         reason = outcome.reason_for(error)
+        if not callback_started and isinstance(error, PermissionError):
+            reason = "history_access"
 
     # An exception variable bound by 'except ... as exc' is cleared afterwards.
     # Retain a separate reference above so log failure cannot alter the verdict.
@@ -1347,6 +1349,8 @@ def run(callback, *, store_class=Store, manage=False, report=print):
     report(
         str(exc)
         if isinstance(exc, UnsupportedHistory)
+        else f"処理は開始していません．{outcome.REASONS[reason]}．"
+        if reason == "history_access"
         else "処理は開始していません．設定・履歴または保存先を確認してください．",
         file=sys.stderr,
     )

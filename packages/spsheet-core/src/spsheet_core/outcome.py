@@ -3,6 +3,7 @@
 import json
 import re
 import secrets
+import sqlite3
 import sys
 from contextvars import ContextVar
 
@@ -55,6 +56,8 @@ REASONS = {
     "connection": "Googleとの通信に失敗しました",
     "review_ui": "確認画面を開けませんでした",
     "history_db": "履歴DBを読み書きできませんでした",
+    "history_version": "履歴DBの形式が，このspsheetの版と合いません．人が spsheet-auto check で確認してください",
+    "history_access": "履歴DBの保存先を開けないか，書き込めません．AIのサンドボックスがホームの .spsheet-auto への書き込みを止めていないか，人が確認してください",
     "request_invalid": "依頼または変更案の形式・指定値が不正です．案を修正してください",
     "write_arguments_invalid": "送信前の変更案と引数を確認してください",
     "read_arguments_invalid": "送信前の読み取り依頼の引数を確認してください",
@@ -118,8 +121,13 @@ def reason_for(exc):
     if type(status) is int:
         return http_reason(status)
     names = {cls.__module__.partition(".")[0] + "." + cls.__name__ for cls in type(exc).__mro__}
+    if "spsheet_core.UnsupportedHistory" in names:
+        return "history_version"
     if "sqlite3.Error" in names:
-        return "history_db"
+        # The low byte is the primary code. An exception raised by our own code has none.
+        code = getattr(exc, "sqlite_errorcode", 0) & 0xFF
+        blocked = code in (sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_READONLY, sqlite3.SQLITE_PERM)
+        return "history_access" if blocked else "history_db"
     if "_tkinter.TclError" in names:
         return "review_ui"
     if isinstance(exc, (ConnectionError, TimeoutError)) or {"requests.RequestException", "urllib3.HTTPError"} & names:

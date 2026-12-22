@@ -773,6 +773,15 @@ def _apply_releases(db, plan):
         db.execute("DROP TABLE IF EXISTS gas_projects")
 
 
+def _state(db):
+    """Changes whenever a row or the schema changes in this connection."""
+    return (
+        db.total_changes,
+        db.execute("PRAGMA schema_version").fetchone(),
+        db.execute("PRAGMA user_version").fetchone(),
+    )
+
+
 def _private_db(folder, name):
     path = folder / name
     if folder.is_symlink() or folder.is_junction() or path.is_symlink():
@@ -787,7 +796,8 @@ def _private_db(folder, name):
 def migrate(folder):
     """Migrate history.sqlite (and releases.sqlite if present) under the exclusive lock.
 
-    Returns (history_backup, releases_backup_or_None). On any refusal the
+    Returns (history_backup, releases_backup_or_None), or (None, None) without
+    leaving a backup when everything was already migrated. On any refusal the
     original databases are unchanged (all work happens in transactions that
     are rolled back, with pre-write validation of every stop condition).
     """
@@ -815,6 +825,7 @@ def migrate(folder):
         already = _migrated(db)
         if not already:
             validate_semantics(db, version)
+        before = _state(db)
         directory = Path(tempfile.mkdtemp(prefix="backup-", dir=folder))
         saved = []
         plan = None
@@ -854,6 +865,7 @@ def migrate(folder):
                 releases_db = sqlite3.connect(ruri + "?mode=rw", uri=True, timeout=0)
                 releases_db.execute("PRAGMA trusted_schema=OFF")
                 releases_db.execute("BEGIN IMMEDIATE")
+                releases_before = _state(releases_db)
                 with (
                     closing(sqlite3.connect(ruri + "?mode=ro", uri=True)) as source,
                     closing(sqlite3.connect(directory / "incomplete-releases.sqlite")) as backup,
@@ -893,6 +905,16 @@ def migrate(folder):
             check(db)
             if releases_db is not None:
                 check(releases_db)
+            if (
+                _state(db) == before
+                and (releases_db is None or _state(releases_db) == releases_before)
+                and not (plan and (plan.get("created_markers") or plan["gas_moves"]))
+            ):
+                db.rollback()
+                if releases_db is not None:
+                    releases_db.rollback()
+                shutil.rmtree(directory)
+                return None, None
             backups_started = True
             for incomplete, final in saved:
                 incomplete.rename(final)
@@ -970,6 +992,9 @@ if __name__ == "__main__":
         sys.exit(str(exc))
     except (OSError, sqlite3.Error, ValueError) as exc:
         sys.exit(f"移行を完了できませんでした．{exc}")
+    if saved is None:
+        print("移行済みです．何も変更していません（バックアップも作っていません）．")
+        sys.exit()
     print(f"移行が完了しました．旧DBの保存先　{saved}")
     if saved_releases is not None:
         print(f"旧GAS登録記録の保存先　{saved_releases}")
