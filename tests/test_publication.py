@@ -5,6 +5,7 @@ import io
 import json
 import sqlite3
 from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 from unittest.mock import patch
 
 from offline import OfflineProject
@@ -104,6 +105,36 @@ class PublicationTest(OfflineProject):
         self.assertEqual(self.other.publication_receipt(self.attempt)[-1], "ABORTED")
         self.assertEqual(self.other.attempt(self.attempt)[6], "ABORTED_PRE_SEND")
         self.assertEqual(self.other.attempt(self.attempt)[9], "none")
+
+    def unreadable(self, target):
+        lstat = Path.lstat
+
+        def refuse(path):
+            if path == target:
+                raise PermissionError
+            return lstat(path)
+
+        return patch.object(Path, "lstat", refuse)
+
+    def test_a_file_that_cannot_be_examined_is_not_taken_as_unpublished(self):
+        cell_exports.publish_bytes(self.path, b"{}", self.gate)
+        with self.unreadable(self.path):
+            self.next_share()
+        self.assertEqual(self.other.publication_receipt(self.attempt)[-1], "PENDING")
+        self.assertEqual(self.other.attempt(self.attempt)[6], "VISIBLE_UNCONFIRMED")
+        self.next_share()
+        self.assertEqual(self.other.publication_receipt(self.attempt)[-1], "CONFIRMED")
+
+    def test_a_cell_share_that_cannot_be_examined_keeps_its_name(self):
+        store = self.history()
+        path, book, attempt, _gate = self._placed_cells(store, "crash-unreadable.json")
+        identity, locator = self._crash_pending(path)
+        with self.unreadable(path):
+            self._next_cells_share(store, book)
+        self.assertEqual(self._registry_rows(identity, locator), (None, (1,)))
+        self.assertEqual(store.publication_receipt(attempt)[-1], "PENDING")
+        self._next_cells_share(store, book)
+        self.assertEqual(cell_exports.read_shared(path, book), path.read_bytes())
 
     def test_next_share_leaves_mismatched_bytes(self):
         cell_exports.publish_bytes(self.path, b"{}", self.gate)

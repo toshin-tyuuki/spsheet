@@ -6,6 +6,7 @@ import json
 import os
 import secrets
 import sqlite3
+from contextlib import suppress
 
 from spsheet_core import access, json_bytes, projects
 
@@ -305,8 +306,10 @@ def publish(project, payload, *, name=None, prefix="cells", publisher=None):
                     publisher is not None
                     and (getattr(publisher, "visible", False) or getattr(publisher, "exposure_started", False))
                 )
-                if not started and not os.path.lexists(path):
-                    forget_pending()
+                if not started:
+                    with suppress(OSError):  # An unreadable name stays pending.
+                        if projects.missing(path):
+                            forget_pending()
                 raise
             try:
                 db.execute("INSERT INTO releases VALUES (?,?,?,?)", (*identity, digest))
@@ -365,21 +368,16 @@ def reconcile_pending_cells(store, project):
                 or _table_columns(db, "releases") != _RELEASES_COLUMNS
             ):
                 return
-            pending = [
-                row[0]
-                for row in db.execute("SELECT path FROM pending_cells WHERE project=? ORDER BY path", (identity,))
-            ]
-            releases = {
-                path: (book, digest)
-                for path, book, digest in db.execute(
-                    "SELECT path,book,digest FROM releases WHERE project=?", (identity,)
-                )
-            }
+            pending = db.execute(
+                "SELECT p.path,r.path IS NOT NULL,r.book,r.digest FROM pending_cells p "
+                "LEFT JOIN releases r ON r.project=p.project AND r.path=p.path WHERE p.project=? ORDER BY p.path",
+                (identity,),
+            ).fetchall()
     except OSError, ValueError, sqlite3.Error:
         return
-    for locator in pending:
+    for locator, released, book, digest in pending:
         try:
-            _reconcile_pending_cell(store, project, identity, locator, releases.get(locator))
+            _reconcile_pending_cell(store, project, identity, locator, (book, digest) if released else None)
         except OSError, ValueError, sqlite3.Error:
             pass  # Left pending for the next share to reconcile.
 
@@ -407,7 +405,7 @@ def _reconcile_pending_cell(store, project, identity, locator, recorded):
         (identity, locator),
     ).fetchall()
     complete = None  # (book, digest) to record; None means delete the pending row only.
-    if not os.path.lexists(path):
+    if projects.missing(path):
         if recorded is not None or any(state == "CONFIRMED" for _scope, _digest, state, _book in rows):
             return
     else:

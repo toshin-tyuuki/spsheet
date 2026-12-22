@@ -1026,7 +1026,15 @@ def _reconcile_unresolved_generations(project, label, parent, releases, archive,
     blocks with the release named, for a person to reconcile."""
     for release_id, _path, digest, state in gas_records.unresolved_gas_generations(project, label):
         final = projects.direct(releases / projects.component(release_id))
-        if not os.path.lexists(final):
+        try:
+            gone = projects.missing(final)
+        except OSError:
+            raise PublicationRejected(
+                f"前回の共有の結果が不明な版（{release_id}）の状態を確認できません．"
+                "共有先のアクセス権を確認して，もう一度実行してください．",
+                "gas_release_acl",
+            ) from None
+        if gone:
             if (
                 state == "READY"
                 and _settle_gas_history(store, project, label, release_id, digest, published=False) is None

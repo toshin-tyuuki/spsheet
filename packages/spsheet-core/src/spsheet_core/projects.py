@@ -209,6 +209,15 @@ def write_new(path, data, *, mode=0o666):
     publish_staged(staged, data, publish, mode=mode, quiet=True)
 
 
+def missing(path):
+    """True only when the name is proven absent; a path that cannot be examined raises OSError."""
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return True
+    return False
+
+
 def fresh_path(path, *, exists=os.path.lexists, before_suffix=True):
     """path, or the first -2, -3, ... variant (before the suffix by default) that does not exist."""
     stem = path.stem if before_suffix else path.name

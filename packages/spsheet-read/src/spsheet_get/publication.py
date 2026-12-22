@@ -15,11 +15,11 @@ def _settled_state(path, digest):
 
     A matching regular file at the locator is visible to the AI side, so the
     share happened. No file means nothing became visible. Anything else
-    (a link, a directory, different bytes) proves nothing either way.
+    (a link, a directory, different bytes, no access) proves nothing either way.
     """
-    if not os.path.lexists(path):
-        return ("ABORTED_PRE_SEND", "none", "ABORTED")
     try:
+        if projects.missing(path):
+            return ("ABORTED_PRE_SEND", "none", "ABORTED")
         if not path.is_file():
             return None
         data = path.read_bytes()

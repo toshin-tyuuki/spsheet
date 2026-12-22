@@ -357,7 +357,9 @@ def gas_release(project, label, release_id, folder, digest, state, *, expected=N
                     "SELECT path,state FROM gas_release_generations WHERE project=? AND label=? AND state!='PUBLISHED'",
                     (identity, label),
                 )
-                if any(previous != "READY" or os.path.lexists(root / location) for location, previous in unresolved):
+                if any(
+                    previous != "READY" or not projects.missing(root / location) for location, previous in unresolved
+                ):
                     raise ValueError("共有の結果が不明な版があります．管理者に照合を依頼してください．")
                 db.execute(
                     "INSERT INTO gas_release_generations VALUES (?,?,?,?,?,?)",

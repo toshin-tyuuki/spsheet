@@ -1318,6 +1318,17 @@ class FolderTest(OfflineProject):
         publisher.store = store
         return gas.publish(self.project, bundle, pseudonyms, publisher=publisher)
 
+    def test_a_generation_that_cannot_be_examined_is_not_dropped(self):
+        store, _pseudonyms, _active, attempt = self._history_pending_after_releases_published()
+        with gas_records._registry() as db, db:
+            db.execute("UPDATE gas_release_generations SET state='READY'")
+        with patch.object(gas.projects, "missing", side_effect=PermissionError):
+            with self.assertRaises(gas.PublicationRejected):
+                self._publish_again_with_store(store)
+        with gas_records._registry() as db:
+            self.assertEqual(db.execute("SELECT state FROM gas_release_generations").fetchall(), [("READY",)])
+        self.assertEqual(store.publication_receipt(attempt)[-1], "PENDING")
+
     def test_second_publish_settles_history_of_active_generation(self):
         store, pseudonyms, active, attempt = self._history_pending_after_releases_published()
         current = self._publish_again_with_store(store)
