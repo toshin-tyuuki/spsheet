@@ -391,7 +391,7 @@ def _list(container: dict, key: str) -> list:
     return value if isinstance(value, list) else []
 
 
-def _dicts(container: dict, key: str) -> list[dict]:
+def dicts(container: dict, key: str) -> list[dict]:
     return [item for item in _list(container, key) if isinstance(item, dict)]
 
 
@@ -504,7 +504,7 @@ def collect(document, *, unknown_only: bool = False) -> Report:
     for label in _findings(document, DOCUMENT, "最上位"):
         report.note_unknown(label)
 
-    for spreadsheet in _dicts(document, "spreadsheets"):
+    for spreadsheet in dicts(document, "spreadsheets"):
         report.spreadsheets += 1
         report.add("id", spreadsheet.get("spreadsheet_id"), "対象")
         report.add("title", spreadsheet.get("title"))
@@ -512,20 +512,20 @@ def collect(document, *, unknown_only: bool = False) -> Report:
             _add_setting_text(report, "format", {"format": spreadsheet["default_format"]}, "既定書式")
         if "theme" in spreadsheet:
             _add_setting_text(report, "format", {"format": spreadsheet["theme"]}, "テーマ")
-        for named in _dicts(spreadsheet, "named_ranges"):
+        for named in dicts(spreadsheet, "named_ranges"):
             report.add("named_range", named.get("name"))
-        for item in _dicts(spreadsheet, "overview"):
+        for item in dicts(spreadsheet, "overview"):
             report.add("sheet", item.get("sheet"), "概要")
             for name in _list(item, "refers_to"):
                 report.add("sheet", name, "概要")
-        for header in _dicts(spreadsheet, "headers"):
+        for header in dicts(spreadsheet, "headers"):
             report.add("header", header.get("value"), f"{header.get('sheet')}!{header.get('cell')}")
 
-        for sheet in _dicts(spreadsheet, "sheets"):
+        for sheet in dicts(spreadsheet, "sheets"):
             report.sheets += 1
             report.add("sheet", sheet.get("name"))
             title = sheet.get("name") if isinstance(sheet.get("name"), str) else ""
-            for chart in _dicts(sheet, "charts"):
+            for chart in dicts(sheet, "charts"):
                 for key in ("title", "subtitle"):
                     report.add("chart", chart.get(key), title)
                 for key in ("domain_axis_titles", "series_axis_titles"):
@@ -533,7 +533,7 @@ def collect(document, *, unknown_only: bool = False) -> Report:
                         report.add("chart", axis, title)
             _add_rule_text(report, "other", sheet.get("extra_properties"), f"{title} のシート設定")
 
-            for item in _dicts(sheet, "formulas"):
+            for item in dicts(sheet, "formulas"):
                 if not isinstance(item.get("formula"), str):
                     continue
                 report.formulas += 1
@@ -543,21 +543,21 @@ def collect(document, *, unknown_only: bool = False) -> Report:
                 count = item.get("count") if isinstance(item.get("count"), int) else 1
                 _add_formula(report, item["formula"], where, count, "literal", "unparsed")
 
-            for item in _dicts(sheet, "dependencies"):
+            for item in dicts(sheet, "dependencies"):
                 reference = item.get("reference")
                 if isinstance(reference, str):
                     report.add("sheet", reference, f"{title} の参照")
                 elif isinstance(reference, dict):
                     report.add("id", reference.get("spreadsheet_id"), f"{title} の参照")
-            for item in _dicts(sheet, "setting_dependencies"):
+            for item in dicts(sheet, "setting_dependencies"):
                 dependencies = item.get("dependencies")
                 if isinstance(dependencies, dict):
                     for name in _list(dependencies, "sheets"):
                         report.add("sheet", name, f"{title} の入力規則・書式")
-                    for imported in _dicts(dependencies, "imports"):
+                    for imported in dicts(dependencies, "imports"):
                         report.add("id", imported.get("spreadsheet_id"), f"{title} の入力規則・書式")
 
-            for item in _dicts(sheet, "data_validations"):
+            for item in dicts(sheet, "data_validations"):
                 _add_setting_text(report, "validation", item, _where(title, item.get("ranges")))
             for index, rule in enumerate(_list(sheet, "cell_formats"), 1):
                 _add_setting_text(report, "format", rule, f"{title} の直接書式 #{index}")
@@ -572,15 +572,15 @@ def collect(document, *, unknown_only: bool = False) -> Report:
             for index, tbl in enumerate(_list(sheet, "tables"), 1):
                 if isinstance(tbl, dict):
                     report.add("formula_name", tbl.get("name"), f"{title} の表 #{index}")
-                    for col in _dicts(tbl, "column_properties"):
+                    for col in dicts(tbl, "column_properties"):
                         report.add("formula_label", col.get("column_name"), f"{title} の表 #{index}")
 
     for value in _list(document, "unfollowed_import_ids"):
         report.add("id", value, "たどっていない参照先")
-    for item in _dicts(document, "failed_imports"):
+    for item in dicts(document, "failed_imports"):
         report.add("id", item.get("spreadsheet_id"), "取得に失敗した参照先")
     if not unknown_only:
-        report.reviewed.extend(_dicts(document, "reviewed_cells"))
+        report.reviewed.extend(dicts(document, "reviewed_cells"))
     return report
 
 

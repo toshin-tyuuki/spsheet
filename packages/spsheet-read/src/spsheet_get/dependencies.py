@@ -1640,19 +1640,22 @@ class _Proposer:
                 )
             elif _sheet_missing(self.inventory, spreadsheet, entry["sheet"]):
                 self.propose_missing_sheet(entry)
-        elif category == "pivot":
+        elif category in {"pivot", "chart"}:
+            source, holder = (
+                ("ピボットテーブルの元範囲", "ピボット位置")
+                if category == "pivot"
+                else ("グラフの参照範囲", "グラフの位置")
+            )
             if detail.get("unsupported") or entry["sheet"] is None:
                 self.propose(
                     "manual-check",
                     spreadsheet,
-                    "ピボットテーブルの元範囲を特定できません．元の構造とピボット位置を人と確認してください．",
+                    f"{source}を特定できません．元の構造と{holder}を人と確認してください．",
                     None,
                     entry,
                 )
             elif _is_unconfirmed_sheet(entry["sheet"]):
-                self.propose_unconfirmed_sheet(
-                    entry, "ピボットの元範囲のタブを特定できません．元の構造を確認してください．"
-                )
+                self.propose_unconfirmed_sheet(entry, f"{source}のタブを特定できません．元の構造を確認してください．")
             elif _sheet_missing(self.inventory, spreadsheet, entry["sheet"]):
                 self.propose_missing_sheet(entry)
         elif category in {"import", "setting-import", "unfollowed", "failed"}:

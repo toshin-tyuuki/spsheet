@@ -19,15 +19,9 @@ from . import review_output
 
 
 def _has_setting_values(document) -> bool:
-    for item in document.get("spreadsheets", []):
-        if not isinstance(item, dict):
-            continue
-        for sheet in item.get("sheets", []):
-            if not isinstance(sheet, dict):
-                continue
-            for dv in sheet.get("data_validations", []):
-                if not isinstance(dv, dict):
-                    continue
+    for item in review_output.dicts(document, "spreadsheets"):
+        for sheet in review_output.dicts(item, "sheets"):
+            for dv in review_output.dicts(sheet, "data_validations"):
                 msg = dv.get("input_message")
                 if msg is None and isinstance(dv.get("rule"), dict):
                     msg = dv["rule"].get("inputMessage")

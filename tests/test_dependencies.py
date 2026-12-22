@@ -862,7 +862,12 @@ class DependenciesTests(unittest.TestCase):
                         {
                             "name": "図",
                             "sheet_id": 1,
-                            "charts": [{"chart_id": 5, "sources": ["'明細'!A1:B9", {"sheetId": 9}, "range_ref"]}],
+                            "charts": [
+                                {
+                                    "chart_id": 5,
+                                    "sources": ["'明細'!A1:B9", {"sheetId": 9}, "range_ref", "'欠落'!A1:B9"],
+                                }
+                            ],
                         },
                     ],
                 }
@@ -873,10 +878,19 @@ class DependenciesTests(unittest.TestCase):
         charts = [e for e in ledger["dependencies"] if e.get("detail", {}).get("category") == "chart"]
         self.assertEqual(
             [(e["sheet"], e["range"], e["resolved"]) for e in charts],
-            [("明細", "A1:B9", True), (None, None, False), ("range_ref", None, False)],
+            [
+                ("明細", "A1:B9", True),
+                (None, None, False),
+                ("range_ref", None, False),
+                ("欠落", "A1:B9", True),
+            ],
         )
         self.assertEqual(charts[0]["detail"]["origin_sheet"], "図")
         self.assertEqual(charts[1]["detail"]["grid_range"], {"sheetId": 9})
+        self.assertEqual(
+            sorted((p["kind"], line) for p in ledger["proposals"] for line in p["evidence"]),
+            [("manual-check", f"図 -> {place}") for place in ("?", "range_ref", "欠落!A1:B9")],
+        )
 
     def test_pivot_and_named_range_dependencies_are_recorded(self):
         doc = {

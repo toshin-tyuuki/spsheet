@@ -271,6 +271,31 @@ class CheckTest(unittest.TestCase):
                 self.assertIn("知らない項目", out)
                 self.assertNotIn("山田", out)
 
+    def test_a_section_that_is_not_a_list_is_rejected_in_one_line(self):
+        for value in (None, 42, {"山田": 1}):
+            for section in ("sheets", *review_output.LIST_SECTIONS):
+                with self.subTest(section=section, value=value):
+                    document = copy.deepcopy(self.document)
+                    book = document["spreadsheets"][0]
+                    (book if section == "sheets" else book["sheets"][0])[section] = value
+                    code, out, err = run_check(document)
+                    self.assertEqual((code, err, out.count("\n")), (1, "", 1))
+                    self.assertIn("知らない項目", out)
+                    self.assertNotIn("山田", out)
+
+    def test_a_rule_without_its_condition_is_not_default(self):
+        """The API always gives a condition; anything else is passed on as it is and refused here."""
+        titles = {0: "明細"}
+        rules = {
+            "data_validations": [compact._validation({"rule": {"strict": True}, "ranges": ["A1"]})],
+            "conditional_formats": [compact._conditional_format({"booleanRule": {"format": {}}, "ranges": []}, titles)],
+        }
+        for section, value in rules.items():
+            with self.subTest(section):
+                document = copy.deepcopy(self.document)
+                document["spreadsheets"][0]["sheets"][0][section] = value
+                self.assertEqual(run_check(document)[0], 1)
+
     def test_unknown_or_mistyped_content_at_any_depth_is_not_default(self):
         extra = {"unexpected": "山田"}
         cases = {
