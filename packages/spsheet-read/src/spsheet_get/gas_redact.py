@@ -31,7 +31,8 @@ from urllib.parse import parse_qsl, urlsplit
 
 from spsheet_core import ID
 
-from . import syntax
+from . import gas_scope, syntax
+from .gas_scope import ITEM, call_parts, is_sum, literal, parser, parts, text, unescape, walk
 
 SECRET = "〈秘密〉"
 UNKNOWN = "〈不明〉"
@@ -40,8 +41,8 @@ SECRET_PATTERNS = re.compile(
         [
             r"xox[abposre]-[0-9A-Za-z-]{8,}",
             r"xapp-\d-[0-9A-Za-z-]{8,}",
-            r"https?://hooks\.slack\.com/\S+",
-            r"https?://(?:www\.)?discord(?:app)?\.com/api/webhooks/\S+",
+            r"(?i:https?://hooks\.slack\.com/\S+)",
+            r"(?i:https?://(?:www\.)?discord(?:app)?\.com/api/webhooks/\S+)",
             r"AIza[0-9A-Za-z_-]{30,}",
             r"(?:AKIA|ASIA)[0-9A-Z]{16}",
             r"gh[pousr]_[A-Za-z0-9]{30,}",
@@ -66,6 +67,9 @@ SENSITIVE_NAME = re.compile(
 )
 SENSITIVE_QUERY = re.compile(r"(?i)key|token|secret|sig|pass|pwd|auth|code|session|credential")
 SECRET_HOSTS = ("hooks.slack.com", "discord.com", "discordapp.com")
+URL = re.compile(r"https?://[^\s\"'<>`]+", re.I)
+WHOLE_URL = re.compile(r"https?://\S+", re.I)
+GAP = "\0"  # stands for a part of a joined text that is not known
 TOKEN = re.compile(r"[A-Za-z0-9+/=_.~-]{20,}")
 A1 = re.compile(r"\$?[A-Z]{1,3}\$?\d*(?::\$?[A-Z]{1,3}\$?\d*)?|\$?\d+:\$?\d+|R\d*C\d*(?::R\d*C\d*)?")
 # Fragments of A1 references split around ${...}, e.g. "!A1:B2", "A1:", ":C", "!A", "$10".
@@ -100,7 +104,7 @@ FIRST_ARGUMENT = {
     "openByUrl": "url",
     "getSheetByName": "sheet",
     "insertSheet": "sheet",
-    "getName": "sheet",
+    "getName": "sheet",  # compared with the name of a tab; see gas_scope.Use
     "setName": "sheet",  # only on a sheet; see Redactor.kind()
     "getRange": "range",
     "getRangeList": "range",
@@ -125,112 +129,9 @@ SECRET_ARGUMENT_METHODS = {
     "computeRsaSha256Signature",
     "computeRsaSignature",
 }
-SHEET_PRODUCERS = {
-    "getSheetByName",
-    "getActiveSheet",
-    "getSheetById",
-    "insertSheet",
-    "getSheet",
-    "duplicateActiveSheet",
-    "setActiveSheet",
-}
-# Sheet methods that return the sheet itself.
-SAME_SHEET = {
-    "activate",
-    "addDeveloperMetadata",
-    "appendRow",
-    "autoResizeColumn",
-    "autoResizeColumns",
-    "autoResizeRows",
-    "clear",
-    "clearContents",
-    "clearFormats",
-    "clearNotes",
-    "collapseAllColumnGroups",
-    "collapseAllRowGroups",
-    "deleteColumn",
-    "deleteRow",
-    "expandAllColumnGroups",
-    "expandAllRowGroups",
-    "expandColumnGroupsUpToDepth",
-    "expandRowGroupsUpToDepth",
-    "hideSheet",
-    "insertColumnAfter",
-    "insertColumnBefore",
-    "insertColumnsAfter",
-    "insertColumnsBefore",
-    "insertRowAfter",
-    "insertRowBefore",
-    "insertRowsAfter",
-    "insertRowsBefore",
-    "setColumnGroupControlPosition",
-    "setColumnWidth",
-    "setColumnWidths",
-    "setHiddenGridlines",
-    "setName",
-    "setRightToLeft",
-    "setRowGroupControlPosition",
-    "setRowHeight",
-    "setRowHeights",
-    "setRowHeightsForced",
-    "setTabColor",
-    "setTabColorObject",
-    "showSheet",
-    "sort",
-}
-# Calls on a spreadsheet, sheet or range whose result belongs to the same spreadsheet.
-CHAIN_METHODS = (
-    SHEET_PRODUCERS
-    | SAME_SHEET
-    | {
-        "getSheets",
-        "getRange",
-        "getRangeByName",
-        "getRangeList",
-        "getDataRange",
-        "getActiveRange",
-        "getParent",
-        "getCell",
-        "offset",
-    }
-)
-# Array methods that return some of the same items or one of them, and those that pass each item to a callback first.
-SAME_ITEMS = {"filter", "slice", "sort", "reverse"}
-ONE_ITEM = {"find", "findLast", "at", "pop", "shift"}
-# Callback parameter positions that receive elements of the array.
-ITEM_PARAMETERS = {
-    **dict.fromkeys(
-        ("forEach", "map", "flatMap", "filter", "find", "findLast", "findIndex", "findLastIndex", "some", "every"), (0,)
-    ),
-    "sort": (0, 1),
-    "reduce": (1,),
-    "reduceRight": (1,),
-}
-FUNCTIONS = {
-    "function_declaration",
-    "function_expression",
-    "generator_function",
-    "generator_function_declaration",
-    "arrow_function",
-    "method_definition",
-}
-BLOCKS = FUNCTIONS | {"catch_clause", "statement_block", "switch_body", "for_statement", "for_in_statement"}
-ESCAPE = re.compile(r"\\(u\{[0-9a-fA-F]+\}|u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|\r\n|[\s\S])")
 SCRIPTLET = re.compile(r"<\?(=|!=)?([\s\S]*?)\?>")
 LIMIT = 1_000_000
-MAX_CHAIN_VISITS = 500_000
-
-_PARSER = None
-
-
-def parser():
-    global _PARSER
-    if _PARSER is None:
-        import tree_sitter_javascript
-        from tree_sitter import Language, Parser
-
-        _PARSER = Parser(Language(tree_sitter_javascript.language()))
-    return _PARSER
+EXHAUSTED = "値の追跡に予算を超える手数が必要なため，本文を共有しません．"
 
 
 class Withheld(Exception):
@@ -332,6 +233,11 @@ class Result:
     revealed: frozenset = frozenset()
 
 
+def is_scheme(value: str) -> bool:
+    """The scheme of an Authorization header, never the credential itself."""
+    return value.strip().casefold() in ("bearer", "basic", "token")
+
+
 def entropy(value: str) -> float:
     counts = Counter(value)
     return -sum(n / len(value) * math.log2(n / len(value)) for n in counts.values())
@@ -350,114 +256,6 @@ def contains_secret(value: str) -> bool:
     return bool(SECRET_PATTERNS.search(value)) or any(high_entropy(t) for t in TOKEN.findall(value))
 
 
-def unescape(value: str) -> str:
-    def replace(match):
-        code = match.group(1)
-        try:
-            if code.startswith("u{"):
-                return chr(int(code[2:-1], 16))
-            if code[0] in "ux" and len(code) > 1:
-                return chr(int(code[1:], 16))
-        except ValueError, OverflowError:
-            return ""
-        if code in ("\n", "\r\n", "\r", "\u2028", "\u2029"):
-            return ""
-        return {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "v": "\v", "0": "\0"}.get(code, code)
-
-    return ESCAPE.sub(replace, value)
-
-
-def text(node) -> str:
-    return node.text.decode("utf-8") if node is not None else ""
-
-
-def elements(node):
-    """Comments in the syntax tree do not occupy argument or parameter positions."""
-    return [child for child in node.named_children if child.type != "comment"]
-
-
-def parameters(function):
-    single = function.child_by_field_name("parameter")
-    several = function.child_by_field_name("parameters")
-    return [single] if single else elements(several) if several else []
-
-
-def scope_chain(node):
-    """Lexical scopes from the use site to the file root."""
-    while node is not None:
-        if node.type in BLOCKS or node.parent is None:
-            yield node
-        node = node.parent
-
-
-def declaration_scope(node, kind):
-    """var belongs to the enclosing function, let and const to the nearest block."""
-    return next(
-        scope for scope in scope_chain(node) if kind != "var" or scope.type in FUNCTIONS or scope.parent is None
-    )
-
-
-def binding_targets(pattern, item=False, default=None):
-    """Yield (name node, array element or None for an unknown projection, default expression)."""
-    if pattern is None:
-        return
-    if pattern.type in ("identifier", "shorthand_property_identifier_pattern"):
-        yield pattern, item, default
-    elif pattern.type in ("assignment_pattern", "object_assignment_pattern"):
-        yield from binding_targets(pattern.child_by_field_name("left"), item, pattern.child_by_field_name("right"))
-    elif pattern.type == "pair_pattern":
-        yield from binding_targets(pattern.child_by_field_name("value"), None)
-    elif pattern.type in ("object_pattern", "array_pattern", "rest_pattern"):
-        element = True if pattern.type == "array_pattern" and item is False else None
-        for child in elements(pattern):
-            yield from binding_targets(child, element)
-
-
-def constant_string(node, resolve, depth=0):
-    """Read a literal, template or concatenation, using resolve for identifiers."""
-    if node is None or depth > 8:
-        return None
-    if node.type == "string":
-        return unescape(text(node)[1:-1])
-    if node.type == "template_string":
-        parts = []
-        for child in node.children:
-            if child.type in ("string_fragment", "escape_sequence"):
-                parts.append(unescape(text(child)))
-            elif child.type == "template_substitution":
-                expressions = elements(child)
-                if len(expressions) != 1:
-                    return None
-                value = constant_string(expressions[0], resolve, depth + 1)
-                if value is None:
-                    return None
-                parts.append(value)
-            elif child.is_named:
-                return None
-        return "".join(parts)
-    if node.type == "parenthesized_expression":
-        inner = unwrap(node)
-        return constant_string(inner, resolve, depth + 1) if inner is not node else None
-    if node.type == "binary_expression" and text(node.child_by_field_name("operator")) == "+":
-        left = constant_string(node.child_by_field_name("left"), resolve, depth + 1)
-        right = constant_string(node.child_by_field_name("right"), resolve, depth + 1)
-        return left + right if left is not None and right is not None else None
-    return resolve(node, depth)
-
-
-def call_parts(call):
-    if call is None or call.type != "call_expression":
-        return None, None, []
-    function, arguments = call.child_by_field_name("function"), call.child_by_field_name("arguments")
-    args = elements(arguments) if arguments is not None and arguments.type == "arguments" else []
-    if function is not None and function.type == "member_expression":
-        prop = function.child_by_field_name("property")
-        return (text(prop) if prop is not None else None), function.child_by_field_name("object"), args
-    if function is not None and function.type == "identifier":
-        return text(function), None, args
-    return None, None, args
-
-
 def file_id(value: str, url: bool) -> str | None:
     if url:
         match = re.search(r"/d/([a-zA-Z0-9_-]{20,})", value)
@@ -472,336 +270,52 @@ def quote(value: str, mark: str) -> str:
     return mark + body + mark
 
 
-class Scripts:
-    """Bindings across the script files of one Apps Script project, which share one global scope.
+def secret_spans(value: str):
+    """The parts of a text that make it a credential; a URL is judged by its pieces, as Redactor.url() does."""
+    for match in SECRET_PATTERNS.finditer(value):
+        yield match.group(0)
+    for match in URL.finditer(value):
+        address = match.group(0)
+        try:
+            parts = urlsplit(address)
+            _ = parts.port
+        except ValueError:
+            yield address
+            continue
+        if "@" in parts.netloc or (parts.hostname or "").rstrip(".").endswith(SECRET_HOSTS):
+            yield address
+        if query_hides_secret(parts.query):
+            yield address
+        yield from filter(high_entropy, parts.path.split("/"))
+        yield from filter(high_entropy, TOKEN.findall(parts.fragment))
+    yield from filter(high_entropy, TOKEN.findall(URL.sub(" ", value)))
 
-    A name (NAME, or OBJECT.KEY for a constant object literal) resolves only when every assignment
-    to it gives the same value. Anything else is unresolved.
-    """
+
+def query_hides_secret(query: str) -> bool:
+    pairs = parse_qsl(query, keep_blank_values=True)
+    return any((SENSITIVE_QUERY.search(k) and v.strip(GAP)) or high_entropy(v) for k, v in pairs)
+
+
+class Scripts(gas_scope.Project):
+    """The names and values of one Apps Script project, and the spreadsheets the context allows."""
 
     def __init__(self, context: Context, trees=()):
         self.context = context
-        self.decls = {}
-        self.usages = {}
-        self.local_declarations = {None: {}}  # Only file-level bindings are shared across trees.
-        self.books = {}  # What each variable resolved to; filled only after every tree is collected.
-        for tree in trees:
-            root = tree.root_node
-            names = bindings(root)
-            self.local_declarations[root] = names
-            for name, scopes in names.items():
-                if root in scopes:
-                    self.local_declarations[None].setdefault(name, []).extend(scopes[root])
-        for tree in trees:
-            self.collect(tree.root_node)
+        super().__init__(trees)
 
-    def collect(self, root):
-        for node in walk(root):
-            target = value = None
-            if node.type == "variable_declarator":
-                target, value = node.child_by_field_name("name"), node.child_by_field_name("value")
-            elif node.type == "assignment_expression":
-                target, value = node.child_by_field_name("left"), node.child_by_field_name("right")
-            name = key_of(target)
-            if name is not None and value is not None:
-                self.decls.setdefault(name, []).append(value)
-                if value.type == "object" and "." not in name:
-                    for pair in value.named_children:
-                        if pair.type == "pair":
-                            member = pair_key(pair)
-                            if member is not None:
-                                self.decls.setdefault(f"{name}.{member}", []).append(pair.child_by_field_name("value"))
-            if node.type == "call_expression":
-                method, receiver, args = call_parts(node)
-                for index, arg in enumerate(args):
-                    name = key_of(unwrap(arg))
-                    if method and name is not None:
-                        self.usages.setdefault(name, []).append((method, receiver, index))
-            sheet = sheet_name_subject(node, self.local_declarations)
-            if sheet is not None:
-                for side in (
-                    node.child_by_field_name("left"),
-                    node.child_by_field_name("right"),
-                    node.child_by_field_name("value"),
-                    call_parts(node)[1],
-                ):
-                    name = key_of(unwrap(side))
-                    if name is not None:
-                        self.usages.setdefault(name, []).append(("getName", sheet, 0))
-
-    def values(self, node):
-        name = key_of(node)
-        if name is None:
-            return []
-        owner = name.split(".", 1)[0]
-        if "." in name and len(self.decls.get(owner, [])) != 1:
-            return []  # the object itself is reassigned somewhere: its members are not constant
-        return self.decls.get(name, [])
-
-    @staticmethod
-    def _single(values):
-        found = None
-        for value in values:  # Stop at the first unknown: the rest cannot change the answer.
-            if value is None or (found is not None and value != found):
-                return None
-            found = value
-        return found
-
-    def string(self, node, depth=0):
-        """The constant string an expression always evaluates to, or None."""
-
-        def resolve(expression, level):
-            values = self.values(expression)
-            return self._single(self.string(value, level + 1) for value in values) if values else None
-
-        return constant_string(node, resolve, depth)
-
-    def _variable_book(self, key, values):
-        if key not in self.books:
-            self.books[key] = None  # Variables defined through each other never resolve.
-            self.books[key] = self._single(self.book(v) for v in values if not self._from_itself(v, key))
-        return self.books[key]
-
-    def _from_itself(self, node, key):
-        """r = r.offset(1, 0): the variable stays in the book its other values belong to."""
-        node = unwrap(node)
-        while node.type == "call_expression":
-            method, receiver, _ = call_parts(node)
-            if receiver is None or method not in CHAIN_METHODS - {"setActiveSheet"}:
-                return False
-            node = unwrap(receiver)
-        if node.type != "identifier":
-            return False
-        # The same name may be another variable: s.getSheets().forEach(s => ...).
-        return binding(node, self.local_declarations) == key
-
-    def book(self, node, depth=0):
+    def book(self, node):
         """The spreadsheet ID an expression (a spreadsheet, a sheet or a range) belongs to, or None."""
-        if node is None or depth > 12:
+        return self.single({self._book(origin) for origin in self.origins(node)})
+
+    def _book(self, origin):
+        if origin is None:
             return None
-        if node.type == "parenthesized_expression":
-            inner = unwrap(node)
-            return self.book(inner, depth + 1) if inner is not node else None
-        if node.type == "await_expression" and node.named_child_count == 1:
-            return self.book(node.named_children[0], depth + 1)
-        if branches := alternatives(node):
-            return self._single(self.book(branch, depth + 1) for branch in branches)
-        if node.type == "subscript_expression":  # ss.getSheets()[0]
-            return self.book(node.child_by_field_name("object"), depth + 1)
-        if node.type == "call_expression":
-            method, receiver, args = call_parts(node)
-            if method in ("copyTo", "setActiveSheet") and args:  # the destination, or the sheet itself
-                return self.book(args[0], depth + 1)
-            if receiver is not None and text(receiver) == "SpreadsheetApp":
-                if method in ("getActiveSpreadsheet", "getActive", "getActiveSheet", "getActiveRange"):
-                    return self.context.bound
-                if method in ("openById", "openByUrl") and args:
-                    value = self.string(args[0], depth + 1)
-                    return file_id(value, method == "openByUrl") if value is not None else None
-                return None
-            if method in CHAIN_METHODS | SAME_ITEMS | ONE_ITEM and receiver is not None:
-                return self.book(receiver, depth + 1)
+        source, app, method, value = origin
+        if app == "FormApp":
             return None
-        if node.type == "member_expression":
-            # The event object of a simple trigger belongs to the bound spreadsheet.
-            obj, prop = node.child_by_field_name("object"), node.child_by_field_name("property")
-            if text(prop) in ("source", "range") and text(obj) in ("e", "event"):
-                return self.context.bound
-        if node.type == "identifier":
-            entries = binding(node, self.local_declarations)
-            if entries and None not in entries:
-                return self._variable_book(entries, (value for value, _item in entries))
-        return self._variable_book(key_of(node), self.values(node))
-
-
-def key_of(node):
-    """NAME or OBJECT.KEY for an identifier or a one-level member access, else None."""
-    if node is None:
-        return None
-    if node.type == "identifier":
-        return text(node)
-    if node.type == "member_expression":
-        obj, prop = node.child_by_field_name("object"), node.child_by_field_name("property")
-        if obj is not None and obj.type == "identifier" and prop is not None and prop.type == "property_identifier":
-            return f"{text(obj)}.{text(prop)}"
-    return None
-
-
-def pair_key(pair):
-    key = pair.child_by_field_name("key")
-    if key is None:
-        return None
-    if key.type == "property_identifier":
-        return text(key)
-    if key.type == "string":
-        return unescape(text(key)[1:-1])
-    return None
-
-
-def sheet_name_subject(node, local_declarations):
-    """X when the node compares X.getName() (X a sheet) with something: ===, a switch, NAMES.includes(...)."""
-    if node.type == "binary_expression" and text(node.child_by_field_name("operator")) in ("===", "==", "!==", "!="):
-        candidates = node.child_by_field_name("left"), node.child_by_field_name("right")
-    elif (
-        node.type == "switch_case"
-        and node.parent
-        and node.parent.parent
-        and node.parent.parent.type == "switch_statement"
-    ):
-        candidates = (node.parent.parent.child_by_field_name("value"),)
-    elif node.type == "call_expression" and call_parts(node)[0] in ("includes", "indexOf", "lastIndexOf", "has"):
-        candidates = call_parts(node)[2][:1]
-    else:
-        return None
-    for side in candidates:
-        method, receiver, args = call_parts(unwrap(side))
-        if method == "getName" and not args and is_sheet(receiver, local_declarations):
-            return receiver
-    return None
-
-
-def alternatives(node):
-    """The expressions whose value the node takes: A ? B : C, A || B, A ?? B, A && B, or X = B."""
-    if node.type == "ternary_expression":
-        fields = "consequence", "alternative"
-    elif node.type == "assignment_expression":
-        fields = ("right",)
-    elif node.type == "binary_expression":
-        fields = {"||": ("left", "right"), "??": ("left", "right"), "&&": ("right",)}.get(
-            text(node.child_by_field_name("operator")), ()
-        )
-    else:
-        return []
-    branches = [unwrap(node.child_by_field_name(name)) for name in fields]
-    return [branch for branch in branches if branch is not None and branch.type not in ("null", "undefined")]
-
-
-def is_sheet(node, local_declarations):
-    """A sheet rather than another getName() producer: a variable counts when it may hold one."""
-    pending, seen = [(node, False)], set()  # True: the expression must be an array of sheets
-    while pending:
-        node, many = pending.pop()
-        node = unwrap(node)
-        if node is None or (node, many) in seen:
-            continue
-        seen.add((node, many))
-        if node.type == "subscript_expression" and not many:
-            pending.append((node.child_by_field_name("object"), True))
-        elif branches := alternatives(node):
-            pending.extend((branch, many) for branch in branches)
-        elif node.type != "identifier":
-            method, receiver, _ = call_parts(node)
-            if method in (SAME_ITEMS if many else ONE_ITEM):
-                pending.append((receiver, True))
-            elif method in SAME_SHEET and not many:
-                pending.append((receiver, False))
-            elif method == "copyTo" and not many:  # Sheet.copyTo(book); Range.copyTo returns nothing
-                return True
-            elif method in ({"getSheets"} if many else SHEET_PRODUCERS):
-                return True
-        else:
-            entries = binding(node, local_declarations)
-            if None in entries:  # Unknown, such as a parameter: judge by every variable of that name in the file.
-                scopes = declarations(node, local_declarations).get(text(node), {})
-                entries = [entry for scope in (*scopes.values(), entries) for entry in scope if entry is not None]
-            key = tuple(entries), many
-            if key not in seen:
-                seen.add(key)
-                pending.extend((value, many or item) for value, item in entries if not (many and item))
-    return False
-
-
-def unwrap(node):
-    """The expression inside redundant parentheses."""
-    while node is not None and node.type == "parenthesized_expression":
-        inner = elements(node)
-        if len(inner) != 1:
-            break
-        node = inner[0]
-    return node
-
-
-def outer_expression(node):
-    """Include any redundant parentheses when checking the surrounding syntax."""
-    while node.parent is not None and node.parent.type == "parenthesized_expression":
-        node = node.parent
-    return node
-
-
-def declarations(node, cache):
-    """The bindings of the source tree the node is in. Index each tree at most once."""
-    while node.parent is not None:
-        node = node.parent
-    if node not in cache:
-        cache[node] = bindings(node)
-    return cache[node]
-
-
-def binding(node, cache):
-    """What the variable in scope at an identifier may hold: ((expression, whether it is one item of it), ...).
-
-    None among them stands for a value that cannot be followed: an ordinary parameter, or a global that other
-    files may set."""
-    name = text(node)
-    scopes = declarations(node, cache).get(name, {})
-    for scope in scope_chain(node):
-        if scope.parent is None and name in cache[None]:
-            return tuple(cache[None][name])
-        if scope in scopes:
-            return tuple(scopes[scope])
-    return ()
-
-
-def bindings(root):
-    """{variable name: {scope: [(expression, item) or None]}} in one source tree. See binding()."""
-    names, assignments = {}, []
-
-    def add(pattern, scope, value=None, item=False):
-        pattern = unwrap(pattern)
-        for part, element, default in binding_targets(pattern, item):
-            scopes = names.setdefault(text(part), {})
-            owner = scope
-            if owner is None:  # Reassignment belongs to the nearest declaration, or to the global scope.
-                owner = next((s for s in scope_chain(part) if s in scopes), root)
-            entries = scopes.setdefault(owner, [] if scope is not None else [None])
-            entries.append((value, element) if element is not None and value is not None else None)
-            if default is not None and default.type not in ("null", "undefined"):
-                entries.append((default, False))
-
-    for node in walk(root):
-        if node.type == "variable_declarator":
-            name, value = node.child_by_field_name("name"), node.child_by_field_name("value")
-            kind = text(node.parent.child_by_field_name("kind")) or "var"
-            scope = declaration_scope(node, kind)
-            if value is None or value.type in ("null", "undefined"):
-                names.setdefault(text(name), {}).setdefault(scope, [])
-            else:
-                add(name, scope, value)
-            if kind != "const" and scope.parent is None:
-                add(name, scope)
-        elif node.type == "for_in_statement":
-            left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
-            value = right if text(node.child_by_field_name("operator")) == "of" else None
-            kind = text(node.child_by_field_name("kind"))
-            if not kind:
-                assignments.append((left, value, True))
-            else:
-                scope = declaration_scope(node, kind)
-                add(left, scope, value, True)
-        elif node.type == "catch_clause":
-            add(node.child_by_field_name("parameter"), node)
-        elif node.type in FUNCTIONS:
-            parent = outer_expression(node).parent
-            method, receiver, args = call_parts(parent.parent if parent and parent.type == "arguments" else None)
-            items = ITEM_PARAMETERS.get(method, ()) if args and unwrap(args[0]) == node else ()
-            for index, parameter in enumerate(parameters(node)):
-                add(parameter, node, receiver if index in items else None, True)
-        elif node.type in ("assignment_expression", "augmented_assignment_expression"):
-            assignments.append((node.child_by_field_name("left"), node.child_by_field_name("right"), False))
-    for target, value, item in assignments:
-        if text(value) not in ("null", "undefined"):
-            add(target, None, value, item)
-    return names
+        if source == "open":
+            return file_id(value, method == "openByUrl") if value is not None else None
+        return self.context.bound  # active, or the event object of a simple trigger
 
 
 class _SheetLabels:
@@ -826,11 +340,9 @@ class Redactor:
         self.counts = Counter()
         self.references = []
         self.aliases = {}
-        self.chain_visits = 0
         self._contexts = {}
         self._roots = {}
         self._secrets = {}
-        self._undisclosed = {}
 
     # --- labels ------------------------------------------------------------------------------
     def alias(self, label: str, value: str) -> str:
@@ -921,7 +433,7 @@ class Redactor:
     def free_text(self, value: str) -> str:
         """Full disclosure: keep the text, hiding credentials and URL secrets inside it."""
         value = SECRET_PATTERNS.sub(lambda m: self.secret(), value)
-        value = re.sub(r"https?://[^\s\"'<>`]+", lambda m: self.url(m.group(0)), value)
+        value = URL.sub(lambda m: self.url(m.group(0)), value)
         return TOKEN.sub(lambda m: self.secret() if high_entropy(m.group(0)) else m.group(0), value)
 
     def safe_constant(self, value: str) -> bool:
@@ -937,7 +449,7 @@ class Redactor:
 
     def plain(self, value: str) -> str:
         """A string with no structural role."""
-        if re.fullmatch(r"https?://\S+", value):
+        if WHOLE_URL.fullmatch(value):
             return self.url(value)
         if self.limited:
             return value if self.safe_constant(value) else self.hidden("text", value)
@@ -990,148 +502,85 @@ class Redactor:
         return False
 
     def split_secret(self, node) -> bool:
-        """A credential split into pieces: 'xoxb-' + '1234-...'. Checks the literal pieces of the whole + chain."""
-        top = node
-        path = []
-        while (parent := top.parent) is not None and (
-            parent.type == "parenthesized_expression"
-            or (parent.type == "binary_expression" and text(parent.child_by_field_name("operator")) == "+")
+        """A credential split into pieces: 'xoxb-' + '1234-...', or `xoxb-${PART}`. Constants are read in place."""
+        top, path = node, [node]
+        while (
+            top not in self._roots
+            and (parent := top.parent) is not None
+            and (
+                parent.type in ("parenthesized_expression", "template_substitution", "template_string")
+                or is_sum(parent)
+            )
         ):
-            if parent in self._roots:
-                top = self._roots[parent]
-                break
-            path.append(parent)
             top = parent
-        if top is node:
-            return False
+            path.append(top)
+        top = self._roots.get(top, top)
         for part in path:
             self._roots[part] = top
         if top not in self._secrets:
-            pieces = []
-            for part in walk(top):
-                self.chain_visits += 1
-                if self.chain_visits > MAX_CHAIN_VISITS:
-                    raise Withheld("連結式の解析予算を超えたため，本文を共有しません．")
-                if part.type == "string":
-                    pieces.append(unescape(text(part)[1:-1]))
-            # walk uses a LIFO stack, so the literal leaves arrive in reverse source order.
-            whole = self.scripts.string(top)
-            self._secrets[top] = any(contains_secret(v) for v in (whole, "".join(reversed(pieces))) if v)
+            pieces = parts(top)
+            values = [piece if isinstance(piece, str) else self.scripts.string(piece) for piece in pieces]
+            known = [value for value in values if value]
+            joined = "".join(GAP if value is None else value for value in values)
+            literals = "".join(piece for piece in pieces if isinstance(piece, str))
+            # What one piece holds by itself is judged there.
+            self._secrets[top] = len(pieces) > 1 and any(
+                not any(span in value for value in known) for text in (joined, literals) for span in secret_spans(text)
+            )
         return self._secrets[top]
 
-    def roles(self, node):
-        """(method, receiver, argument index) for each use of this literal, directly or through its constant."""
-        node = outer_expression(node)
-        parent = node.parent
-        if parent is None:
-            return []
-        if parent.type == "arguments":
-            method, receiver, args = call_parts(parent.parent)
-            return [(method, receiver, next((i for i, a in enumerate(args) if a == node), None))]
-        if parent.type == "array":
-            # setFormulas([['=A1', ...]]) and setValues: climb the nested arrays to the call.
-            outer = outer_expression(parent)
-            while outer.parent is not None and outer.parent.type == "array":
-                outer = outer_expression(outer.parent)
-            if outer.parent is not None and outer.parent.type == "arguments":
-                call = outer.parent.parent
-                if call.type == "new_expression" and text(call.child_by_field_name("constructor")) == "Set":
-                    outer = outer_expression(call)
-                method, receiver, args = call_parts(call)
-                if method == "getRangeList" and args and args[0] == outer:
-                    return [(method, receiver, 0)]
-                if method in ("setFormulas", "setFormulasR1C1", "setValues"):
-                    return [(method, receiver, 0)]
-            if outer.parent is not None and outer.parent.type == "member_expression":  # ['name'].includes(...)
-                subject = sheet_name_subject(outer.parent.parent, self.scripts.local_declarations)
-                return [("getName", subject, 0)] if subject is not None else []
-            uses = self.scripts.usages.get(self._constant_name(outer), ())
-            return [use for use in uses if use[0] == "getName"]
-        subject = sheet_name_subject(parent, self.scripts.local_declarations)
-        if subject is not None:
-            return [("getName", subject, 0)]
-        name = self._constant_name(node)
-        return list(self.scripts.usages.get(name, [])) if name else []
-
-    @staticmethod
-    def _constant_name(node):
-        """NAME or OBJECT.KEY that this literal is directly assigned to, or None."""
-        parent = node.parent
-        if parent is None:
-            return None
-        if parent.type in ("variable_declarator", "assignment_expression"):
-            return key_of(parent.child_by_field_name("name") or parent.child_by_field_name("left"))
-        if parent.type == "pair" and parent.child_by_field_name("value") == node:
-            holder = parent.parent.parent if parent.parent is not None else None
-            if holder is not None and holder.type == "variable_declarator":
-                owner, member = key_of(holder.child_by_field_name("name")), pair_key(parent)
-                if owner is not None and member is not None:
-                    return f"{owner}.{member}"
-        return None
-
-    def _constant_is_unique(self, node) -> bool:
-        """Whether this literal's named constant has one value everywhere.
-
-        Mirrors Scripts.values: a name (or OBJECT.KEY) resolves only when
-        every declaration/assignment collected for it gives the same string.
-        A literal reached directly (not through such a name) is unique.
-        """
-        name = self._constant_name(node)
-        if name is None:
-            return True
-        if "." in name and len(self.scripts.decls.get(name.split(".", 1)[0], [])) != 1:
-            return False
-        values = self.scripts.decls.get(name, [])
-        if not values:
-            return True
-        resolved = {self.scripts.string(item) for item in values}
-        return len(resolved) == 1 and None not in resolved
-
-    def kind(self, method, receiver, index):
-        """What the literal in this position names, or None."""
-        if index != 0 or (method == "setName" and not is_sheet(receiver, self.scripts.local_declarations)):
+    def kind(self, use):
+        """What a value in this position names, or None."""
+        if use.method == "addItem" and use.index == 1:
+            return "trigger"  # the function a custom menu item runs
+        if use.index != 0 or (use.method == "setName" and not self.scripts.is_sheet(use.receiver)):
             return None  # setName on a file, form or named range is not a tab name
-        return FIRST_ARGUMENT.get(method)
+        return FIRST_ARGUMENT.get(use.method)
 
     def string_value(self, node, value: str) -> str:
         # A constant may also be logged or compared; only its structural uses decide what it names.
-        roles = []
-        kinds = set()
-        for method, receiver, index in self.roles(node):
-            kind = self.kind(method, receiver, index)
-            if method == "addItem" and index == 1:
-                kind = "trigger"  # the function a custom menu item runs
-            if kind:
-                roles.append((method, receiver))
-                kinds.add(kind)
+        uses = [
+            (use, kind, names)
+            for use, joined, names in self.scripts.uses(node)
+            if joined is None and (kind := self.kind(use))
+        ]
+        kinds = {kind for _, kind, _ in uses}
         if kinds == {"value"}:
             kinds = {"formula"} if value.startswith("=") and len(value) > 1 else set()
         is_file_id = kinds <= {"file", "url"} and bool(kinds) and bool(file_id(value, "file" not in kinds))
-        if value.strip().casefold() in ("bearer", "basic", "token"):
-            return value  # the scheme of an Authorization header, never the credential itself
+        if is_scheme(value):
+            return value
         if self.sensitive_context(node) or self.split_secret(node):
             return self.secret()
-        if re.fullmatch(r"https?://\S+", value) and not is_file_id:
+        if WHOLE_URL.fullmatch(value) and not is_file_id:
             return self.url(value)  # keeps the host; hides user info, webhook paths and secret parameters
         if kinds != {"formula"} and contains_secret(value) and not is_file_id:
             return self.secret()
         if len(kinds) == 1:
-            books = {self.scripts.book(receiver) for _, receiver in roles}
-            book = books.pop() if len(books) == 1 else None
-            methods = {method for method, _ in roles}
+            book = self.scripts.single({self.scripts.book(use.receiver) for use, _, _ in uses})
+            methods = {use.method for use, _, _ in uses}
+            # Whether every variable on the way always holds this value. The items of a list are separate references.
+            unique = all(
+                self.scripts.constant(variable, path) is not None
+                for _, _, names in uses
+                for variable, path in names
+                if ITEM not in path
+            )
+            recorded = len(self.references)
             replaced = self.structural(
                 node,
                 kinds.pop(),
                 value,
                 book,
-                "openById" if "openById" in methods else roles[0][0],
-                unique=self._constant_is_unique(node),
+                "openById" if "openById" in methods else uses[0][0].method,
+                unique=unique,
             )
+            if len(self.references) > recorded:
+                self.recorded.update(use.call for use, _, _ in uses)
             if replaced is not None:
                 return replaced
         elif len(kinds) > 1 and not self.limited and (kinds - {"property", "trigger"}):
-            books = {self.scripts.book(receiver) for _, receiver in roles}
-            if any(not self.context.reveals(book) for book in books):
+            if any(not self.context.reveals(self.scripts.book(use.receiver)) for use, _, _ in uses):
                 return self.hidden("text", value)
         parent = node.parent
         if (
@@ -1156,34 +605,17 @@ class Redactor:
         return self.secret() if contains_secret(value) else self.hidden("text", value)
 
     def undisclosed_use(self, node) -> frozenset:
-        """What the whole expression around a literal (template, concatenation, choice) names in books not shown."""
-        top, path = node, [node]
-        while top not in self._undisclosed and (parent := top.parent) is not None:
-            if not (
-                parent.type
-                in ("parenthesized_expression", "ternary_expression", "template_substitution", "template_string")
-                or (
-                    parent.type == "binary_expression"
-                    and text(parent.child_by_field_name("operator")) in ("+", "||", "&&", "??")
-                )
+        """What a literal, alone or as part of a longer text, names in books not shown."""
+        kinds = set()
+        for use, joined, _ in self.scripts.uses(node):
+            kind = self.kind(use)
+            if kind == "value" and self.scripts.is_formula(joined or node):
+                kind = "formula"
+            if kind in ("file", "sheet", "range", "named", "formula") and not self.context.reveals(
+                self.scripts.book(use.receiver)
             ):
-                break
-            top = parent
-            path.append(top)
-        if top not in self._undisclosed:
-            kinds = set()
-            for method, receiver, index in self.roles(top):
-                kind = self.kind(method, receiver, index)
-                if kind == "value" and re.search(r"[`'\"]=", text(top)):
-                    kind = "formula"
-                if kind in ("file", "sheet", "range", "named", "formula") and not self.context.reveals(
-                    self.scripts.book(receiver)
-                ):
-                    kinds.add(kind)
-            self._undisclosed[top] = frozenset(kinds)
-        for part in path:
-            self._undisclosed[part] = self._undisclosed[top]
-        return self._undisclosed[top]
+                kinds.add(kind)
+        return frozenset(kinds)
 
     def structural(self, node, kind, value, book, method, *, unique=True):
         # unique=False only downgrades the recorded reference below; the
@@ -1251,13 +683,17 @@ class Redactor:
 
     # --- the walk ----------------------------------------------------------------------------
     def run(self, tree, source: bytes) -> str:
-        self._contexts.clear()
-        self._roots.clear()
-        self._secrets.clear()
-        self._undisclosed.clear()
+        self.scripts.include(tree.root_node)
         self.source, self.pos, self.pieces = source, 0, []
+        self.recorded, self.opened = set(), []
         self.emit(tree.root_node)
         self.gap(len(source))
+        # A call that opens a file is recorded where its constant is written. When that is another file, or
+        # the value cannot be determined, the call itself is recorded as unresolved.
+        for position, node, method in reversed(self.opened):
+            if node not in self.recorded:
+                self.refer(node, method, None)
+                self.references.insert(position, self.references.pop())
         return "".join(shown for _, shown in self.pieces)
 
     def gap(self, start):
@@ -1276,55 +712,6 @@ class Redactor:
     def put(self, node, value):
         self.gap(node.start_byte)
         self.piece(node.end_byte, value)
-
-    def _literal_will_record(self, node, method) -> bool:
-        """このリテラルが openById/openByUrl の構造参照として記録されるか．"""
-        if node.type == "string":
-            value = unescape(text(node)[1:-1])
-        elif node.type == "template_string" and not any(
-            child.type == "template_substitution" for child in node.children
-        ):
-            value = unescape(text(node)[1:-1])
-        else:
-            return False
-        if method == "openById" and not ID.fullmatch(value):
-            return False
-        if method == "openByUrl" and file_id(value, True) is None:
-            return False
-        if self.sensitive_context(node) or self.split_secret(node):
-            return False
-        parent = node.parent
-        if parent is not None and parent.type == "pair" and parent.child_by_field_name("value") == node:
-            # roles が数えるのは変数宣言のオブジェクトメンバーのみである．
-            holder = parent.parent.parent if parent.parent is not None else None
-            return holder is not None and holder.type == "variable_declarator"
-        return parent is not None and parent.type in ("variable_declarator", "assignment_expression", "arguments")
-
-    def _open_call_recorded_here(self, arg, method) -> bool:
-        """呼び出し側ファイル内で，この引数のリテラル参照が記録されるか．
-
-        定義が別ファイルにある場合は追跡を広げず記録されないとみなす
-        （定義側ファイルでの記録は従来どおりに残る）．
-        """
-        if arg is None:
-            return False
-        if arg.type in ("string", "template_string"):
-            return self._literal_will_record(arg, method)
-        name = key_of(unwrap(arg))
-        if name is None:
-            return False
-        arg_root = arg
-        while arg_root.parent is not None:
-            arg_root = arg_root.parent
-        for value in self.scripts.decls.get(name, []):
-            if value is None:
-                continue
-            root = value
-            while root.parent is not None:
-                root = root.parent
-            if root == arg_root and self._literal_will_record(value, method):
-                return True
-        return False
 
     def emit(self, node):
         if node.type == "string":
@@ -1370,23 +757,14 @@ class Redactor:
                 self.emit(child)
             if node.type == "call_expression":
                 method, receiver, args = call_parts(node)
-                if text(receiver) == "SpreadsheetApp" and method in ("getActiveSpreadsheet", "getActive"):
+                if method in ("getActiveSpreadsheet", "getActive") and self.scripts.app(receiver) == "SpreadsheetApp":
                     self.refer(node, method, self.context.bound)
-                elif (
-                    receiver is not None
-                    and method in ("openById", "openByUrl")
-                    and args
-                    and not self._open_call_recorded_here(args[0], method)
-                ):
-                    # 別ファイルや判定できない値を渡す呼び出しは，このファイルの
-                    # 参照に残らないため，呼び出し行に未解決として記録する．
-                    # 値の追跡範囲と伏せ字の判定は変えない．
-                    self.refer(node, method, None)
+                elif receiver is not None and method in gas_scope.OPEN_METHODS and args:
+                    self.opened.append((len(self.references), node, method))
 
     def template(self, node):
-        statics = [unescape(text(c)) for c in node.children if c.type in ("string_fragment", "escape_sequence")]
-        secret = contains_secret("\0".join(statics)) or self.sensitive_context(node)
-        static = not any(c.type == "template_substitution" for c in node.children)
+        static = literal(node) is not None
+        secret = not static and (self.sensitive_context(node) or self.split_secret(node))
         run = []
 
         def flush():
@@ -1395,13 +773,9 @@ class Redactor:
             raw = "".join(text(c) for c in run)
             value = unescape(raw)
             if static:
-                # A static template is a string literal: the same classification and
-                # disclosure rules as a quoted string, whatever the spelling. In
-                # particular string_value, not the blanket secret check above, decides
-                # (a spreadsheet ID is high-entropy yet a structural label, not a secret).
-                piece = self.string_value(node, value)
+                piece = self.string_value(node, value)  # A static template follows the rules of a quoted string.
             elif secret:
-                piece = self.secret()
+                piece = value if is_scheme(value) else self.secret()
             elif self.limited:
                 piece = value if TEMPLATE_A1.fullmatch(value) else self.plain(value)
             else:
@@ -1442,6 +816,8 @@ def script(name: str, source: str, scripts: Scripts, tree=None, data=None) -> Re
         body = redactor.run(tree, data)
     except RecursionError:
         return Result(name, None, "式の入れ子が深いため，本文を共有しません．")
+    except gas_scope.Exhausted:
+        return Result(name, None, EXHAUSTED)
     except Withheld as exc:
         return Result(name, None, str(exc))
     return Result(
@@ -1452,14 +828,6 @@ def script(name: str, source: str, scripts: Scripts, tree=None, data=None) -> Re
         pieces=redactor.pieces,
         aliases=redactor.aliases,
     )
-
-
-def walk(node):
-    stack = [node]
-    while stack:
-        node = stack.pop()
-        yield node
-        stack.extend(node.children)
 
 
 def manifest(name: str, source: str, context: Context) -> Result:
@@ -1539,41 +907,26 @@ def manifest(name: str, source: str, context: Context) -> Result:
             return value
         return redactor.plain(value) if not contains_secret(value) else redactor.secret()
 
-    body = json.dumps(clean(document), ensure_ascii=False, indent=2) + "\n"
+    try:
+        body = json.dumps(clean(document), ensure_ascii=False, indent=2) + "\n"
+    except RecursionError:
+        return Result(name, None, "JSONの入れ子が深いため，本文を共有しません．")
     return Result(name, body, counts=redactor.counts)
 
 
 def _joined_hides_secret(value: str, *, url_attr: bool) -> bool:
     """Whether removing scriptlet markers exposes a secret split across them.
 
-    Per-piece checks cannot see a credential or a sensitive query name that a
-    scriptlet sits inside; the joined value gets the same contains_secret and
-    URL checks url() would apply to the whole attribute value.
+    Per-piece checks cannot see a credential or a sensitive query name that a scriptlet sits inside.
     """
     combined = re.sub(r"__spsheet_scriptlet_\d+__", "", value)
-    if contains_secret(combined):
-        return True
-    if not url_attr:
-        return False
-    if re.match(r"https?://", combined):
-        try:
-            parts = urlsplit(combined)
-            _ = parts.port
-        except ValueError:
-            return True
-        if "@" in parts.netloc or (parts.hostname or "").rstrip(".").endswith(SECRET_HOSTS):
-            return True
-        sheet = (
-            re.match(r"/spreadsheets/d/([a-zA-Z0-9_-]{20,})", parts.path)
-            if parts.hostname == "docs.google.com"
-            else None
-        )
-        if any(high_entropy(seg) and not (sheet and seg == sheet.group(1)) for seg in parts.path.split("/")):
-            return True
-        pairs = parse_qsl(parts.query, keep_blank_values=True)
-    else:
-        pairs = parse_qsl(combined.split("?", 1)[1].split("#", 1)[0] if "?" in combined else "", keep_blank_values=True)
-    return any(SENSITIVE_QUERY.search(k) or high_entropy(v) for k, v in pairs)
+    return any(secret_spans(combined)) or (
+        url_attr and query_hides_secret(combined.partition("?")[2].partition("#")[0])  # also a relative URL
+    )
+
+
+# A script element whose type is none of these holds data, such as JSON or a template.
+SCRIPT_TYPE = re.compile(r"|module|(?:text|application)/(?:x-)?(?:java|ecma|j|live)script[\d.]*", re.I)
 
 
 class _Html(HTMLParser):
@@ -1598,9 +951,8 @@ class _Html(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         self.out.append(self.tag(tag, attrs, ">"))
-        self.in_script = tag == "script" and all(
-            v in (None, "", "text/javascript", "module") for k, v in attrs if k == "type"
-        )
+        kind = next((value or "" for key, value in attrs if key == "type"), "")
+        self.in_script = tag == "script" and bool(SCRIPT_TYPE.fullmatch(kind.partition(";")[0].strip()))
         self.in_style = tag == "style"
 
     def handle_startendtag(self, tag, attrs):
@@ -1626,7 +978,7 @@ class _Html(HTMLParser):
                 else:
                     replaced = self.value(value)
             elif key in ("href", "src", "action"):
-                replaced = self.redactor.url(value) if re.match(r"https?://", value) else self.value(value)
+                replaced = self.redactor.url(value) if URL.match(value) else self.value(value)
             elif (
                 key in self.SAFE_ATTRS
                 and re.fullmatch(r"[A-Za-z0-9_ .:/-]{0,64}", value)
@@ -1746,18 +1098,27 @@ def process(files: dict[str, str], context: Context) -> list[Result]:
     for name, source in files.items():
         if name.lower().endswith((".gs", ".js")) and len(source) <= LIMIT:
             trees[name] = parse(source)
-    scripts = Scripts(context, [tree for tree, _ in trees.values()])
-    for name, source in files.items():
-        if len(source) <= LIMIT and name.lower().endswith((".html", ".htm")):
-            for match in SCRIPTLET.finditer(source):
-                tree, _ = parse(match.group(2))
-                if not tree.root_node.has_error:
-                    scripts.collect(tree.root_node)
+    # Scriptlets run with the project's global scope, so what they assign counts too.
+    scriptlets = [
+        parse(match.group(2))[0]
+        for name, source in files.items()
+        if len(source) <= LIMIT and name.lower().endswith((".html", ".htm"))
+        for match in SCRIPTLET.finditer(source)
+    ]
+    try:
+        scripts = Scripts(
+            context,
+            [tree for tree, _ in trees.values()] + [tree for tree in scriptlets if not tree.root_node.has_error],
+        )
+    except gas_scope.Exhausted:
+        scripts = None
     results = []
     for name, source in files.items():
         context.file_revealed.clear()
         if len(source) > LIMIT:
             result = Result(name, None, "大きすぎるため，本文を共有しません．")
+        elif scripts is None and name.lower().endswith((".gs", ".js", ".html", ".htm")):
+            result = Result(name, None, EXHAUSTED)
         elif name in trees:
             tree, data = trees[name]
             result = script(name, source, scripts, tree, data)

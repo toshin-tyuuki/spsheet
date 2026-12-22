@@ -265,6 +265,26 @@ class GasLinksTest(unittest.TestCase):
             ],
         )
 
+    def test_a_book_assigned_later_or_in_a_loop_is_not_reported_as_the_first_one(self):
+        head = f"let ID = '{BOOK_A}';\n"
+        for body in (
+            f"function f() {{ ID = '{BOOK_B}'; }}",
+            f"for (ID of ['{BOOK_B}']) {{}}",
+            "ID += 'x';",
+            f"[ID] = ['{BOOK_B}'];",
+            f"function f() {{ if (1) {{ ID = '{BOOK_B}'; }} }}",
+        ):
+            with self.subTest(body):
+                (link,) = gas_links(SCRIPT_ID, f"{head}{body}\nSpreadsheetApp.openById(ID);")
+                self.assertEqual((link["toId"], link["resolved"]), (None, False))
+
+    def test_sheets_reached_through_callbacks_are_read_from_their_book(self):
+        source = f"SpreadsheetApp.openById('{BOOK_A}').getSheets().forEach(s => s.getRange('A1').getValues());"
+        links = gas_links(SCRIPT_ID, source)
+        self.assertEqual(
+            {(link["relation"], link["toId"]) for link in links}, {("openById", BOOK_A), ("readCandidate", BOOK_A)}
+        )
+
     def test_comments_strings_templates_and_regex_are_not_calls(self):
         source = "\n".join(
             [

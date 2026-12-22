@@ -16,7 +16,7 @@ from unittest.mock import Mock, patch
 
 from offline import OfflineProject, text_request
 from spsheet_core import access, guard, projects
-from spsheet_get import cell_exports, execution, gas, gas_records, gas_redact
+from spsheet_get import cell_exports, execution, gas, gas_records, gas_redact, gas_scope
 from spsheet_get import cli as read
 from spsheet_get.redact import Pseudonyms, limited
 from tk_support import pump, tk_root
@@ -1997,7 +1997,7 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
         names = cell_exports.project_pseudonyms(self.project)
         app = gas.GasReview(root, self.project, BOUND, names)
         self.assertEqual(str(app.share_button.cget("state")), "disabled")
-        self.place(folder, {"Code.gs": CODE})
+        self.place(folder, {"Code.gs": CODE, "Unreadable.gs": "function ("})
         app.reload()
         self.assertNotIn(SLACK, app.preview.get("1.0", "end"))
         with patch("tkinter.messagebox.askyesno", return_value=False) as confirm:
@@ -2073,6 +2073,8 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
         with patch("tkinter.messagebox.askyesno", return_value=True):
             app.share()
         self.assertEqual([r.name for r in app.result.shared], ["Code.gs"])
+        # The person confirmed "1 file is not shared": the result must keep saying so.
+        self.assertEqual([r.name for r in app.result.results if r.text is None], ["Unreadable.gs"])
 
     def test_preview_discloses_only_shared_bodies(self):
         shared, unparsed = (
@@ -2372,6 +2374,104 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
                 result = gas_redact.process({"Code.gs": source.replace("BODY", body)}, context)[0]
                 self.assertIsNotNone(result.text, result.reason)
                 self.assertNotIn("顧客台帳", result.text)
+
+    def full(self, source, name="Code.gs", allowed=(BOUND,)):
+        context = gas_redact.Context(Pseudonyms(b"k" * 32), "full", BOUND, set(allowed))
+        files = source if isinstance(source, dict) else {name: source}
+        return gas_redact.process(files, context)
+
+    def test_tab_names_of_a_book_not_selected_are_hidden_however_the_code_reaches_them(self):
+        other = f"const o = SpreadsheetApp.openById('{MASTER}');"
+        cases = {
+            "getSheetName": "if (o.getSheets()[0].getSheetName() === '顧客台帳') f();",
+            "active sheet of a book": "if (o.getSheetName() === '顧客台帳') f();",
+            "whole array": "o.getSheets().forEach((s, i, all) => all[0].getName() === '顧客台帳');",
+            "whole array in reduce": "o.getSheets().reduce((n, s, i, all) => all[i].getName() === '顧客台帳', 0);",
+            "accumulator": "o.getSheets().reduce((a, b) => a.getName() === '顧客台帳' ? a : b);",
+            "accumulator from the right": "o.getSheets().reduceRight((a, b) => a.getName() === '顧客台帳' ? a : b);",
+            "initial accumulator": "[1].reduce((a, n) => a.getName() === '顧客台帳' ? a : a, o.getSheets()[0]);",
+            "subscript call": "o['getSheetByName']('顧客台帳');",
+            "subscript comparison": "if (o.getSheets()[0]['getName']() === '顧客台帳') f();",
+            "name in a variable": "const n = o.getSheets()[0].getName(); if (n === '顧客台帳') f();",
+            "names in a list": "o.getSheets().map(s => s.getName()).includes('顧客台帳');",
+            "renamed constant": "const A = '顧客台帳'; const b = A; o.getSheetByName(b);",
+            "nested constant": "const C = {tabs: {main: '顧客台帳'}}; o.getSheetByName(C.tabs.main);",
+            "part of an object": "const C = {tabs: {main: '顧客台帳'}}; const t = C.tabs; o.getSheetByName(t['main']);",
+            "destructured constant": "const {main: m} = {main: '顧客台帳'}; o.getSheetByName(m);",
+            "list of names": "['顧客台帳', 'q'].forEach(n => o.getSheetByName(n));",
+            "list filled later": "const L = []; L.push('顧客台帳'); L.forEach(n => o.getSheetByName(n));",
+            "computed key": "const C = {main: '顧客台帳'}; o.getSheetByName(C[key]);",
+            "constant in a range": "const A = '顧客台帳'; o.getRange(A + '!A1');",
+            "constant in a template": "const A = '顧客台帳'; o.getRange(`${A}!A1:B${n}`);",
+        }
+        for name, body in cases.items():
+            for allowed in ((BOUND,), (BOUND, MASTER)):
+                with self.subTest(name, allowed=len(allowed)):
+                    result = self.full(f"function f() {{ {other} {body} }}", allowed=allowed)[0]
+                    self.assertIsNotNone(result.text, result.reason)
+                    self.assertEqual("顧客台帳" in result.text, MASTER in allowed)
+
+    def test_a_local_name_never_borrows_the_book_of_an_outer_constant(self):
+        head = f"const ID = '{BOUND}';\n"
+        read = "SpreadsheetApp.openById(ID).getSheetByName('顧客台帳');"
+        for name, source in {
+            "parameter": f"{head}function f(ID) {{ {read} }}",
+            "local without a value": f"{head}function f() {{ let ID; ID = g(); {read} }}",
+            "loop assignment": f"let ID = '{BOUND}'; function f() {{ for (ID of ['{MASTER}']) {read} }}",
+            "added text": f"let ID = '{BOUND}'; ID += 'x'; {read}",
+            "added to a list": f"const L = ['{BOUND}']; L.push('{MASTER}'); const [ID] = L; {read}",
+            "merged into an object": f"const C = {{}}; Object.assign(C, {{ID: g()}}); const {{ID}} = C; {read}",
+            "destructured": f"{head}function f(o) {{ const {{ID}} = o; {read} }}",
+            "assigned in a page": {"Code.gs": f"var ID = '{BOUND}'; {read}", "P.html": f"<? ID = '{MASTER}'; ?>"},
+            "own service": f"function f(SpreadsheetApp) {{ {head} {read} }}",
+            "own global service": f"const SpreadsheetApp = lib; {head} {read}",
+            "callback named e": "rows.forEach(e => e.range.getSheet().getParent().getSheetByName('顧客台帳'));",
+            "local named event": "function f() { const event = g(); event.source.getSheetByName('顧客台帳'); }",
+            "second parameter": "function f(a, e) { e.source.getSheetByName('顧客台帳'); }",
+        }.items():
+            with self.subTest(name):
+                result = self.full(source)[0]
+                self.assertIsNotNone(result.text, result.reason)
+                self.assertNotIn("顧客台帳", result.text)
+        for name, source in {
+            "inner constant": f"const ID = '{MASTER}'; function f() {{ const ID = '{BOUND}'; {read} }}",
+            "event": "function onEdit(e) { const s = e.range.getSheet(); if (s.getName() === '顧客台帳') f(); }",
+            "same name elsewhere": f"{head}function g(ID) {{}} function f() {{ {read} }}",
+        }.items():
+            with self.subTest(name):
+                self.assertIn("顧客台帳", self.full(source)[0].text)
+
+    def test_page_scripts_are_code_whatever_the_spelling_of_their_type(self):
+        body = f"SpreadsheetApp.openById('{MASTER}').getSheetByName('顧客台帳');"
+        for kind in ("", 'type="text/javascript; charset=utf-8"', 'type="Application/JavaScript"', 'type=" module "'):
+            with self.subTest(kind):
+                result = self.full(f"<html><script {kind}>{body}</script></html>", "Page.html")[0]
+                self.assertIsNotNone(result.text, result.reason)
+                self.assertNotIn(MASTER, result.text)
+                self.assertNotIn("顧客台帳", result.text)
+
+    def test_credentials_split_in_templates_or_written_in_capitals_are_hidden(self):
+        for name, source, secret in (
+            ("template", "const a = `xoxb-${'471147114711'}-${'QwErTyUiOp'}`;", "QwErTyUiOp"),
+            ("template and constant", "const P = 'xoxb-'; const a = `${P}471147114711-QwErTyUiOp`;", "QwErTyUiOp"),
+            ("template in a sum", "const a = 'https://x.example/?api_key=' + `${'k3yS3'}`;", "k3yS3"),
+            ("scheme in capitals", "const a = 'HTTPS://hooks.slack.com/services/T0SYNTH/B0/x';", "T0SYNTH"),
+            ("user in capitals", "const a = 'see HTTP://user:hunter2@example.test/';", "hunter2"),
+        ):
+            for mode in ("full", "limited"):
+                with self.subTest(name, mode=mode):
+                    self.assertNotIn(secret, processed(mode, files={"Code.gs": source})["Code.gs"].text)
+        # An address built from constants is not a credential.
+        source = f"const ID = '{BOUND}'; const a = `https://docs.google.com/spreadsheets/d/${{ID}}/export?gid=0`;"
+        self.assertIn("/export?gid=0", self.full(source)[0].text)
+
+    def test_deep_or_costly_files_are_withheld_and_repeated_definitions_stay_fast(self):
+        deep = '{"a":' * 1000 + "1" + "}" * 1000
+        self.assertIsNone(self.full(deep, "appsscript.json")[0].text)
+        steps = "\n".join(f"let v{i + 1} = v{i} + 'a';" + f" v{i + 1} = v{i} + 'a';" * 30 for i in range(40))
+        with patch.object(gas_scope, "MAX_VISITS", 200_000):  # following each definition anew would take 31**40
+            result = self.full(f"let v0 = 'x';\n{steps}\nSpreadsheetApp.openById(v40);")[0]
+        self.assertIsNotNone(result.text, result.reason)
 
     def test_a_folder_id_is_not_offered_as_a_spreadsheet(self):
         context = gas_redact.Context(Pseudonyms(b"k" * 32), "full", BOUND, {BOUND})

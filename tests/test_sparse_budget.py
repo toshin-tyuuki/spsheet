@@ -14,11 +14,11 @@ class SparseBudgetTest(unittest.TestCase):
     def test_exhausted_chain_budget_withholds_entire_script(self):
         from unittest.mock import patch
 
-        from spsheet_get import gas_redact
+        from spsheet_get import gas_redact, gas_scope
         from spsheet_get.redact import Pseudonyms
 
         ctx = gas_redact.Context(Pseudonyms(b"k" * 32), "limited")
-        with patch.object(gas_redact, "MAX_CHAIN_VISITS", 1):
+        with patch.object(gas_scope, "MAX_VISITS", 1):
             (result,) = gas_redact.process({"sample.gs": "const x='a'+'private-canary'+'b';"}, ctx)
         self.assertIsNone(result.text)
         self.assertIn("予算", result.reason)

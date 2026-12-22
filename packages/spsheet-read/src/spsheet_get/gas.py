@@ -2303,7 +2303,7 @@ class GasReview:
             if not self.feedback.commit():
                 return
             omitted = len(bundle.shared) - len(included)
-            bundle.results = [r for r in bundle.results if r.name in included]
+            bundle.results = [r for r in bundle.results if r.name in included or r.text is None]
             bundle.skipped.extend([("", "利用者が共有対象から外したファイル")] * omitted)
             self.result = bundle
             self._committed = True
