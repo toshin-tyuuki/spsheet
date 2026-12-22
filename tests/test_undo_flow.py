@@ -971,7 +971,7 @@ class ManagementUndoTest(unittest.TestCase):
 
     def test_history_tab_start_and_delete_undo_record(self):
         from spsheet_auto import cli as auto_cli
-        from tk_support import find_button, find_named, run_with_driver, select_tab, tree_find
+        from tk_support import find_named, run_with_driver, select_tab, tree_find
 
         def mainloop(window):
             notebook = find_named(window, "dashboard_tabs")
@@ -981,8 +981,8 @@ class ManagementUndoTest(unittest.TestCase):
             iid = tree_find(history, "id", self.book)
             history.selection_set(iid)
             window.update()
-            start = find_button(window, "変更を取り消す")
-            delete = find_button(window, "取り消し記録を削除")
+            start = find_named(window, "undo_start")
+            delete = find_named(window, "undo_delete")
             self.assertTrue(start.instate(["!disabled"]))
             self.assertTrue(delete.instate(["!disabled"]))
 
@@ -1013,11 +1013,9 @@ class ManagementUndoTest(unittest.TestCase):
         run_with_driver(mainloop, lambda: auto_cli.dashboard(self.store, auto_fetch=False))
 
     def test_lists_refresh_failure_shows_footer_notice(self):
-        from tkinter import ttk
-
         from spsheet_auto import cli as auto_cli
         from spsheet_core import access_scopes, management_reads
-        from tk_support import find_button, run_with_driver, wait_until, widgets
+        from tk_support import find_named, run_with_driver, wait_until
 
         real_overview = management_reads.overview
         calls = []
@@ -1029,11 +1027,13 @@ class ManagementUndoTest(unittest.TestCase):
             raise sqlite3.Error("synthetic failure")
 
         def mainloop(window):
-            find_button(window, "名前・タブを再取得").invoke()
-            wait_until(window, lambda: any(
-                isinstance(w, ttk.Label)
-                and w.cget("text") == "一覧を更新できませんでした．前回の内容を表示しています．"
-                for w in widgets(window)), timeout=10)
+            books, status = find_named(window, "book_table"), find_named(window, "dashboard_status")
+            before = books.get_children()
+            find_named(window, "refetch_book").invoke()
+            wait_until(window, lambda: len(calls) > 1, timeout=10)
+            window.update()
+            self.assertEqual(books.get_children(), before)
+            self.assertNotEqual(status.cget("text"), auto_cli.FOOTER_DEFAULT)
             window.destroy()
 
         with patch.object(management_reads, "overview", side_effect=flaky_overview), \

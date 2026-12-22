@@ -829,6 +829,8 @@ def history_row_view(store, row, *, vetoed, titles):
     copy_refs = tuple(ref for ref in (request_ref, attempt_id, proposal) if ref)
     stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(created))
     attention = raw_state in access.ATTEMPT_HISTORY["unresolved"]
+    if attention:
+        status_text = "⚠ " + status_text  # the selected row hides its warning colour
     values = (stamp, status_text, ops, reference, titles.get(book, "") or "—", book)
     return attempt_id, copy_refs, values, attention
 

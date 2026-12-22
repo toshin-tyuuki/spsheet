@@ -1,5 +1,6 @@
 import io
 import json
+import re
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -176,8 +177,8 @@ class ChangesTest(unittest.TestCase):
                 self.assertEqual(cli.main(["plan", "--changes", str(draft), "-o", str(dest)]), 0)
             handoff = output.getvalue()
             self.assertIn(str(dest.resolve()), handoff)
-            self.assertIn("変更 1 件", handoff)
-            self.assertIn("削除・消去を含む 0 件", handoff)
+            # Two operations, none destructive, whatever the wording around the numbers.
+            self.assertIn(["2", "0"], [re.findall(r"\d+", line) for line in handoff.splitlines()])
             self.assertIn("uv run --locked --no-sync spsheet-write apply", handoff)
             self.assertNotIn("項目", handoff)
             self.assertEqual(load_plan(dest), proposal)

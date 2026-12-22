@@ -1333,10 +1333,6 @@ class AutoTest(unittest.TestCase):
         shown = []
         busy_close_disabled = []
 
-        def button(root, text):
-            return next(w for w in widgets(root) if isinstance(w, ttk.Button)
-                        and w.cget("text") == text and not w.instate(["disabled"]))
-
         def execute_button(root):
             # The apply button's label carries the selected count (and any
             # backup count), so identify the operation by its stable name.
@@ -1350,14 +1346,11 @@ class AutoTest(unittest.TestCase):
         def drive(root):
             def apply():
                 if clicks == "見送る":
-                    button(root, "今回は見送る").invoke()
+                    find_named(root, "decline").invoke()
                 else:
                     execute_button(root).invoke()
-                    close_buttons = [w for w in widgets(root)
-                                     if isinstance(w, ttk.Button) and w.cget("text") == "閉じる"]
                     # The request is still running until the worker result callback fires.
-                    busy_close_disabled.append(bool(close_buttons) and
-                                               all(w.instate(["disabled"]) for w in close_buttons))
+                    busy_close_disabled.append(find_named(root, "decline").instate(["disabled"]))
 
             close_on_failure(root, errors)
             if clicks == "見送る" and os.environ.get("SPSHEET_CAPTURE_TK") == "1" and os.name == "nt":
@@ -1416,6 +1409,47 @@ class AutoTest(unittest.TestCase):
                         self.assertTrue(any("HTTP 400" in text for text in shown), shown)
                     elif clicks == "結果不明":
                         self.assertTrue(any("適用結果を確認できません" in text for text in shown), shown)
+
+    def test_refused_duplicate_append_sends_nothing_and_drops_the_message(self):
+        import tkinter as tk
+        from spsheet_core import feedback
+
+        tk_root().destroy()
+        proposal = plan(op("append", values=[[1]]))
+        self.assertEqual(self.accepting(proposal).status, "applied")
+        sent = self.http.batch_update.call_count
+        original, errors, after_refusal = tk.Tk.mainloop, [], []
+
+        def drive(root):
+            def refuse(tries=100):
+                permit = find_named(root, "append_permit")
+                if not permit.instate(["selected"]):
+                    permit.invoke()
+                execute = find_named(root, "execute")
+                if execute.instate(["disabled"]) and tries:
+                    root.after(20, refuse, tries - 1)
+                    return
+                execute.invoke()
+                after_refusal.append(feedback.messages.get())
+                find_named(root, "decline").invoke()
+
+            close_on_failure(root, errors)
+            root.after(20, refuse)
+            original(root)
+
+        def commit(_self):
+            feedback.messages.set([{"target": 0, "text": "合成メッセージ"}])
+            return True
+
+        with patch.object(tk.Tk, "mainloop", drive), patch.object(feedback.Feedback, "commit", commit), \
+                patch("spsheet_core.task_shell.confirm_discard", return_value=True), \
+                patch.object(engine.Store, "authorize_duplicate_append", return_value=None) as authorize:
+            result = self.process(proposal)
+        raise_first(errors)
+        authorize.assert_called_once()
+        self.assertEqual(after_refusal, [None])
+        self.assertEqual(result.status, "declined")
+        self.assertEqual(self.http.batch_update.call_count, sent)
 
     def test_pre_send_review_error_in_gui_is_recorded_as_stopped_before_apply(self):
         def stop_in_review(_proposal, _http, *, session=None, project=None):

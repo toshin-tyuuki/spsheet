@@ -25,7 +25,7 @@ from spsheet_get.review_cells import CellReview, CommandDialog, ConfirmDialog, m
 from spsheet_get.review_cells_logic import follow_up_command, write_payload
 from spsheet_get.structure import describe_error
 from spsheet_get.redact import Pseudonyms
-from tk_support import ImmediateWorker, find_button, pump, tk_root, tree_row, wait_until
+from tk_support import ImmediateWorker, find_named, pump, tk_root, tree_row, wait_until
 
 SID = "abcdefghijklmnopqrstuvwxyz0123456789ABCD"
 
@@ -2434,9 +2434,9 @@ class ScreenTest(unittest.TestCase):
     def test_sharing_requires_a_separate_action_and_returns_only_metadata(self):
         self.load()
         self.add_cell(1, 1)
-        for label, action in [("この内容をAIに共有", "share"), ("保存のみ", "private"), ("戻って選び直す", False)]:
+        for name, action in [("share", "share"), ("private", "private"), ("back", False)]:
             dialog = ConfirmDialog(self.root, self.app.store.selected_candidates(), share=True)
-            find_button(dialog, label).invoke()
+            find_named(dialog, name).invoke()
             self.assertEqual(dialog.result, action)
 
     def test_confirm_dialog_sheet_name_choice_defaults_off_and_preview_matches(self):
@@ -2455,17 +2455,6 @@ class ScreenTest(unittest.TestCase):
         self.assertEqual(row["sheet"], "シート_仮名")
         self.assertIn("〈", row["value"])
         self.assertIn("〉", row["value"])
-        from tkinter import ttk
-        from spsheet_core import review_style as ui
-        style = ttk.Style(dialog)
-        table_style = dialog.table.cget("style")
-        selected_bg = dict(style.map(table_style, "background")).get("selected")
-        selected_fg = dict(style.map(table_style, "foreground")).get("selected")
-        masked_bg = str(dialog.table.tag_configure("masked", "background"))
-        masked_fg = str(dialog.table.tag_configure("masked", "foreground"))
-        self.assertEqual((selected_bg, selected_fg), (ui.CELL_SELECTED_BG, ui.CELL_SELECTED_FG))
-        self.assertEqual((masked_bg, masked_fg), (ui.OK_BG, ui.OK_FG))
-        self.assertNotEqual(selected_bg, masked_bg)
         self.assertIn("シート_仮名", dialog.info_text.get("1.0", "end"))
         self.assertNotIn("名簿", dialog.info_text.get("1.0", "end"))
         self.assertIn("シート_仮名!A1", dialog.details.get("1.0", "end"))

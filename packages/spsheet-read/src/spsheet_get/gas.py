@@ -785,17 +785,23 @@ class VerifyFailed(ValueError):
         self.reason = reason
 
 
-def _settle_gas_history_intent(db, project_name, identity, locator, digest):
+def _settle_gas_history_intent(db, project_name, identity, locator, digest, *, published=True):
     """Confirm the sole pending GAS intent an already-matched release proves.
 
     Callers must first match the generation, receipt digest and shared tree.
+    With ``published=False`` the caller has instead established that the release
+    never became visible, and the attempt closes as aborted with no effect.
     Settlement only completes the ledger transaction the interrupted share
     recorded: that intent row, still PENDING under an attempt still
     unresolved, and the only intent row for this project, scope and locator.
     Anything else settles nothing, so no share evidence is inferred or created.
+    Returns True when settled, False when there is nothing to settle, and None
+    when the ledger could not be read or written, so the caller can retry later.
     """
     if db.in_transaction:
-        return False
+        return None
+    state, effect, receipt = (("PUBLISHED", "published", "CONFIRMED") if published
+                              else ("ABORTED_PRE_SEND", "none", "ABORTED"))
     try:
         outcome.validate_public_artifact_ref(
             dict(project=project_name, scope="gas", locator=locator, sha256=digest))
@@ -813,36 +819,36 @@ def _settle_gas_history_intent(db, project_name, identity, locator, digest):
             attempt_id = rows[0][0]
             current = db.execute(
                 "SELECT state,effect FROM attempts WHERE attempt_id=?", (attempt_id,)).fetchone()
-            if current != ("HISTORY_PENDING", "published") and not (
+            if not (published and current == ("HISTORY_PENDING", "published")) and not (
                     current is not None and current[0] == "VISIBLE_UNCONFIRMED"):
                 return False
             if db.execute(
-                    "UPDATE attempts SET state='PUBLISHED',effect='published' "
+                    "UPDATE attempts SET state=?,effect=? "
                     "WHERE attempt_id=? AND state IN ('VISIBLE_UNCONFIRMED','HISTORY_PENDING')",
-                    (attempt_id,)).rowcount != 1:
+                    (state, effect, attempt_id)).rowcount != 1:
                 raise sqlite3.OperationalError("stale publication attempt")
             if db.execute(
-                    "UPDATE publication_intents SET state='CONFIRMED' WHERE attempt_id=? "
+                    "UPDATE publication_intents SET state=? WHERE attempt_id=? "
                     "AND project_id=? AND scope='gas' AND locator=? AND digest=? AND state='PENDING'",
-                    (attempt_id, identity, locator, digest)).rowcount != 1:
+                    (receipt, attempt_id, identity, locator, digest)).rowcount != 1:
                 raise sqlite3.OperationalError("missing publication intent")
     except sqlite3.Error:
-        return False
+        return None
     return True
 
 
-def _settle_gas_history(store, project, label, release_id, digest):
+def _settle_gas_history(store, project, label, release_id, digest, *, published=True):
     """Best-effort completion of the history intent for one matched generation."""
     db = getattr(store, "db", None)
     if db is None:
-        return
+        return False
     try:
         identity = gas_records.gas_project_id(project, create=False)
     except ValueError:
-        return
+        return False
     locator = (Path("sources") / projects.component(label) / "releases"
                / projects.component(release_id)).as_posix()
-    _settle_gas_history_intent(db, project.name, identity, locator, digest)
+    return _settle_gas_history_intent(db, project.name, identity, locator, digest, published=published)
 
 
 def verified_contents(project, sid, pseudonyms, *, store=None, standalone=STANDALONE):
@@ -911,13 +917,19 @@ def _reconcile_unresolved_generations(project, label, parent, releases, archive,
     """Settle generations a failed or crashed publish left behind.
 
     A generation whose final folder is gone became nothing visible now:
-    drop its rows and keep the private archive copy. A visible folder that
+    drop its rows and keep the private archive copy. Only a READY one was
+    never recorded as visible, so only its history closes as not shared; a
+    folder lost after exposure leaves the history unresolved. The history is
+    settled before the rows it is judged by go away. A visible folder that
     still matches its recorded digest and the retained copy exactly is
     confirmed and activated; shared files are never deleted. Anything else
     blocks with the release named, for a person to reconcile."""
     for release_id, _path, digest, state in gas_records.unresolved_gas_generations(project, label):
         final = projects.direct(releases / projects.component(release_id))
         if not os.path.lexists(final):
+            if state == "READY" and _settle_gas_history(
+                    store, project, label, release_id, digest, published=False) is None:
+                continue  # The ledger is busy: keep the row so the next share can settle both.
             gas_records.discard_unpublished_gas_generation(project, label, release_id, state)
             continue
         try:
@@ -1467,7 +1479,7 @@ class GasReview:
         ui.bind_wheel(self.gutter, lambda e: (self.preview.yview_scroll(ui.wheel_step(e) * 4, "units"), "break")[1])
         self.preview.pack(side="left", fill="both", expand=True)
         # Configured first so the redaction markers and search hits created later draw over them.
-        for tag, colour in zip(SYNTAX_TAGS, (ui.MUTED, ui.WARN_FG, ui.FOCUS, ui.BLUE, ui.BLUE, ui.FOCUS)):
+        for tag, colour in zip(SYNTAX_TAGS, (ui.MUTED, ui.STRING_FG, ui.FOCUS, ui.BLUE, ui.BLUE, ui.FOCUS)):
             self.preview.tag_configure(tag, foreground=colour)
         self.preview.tag_configure("secret", background=ui.DANGER_BG, foreground=ui.DANGER_FG)
         self.preview.tag_configure("warn", background=ui.WARN_BG, foreground=ui.WARN_FG)
@@ -1927,7 +1939,7 @@ class GasReview:
 
         ui.button_row(outer, (
             {"text": "キャンセル", "command": discard_dialog, "pack": {"side": "left"}},
-            {"text": "追加する", "style": "Primary.TButton", "command": save, "pack": {"side": "right"}},
+            {"key": "add", "text": "追加する", "style": "Primary.TButton", "command": save, "pack": {"side": "right"}},
         ), side="bottom", fill="x", pady=(8, 0))
         ui.divider(outer, side="bottom", pady=(8, 0))
         ttk.Label(outer, text="ファイル名", style="Strong.TLabel").pack(anchor="w", pady=(0, 2))

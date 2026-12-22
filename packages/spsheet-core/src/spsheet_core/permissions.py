@@ -290,7 +290,7 @@ def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tab
     tab_var = tk.StringVar(scope)
     tab_choice = ttk.Combobox(tab_row, name="scope_tab", textvariable=tab_var, state="readonly", width=34)
     tab_choice.pack(side="left", fill="x", expand=True, padx=(8, 8))
-    append_button = ttk.Button(tab_row, text="このタブへの追記を許可")
+    append_button = ttk.Button(tab_row, name="scope_append", text="このタブへの追記を許可")
     append_button.pack(side="right")
     ui.tooltip(append_button, "選んだタブの末尾へ確認なしで追記できる範囲として追加します．")
 
@@ -472,7 +472,7 @@ def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tab
     confirm_check.configure(command=on_confirm_toggle)
     add_button.configure(command=add_header)
     append_button.configure(command=add_append)
-    remove_button = ttk.Button(table_actions, text="選択した許可を削除",
+    remove_button = ttk.Button(table_actions, name="scope_remove", text="選択した許可を削除",
                                command=lambda: remove_scopes(tree.selection()))
     remove_button.pack(side="right")
 
@@ -543,8 +543,8 @@ def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tab
         committed = True
         scope.destroy()
 
-    ttk.Button(footer, text="キャンセル", command=request_close).pack(side="left")
-    apply_button = ttk.Button(footer, text="下書きに反映", style="Primary.TButton", command=save_scopes)
+    ttk.Button(footer, name="scope_cancel", text="キャンセル", command=request_close).pack(side="left")
+    apply_button = ttk.Button(footer, name="scope_apply", text="下書きに反映", style="Primary.TButton", command=save_scopes)
     apply_button.pack(side="right")
     footer_hint = ttk.Label(
         footer,
@@ -638,7 +638,7 @@ class PermissionEditor(ttk.Frame):
         self.status_var.trace_add("write", self._sync_status_style)
 
         if not self.embedded:
-            ttk.Button(footer, text="キャンセル", command=self._cancel).pack(side="left")
+            ttk.Button(footer, name="permissions_cancel", text="キャンセル", command=self._cancel).pack(side="left")
         else:
             ttk.Button(footer, text="変更を戻す", command=self.reset_draft).pack(side="left")
             self.conflict_button = ttk.Button(footer, text="競合の内容", command=self.show_conflict_details, state="disabled")
@@ -647,7 +647,7 @@ class PermissionEditor(ttk.Frame):
             ttk.Button(footer, text="許可をすべて取り消す", style="Danger.TButton",
                        command=lambda: self.save(True)).pack(side="left", padx=6)
         save_label = "変更を保存" if self.embedded else "設定を確認"
-        self.save_button = ttk.Button(footer, text=save_label, command=self.save, style="Primary.TButton")
+        self.save_button = ttk.Button(footer, name="permissions_save", text=save_label, command=self.save, style="Primary.TButton")
         self.save_button.pack(side="right")
 
         scroller = ui.ScrollableFrame(self)
@@ -658,22 +658,30 @@ class PermissionEditor(ttk.Frame):
         # Header card
         header = ttk.Frame(box, style="Card.TFrame", padding=(12, 10))
         header.pack(fill="x", pady=(0, 10))
+        if self.embedded:
+            # The list beside or above names the same file; keep this card to one row.
+            header.configure(padding=(12, 4))
         self.title_var = tk.StringVar(self, value=self.title or f"スプレッドシートID　{self.book}")
         self.subtitle_var = tk.StringVar(self, value=f"スプレッドシートID　{self.book}" if self.title else "")
         title_label = ttk.Label(header, textvariable=self.title_var, style="CardStrong.TLabel", wraplength=540)
-        title_label.pack(anchor="w")
+        title_label.pack(**({"side": "left"} if self.embedded else {"anchor": "w"}))
         self.subtitle_label = ttk.Label(header, textvariable=self.subtitle_var, style="CardHint.TLabel", wraplength=540)
-        if self.title:
+        if self.title and not self.embedded:
             self.subtitle_label.pack(anchor="w", pady=(2, 0))
         notice = ttk.Label(
             header,
             text="全案件に共通の設定です．禁止が1つでもある依頼は実行しません．",
             style="CardHint.TLabel", wraplength=540,
         )
-        notice.pack(anchor="w", pady=(4, 0))
         ui.tooltip(notice, "数式入力・上書き・削除・任意セルの値・GASの共有／変更は毎回人が確認します．")
-        for label in (title_label, self.subtitle_label, notice):
-            ui.wrap_to(label, header, 28)
+        if self.embedded:
+            notice.pack(side="right")
+            ui.tooltip(title_label, lambda: f"スプレッドシートID　{self.book}")
+            ui.wrap_to(title_label, header, 40 + notice.winfo_reqwidth())
+        else:
+            notice.pack(anchor="w", pady=(4, 0))
+            for label in (title_label, self.subtitle_label, notice):
+                ui.wrap_to(label, header, 28)
 
         # Scopes section (auto-disclosure is nested directly under the structure row)
         if self.store is not None:
@@ -683,7 +691,7 @@ class PermissionEditor(ttk.Frame):
             scope_row.pack(fill="x")
             self.scope_summary_var = tk.StringVar(self)
             ttk.Label(scope_row, textvariable=self.scope_summary_var).pack(side="left")
-            scope_button = ttk.Button(scope_row, text="取得・追記できる範囲を設定", command=self.edit_scopes)
+            scope_button = ttk.Button(scope_row, name="edit_scopes", text="取得・追記できる範囲を設定", command=self.edit_scopes)
             scope_button.pack(side="right")
             ui.tooltip(scope_button, "確認なしで取得する行範囲や，末尾への追記を許可するタブを登録します．")
             self.scope_detail_var = tk.StringVar(self)
@@ -739,7 +747,7 @@ class PermissionEditor(ttk.Frame):
                 group, buttons = ui.segmented_choice(
                     row, var, choices,
                     command=lambda name=action: self._on_rule_selected(name),
-                    name=f"rule_{action}",
+                    name=f"rule_{action}", danger=("禁止",),
                 )
                 if locked:
                     for button in buttons.values():
@@ -886,7 +894,7 @@ class PermissionEditor(ttk.Frame):
             self.title = title
             self.title_var.set(title)
             self.subtitle_var.set(f"スプレッドシートID　{self.book}")
-            if not self.subtitle_label.winfo_manager():
+            if not self.embedded and not self.subtitle_label.winfo_manager():
                 self.subtitle_label.pack(anchor="w", pady=(2, 0))
         self._refresh_scope_summary()
 

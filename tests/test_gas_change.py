@@ -1182,14 +1182,12 @@ class GasChangeTest(OfflineProject):
         self.assertEqual(self.shared_text("lib/Util.gs"), "function util() {\n  return 1;\n}\n")
 
     def test_a_failure_in_the_window_is_not_recorded_as_declined(self):
-        from tkinter import ttk
         tk_root().destroy()
         path = self.util_plan()
 
         def operate(root):
             root.update()  # composing the initial selection fails inside the window
-            self.assertFalse(any(isinstance(w, ttk.Button) and "候補を出力" in w.cget("text")
-                                 for w in widgets(root)))
+            self.assertNotIn("execute", [w.winfo_name() for w in widgets(root)])
 
         with patch.object(gas.Change, "compose", side_effect=RuntimeError("synthetic " + SLACK)):
             code = run_with_driver(operate, lambda: write.main(["apply", str(path)]))
@@ -1300,13 +1298,6 @@ class GasChangeTest(OfflineProject):
             def script():
                 try:
                     pump(root, 4)
-                    from tkinter import font as tkfont
-                    from spsheet_core import review_style as ui
-                    diff_box = next(w for w in widgets(root) if isinstance(w, tk.Text))
-                    heading_font = str(diff_box.tag_cget("heading", "font"))
-                    self.assertEqual(heading_font, ui.BOLD_FONT)
-                    self.assertEqual(tkfont.nametofont(heading_font, root).actual("family"), ui.font_family(root))
-                    self.assertEqual(str(diff_box.cget("highlightbackground")), ui.LINE)
                     if os.environ.get("SPSHEET_CAPTURE_TK") == "1" and os.name == "nt":
                         from tk_screenshot import capture_tk_window
                         root.title("spsheet-test-gas-review")

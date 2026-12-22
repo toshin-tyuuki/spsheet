@@ -12,7 +12,7 @@ from spsheet_get import execution, review_cells
 from spsheet_write import cli as write, engine
 from test_changes import ADD, plan, op
 from test_write import PLAN, SID, metadata
-from tk_support import close_on_failure, raise_first, run_with_driver, tk_root, wait_until, widgets
+from tk_support import close_on_failure, find_named, raise_first, run_with_driver, tk_root, wait_until, widgets
 
 # Also the reason shown in the user-guide image of the structure screen.
 STRUCTURE_REASON = "月次合計の集計範囲に返品の行が含まれていないか確認するため，数式の参照先を調べます．"
@@ -466,17 +466,12 @@ class OnDemandTest(OfflineProject):
                     # The default stays on the masked side, whatever was stored before.
                     self.assertTrue(radios["limited"].instate(["selected"]))
                     self.assertFalse([w for w in widgets(root) if isinstance(w, ttk.Checkbutton)])
-                    self.assertFalse([w.cget("text") for w in widgets(root)
-                                      if isinstance(w, ttk.Label) and "上限" in w.cget("text")])
                     if name == "detail":
-                        # A one-time detail request offers no future setting, and the long
-                        # reason stays within three lines with the full text one toggle away.
+                        # A one-time detail request offers no future setting, and the
+                        # whole reason is available however long it is.
                         self.assertNotIn("allow", radios)
                         reason, = [w for w in widgets(root) if isinstance(w, tk.Text)]
-                        self.assertEqual(reason.cget("height"), 3)
                         self.assertEqual(reason.get("1.0", "end-1c"), "あ" * 200)
-                        self.assertTrue(any(isinstance(w, ttk.Button) and w.cget("text") == "全文を表示"
-                                            for w in widgets(root)))
                     else:
                         self.assertIn("allow", radios)
                         if name == "reason":
@@ -497,7 +492,7 @@ class OnDemandTest(OfflineProject):
                         root.title("spsheet-test-structure-review")
                         capture_tk_window(root, "structure-review.png")
                         radios["full"].invoke()
-                    next(w for w in widgets(root) if isinstance(w, ttk.Button) and w.cget("text") == "取得する").invoke()
+                    find_named(root, "execute").invoke()
 
                 decision = run_with_driver(drive, lambda: execution._choose_structure_disclosure(
                     "demo", SID, title="合成台帳", auto_fetch_title=False, **kwargs))

@@ -744,6 +744,9 @@ def review(change, on_export, on_failure=None):
     body.pack(fill="both", expand=True)
     choices = ui.ScrollableFrame(body)
     choices.canvas.configure(width=280)
+    # ttk.Checkbutton takes no wraplength of its own; its style does. A file name must stay readable.
+    choices.canvas.bind("<Configure>", lambda event: ttk.Style(root).configure(
+        "Wrap.TCheckbutton", wraplength=max(120, event.width - 36)), add="+")
     body.add(choices, weight=0)
     pane = ttk.Frame(body)
     details_frame = ttk.Frame(pane)
@@ -806,6 +809,7 @@ def review(change, on_export, on_failure=None):
         tag = "却下済み" if blocked else "適用不可" if edit.problem else "新規" if edit.added else ""
         label_text = f"変更 {edit.number}　{edit.file}" + (f"（{tag}）" if tag else "")
         box = ttk.Checkbutton(choices.inner, variable=selected[edit.number], text=label_text,
+                              style="Wrap.TCheckbutton",
                               state="disabled" if blocked else "normal",
                               command=lambda e=edit: show_edit(e))
         box.pack(anchor="w", fill="x", pady=2)

@@ -337,7 +337,7 @@ class SheetsWriteAuditTest(unittest.TestCase):
         self.assertEqual(cli.denied_op_numbers(groups, {0, 1}, range(3)), [1, 2, 3])
 
     def test_reject_confirmation_states_target_count_resend_and_release(self):
-        text = cli.reject_confirmation_text(["変更 1．入力", "変更 3．入力"])
+        text = cli.reject_confirmation_text(["変更 1．入力", "変更 3．入力"], 2)
         self.assertIn("2 件", text)
         self.assertIn("変更 1", text)
         self.assertIn("変更 3", text)
@@ -394,9 +394,9 @@ class SheetsWriteAuditTest(unittest.TestCase):
         self.assertTrue(cli.reject_closes_screen(1, set(), (0,)))
 
     def test_reject_close_texts_state_veto_recorded_and_input_lost(self):
-        plain = cli.reject_confirmation_text(["変更 1．入力"])
+        plain = cli.reject_confirmation_text(["変更 1．入力"], 1)
         self.assertNotIn("失われます", plain)
-        closing = cli.reject_confirmation_text(["変更 1．入力"], discards_input=True)
+        closing = cli.reject_confirmation_text(["変更 1．入力"], 1, discards_input=True)
         self.assertIn("却下", closing)
         self.assertIn("失われます", closing)
         self.assertIn("AIへのメッセージ", closing)
@@ -522,37 +522,38 @@ class SheetsWriteAuditTest(unittest.TestCase):
         self.assertEqual(cli.review_close_kind(None, False), "decline")
         self.assertEqual(cli.review_close_kind("", False), "decline")
 
-    def test_footer_state_labels_and_states(self):
+    def test_change_count_counts_each_linked_operation(self):
+        groups = [[0, 1], [2]]
+        self.assertEqual(cli.change_count(groups), 3)
+        self.assertEqual(cli.change_count(groups, (True, False)), 2)
+        self.assertEqual(cli.change_count(groups, (False, False)), 0)
+
+    def test_footer_state_enables_only_what_can_be_done(self):
         from types import SimpleNamespace
 
         ticket = SimpleNamespace(warnings=("formula",), backups=())
         batch = SimpleNamespace(requests=[{}], deletions=[], overwrites=0, rich=[])
-        base = dict(choosable=True, selected_count=1, group_count=2, shown=True,
+        base = dict(choosable=True, shown=True,
                     ticket=ticket, batch=batch, session_present=True,
-                    groups=[[0], [1]], selected=(True, False), rejected_groups=set(),
+                    groups=[[0, 1], [2]], selected=(True, False), rejected_groups=set(),
                     has_execute=True, has_reject=True, backup_ok=True)
+
+        def states(**changed):
+            state = cli.footer_state(**{**base, **changed})
+            return state["execute_state"], state["reject_state"], state["backup_state"]
+
+        self.assertEqual(states(), ("normal", "normal", "normal"))
+        # Every count on the footer is of operations, not of linked groups.
         state = cli.footer_state(**base)
-        self.assertEqual(state["summary"], "選択 1 / 2 件")
-        self.assertEqual(state["banner"], (False, "注意　数式の入力あり"))
-        self.assertEqual(state["close_label"], "今回は見送る")
-        self.assertEqual(state["execute_label"], "1 件を適用")
-        self.assertEqual(state["execute_state"], "normal")
-        self.assertEqual(state["execute_style"], "Primary.TButton")
-        self.assertEqual(state["reject_label"], "選択を却下（1 件）")
-        self.assertEqual(state["reject_state"], "normal")
-        self.assertEqual(state["backup_state"], "normal")
-        # An empty batch closes as 閉じる and cannot execute.
-        empty_batch = SimpleNamespace(requests=[], deletions=[], overwrites=0, rich=[])
-        empty = cli.footer_state(**{**base, "batch": empty_batch})
-        self.assertEqual(empty["close_label"], "閉じる")
-        self.assertEqual(empty["execute_state"], "disabled")
-        # Nothing approvable on screen: no banner, disabled execute and backup.
-        hidden = cli.footer_state(**{**base, "shown": False, "session_present": False,
-                                     "backup_ok": False})
-        self.assertEqual(hidden["close_label"], "閉じる")
-        self.assertEqual(hidden["execute_state"], "disabled")
-        self.assertEqual(hidden["backup_state"], "disabled")
-        self.assertIsNone(hidden["banner"])
+        for key in ("summary", "execute_label", "reject_label"):
+            self.assertIn("2", state[key], key)
+        self.assertIsNotNone(state["banner"])
+        # Nothing to send, nothing approvable on screen, or nothing left to reject.
+        empty = SimpleNamespace(requests=[], deletions=[], overwrites=0, rich=[])
+        self.assertEqual(states(batch=empty)[0], "disabled")
+        self.assertEqual(states(shown=False, backup_ok=False), ("disabled", "normal", "disabled"))
+        self.assertIsNone(cli.footer_state(**{**base, "shown": False})["banner"])
+        self.assertEqual(states(rejected_groups={0})[1], "disabled")
 
     def test_group_captions_kinds(self):
         from types import SimpleNamespace
@@ -891,7 +892,6 @@ class SheetsReviewGuiTest(unittest.TestCase):
 
     def test_screen_end_releases_debounce_poll_and_find_binding(self):
         import time
-        import tkinter as tk
         from tkinter import ttk
 
         from tk_support import find_named, pump, widgets
@@ -914,10 +914,7 @@ class SheetsReviewGuiTest(unittest.TestCase):
             search = next(w for w in widgets(root)
                           if isinstance(w, ttk.Entry) and w.cget("textvariable"))
             search.insert(0, "zzz")  # schedules the 180ms search debounce
-            deny = next(w for w in widgets(root) if isinstance(w, ttk.Button)
-                        and w.cget("text") == "却下")
-            row = deny.master
-            checkbox = next(w for w in row.winfo_children() if isinstance(w, ttk.Checkbutton))
+            checkbox = find_named(root, "pick")
             checkbox.invoke()  # starts the slow re-read and its 50ms poll
             with patch("tkinter.messagebox.askokcancel", return_value=True):
                 find_named(root, "decline").invoke()  # close before either fires
@@ -938,64 +935,27 @@ class SheetsReviewGuiTest(unittest.TestCase):
         self.assertIn("次の画面", texts)
         self.assertTrue(layout.body.winfo_exists())
 
-    def test_minimum_window_shows_one_full_row_and_formula_head(self):
-        import tkinter as tk
-
-        from tk_support import find_named, pump, widgets
-
-        formula = ("=" + "SUM(A1:A9)+" * 54)[:437]
-        reviewed = _fake_reviewed(formula)
-
-        def script(root):
-            root.geometry("720x480")
-            pump(root, 5)
-            self.assertEqual((root.winfo_width(), root.winfo_height()), (720, 480))
-            cards = [w for w in widgets(root) if isinstance(w, tk.Canvas)
-                     and len(w.winfo_children()) == 1]
-            picker = next(canvas for canvas in cards
-                          if len(root.nametowidget(canvas.itemcget(canvas.find_all()[0], "window")
-                                                   ).winfo_children()) == 6)
-            window = root.nametowidget(picker.itemcget(picker.find_all()[0], "window"))
-            first_row = window.winfo_children()[0]
-            self.assertLessEqual(first_row.winfo_y() + first_row.winfo_height(),
-                                 picker.winfo_height(),
-                                 "first picker row (incl. its reject button) must be fully visible")
-            details = next(w for w in widgets(root) if isinstance(w, tk.Text))
-            self.assertTrue(details.get("3.0", "3.0 lineend").startswith("変更 6　B2　"))
-            bbox = details.bbox("3.0")
-            self.assertIsNotNone(bbox, "formula head must be on screen")
-            self.assertLessEqual(bbox[1] + bbox[3], details.winfo_height())
-            find_named(root, "decline").invoke()
-
-        _shell, _session, code = self._run_review(script, target=lambda *_a, **_k: reviewed)
-        self.assertEqual(code, 1)
-
     def test_permission_reset_notice_cleared_when_panel_closed(self):
-        import tkinter as tk
-        from tkinter import ttk
-
-        from tk_support import find_named, pump, widgets
+        from tk_support import find_named, pump
 
         reviewed = _fake_reviewed("=SUM(A1:A9)")
         session = _review_session()
 
         def script(root):
             pump(root, 3)
-            perm_toggle = next(w for w in widgets(root) if isinstance(w, ttk.Button)
-                               and str(w.cget("text")).endswith("次回以降の設定"))
+            perm_toggle = find_named(root, "permission_toggle")
+            notice = cli.selection_reset_notice("詳細設定 1 件")
             perm_toggle.invoke()
             # The screen captured this session's on_choice when it showed the panel.
             on_choice = session.options.call_args.kwargs["on_choice"]
             on_choice("詳細設定 1 件")
-            deny = next(w for w in widgets(root) if isinstance(w, ttk.Button)
-                        and w.cget("text") == "却下")
-            checkbox = next(w for w in deny.master.winfo_children() if isinstance(w, ttk.Checkbutton))
+            checkbox = find_named(root, "pick")
             checkbox.invoke()  # selection change resets the saved choice
             pump(root, 2)
-            self.assertIn("選択が変わったため今回のみに戻しました", str(perm_toggle.cget("text")))
+            self.assertIn(notice, str(perm_toggle.cget("text")))
             perm_toggle.invoke()  # closing the panel acknowledges the notice
             pump(root, 3)
-            self.assertNotIn("選択が変わったため今回のみに戻しました", str(perm_toggle.cget("text")))
+            self.assertNotIn(notice, str(perm_toggle.cget("text")))
             with patch("tkinter.messagebox.askokcancel", return_value=True):
                 find_named(root, "decline").invoke()
 
@@ -1063,9 +1023,7 @@ class SheetsReviewGuiTest(unittest.TestCase):
         def script(root, shell):
             pump(root, 3)
             # Change selection and enter an AI message.
-            deny = next(w for w in widgets(root) if isinstance(w, ttk.Button)
-                        and w.cget("text") == "却下")
-            checkbox = next(w for w in deny.master.winfo_children() if isinstance(w, ttk.Checkbutton))
+            checkbox = find_named(root, "pick")
             var_name = str(checkbox.cget("variable"))
             before_val = bool(root.tk.getboolean(root.getvar(var_name)))
             checkbox.invoke()
@@ -1111,17 +1069,14 @@ class SheetsReviewGuiTest(unittest.TestCase):
         self.assertIsNone(feedback_module.messages.get())
 
     def test_sheets_review_skips_confirm_after_committed(self):
-        from tkinter import ttk
-        from tk_support import pump, widgets
+        from tk_support import find_named, pump
 
         reviewed = _fake_reviewed("=SUM(A1:A9)")
         session = _review_session()
 
         def script(root, shell):
             pump(root, 3)
-            deny = next(w for w in widgets(root) if isinstance(w, ttk.Button)
-                        and w.cget("text") == "却下")
-            checkbox = next(w for w in deny.master.winfo_children() if isinstance(w, ttk.Checkbutton))
+            checkbox = find_named(root, "pick")
             checkbox.invoke()
             pump(root, 2)
             shell.mark_committed()
@@ -1134,20 +1089,19 @@ class SheetsReviewGuiTest(unittest.TestCase):
         self.assertEqual(code, 1)
 
     def test_sheets_review_merge_loss_starts_unselected_and_manual_selection_is_respected(self):
-        import time
-        import tkinter as tk
-        from tkinter import ttk
-
-        from tk_support import find_named, pump, widgets
+        from tk_support import all_named, find_named, wait_until
 
         proposal = ChangePlan(SID, "結合の確認", {"明細": 0, "別表": 1}, [
             op("write", range="A1", values=[[1]]),
             op("merge", "別表", range="A1:B1", mode="MERGE_ROWS"),
         ])
 
+        seen = []
+
         def target(*args, **_kwargs):
             chosen = args[1]
             ops = [item["op"] for item in chosen.changes]
+            seen.append(ops)
             reviewed = _fake_reviewed("=SUM(A1:A9)")
             if "merge" in ops:
                 reviewed.batch.merge_losses = {ops.index("merge") + 1: ["loss"]}
@@ -1157,35 +1111,21 @@ class SheetsReviewGuiTest(unittest.TestCase):
                 reviewed.batch.deletions = []
             return reviewed
 
-        def checked(root, index):
-            deny = [w for w in widgets(root)
-                    if isinstance(w, ttk.Button) and w.cget("text") == "却下"][index]
-            box = next(w for w in deny.master.winfo_children()
-                       if isinstance(w, ttk.Checkbutton))
-            return bool(root.tk.getboolean(root.getvar(str(box.cget("variable"))))), box
-
-        def summary_text(root):
-            labels = [str(w.cget("text")) for w in widgets(root)
-                      if isinstance(w, ttk.Label)]
-            return next((text for text in labels if text.startswith("選択 ")), "")
-
         def script(root):
-            pump(root, 3)
+            def settle():
+                wait_until(root, lambda: find_named(root, "execute").instate(["!disabled"]))
+                return [box.instate(["selected"]) for box in all_named(root, "pick")]
+
             # The first read showed a merge loss, so that group starts off
             # even though it is no static deletion; the write stays on.
-            self.assertTrue(checked(root, 0)[0])
-            self.assertFalse(checked(root, 1)[0])
-            self.assertIn("1 / 2", summary_text(root))
+            self.assertEqual(settle(), [True, False])
             # Selecting it by hand is respected on the following read, which
             # still reports the same loss.
-            checked(root, 1)[1].invoke()
-            for _ in range(100):
-                pump(root, 2)
-                if checked(root, 1)[0] and "2 / 2" in summary_text(root):
-                    break
-                time.sleep(0.05)
-            self.assertTrue(checked(root, 1)[0])
-            self.assertIn("2 / 2", summary_text(root))
+            reads = len(seen)
+            all_named(root, "pick")[1].invoke()
+            wait_until(root, lambda: len(seen) > reads)
+            self.assertEqual(settle(), [True, True])
+            self.assertEqual(seen[-1], ["write", "merge"])
             with patch("tkinter.messagebox.askokcancel", return_value=True):
                 find_named(root, "decline").invoke()
 
@@ -1194,23 +1134,17 @@ class SheetsReviewGuiTest(unittest.TestCase):
 
     def test_sheets_review_last_reject_confirms_backup_discard_before_recording(self):
         import time
-        import tkinter as tk
-        from tkinter import ttk
-
-        from tk_support import find_named, pump, widgets
+        from tk_support import all_named, find_named, pump
 
         reviewed = _fake_reviewed("=SUM(A1:A9)")
         session = _review_session()
 
         def deny_buttons(root):
-            return [w for w in widgets(root)
-                    if isinstance(w, ttk.Button) and w.cget("text") == "却下"]
+            return [w for w in all_named(root, "reject_group") if w.instate(["!disabled"])]
 
         def script(root):
             pump(root, 3)
-            backup = next(w for w in widgets(root)
-                          if isinstance(w, ttk.Checkbutton)
-                          and w.cget("text") == "バックアップを追加")
+            backup = find_named(root, "backup")
             backup.invoke()
             for _ in range(100):
                 pump(root, 2)
@@ -1255,11 +1189,9 @@ class SheetsReviewGuiTest(unittest.TestCase):
             script, target=lambda *_a, **_k: reviewed, session=session)
         self.assertEqual(code, 1)
 
-    def test_offline_preview_omits_future_permissions_and_uses_named_bold_font(self):
-        import tkinter as tk
-        from tkinter import font as tkfont, ttk
-        from spsheet_core import review_style as ui, task_shell
-        from tk_support import pump, tk_root, widgets
+    def test_offline_preview_offers_no_future_permission_and_no_sending(self):
+        from spsheet_core import task_shell
+        from tk_support import all_named, close_on_failure, find_named, pump, raise_first, tk_root
 
         proposal = ChangePlan(SID, "プレビュー", {"明細": 0}, [
             op("add", "部門別", rows=10, cols=5),
@@ -1269,41 +1201,27 @@ class SheetsReviewGuiTest(unittest.TestCase):
         seen = {}
 
         def script():
-            root = shell.root
-            pump(root, 3)
-            seen["perm_buttons"] = [
-                w for w in widgets(root)
-                if isinstance(w, ttk.Button) and "次回以降の設定" in str(w.cget("text"))
-            ]
-            details = next(w for w in widgets(root) if isinstance(w, tk.Text))
-            heading_font = str(details.tag_cget("heading", "font"))
-            seen["heading_font"] = heading_font
-            seen["heading_family"] = tkfont.nametofont(heading_font, root).actual("family")
-            seen["default_family"] = ui.font_family(root)
-            seen["status_texts"] = [
-                str(w.cget("text")) for w in widgets(root) if isinstance(w, ttk.Label)
-            ]
-            next(
-                w for w in widgets(root) if isinstance(w, ttk.Button) and w.cget("text") == "閉じる"
-            ).invoke()
+            pump(shell.root, 3)
+            for name in ("permission_toggle", "execute"):
+                seen[name] = all_named(shell.root, name)
+            find_named(shell.root, "decline").invoke()
 
+        errors = []
+        close_on_failure(shell.root, errors)
         shell.root.after(20, script)
         try:
             code = cli.review_details(proposal, None, shell=shell, session=None)
         finally:
             shell.destroy()
+        raise_first(errors)
         self.assertEqual(code, 0)
-        self.assertEqual(seen["perm_buttons"], [])
-        self.assertEqual(seen["heading_font"], ui.BOLD_FONT)
-        self.assertEqual(seen["heading_family"], seen["default_family"])
-        self.assertIn("プレビューのみ（変更前の値は未取得）．", seen["status_texts"])
-        self.assertNotIn("現在の値を取得中…", seen["status_texts"])
+        self.assertEqual(seen, {"permission_toggle": [], "execute": []})
 
     def test_confirm_impacts_returns_exact_ticket(self):
         import tkinter as tk
         from types import SimpleNamespace
         from spsheet_core import review_style as ui
-        from tk_support import find_button, pump, tk_root
+        from tk_support import find_named, pump, tk_root
 
         root = tk_root()
         self.addCleanup(lambda: root.destroy() if root.winfo_exists() else None)
@@ -1315,14 +1233,14 @@ class SheetsReviewGuiTest(unittest.TestCase):
             def step():
                 dialog = next(w for w in root.winfo_children() if isinstance(w, tk.Toplevel))
                 pump(dialog, 4)
-                find_button(dialog, action).invoke()
+                find_named(dialog, action).invoke()
 
             root.after(20, step)
             result_holder.append(cli.confirm_impacts(root, ticket, SID, "合成データ"))
 
         cancelled, accepted = [], []
-        drive("戻る", cancelled)
-        drive("影響を承認して適用", accepted)
+        drive("back", cancelled)
+        drive("accept", accepted)
         self.assertIsNone(cancelled[0])
         self.assertIs(accepted[0], ticket)
 

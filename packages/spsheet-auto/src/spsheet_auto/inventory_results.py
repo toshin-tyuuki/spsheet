@@ -396,6 +396,39 @@ def _known_nodes(data):
     return known
 
 
+def _cycle_groups(directed):
+    """各ノードに，辺の向きに沿って互いに行き来できる集まりの番号を付ける（Kosaraju法）．"""
+    order, seen = [], set()
+    for start in directed:
+        if start in seen:
+            continue
+        seen.add(start)
+        stack = [(start, iter(directed[start]))]
+        while stack:
+            node, following = stack[-1]
+            for nxt in following:
+                if nxt not in seen:
+                    seen.add(nxt)
+                    stack.append((nxt, iter(directed.get(nxt, ()))))
+                    break
+            else:
+                order.append(node)
+                stack.pop()
+    reverse = {}
+    for source, dests in directed.items():
+        for dest in dests:
+            reverse.setdefault(dest, []).append(source)
+    group = {}
+    for number, start in enumerate(reversed(order)):
+        pending = [start]
+        while pending:
+            node = pending.pop()
+            if node not in group:
+                group[node] = number
+                pending += reverse.get(node, ())
+    return group
+
+
 def trace_result(data, target_id, *, max_depth=None):
     """IDを起点に，辺の方向を保持したまま両方向へ幅優先で追跡する．
 
@@ -440,7 +473,7 @@ def trace_result(data, target_id, *, max_depth=None):
         adjacency.setdefault(source, []).append((index, entry, dest, "downstream"))
         adjacency.setdefault(dest, []).append((index, entry, source, "upstream"))
         if _is_resolved(entry):
-            directed.setdefault(source, []).append((index, dest))
+            directed.setdefault(source, []).append(dest)
 
     def edge_key(item):
         index, entry, other, direction = item
@@ -456,7 +489,9 @@ def trace_result(data, target_id, *, max_depth=None):
         root_nodes.add(known[target])
     roots = sorted(root_nodes, key=lambda node: (node[0] or "", node[1]))
 
-    def has_directed_return(entry, index):
+    groups = _cycle_groups(directed)
+
+    def has_directed_return(entry):
         """辺の向きに沿って先から元へ戻れる場合だけ，真の循環とする．"""
         if not _is_resolved(entry):
             return False
@@ -464,18 +499,7 @@ def trace_result(data, target_id, *, max_depth=None):
         if source == dest:
             # 同一ブック内の別タブへの参照は，ブック単位の循環ではない．
             return not _is_same_book_tab_reference(entry)
-        pending, seen = [dest], {dest}
-        while pending:
-            current = pending.pop()
-            for edge_index, nxt in directed.get(current, []):
-                if edge_index == index:
-                    continue
-                if nxt == source:
-                    return True
-                if nxt not in seen:
-                    seen.add(nxt)
-                    pending.append(nxt)
-        return False
+        return groups[source] == groups[dest]
 
     hops = []
     visited = set(roots)
@@ -504,7 +528,7 @@ def trace_result(data, target_id, *, max_depth=None):
                              "fromNode": _edge_nodes(entry)[0],
                              "toNode": _edge_nodes(entry)[1],
                              "node": other, "repeated": repeated,
-                             "cycle": repeated and has_directed_return(entry, index)})
+                             "cycle": repeated and has_directed_return(entry)})
                 if other not in visited:
                     visited.add(other)
                     depth_of[other] = depth

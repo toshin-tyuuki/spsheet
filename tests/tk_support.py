@@ -71,20 +71,15 @@ class ImmediateWorker:
             done(result, None)
 
 
-def find_button(parent, text):
-    from tkinter import ttk
-
-    for widget in widgets(parent):
-        if isinstance(widget, ttk.Button) and widget.cget("text") == text:
-            return widget
-    raise LookupError(text)
-
-
 def find_named(parent, name):
     for widget in widgets(parent):
         if widget.winfo_name() == name:
             return widget
     raise LookupError(name)
+
+
+def all_named(parent, name):
+    return [widget for widget in widgets(parent) if widget.winfo_name() == name]
 
 
 def select_tab(notebook, name):

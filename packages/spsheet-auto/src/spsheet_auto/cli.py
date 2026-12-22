@@ -66,13 +66,13 @@ def dashboard(store, *, auto_fetch=True):
     footer.pack(side="bottom", fill="x", pady=(6, 0))
     ui.divider(outer, side="bottom", pady=(4, 0))
 
-    pause_button = ttk.Button(footer, text="自動実行を一時停止")
+    pause_button = ttk.Button(footer, name="pause_toggle", text="自動実行を一時停止")
     pause_button.pack(side="left")
     refresh_button = ttk.Button(footer, text="最新の状態に更新")
     refresh_button.pack(side="left", padx=(6, 0))
     footer_status = tk.StringVar(root, value=FOOTER_DEFAULT)
-    ttk.Label(footer, textvariable=footer_status, style="Hint.TLabel").pack(side="left", padx=12)
-    close_button = ttk.Button(footer, text="閉じる")
+    ttk.Label(footer, name="dashboard_status", textvariable=footer_status, style="Hint.TLabel").pack(side="left", padx=12)
+    close_button = ttk.Button(footer, name="dashboard_close", text="閉じる")
     close_button.pack(side="right")
 
     # Top header & global pause banner
@@ -81,7 +81,7 @@ def dashboard(store, *, auto_fetch=True):
     top = ttk.Frame(outer)
     top.pack(fill="x", pady=(0, 6))
     ttk.Label(top, text="許可の管理", style="Title.TLabel").pack(side="left")
-    env_check_button = ttk.Button(top, text="動作環境を確認")
+    env_check_button = ttk.Button(top, name="env_check", text="動作環境を確認")
     env_check_button.pack(side="right")
     ui.tooltip(
         env_check_button,
@@ -235,7 +235,7 @@ def dashboard(store, *, auto_fetch=True):
     add_var = tk.StringVar(root)
     add_entry = ttk.Entry(add_bar, name="add_entry", textvariable=add_var)
     add_entry.pack(side="left", fill="x", expand=True, padx=(8, 6))
-    add_button = ttk.Button(add_bar, text="追加して開く")
+    add_button = ttk.Button(add_bar, name="add_book", text="追加して開く")
     add_button.pack(side="left")
     add_tip = "スプレッドシートのURL（/spreadsheets/d/…）またはIDを貼り付けてEnterか「追加して開く」を押します．"
     ui.tooltip(add_entry, add_tip)
@@ -254,8 +254,8 @@ def dashboard(store, *, auto_fetch=True):
 
     book_table = ui.treeview(left, (
         ("target", "ファイル名 / ID", 150, True),
-        ("structure", "構造の取得", 118, False),
-        ("grants", "許可・禁止の数", 120, False),
+        ("structure", "構造の取得", 96, False),
+        ("grants", "許可・禁止の数", 108, False),
     ), height=2, minwidth=44, name="book_table", wrap=True)
 
     # Right pane: inline permission editor for the selected spreadsheet
@@ -267,7 +267,7 @@ def dashboard(store, *, auto_fetch=True):
     meta_label.pack(fill="x")
     meta_actions = ttk.Frame(meta_bar)
     meta_actions.pack(fill="x", pady=(4, 0))
-    fetch_meta_button = ttk.Button(meta_actions, text="名前・タブを再取得", state="disabled")
+    fetch_meta_button = ttk.Button(meta_actions, name="refetch_book", text="名前・タブを再取得", state="disabled")
     fetch_meta_button.pack(side="right")
 
     def copy_book_of_editor():
@@ -283,7 +283,7 @@ def dashboard(store, *, auto_fetch=True):
     veto_from_files.pack(side="right", padx=(0, 6))
     ui.tooltip(veto_from_files, "却下した取得や変更案を確認・解除します．")
     ui.tooltip(fetch_meta_button, "Googleからファイル名とタブ一覧を読み込み直します（セル値は取得しません）．")
-    ttk.Button(meta_actions, text="ブラウザで開く", command=open_book_of_editor).pack(side="right", padx=(0, 6))
+    ttk.Button(meta_actions, text="シートを開く", command=open_book_of_editor).pack(side="right", padx=(0, 6))
     ttk.Button(meta_actions, text="IDをコピー", command=copy_book_of_editor).pack(side="right", padx=(0, 6))
 
     editor_host = ttk.Frame(right)
@@ -365,27 +365,27 @@ def dashboard(store, *, auto_fetch=True):
     hist_recovery.pack(fill="x", pady=(6, 0))
     history_more = ttk.Button(hist_bar, text="さらに読み込む")
     history_more.pack(side="right", padx=(6, 0))
-    copy_diagnostic = ttk.Button(hist_bar, text="診断情報をコピー")
+    copy_diagnostic = ttk.Button(hist_bar, name="copy_diagnostic", text="診断情報をコピー")
     copy_diagnostic.pack(side="right", padx=(6, 0))
     ui.tooltip(
         copy_diagnostic,
         "spsheetの版，OS，結論，開発者向けの記録コードをコピーします．"
         "履歴と照合するための番号を含みます．シートID・本文・ローカルパスは含めません．",
     )
-    attempt_details = ttk.Button(hist_refs, text="依頼の詳細", state="disabled")
+    attempt_details = ttk.Button(hist_refs, name="attempt_details", text="依頼の詳細", state="disabled")
     attempt_details.pack(side="left")
-    open_from_hist = ttk.Button(hist_refs, text="選択したファイルの権限を開く", state="disabled")
+    open_from_hist = ttk.Button(hist_refs, name="open_history_book", text="選択したファイルの権限を開く", state="disabled")
     open_from_hist.pack(side="left", padx=(6, 0))
-    open_sheet = ttk.Button(hist_refs, text="シートを開く", state="disabled")
+    open_sheet = ttk.Button(hist_refs, name="open_history_sheet", text="シートを開く", state="disabled")
     open_sheet.pack(side="left", padx=(6, 0))
     ui.tooltip(open_sheet, "対象のシートをブラウザで開きます（独立型スクリプトでは使えません）．")
     copy_reference = ttk.Button(hist_refs, name="copy_reference_button", text="番号をコピー", state="disabled")
     copy_reference.pack(side="right")
-    copy_book_id = ttk.Button(hist_refs, text="IDをコピー", state="disabled")
+    copy_book_id = ttk.Button(hist_refs, name="copy_history_book_id", text="IDをコピー", state="disabled")
     copy_book_id.pack(side="right", padx=(0, 6))
     ui.tooltip(copy_book_id, "スプレッドシートIDをコピーします．")
     ttk.Label(hist_recovery, text="復旧・照合", style="Hint.TLabel").pack(side="left", padx=(0, 8))
-    review_again = ttk.Button(hist_recovery, text="変更案を人が再確認", state="disabled")
+    review_again = ttk.Button(hist_recovery, name="review_again", text="変更案を人が再確認", state="disabled")
     review_again.pack(side="left")
     ui.tooltip(review_again, "未送信の変更案を確認画面で開き直します．適用済みや結果不明の行では使えません．")
     compare_result = ttk.Button(hist_recovery, text="現在値と提案を照合", state="disabled")
@@ -396,13 +396,13 @@ def dashboard(store, *, auto_fetch=True):
         "未反映に見えても，Google側で処理中の要求がまだ反映されていないだけのことがあります．\n"
         "「適用されていなかった」と記録する前に，送信から十分な時間がたっているか確認してください．",
     )
-    restore_veto = ttk.Button(hist_recovery, text="却下を解除", state="disabled")
+    restore_veto = ttk.Button(hist_recovery, name="restore_veto", text="却下を解除", state="disabled")
     restore_veto.pack(side="left", padx=(6, 0))
     ui.tooltip(restore_veto, "選んだファイルの却下記録を確認・解除します．解除しても送信や出力は行いません．")
-    undo_start = ttk.Button(hist_recovery, text="変更を取り消す", state="disabled")
+    undo_start = ttk.Button(hist_recovery, name="undo_start", text="変更を取り消す", state="disabled")
     undo_start.pack(side="left", padx=(6, 0))
     ui.tooltip(undo_start, "選択した適用を取り消す案を作成し，確認画面を表示します．自動では適用されません．")
-    undo_delete = ttk.Button(hist_recovery, text="取り消し記録を削除", state="disabled")
+    undo_delete = ttk.Button(hist_recovery, name="undo_delete", text="取り消し記録を削除", state="disabled")
     undo_delete.pack(side="left", padx=(6, 0))
     ui.tooltip(undo_delete, "選択した依頼の取り消し記録だけを削除します．シートの内容は変わりません．")
 
@@ -515,9 +515,9 @@ def dashboard(store, *, auto_fetch=True):
         _buttons_row, buttons = ui.button_row(body, (
             {"key": "back", "text": "編集に戻る", "command": lambda: choose("continue"), "style": "TButton",
              "pack": {"side": "left", "padx": (0, 0)}},
-            {"text": "保存", "command": lambda: choose("save"), "style": "Primary.TButton",
+            {"key": "save", "text": "保存", "command": lambda: choose("save"), "style": "Primary.TButton",
              "pack": {"side": "right", "padx": (6, 0)}},
-            {"text": "変更を破棄", "command": lambda: choose("discard"), "style": "TButton",
+            {"key": "discard", "text": "変更を破棄", "command": lambda: choose("discard"), "style": "TButton",
              "pack": {"side": "right", "padx": (6, 0)}},
         ), side="bottom", fill="x", pady=(14, 0))
         dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
@@ -1152,7 +1152,8 @@ def dashboard(store, *, auto_fetch=True):
         body.pack(fill="both", expand=True)
         ui.button_row(body, (
             {"text": "閉じる", "command": dialog.destroy, "pack": {"side": "right"}},
-            {"text": "選択した却下を解除", "command": lambda: restore(), "pack": {"side": "right", "padx": (0, 6)}},
+            {"key": "restore", "text": "選択した却下を解除", "command": lambda: restore(),
+             "pack": {"side": "right", "padx": (0, 6)}},
         ), side="bottom", fill="x", pady=(10, 0))
         ui.divider(body, side="bottom", pady=(10, 0))
         hint_label = ttk.Label(
@@ -1295,7 +1296,7 @@ def dashboard(store, *, auto_fetch=True):
         toggle_button.pack(side="left")
         ui.tooltip(toggle_button, "内部コード，依頼番号，履歴ID，提案参照，共有記録のハッシュを表示します．")
 
-        close_btn = ttk.Button(footer_bar, text="閉じる", command=dialog.destroy)
+        close_btn = ttk.Button(footer_bar, name="detail_close", text="閉じる", command=dialog.destroy)
         close_btn.pack(side="right")
         dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
         ui.activate_modal(dialog, on_escape=lambda _e: dialog.destroy(), guard_modal_child=True, focus=close_btn)

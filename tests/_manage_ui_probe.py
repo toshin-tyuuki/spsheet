@@ -10,7 +10,7 @@ from spsheet_core import access, projects
 from spsheet_write.engine import Store as WriteStore
 from spsheet_core.permissions import PermissionEditor, edit_scopes_dialog, permissions as permissions_dialog
 from tk_screenshot import capture_tk_window
-from tk_support import find_button, find_named, run_with_driver, select_tab, widgets
+from tk_support import find_named, run_with_driver, select_tab, widgets
 
 WINDOWS = {"spsheet  |  許可の管理": "spsheet-test-permissions-dashboard",
            "未保存の変更": "spsheet-test-permissions-dirty",
@@ -68,7 +68,7 @@ def probe():
 
             def continue_dialog(dialog):
                 capture_tk_window(dialog, "synthetic-permissions-dirty-refresh.png")
-                find_button(dialog, "編集に戻る").invoke()
+                find_named(dialog, "back").invoke()
 
             root.after(100, on_dialog, continue_dialog)
             root.event_generate("<F5>")
@@ -80,7 +80,7 @@ def probe():
             tree = find_named(root, "book_table")
 
             def save_dialog(dialog):
-                find_button(dialog, "保存").invoke()
+                find_named(dialog, "save").invoke()
 
             root.after(100, on_dialog, save_dialog)
             tree.selection_set(second)
@@ -137,8 +137,8 @@ def probe():
             select_tab(notebook, "tab_history")
             history.selection_set(history.get_children()[0])
             root.update()
-            for label in ("診断情報をコピー", "IDをコピー", "シートを開く"):
-                action = find_button(root, label)
+            for label in ("copy_diagnostic", "copy_history_book_id", "open_history_sheet"):
+                action = find_named(root, label)
                 if action.instate(["disabled"]):
                     raise AssertionError(f"history action should be enabled for synthetic row: {label}")
 
@@ -154,7 +154,7 @@ def probe():
                 find_named(detail, "detail_toggle").invoke()
                 detail.update()
                 capture_tk_window(detail, "synthetic-attempt-detail-open.png")
-                find_button(detail, "閉じる").invoke()
+                find_named(detail, "detail_close").invoke()
                 root.after(100, open_modal_dialogs)
 
             def open_modal_dialogs():
@@ -169,7 +169,7 @@ def probe():
                         root.after(100, capture_perm, tries - 1)
                         return
                     capture_tk_window(dlg, "synthetic-permissions-dialog.png")
-                    find_button(dlg, "キャンセル").invoke()
+                    find_named(dlg, "permissions_cancel").invoke()
 
                 root.after(100, capture_perm)
                 permissions_dialog(root, book, {}, store=store, cached_tabs=tabs, auto_load_scopes=False)
@@ -190,7 +190,7 @@ def probe():
                     find_named(dlg, "scope_row").delete(0, "end")
                     find_named(dlg, "scope_col_start").delete(0, "end")
                     find_named(dlg, "scope_col_end").delete(0, "end")
-                    find_button(dlg, "キャンセル").invoke()
+                    find_named(dlg, "scope_cancel").invoke()
 
                 root.after(100, capture_scope)
                 edit_scopes_dialog(root, book, {(21, 1, 1, 3)}, set(), cached_tabs=tabs, auto_load=False)
@@ -202,13 +202,13 @@ def probe():
 
                 def discard_on_close(dialog):
                     capture_tk_window(dialog, "synthetic-permissions-dirty-close.png")
-                    find_button(dialog, "変更を破棄").invoke()
+                    find_named(dialog, "discard").invoke()
 
                 root.after(100, on_dialog, discard_on_close)
-                find_button(root, "閉じる").invoke()
+                find_named(root, "dashboard_close").invoke()
 
             root.after(100, capture_detail)
-            find_button(root, "依頼の詳細").invoke()
+            find_named(root, "attempt_details").invoke()
 
         root.after(500, dirty_refresh)
         return original_mainloop(root, *args, **kwargs)

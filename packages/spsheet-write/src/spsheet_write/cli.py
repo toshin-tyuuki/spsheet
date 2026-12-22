@@ -150,6 +150,11 @@ def execute_button_text(ticket, selected_count=None):
     return f"バックアップ {len(ticket.backups)} 枚と {apply}" if ticket and ticket.backups else apply
 
 
+def change_count(groups, selected=None):
+    """Operations in *groups*, or only in the selected ones: what 「変更 N」 numbers on screen."""
+    return sum(len(group) for i, group in enumerate(groups) if selected is None or selected[i])
+
+
 def reject_targets(groups, selected, rejected_groups, indices=None):
     """Groups one reject action applies to; empty means it must do nothing.
 
@@ -183,10 +188,10 @@ def reject_closes_screen(group_count, rejected_groups, targets):
     return len(set(rejected_groups) | set(targets)) >= group_count
 
 
-def reject_confirmation_text(captions, *, discards_input=False):
-    """What rejecting *captions* will do, shown before anything is recorded."""
+def reject_confirmation_text(captions, count, *, discards_input=False):
+    """What rejecting *captions* (*count* operations) will do, shown before anything is recorded."""
     listing = "\n".join(f"・{caption}" for caption in captions)
-    text = (f"次の変更 {len(captions)} 件を却下します．\n{listing}\n"
+    text = (f"次の変更 {count} 件を却下します．\n{listing}\n"
             "同じ変更案を再送しても適用されません．"
             "解除は管理画面「このファイルの却下」から行います．")
     if discards_input:
@@ -302,15 +307,16 @@ def review_close_kind(problem, batch_empty):
     return "decline"
 
 
-def footer_state(*, choosable, selected_count, group_count, shown, ticket, batch,
+def footer_state(*, choosable, shown, ticket, batch,
                  session_present, groups, selected, rejected_groups,
                  has_execute, has_reject, backup_ok):
     """Every label/state refresh() applies, decided from the screen state alone."""
     banner = warning_banner(ticket, batch) if shown and ticket and ticket.warnings else None
     no_change = batch is not None and not batch.requests
     targets = reject_targets(groups, selected, rejected_groups)
+    selected_count = change_count(groups, selected)
     return {
-        "summary": f"選択 {selected_count} / {group_count} 件" if choosable else None,
+        "summary": f"選択 {selected_count} / {change_count(groups)} 件" if choosable else None,
         "banner": banner,
         "backup_state": "normal" if backup_ok else "disabled",
         "close_label": "今回は見送る" if session_present and not no_change else "閉じる",
@@ -319,7 +325,7 @@ def footer_state(*, choosable, selected_count, group_count, shown, ticket, batch
                           else "Primary.TButton") if has_execute else None,
         "execute_state": ("normal" if shown and (batch is None or batch.requests)
                           else "disabled") if has_execute else None,
-        "reject_label": (f"選択を却下（{len(targets)} 件）" if targets
+        "reject_label": (f"選択を却下（{change_count([groups[i] for i in targets])} 件）" if targets
                          else "選択を却下") if has_reject else None,
         "reject_state": ("normal" if targets else "disabled") if has_reject else None,
     }
@@ -469,7 +475,7 @@ def picker_row(parent, var, *, danger, on_toggle, on_reject=None):
 
     row = ttk.Frame(parent)
     row.pack(anchor="w", fill="x", pady=1)
-    box = ttk.Checkbutton(row, variable=var, command=on_toggle,
+    box = ttk.Checkbutton(row, name="pick", variable=var, command=on_toggle,
                           style="Danger.TCheckbutton" if danger else "TCheckbutton")
     box.pack(side="left", anchor="nw")
     heading = ttk.Label(row, style="DangerStrong.TLabel" if danger else "TLabel")
@@ -478,7 +484,7 @@ def picker_row(parent, var, *, danger, on_toggle, on_reject=None):
                  None if b.instate(["disabled"]) else (v.set(not v.get()), on_toggle()))
     deny = None
     if on_reject is not None:
-        deny = ttk.Button(row, text="却下", command=on_reject)
+        deny = ttk.Button(row, name="reject_group", text="却下", command=on_reject)
         deny.pack(side="right")
     return box, heading, deny
 
@@ -711,7 +717,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         refresh_permission_caption()
 
     if session is not None:
-        perm_toggle = ttk.Button(toggle_row, text="＋ 次回以降の設定",
+        perm_toggle = ttk.Button(toggle_row, name="permission_toggle", text="＋ 次回以降の設定",
                                  command=toggle_permissions)
         perm_toggle.pack(side="left")
         ui.tooltip(perm_toggle, "適用成功後に保存します．選択を変えると「今回のみ」に戻ります．")
@@ -744,7 +750,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
     if http is not None and any(item["sheet"] in plan.tabs for item in plan.changes):
         # Display only: start_send checks the live rule again before sending.
         backup_banned = session is not None and session.store.mode(plan.spreadsheet_id, "create") == "禁止"
-        backup_box = ttk.Checkbutton(warn_anchor, text="バックアップを追加（禁止中）"
+        backup_box = ttk.Checkbutton(warn_anchor, name="backup", text="バックアップを追加（禁止中）"
                                      if backup_banned else "バックアップを追加",
                                      variable=backup, command=lambda: toggle_backup())
         backup_box.pack(anchor="w")
@@ -759,7 +765,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
                                         text=duplicate_append_text(duplicate_state, duplicate_created))
                 permit_info.pack(anchor="w")
                 ui.wrap_to(permit_info, warn_anchor, 24)
-            permit_box = ttk.Checkbutton(warn_anchor, text="同じ内容をもう一度追記する",
+            permit_box = ttk.Checkbutton(warn_anchor, name="append_permit", text="同じ内容をもう一度追記する",
                                          variable=permit_var, command=lambda: toggle_permit())
             permit_box.pack(anchor="w")
             ui.tooltip(permit_box, duplicate_append_tooltip(duplicate_state, duplicate_created))
@@ -988,8 +994,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         ticket = reviewed.ticket if reviewed else None
         shown = current.approvable()
         state = footer_state(
-            choosable=choosable, selected_count=sum(1 for on in current.selected if on),
-            group_count=len(groups), shown=shown is not None, ticket=ticket, batch=batch,
+            choosable=choosable, shown=shown is not None, ticket=ticket, batch=batch,
             session_present=bool(session), groups=groups, selected=current.selected,
             rejected_groups=rejected_groups, has_execute=create is not None,
             has_reject=reject_button is not None,
@@ -1045,7 +1050,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         last = start + len(shown)
         page_label.configure(text=page_label_text(
             filtering=bool(query.get()) or issues_only.get(), total=total,
-            selected_count=sum(1 for on in current.selected if on),
+            selected_count=change_count(groups, current.selected),
             first=first, last=last, current_page=current_page, pages=pages))
         previous.configure(state="normal" if current_page else "disabled")
         following.configure(state="normal" if current_page + 1 < pages else "disabled")
@@ -1288,7 +1293,9 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
             collect_unsaved_items(feedback_sent=True) if closing else ((), ()))
         discards_input = bool(closing_items)
         if not messagebox.askyesno("変更案を却下",
-                                   reject_confirmation_text(captions, discards_input=discards_input),
+                                   reject_confirmation_text(
+                                       captions, change_count([groups[i] for i in targets]),
+                                       discards_input=discards_input),
                                    parent=root, default="no"):
             return
         if discards_input:
@@ -1355,10 +1362,12 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
                 chosen_keys = ()
             if chosen_keys:
                 if duplicate_state != "applied" or not permit_var.get():
+                    feedback.clear()  # nothing was sent, so the message is not final either
                     status.configure(text="前回と同じ内容の追記は適用できません．")
                     return
                 append_permission = session.authorize_pending_append(chosen)
                 if append_permission is False:
+                    feedback.clear()
                     status.configure(text="前回と同じ内容の追記か確認できないため，適用できません．選択を見直してください．")
                     return
         if session:
@@ -1418,7 +1427,8 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
             ui.tooltip(reject_button, "選択中の変更を却下します（管理画面で解除するまで適用されません）．")
             controls.append(reject_button)
     else:
-        close = ttk.Button(footer, text="閉じる", command=lambda: close_review(explicit=bool(session)))
+        close = ttk.Button(footer, name="decline", text="閉じる",
+                           command=lambda: close_review(explicit=bool(session)))
         close.pack(side="left")
     def cleanup_screen():
         # The same root serves the next screen: cancel this screen's timers,
@@ -1538,15 +1548,7 @@ def _execute_local(proposal, *, require_review, project, report, retry, engine):
         if outcome.reason:
             message += f"　理由: {results.REASONS[outcome.reason]}"
         if outcome.unselected_count and outcome.effect in ("applied", "exported"):
-            selected_shown, unselected_shown = outcome.selected_count, outcome.unselected_count
-            if isinstance(proposal, ChangePlan) and outcome.applied_ops:
-                # Report the picker rows applied, not the operations inside them; the
-                # JSON counts (selected_count / proposed_count) stay operation-based.
-                all_groups = approval_groups(proposal)
-                group_of = {op + 1: at for at, group in enumerate(all_groups) for op in group}
-                selected_shown = len({group_of[op] for op in outcome.applied_ops if op in group_of})
-                unselected_shown = len(all_groups) - selected_shown
-            message += f"　選択 {selected_shown} 件，未選択 {unselected_shown} 件"
+            message += f"　選択 {outcome.selected_count} 件，未選択 {outcome.unselected_count} 件"
         if outcome.applied_ops:
             message += "　適用した原案番号 " + ", ".join(map(str, outcome.applied_ops))
         if outcome.grant_result in ("failed", "conflict"):
@@ -1715,14 +1717,8 @@ def _main(argv, *, expected_ref=None):
                 names = "・".join(dict.fromkeys(edit["file"] for edit in proposal.edits))
                 print(f"GASの変更 {len(proposal.edits)} 件（{names}）")
             else:
-                try:
-                    change_groups = approval_groups(proposal)
-                except Exception as exc:  # Display counts only: fall back to one row per change.
-                    access.record_error(exc)
-                    change_groups = [[index] for index in range(len(proposal.changes))]
-                count = sum(any(destructive(proposal.changes[i], proposal.tabs) for i in group)
-                            for group in change_groups)
-                print(f"変更 {len(change_groups)} 件（削除・消去を含む {count} 件）")
+                count = sum(bool(destructive(item, proposal.tabs)) for item in proposal.changes)
+                print(f"変更 {len(proposal.changes)} 件（削除・消去を含む {count} 件）")
             print(f"提案の保存先　{path.resolve()}")
         else:
             path = args["file"]

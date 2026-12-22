@@ -172,8 +172,8 @@ class ConfirmDialog(tk.Toplevel):
         filter_entry.pack(side="left", padx=(6, 10))
         for w in (filter_label, filter_entry):
             ui.tooltip(w, "表示だけを切り替えます．共有・保存されるのは選択した全件です．")
-        self.prev = ttk.Button(filter_bar, text="前", width=3, command=lambda: self._page(-1))
-        self.next = ttk.Button(filter_bar, text="次", width=3, command=lambda: self._page(1))
+        self.prev = ttk.Button(filter_bar, text="前へ", command=lambda: self._page(-1))
+        self.next = ttk.Button(filter_bar, text="次へ", command=lambda: self._page(1))
         self.next.pack(side="right")
         self.prev.pack(side="right")
         self.shown_label = ttk.Label(filter_bar, style="Hint.TLabel")
@@ -284,6 +284,8 @@ class ConfirmDialog(tk.Toplevel):
             candidate = self.candidates[index]
             group = self.groups.get(SelectionStore.key(candidate))
             val_str = review_cells_logic.stored_text(candidate)
+            if group:
+                val_str = "◆ " + val_str  # the selected row hides the pseudonym shading
             self.table.insert(
                 "", "end", iid=str(index),
                 tags=("masked",) if group else (),

@@ -236,7 +236,7 @@ spsheet の各分冊では，入力から出力までの処理，異常時の挙
 
 spsheet が人に確認を求める画面は，依頼の種類と許可設定によって変わる．〔コード: read/execution.py，write/cli.py，write/gas.py，auto/cli.py〕
 
-各確認画面は，対象ファイルの直下にAIの依頼理由を独立して示す（理由がなければ欄を出さない）．長い理由は折り返して数行で畳み，全文を開ける．選択肢が少ない設定は常に見える切替ボタンで示し，選択中を塗りで区別する．Esc・×・見送りで失われる入力や選択があれば確認を1回だけ出す（既定はキャンセル，確定後は出さない）．見た目は共通部品にそろえる．文字は4段階（補足9pt，本文10pt，小見出し12pt，見出し16pt）の名前付きフォント，子画面の背景は本体と同じ色，一覧と複数行の欄は共通の `listbox`・`text_box` を使う．ボタンは1画面に確定ボタン1つだけを主ボタンとし，補助の強調と危険操作は別の色で示す．操作の補足はツールチップ（`Esc` を妨げない）に置き，安全上の注意は常時表示する．〔コード: core/review_frame.py の reason_block，core/review_style.py の segmented_choice・named_font・listbox・text_box・tooltip，core/task_shell.py の unsaved_items・confirm_discard〕
+各確認画面は，対象ファイルの直下にAIの依頼理由を独立して示す（理由がなければ欄を出さない）．長い理由は折り返して数行で畳み，全文を開ける．選択肢が少ない設定は常に見える切替ボタンで示し，選択中を淡い塗りと枠で区別する（「禁止」は危険操作の色にする）．濃い塗りは確定ボタンだけに使う．警告色を付けた行は，選択中も分かるように先頭に記号を付ける．Esc・×・見送りで失われる入力や選択があれば確認を1回だけ出す（既定はキャンセル，確定後は出さない）．見た目は共通部品にそろえる．文字は4段階（補足9pt，本文10pt，小見出し12pt，見出し16pt）の名前付きフォント，子画面の背景は本体と同じ色，一覧と複数行の欄は共通の `listbox`・`text_box` を使う．ボタンは1画面に確定ボタン1つだけを主ボタンとし，補助の強調と危険操作は別の色で示す．操作の補足はツールチップ（`Esc` を妨げない）に置き，安全上の注意は常時表示する．〔コード: core/review_frame.py の reason_block，core/review_style.py の segmented_choice・named_font・listbox・text_box・tooltip，core/task_shell.py の unsaved_items・confirm_discard〕
 
 ```mermaid
 flowchart LR
@@ -332,7 +332,7 @@ stateDiagram-v2
     VISIBLE_UNCONFIRMED --> HISTORY_PENDING : 部分成功
     HISTORY_PENDING --> PUBLISHED : 配置済みの構造ファイルと記録が一致
     VISIBLE_UNCONFIRMED --> PUBLISHED : 次回共有時の照合（ファイルあり・一致）
-    VISIBLE_UNCONFIRMED --> ABORTED_PRE_SEND : 次回共有時の照合（ファイルなし）
+    VISIBLE_UNCONFIRMED --> ABORTED_PRE_SEND : 次回共有時の照合（公開の記録もファイルもなし）
     PREPARED --> NOOP : 共有照合
     PREPARED --> REVIEW : 変更の確認開始
     REVIEW --> READY : GAS候補の選択
@@ -350,7 +350,7 @@ stateDiagram-v2
 ```
 
 - `PREPARED`，`REVIEW`，`READY` は処理途中．`NOOP`，`DECLINED`，`ABORTED_PRE_SEND` はその試行での処理終了を表す．〔コード: core/access.py，write/engine.py〕
-- `VISIBLE_UNCONFIRMED` は，同じ案件で次に共有を始めるときに，共有先のファイルの有無と内容から自動で確定する（判断できなければ残す）．〔コード: read/publication.py の reconcile_pending，read/gas.py の _reconcile_unresolved_generations〕
+- `VISIBLE_UNCONFIRMED` は，同じ案件で次に共有を始めるときに，共有先のファイルの有無と内容から自動で確定する（判断できなければ残す）．GASでは，公開を記録した後にフォルダが消えた版は判断できないものとして扱う．〔コード: read/publication.py の reconcile_pending，read/gas.py の _reconcile_unresolved_generations〕
 - `DISPATCHING`，`VISIBLE_UNCONFIRMED`，`UNKNOWN`，`HISTORY_PENDING` が残れば，試行IDで依頼を特定し，配置の記録やシートの現状と照合する．`HISTORY_PENDING` の場合は `effect` も確認する．Sheetsへの書き込みでは，管理画面から記録済みの `effect` と同じ方向にだけ人が確定できる．GASの候補出力と読み取りは対象にしない．〔コード: core/access.py の ATTEMPT_HISTORY，write/engine.py の resolve_write，auto/dashboard_data.py の history_pending_result〕〔ヒアリング〕
 - `APPLIED`，`EXPORTED`，`PUBLISHED` は，それぞれシートへの適用，候補の出力，ファイルの配置が完了したことを表す．`REJECTED_NOT_APPLIED` の再確認は BR-017，BR-018 に従う．〔コード: core/access.py，write/engine.py〕
 

@@ -307,7 +307,7 @@ class RejectCloseDiscardTest(unittest.TestCase):
             "詳細設定 1 件", feedback_sent=True))
 
     def test_closing_reject_text_states_loss_and_recorded_message(self):
-        text = cli.reject_confirmation_text(["変更 1．結合"], discards_input=True)
+        text = cli.reject_confirmation_text(["変更 1．結合"], 1, discards_input=True)
         self.assertIn("失われます", text)
         self.assertIn("AIへのメッセージは記録されます", text)
 

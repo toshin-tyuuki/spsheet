@@ -22,6 +22,7 @@ DISABLED_FG = "#5f6e69"
 WARN_BG = "#fff1d9"
 WARN_FG = "#783c08"
 WARN_BORDER = "#ecc67d"
+STRING_FG = "#783c08"  # string literals in source code, which are not a warning
 DANGER_BG = "#fff0f1"
 DANGER_FG = "#932535"
 DANGER_BORDER = "#e7a4a8"
@@ -215,79 +216,64 @@ def configure(root):
 
 
 def ensure_segmented_style(widget):
-    """Register the shared Seg.TRadiobutton style idempotently on the Tk theme."""
+    """Register the shared Seg.TRadiobutton styles idempotently on the Tk theme.
+
+    The selected option is a pale fill: the solid fill belongs to the screen's one execute button.
+    """
     style = ttk.Style(widget)
     hint_font = named_font(widget, HINT_FONT, size=9)
-    style.layout("Seg.TRadiobutton", [
-        ("Button.border", {"sticky": "nswe", "border": "1", "children": [
-            ("Button.focus", {"sticky": "nswe", "children": [
-                ("Button.padding", {"sticky": "nswe", "children": [
-                    ("Radiobutton.label", {"sticky": "nswe"}),
+    for name, fg, bg in (("Seg.TRadiobutton", BLUE, TINT), ("Danger.Seg.TRadiobutton", DANGER_FG, DANGER_BG)):
+        style.layout(name, [
+            ("Button.border", {"sticky": "nswe", "border": "1", "children": [
+                ("Button.focus", {"sticky": "nswe", "children": [
+                    ("Button.padding", {"sticky": "nswe", "children": [
+                        ("Radiobutton.label", {"sticky": "nswe"}),
+                    ]}),
                 ]}),
             ]}),
-        ]}),
-    ])
-    style.configure(
-        "Seg.TRadiobutton",
-        background=PAPER, foreground=MUTED,
-        bordercolor=LINE, lightcolor=PAPER, darkcolor=PAPER,
-        relief="solid", borderwidth=1, padding=(7, 4),
-        font=hint_font, focuscolor=FOCUS,
-    )
-    style.map(
-        "Seg.TRadiobutton",
-        background=[
-            ("disabled", "selected", "#54736c"),
+        ])
+        style.configure(
+            name,
+            background=PAPER, foreground=MUTED,
+            bordercolor=LINE, lightcolor=PAPER, darkcolor=PAPER,
+            relief="solid", borderwidth=1, padding=(7, 4),
+            font=hint_font, focuscolor=FOCUS,
+        )
+        fill = [
+            ("disabled", "selected", DISABLED_BORDER),
             ("disabled", DISABLED_BG),
-            ("selected", "pressed", "#00473f"),
-            ("selected", "active", "#00473f"),
-            ("selected", BLUE),
-            ("pressed", TINT),
+            ("selected", bg),
+            ("pressed", bg),
             ("active", SUBTLE),
-        ],
-        foreground=[
-            ("disabled", "selected", PAPER),
-            ("disabled", DISABLED_FG),
-            ("selected", PAPER),
-            ("active", INK),
-        ],
-        bordercolor=[
-            ("disabled", "selected", "#54736c"),
-            ("disabled", DISABLED_BORDER),
-            ("selected", "focus", FOCUS),
-            ("selected", BLUE),
-            ("focus", FOCUS),
-            ("active", BORDER),
-        ],
-        lightcolor=[
-            ("disabled", "selected", "#54736c"),
-            ("disabled", DISABLED_BG),
-            ("selected", "pressed", "#00473f"),
-            ("selected", "active", "#00473f"),
-            ("selected", BLUE),
-            ("pressed", TINT),
-            ("active", SUBTLE),
-        ],
-        darkcolor=[
-            ("disabled", "selected", "#54736c"),
-            ("disabled", DISABLED_BG),
-            ("selected", "pressed", "#00473f"),
-            ("selected", "active", "#00473f"),
-            ("selected", BLUE),
-            ("pressed", TINT),
-            ("active", SUBTLE),
-        ],
-        focuscolor=[("selected", "focus", PAPER), ("focus", FOCUS)],
-    )
+        ]
+        style.map(
+            name,
+            background=fill, lightcolor=fill, darkcolor=fill,
+            foreground=[
+                ("disabled", "selected", MUTED),
+                ("disabled", DISABLED_FG),
+                ("selected", fg),
+                ("active", INK),
+            ],
+            bordercolor=[
+                ("disabled", "selected", MUTED),
+                ("disabled", DISABLED_BORDER),
+                ("focus", FOCUS),
+                ("selected", fg),
+                ("active", BORDER),
+            ],
+            focuscolor=[("focus", FOCUS)],
+        )
 
 
-def segmented_choice(parent, variable, options, *, command=None, style="Seg.TRadiobutton",
+def segmented_choice(parent, variable, options, *, command=None, danger=(),
                      name=None, padx=None, frame_style=None):
     """Pack mutually exclusive options as always-visible segmented radiobuttons.
 
     Each entry in *options* is either a value string (used as both label and
     value) or a ``(label, value)`` pair. Returns ``(group, buttons)`` where
-    *buttons* maps each value to its ``ttk.Radiobutton``.
+    *buttons* maps each value to its ``ttk.Radiobutton``. Values in *danger*
+    use the danger colours while selected.
     """
     ensure_segmented_style(parent)
     frame_kwargs = {} if name is None else {"name": name}
@@ -297,7 +283,8 @@ def segmented_choice(parent, variable, options, *, command=None, style="Seg.TRad
     buttons: dict[str, ttk.Radiobutton] = {}
     for item in options:
         label, value = item if isinstance(item, tuple) else (item, item)
-        kwargs = {"text": label, "variable": variable, "value": value, "style": style}
+        kwargs = {"text": label, "variable": variable, "value": value,
+                  "style": "Danger.Seg.TRadiobutton" if value in danger else "Seg.TRadiobutton"}
         if command is not None:
             kwargs["command"] = command
         button = ttk.Radiobutton(group, **kwargs)
@@ -506,9 +493,9 @@ def treeview(parent, columns, *, name=None, height=None, selectmode="browse", sc
 def button_row(parent, buttons, **pack):
     """Pack a row frame into *parent* and its buttons in spec order.
 
-    Each spec is a dict with ``text`` and ``command`` plus optional ``key``,
-    ``style``, ``name`` and ``pack`` (a dict of pack options). Returns
-    ``(row, buttons_by_key)``. Buttons packed ``side="right"`` appear
+    Each spec is a dict with ``text`` and ``command`` plus optional ``key``
+    (also the widget name), ``style`` and ``pack`` (a dict of pack options).
+    Returns ``(row, buttons_by_key)``. Buttons packed ``side="right"`` appear
     right-to-left in spec order, exactly as hand-packed buttons would.
     """
     row = ttk.Frame(parent)
@@ -518,8 +505,8 @@ def button_row(parent, buttons, **pack):
         kwargs = {"text": spec["text"], "command": spec["command"]}
         if spec.get("style") is not None:
             kwargs["style"] = spec["style"]
-        if spec.get("name") is not None:
-            kwargs["name"] = spec["name"]
+        if spec.get("key") is not None:
+            kwargs["name"] = spec["key"]
         button = ttk.Button(row, **kwargs)
         button.pack(**spec.get("pack", {}))
         if spec.get("key") is not None:

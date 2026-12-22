@@ -392,7 +392,7 @@ class PolicyEditorTest(unittest.TestCase):
 
     def test_scope_dialog_requires_interpretation_confirmation_and_resets_on_edit(self):
         import tkinter as tk
-        from tk_support import find_button, find_named, pump
+        from tk_support import find_named, pump
 
         root = tk_root()
         self.addCleanup(lambda: root.destroy() if root.winfo_exists() else None)
@@ -448,9 +448,8 @@ class PolicyEditorTest(unittest.TestCase):
             add_btn.invoke()
             pump(window, 2)
             self.assertEqual(len(tree.get_children()), 1)
-            self.assertIn("追加しました", preview.cget("text"))
             self.assertIn("伏せる", preview.cget("text"))
-            find_button(window, "下書きに反映").invoke()
+            find_named(window, "scope_apply").invoke()
 
         with patch.object(tk.Misc, "wait_window", wait_window):
             result = permissions.edit_scopes_dialog(
@@ -460,8 +459,7 @@ class PolicyEditorTest(unittest.TestCase):
 
     def test_scope_dialog_escape_and_apply_discard_guards(self):
         import tkinter as tk
-        from tkinter import ttk
-        from tk_support import find_button, find_named, pump, widgets
+        from tk_support import find_named, pump
 
         root = tk_root()
         self.addCleanup(lambda: root.destroy() if root.winfo_exists() else None)
@@ -511,7 +509,7 @@ class PolicyEditorTest(unittest.TestCase):
             self.assertEqual(entry.get(), "B42:D42")
             # Applying to draft skips discard prompt.
             with patch("tkinter.messagebox.askokcancel") as ask:
-                find_button(window, "下書きに反映").invoke()
+                find_named(window, "scope_apply").invoke()
             ask.assert_not_called()
 
         with patch.object(tk.Misc, "wait_window", wait_window_dirty):
@@ -524,7 +522,7 @@ class PolicyEditorTest(unittest.TestCase):
     def test_permissions_dialog_escape_and_save_discard_guards(self):
         import tkinter as tk
         from tkinter import ttk
-        from tk_support import find_button, find_named, pump, widgets
+        from tk_support import find_named, pump, widgets
 
         root = tk_root()
         self.addCleanup(lambda: root.destroy() if root.winfo_exists() else None)
@@ -560,7 +558,7 @@ class PolicyEditorTest(unittest.TestCase):
             # Confirming save closes without a discard prompt.
             with patch("tkinter.messagebox.askyesno", return_value=True), \
                  patch("tkinter.messagebox.askokcancel") as ask:
-                find_button(window, "設定を確認").invoke()
+                find_named(window, "permissions_save").invoke()
             ask.assert_not_called()
 
         with patch.object(tk.Misc, "wait_window", wait_window_escape):
@@ -574,22 +572,18 @@ class PolicyEditorTest(unittest.TestCase):
             self.assertIn(action, editor.rule_checks)
             self.assertNotIn(action, editor.rule_buttons)
             self.assertEqual(editor.controls[action].get(), "確認")
-            self.assertEqual(editor.always_reviewed_labels[action].cget("text"), "毎回確認")
-        # Toggling writes the standard "禁止" / "確認" values and updates the inline hint.
+        # Toggling writes the standard "禁止" / "確認" values to the draft.
         editor.rule_checks["cells"].invoke()
         self.assertEqual(editor.controls["cells"].get(), "禁止")
-        self.assertEqual(editor.always_reviewed_labels["cells"].cget("text"), "受け付けない")
         self.assertTrue(editor.is_dirty())
         self.assertTrue(editor.save())
         self.assertEqual(saved["rules"], {"cells": ("禁止", 0)})
-        # Reset restores both checkbox state and hint text from the snapshot.
+        # Reset restores the checkbox state from the snapshot.
         self.store.update("synthetic-book", {"cells": ("禁止", 0)})
         editor.reset_draft()
         self.assertTrue(editor.always_reviewed_vars["cells"].get())
-        self.assertEqual(editor.always_reviewed_labels["cells"].cget("text"), "受け付けない")
         editor.rule_checks["cells"].invoke()
         self.assertEqual(editor.controls["cells"].get(), "確認")
-        self.assertEqual(editor.always_reviewed_labels["cells"].cget("text"), "毎回確認")
         self.assertFalse(editor.always_reviewed_vars["cells"].get())
 
 

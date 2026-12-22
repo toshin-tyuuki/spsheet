@@ -17,7 +17,7 @@ from offline import OfflineProject, text_request
 from spsheet_core import access, guard, projects
 from spsheet_get import cell_exports, cli as read, execution, gas, gas_records, gas_redact
 from spsheet_get.redact import Pseudonyms, limited
-from tk_support import find_button, tk_root
+from tk_support import pump, tk_root
 
 BOUND = "1BoundSheetIdAbCdEfGhIjKlMnOpQrStUvWxYz012"
 MASTER = "1MasterSheetId9876543210ZyXwVuTsRqPoNmLkJi"
@@ -1279,6 +1279,44 @@ class FolderTest(OfflineProject):
         self.assertEqual(states, {first_id: "PUBLISHED", current.name: "PUBLISHED"})
         self.assertEqual(gas_records.active_gas_release(self.project, label)[0].name, current.name)
 
+    def test_second_publish_closes_only_a_never_visible_lost_generation(self):
+        from spsheet_get.publication import Publication
+
+        bundle, pseudonyms = self._publish_bundle()
+        label = pseudonyms.spreadsheet(BOUND)[1:-1]
+        for recorded, state, receipt in (("READY", ("ABORTED_PRE_SEND", "none"), "ABORTED"),
+                                         ("VISIBLE_UNCONFIRMED", ("VISIBLE_UNCONFIRMED", "possibly_visible"), "PENDING")):
+            with self.subTest(recorded=recorded):
+                store = self.history()
+                attempt = store.create_attempt(BOUND, "read")
+                gate = Publication(store, attempt, self.project, "gas")
+                gate.check = lambda: None
+
+                def expose_then_lose(path, digest, expose):
+                    gate(path, digest, expose)
+                    if recorded != "READY":
+                        gas_records.gas_release(self.project, label, path.name, path, digest,
+                                                recorded, expected="READY")
+                    shutil.rmtree(path)
+                    raise RuntimeError("synthetic failure after loss")
+
+                with self.assertRaises(gas.PublicationUncertain):
+                    gas.publish(self.project, bundle, pseudonyms, publisher=expose_then_lose)
+
+                def share(path, digest, expose):
+                    expose()
+                share.store = store
+                if recorded == "READY":
+                    # While the ledger cannot be written, the evidence stays for the next share.
+                    with patch.object(gas, "_settle_gas_history_intent", return_value=None):
+                        gas.publish(self.project, bundle, pseudonyms, publisher=share)
+                    self.assertEqual(len(gas_records.unresolved_gas_generations(self.project, label)), 1)
+                gas.publish(self.project, bundle, pseudonyms, publisher=share)
+                self.assertEqual(gas_records.unresolved_gas_generations(self.project, label), [])
+                self.assertEqual(store.db.execute(
+                    "SELECT state,effect FROM attempts WHERE attempt_id=?", (attempt,)).fetchone(), state)
+                self.assertEqual(store.publication_receipt(attempt)[-1], receipt)
+
     def test_publish_staging_collision_keeps_the_existing_folder(self):
         bundle, pseudonyms = self._publish_bundle()
         real_mkdir = Path.mkdir
@@ -1765,10 +1803,10 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
         self.assertTrue(root.winfo_exists())
         self.assertIsNone(app.result)
         # A failure inside the window is logged by type only and disables sharing.
-        reload_button = find_button(root, "再読み込み")
         with patch.object(gas, "prepare", side_effect=UnicodeDecodeError("utf-8", SLACK.encode(), 0, 1, "canary")), \
                 redirect_stderr(io.StringIO()) as stderr:
-            reload_button.invoke()  # Tk routes the exception to report_callback_exception
+            root.after(0, app.reload)  # Tk routes the exception to report_callback_exception
+            pump(root)
         self.assertEqual(str(app.share_button.cget("state")), "disabled")
         self.assertNotIn(SLACK, stderr.getvalue() + (self.home / "errors.log").read_text(encoding="utf-8"))
         app.reload()
@@ -2136,7 +2174,7 @@ class HookTest(unittest.TestCase):
     def test_pasted_source_rejects_a_bad_name_and_never_replaces_a_file(self):
         import tkinter as tk
         from tkinter import ttk
-        from tk_support import find_button, pump, widgets
+        from tk_support import find_named, widgets
 
         helper = OfflineProject()
         helper.setUp()
@@ -2154,11 +2192,11 @@ class HookTest(unittest.TestCase):
         with patch("tkinter.messagebox.showerror") as error_box:
             entry.delete(0, "end")
             entry.insert(0, "bad.txt")
-            find_button(dialog, "追加する").invoke()
+            find_named(dialog, "add").invoke()
             self.assertEqual(error_box.call_count, 1)
             entry.delete(0, "end")
             entry.insert(0, "Existing.gs")
-            find_button(dialog, "追加する").invoke()
+            find_named(dialog, "add").invoke()
             self.assertEqual(error_box.call_count, 2)
         self.assertEqual((folder / "gas" / "Existing.gs").read_text(encoding="utf-8"), CODE)
         dialog.destroy()

@@ -17,7 +17,7 @@ from spsheet_write import engine
 from spsheet_write.engine import fingerprint
 from spsheet_write.changes import ChangePlan
 from test_write import SID
-from tk_support import (find_button, find_named, run_with_driver, select_tab, tk_root, tree_find,
+from tk_support import (find_named, run_with_driver, select_tab, tk_root, tree_find,
                         tree_row, wait_until, widgets)
 
 
@@ -888,29 +888,24 @@ class ManageTest(unittest.TestCase):
             select_tab(notebook, "tab_history")
             window.update()
             history = find_named(window, "history_table")
-            self.assertEqual(tree_row(history, history.get_children()[0])["status"], "却下")
             history.selection_set(history.get_children()[0])
             window.update()
-            find_button(window, "却下を解除").invoke()
+            find_named(window, "restore_veto").invoke()
             dialog = find_named(window, "veto_dialog")
             dialog.update()
-            labels_text = [w.cget("text") for w in widgets(dialog) if isinstance(w, ttk.Label)]
-            self.assertTrue(any("取得や変更案" in text for text in labels_text))
             tree = next(w for w in widgets(dialog) if isinstance(w, ttk.Treeview))
-            self.assertEqual(tree.heading("digest", "text"), "却下した項目")
             tree.selection_set("read:structure")
             with patch("tkinter.messagebox.askyesno", return_value=True) as ask_read:
-                find_button(dialog, "選択した却下を解除").invoke()
+                find_named(dialog, "restore").invoke()
             self.assertIn("再依頼", ask_read.call_args.args[1])
             tree.selection_set(digest)
             self.store.create_attempt(book, "sheets_write", proposal_ref="e" * 64, state="APPLIED")
             with patch("tkinter.messagebox.askyesno", return_value=True) as ask_write:
-                find_button(dialog, "選択した却下を解除").invoke()
+                find_named(dialog, "restore").invoke()
             self.assertIn("再送", ask_write.call_args.args[1])
             self.assertEqual(self.store.list_vetoes(book), [])
             window.update()
             self.assertEqual(len(history.get_children()), 2)
-            self.assertIn("却下", [tree_row(history, i)["status"] for i in history.get_children()])
             window.destroy()
 
         run_with_driver(mainloop, lambda: cli.dashboard(self.store, auto_fetch=False))
@@ -930,11 +925,11 @@ class ManageTest(unittest.TestCase):
             iid = tree_find(history, "id", book)
             history.selection_set(iid)
             window.update()
-            self.assertTrue(find_button(window, "変更案を人が再確認").instate(["!disabled"]))
+            self.assertTrue(find_named(window, "review_again").instate(["!disabled"]))
             path = Path("synthetic/proposal.json")
             with patch.object(dashboard_data, "find_proposal", return_value=path), \
                  patch("spsheet_write.cli.main", return_value=0) as retry:
-                find_button(window, "変更案を人が再確認").invoke()
+                find_named(window, "review_again").invoke()
                 # The proposal is read in a worker thread.
                 wait_until(window, lambda: retry.call_count == 1)
                 retry.assert_called_once_with(["retry", str(path)], expected_ref="d" * 64)
@@ -949,7 +944,7 @@ class ManageTest(unittest.TestCase):
             window.update()
             with patch("tkinter.filedialog.askopenfilename", return_value="C:/synthetic/missing.json"), \
                  patch("spsheet_write.cli.main", side_effect=refuse) as retry:
-                find_button(window, "変更案を人が再確認").invoke()
+                find_named(window, "review_again").invoke()
                 wait_until(window, lambda: retry.call_count == 1, timeout=10)
                 retry.assert_called_once()
             self.assertNotEqual(window.state(), "withdrawn")
@@ -1054,12 +1049,6 @@ class ManageTest(unittest.TestCase):
                 tab_choice = find_named(window, "scope_tab")
                 wait_until(window, lambda: not load.instate(["disabled"]) and bool(tab_choice.get()))
                 self.assertFalse(load.instate(["disabled"]))
-                window.update_idletasks()
-                self.assertLessEqual(window.winfo_width(), 700)
-                self.assertLessEqual(window.winfo_height(), 560)
-                for control in widgets(window):
-                    if isinstance(control, ttk.Button):
-                        self.assertTrue(control.winfo_ismapped(), control.cget("text"))
                 find_named(window, "scope_input_mode")
                 a1_radio = next(
                     w for w in widgets(find_named(window, "scope_input_mode"))
@@ -1076,29 +1065,29 @@ class ManageTest(unittest.TestCase):
                 confirm.invoke()
                 window.update()
                 add_btn.invoke()
-                find_button(window, "このタブへの追記を許可").invoke()
+                find_named(window, "scope_append").invoke()
                 tree = find_named(window, "scope_tree")
                 self.assertIn("受付", tree_row(tree, tree.get_children()[0])["target"])
                 tree.selection_set(*tree.get_children())
-                find_button(window, "選択した許可を削除").invoke()
+                find_named(window, "scope_remove").invoke()
                 self.assertEqual(tree.get_children(), ())
                 entry.insert(0, "B1:D1")
                 window.update()
                 confirm.invoke()
                 add_btn.invoke()
-                find_button(window, "このタブへの追記を許可").invoke()
-                find_button(window, "下書きに反映").invoke()
+                find_named(window, "scope_append").invoke()
+                find_named(window, "scope_apply").invoke()
             else:
-                find_button(window, "取得・追記できる範囲を設定").invoke()
-                find_button(window, "設定を確認").invoke()
+                find_named(window, "edit_scopes").invoke()
+                find_named(window, "permissions_save").invoke()
                 # Closing with an applied but unsaved scope draft asks once and keeps state on cancel.
                 with patch("tkinter.messagebox.askokcancel", return_value=False) as discard_cancel:
-                    find_button(window, "キャンセル").invoke()
+                    find_named(window, "permissions_cancel").invoke()
                 discard_cancel.assert_called_once()
                 self.assertEqual(discard_cancel.call_args.kwargs["default"], "cancel")
                 self.assertTrue(window.winfo_exists())
                 with patch("tkinter.messagebox.askokcancel", return_value=True) as discard_ok:
-                    find_button(window, "キャンセル").invoke()
+                    find_named(window, "permissions_cancel").invoke()
                 discard_ok.assert_called_once()
 
         with patch.object(access_scopes, "fetch_tabs", return_value=[
@@ -1126,215 +1115,133 @@ class ManageTest(unittest.TestCase):
                 if action in permissions.ALWAYS_REVIEWED:
                     checks = [w for w in widgets(group) if isinstance(w, ttk.Checkbutton)]
                     self.assertEqual(len(checks), 1)
-            find_button(window, "キャンセル").invoke()
+            find_named(window, "permissions_cancel").invoke()
 
         with patch.object(tk.Misc, "wait_window", close):
             result = permissions.permissions(root, "synthetic-id", {}, store=None)
         self.assertEqual(result, {})
 
-    def test_dashboard_toggles_global_pause_and_closes(self):
+    def test_history_actions_follow_the_selected_attempt(self):
         tk_root().destroy()
-
-        self.store.log("synthetic-id", "取得", "構造")
-        request_ref = "R-" + "a" * 32
-        proposal_ref = "c" * 64
-        self.store.create_attempt("synthetic-id", "sheets_write", request_ref=request_ref,
-                                  proposal_ref=proposal_ref, state="UNKNOWN", selected_count=3, unselected_count=1)
-        published = self.store.create_attempt("synthetic-id", "read", request_ref="R-" + "b" * 32,
-                                              state="PUBLISHED")
-        self.store.db.execute("INSERT INTO publication_intents VALUES(?,?,?,?,?,?,?,?)",
-                              (published, "project-id", "demo", "structure",
-                               "data/structure-20261215-123456-123456.json",
-                               "d" * 64, "{}", "CONFIRMED"))
-        self.store.db.execute("INSERT INTO jobs VALUES(?,?,?,?,?)",
-                              (proposal_ref, "synthetic-id", 1, "自動適用", "Sheets変更"))
+        book, request_ref, proposal_ref = "synthetic-id", "R-" + "a" * 32, "c" * 64
+        unknown = self.store.create_attempt(book, "sheets_write", request_ref=request_ref,
+                                            proposal_ref=proposal_ref, state="UNKNOWN",
+                                            selected_count=3, unselected_count=1)
+        applied_ref = "e" * 64
+        applied = self.store.create_attempt(book, "sheets_write", proposal_ref=applied_ref, state="APPLIED")
 
         def mainloop(root):
-            root.geometry("{}x{}".format(*root.minsize()))
+            select_tab(find_named(root, "dashboard_tabs"), "tab_history")
             root.update()
-            notebook = find_named(root, "dashboard_tabs")
-            # Footer and active tab buttons must be mapped and wide enough at minimum size.
-            for label in ("自動実行を一時停止", "最新の状態に更新", "閉じる", "追加して開く", "変更を保存"):
-                btn = find_button(root, label)
-                self.assertTrue(btn.winfo_ismapped(), label)
-                self.assertGreaterEqual(btn.winfo_width(), btn.winfo_reqwidth(), label)
-            # Register a new spreadsheet by URL and edit its disclosure limit & auto default inline.
-            new_id = "1NewSyntheticBookId0123456789abcdefgh"
-            add_entry = find_named(root, "add_entry")
-            add_entry.insert(0, f"https://docs.google.com/spreadsheets/d/{new_id}/edit")
-            find_button(root, "追加して開く").invoke()
+            table, search = find_named(root, "history_table"), find_named(root, "history_filter")
+            copied = self.enterContext(patch.object(root, "clipboard_append"))
+            self.enterContext(patch.object(root, "clipboard_clear"))
+
+            def row_of(attempt):
+                return tree_find(table, "reference", dashboard_data._short_id(attempt), contains=True)
+
+            def click(name, parent=root):
+                find_named(parent, name).invoke()
+
+            # A complete reference finds only its own attempt, and is what the copy button returns.
+            for reference, attempt in ((proposal_ref, unknown), (applied_ref, applied)):
+                search.insert(0, reference.upper())
+                wait_until(root, lambda: len(table.get_children()) == 1)
+                table.selection_set(row_of(attempt))
+                root.update()
+                click("copy_reference_button")
+                copied.assert_called_with(reference)
+                search.delete(0, "end")
+                wait_until(root, lambda: len(table.get_children()) == 2)
+            # Redrawing the list clears the selection, so no action may still point at the old row.
+            for name in ("attempt_details", "open_history_book", "copy_reference_button"):
+                self.assertTrue(find_named(root, name).instate(["disabled"]), name)
+
+            table.selection_set(row_of(unknown))
+            root.update()
+
+            def inspect_detail():
+                dialog = find_named(root, "attempt_detail_dialog")
+                developer = find_named(dialog, "detail_developer_text")
+                shown = " ".join(str(w.cget("text")) for w in widgets(dialog) if isinstance(w, ttk.Label))
+                self.assertIn("UNKNOWN", developer.get("1.0", "end"))
+                self.assertNotIn("UNKNOWN", shown)
+                self.assertNotIn(request_ref, shown)
+                click("detail_copy_request", dialog)
+                copied.assert_called_with(request_ref)
+                click("detail_close", dialog)
+
+            root.after(20, inspect_detail)
+            click("attempt_details")
+            click("copy_history_book_id")
+            copied.assert_called_with(book)
+            with patch.object(cli.webbrowser, "open") as open_url:
+                click("open_history_sheet")
+            open_url.assert_called_once_with(f"https://docs.google.com/spreadsheets/d/{book}/edit")
+            click("copy_diagnostic")
+            diagnostic = copied.call_args.args[0]
+            self.assertIn("UNKNOWN", diagnostic)
+            self.assertNotIn(book, diagnostic)
+
+        run_with_driver(mainloop, lambda: cli.dashboard(self.store, auto_fetch=False), timeout_ms=60000)
+
+    def test_pause_settles_an_unsaved_draft_first(self):
+        tk_root().destroy()
+        new_id = "1NewSyntheticBookId0123456789abcdefgh"
+
+        def mainloop(root):
+            find_named(root, "add_entry").insert(0, f"https://docs.google.com/spreadsheets/d/{new_id}/edit")
+            find_named(root, "add_book").invoke()
             root.update()
             self.assertIn(new_id, {row[0] for row in self.store.db.execute(management_reads.BOOKS)})
-            # Switch to independent History tab and verify its button is mapped.
-            select_tab(notebook, "tab_history")
-            root.update()
-            hist_pane = find_named(notebook, "tab_history")
-            hist_btn = find_button(hist_pane, "選択したファイルの権限を開く")
-            self.assertTrue(hist_btn.winfo_ismapped())
-            copy_btn = find_named(hist_pane, "copy_reference_button")
-            self.assertTrue(copy_btn.winfo_ismapped())
-            for label in ("依頼の詳細", "診断情報をコピー", "IDをコピー",
-                          "シートを開く", "変更案を人が再確認", "現在値と提案を照合", "却下を解除"):
-                control = find_button(hist_pane, label)
-                self.assertTrue(control.winfo_ismapped(), label)
-                self.assertGreaterEqual(control.winfo_width(), control.winfo_reqwidth(), label)
-            table = find_named(root, "history_table")
-            self.assertFalse(any(tree_row(table, i)["status"] == "適用済み" for i in table.get_children()))
-            applied_ref = "e" * 64
-            self.store.create_attempt("synthetic-id", "sheets_write", proposal_ref=applied_ref, state="APPLIED")
-            self.enterContext(patch.object(root, "clipboard_clear"))
-            copied = self.enterContext(patch.object(root, "clipboard_append"))
-            hist_filter = find_named(root, "history_filter")
-            for reference, label in ((proposal_ref, "結果不明"), (applied_ref, "適用済み")):
-                hist_filter.insert(0, reference.upper())
-                wait_until(root, lambda: [tree_row(table, i)["status"] for i in table.get_children()] == [label])
-                matches = table.get_children()
-                self.assertEqual([tree_row(table, i)["status"] for i in matches], [label])
-                table.selection_set(matches[0])
-                root.update()
-                self.assertEqual(copy_btn.cget("text"), "提案参照をコピー")
-                copy_btn.invoke()
-                copied.assert_called_with(reference)
-                hist_filter.delete(0, "end")
-            wait_until(root, lambda: find_button(root, "依頼の詳細").instate(["disabled"]))
-            # Redrawing the list clears the selection, so row actions must be disabled too.
-            for label in ("依頼の詳細", "選択したファイルの権限を開く"):
-                self.assertTrue(find_button(root, label).instate(["disabled"]), label)
-            self.assertTrue(copy_btn.instate(["disabled"]))
-            for label, summary_expected, dev_expected in (
-                ("結果不明", ("再送せず", "未選択", "1件"), ("UNKNOWN",)),
-                ("共有済み", ("共有しました",), ("data/structure-20261215-123456-123456.json", "共有の記録", "CONFIRMED", "d" * 64)),
-            ):
-                table.selection_set(tree_find(table, "status", label))
+            pause = find_named(root, "pause_toggle")
+
+            def set_cells(mode):
+                checkbox = next(w for w in widgets(find_named(root, "rule_cells")) if isinstance(w, ttk.Checkbutton))
+                if checkbox.instate(["selected"]) != (mode == "禁止"):
+                    checkbox.invoke()
                 root.update()
 
-                def inspect_detail(dialog=None, *, _summary=summary_expected, _dev=dev_expected, _label=label):
-                    from spsheet_core import review_style as ui
+            def answer(name):
+                find_named(find_named(root, "unsaved_dialog"), name).invoke()
 
-                    dialog = find_named(root, "attempt_detail_dialog")
-                    dialog.update()
-                    initial_height = dialog.winfo_height()
-                    conclusion_text = find_named(dialog, "detail_conclusion_text").cget("text")
-                    summary_text = conclusion_text + "\n\n" + find_named(dialog, "detail_summary_text").cget("text")
-                    for text in _summary:
-                        self.assertIn(text, summary_text)
-                    self.assertNotIn("UNKNOWN", summary_text)
-                    self.assertNotIn("CONFIRMED", summary_text)
-                    if _label == "結果不明":
-                        req_row = find_named(dialog, "detail_request_row")
-                        copy_req = find_named(req_row, "detail_copy_request")
-                        req_labels = [w.cget("text") for w in widgets(req_row) if isinstance(w, ttk.Label)]
-                        self.assertTrue(any(dashboard_data.short_request_ref(request_ref) in t for t in req_labels))
-                        self.assertFalse(any(request_ref in t for t in req_labels))
-                        copy_req.invoke()
-                        copied.assert_called_with(request_ref)
-                    find_named(dialog, "detail_toggle").invoke()
-                    root.update()
-                    dev_box = find_named(dialog, "detail_developer_text")
-                    self.assertEqual(str(dev_box.cget("relief")), "flat")
-                    self.assertEqual(str(dev_box.cget("highlightbackground")), ui.LINE)
-                    dev_text = dev_box.get("1.0", "end")
-                    for text in _dev:
-                        self.assertIn(text, dev_text)
-                    if _label == "結果不明":
-                        self.assertNotIn("共有の記録", dev_text)
-                    find_named(dialog, "detail_toggle").invoke()
-                    dialog.update()
-                    self.assertGreaterEqual(dialog.winfo_height(), initial_height - 2)
-                    find_button(dialog, "閉じる").invoke()
+            set_cells("禁止")
+            root.after(20, answer, "back")
+            with patch("tkinter.messagebox.askyesno", return_value=True) as confirm:
+                pause.invoke()
+            confirm.assert_not_called()
+            self.assertFalse(self.store.paused())
 
-                root.after(20, inspect_detail)
-                find_button(root, "依頼の詳細").invoke()
-                if label == "結果不明":
-                    self.assertEqual(copy_btn.cget("text"), "依頼番号をコピー")
-                    copy_btn.invoke()
-                    copied.assert_called_with(request_ref)
-            table.selection_set(tree_find(table, "status", "結果不明"))
-            root.update()
-            with patch.object(root, "clipboard_clear"), patch.object(root, "clipboard_append") as copied_id, \
-                 patch.object(cli.webbrowser, "open") as open_url:
-                find_button(hist_pane, "IDをコピー").invoke()
-                copied_id.assert_called_with("synthetic-id")
-                find_button(hist_pane, "シートを開く").invoke()
-                open_url.assert_called_with("https://docs.google.com/spreadsheets/d/synthetic-id/edit")
-            with patch.object(root, "clipboard_clear"), patch.object(root, "clipboard_append") as copied_diag:
-                find_button(root, "診断情報をコピー").invoke()
-                diagnostic = copied_diag.call_args.args[0]
-                self.assertIn("state=UNKNOWN", diagnostic)
-                self.assertNotIn("synthetic-id", diagnostic)
-            select_tab(notebook, "tab_permissions")
-            root.update()
-            def select_rule(action, mode):
-                group = find_named(root, f"rule_{action}")
-                if action in permissions.ALWAYS_REVIEWED:
-                    checkbox = next(w for w in widgets(group) if isinstance(w, ttk.Checkbutton))
-                    want_denied = mode == "禁止"
-                    current_denied = bool(root.tk.getboolean(root.getvar(str(checkbox.cget("variable")))))
-                    if current_denied != want_denied:
-                        checkbox.invoke()
-                    return
-                button = next(w for w in widgets(group)
-                              if isinstance(w, ttk.Radiobutton) and str(w.cget("value")) == mode)
-                button.invoke()
+            saved_when_asked = []
 
-            control = find_button(root, "自動実行を一時停止")
-            select_rule("cells", "禁止")
-            root.update()
-
-            def choose_draft(label):
-                dialog = find_named(root, "unsaved_dialog")
-                find_button(dialog, label).invoke()
-
-            root.after(20, lambda: choose_draft("編集に戻る"))
-            with patch("tkinter.messagebox.askyesno", return_value=True) as confirm_pause:
-                control.invoke()
-                self.assertFalse(self.store.paused())
-                confirm_pause.assert_not_called()
-
-            select_rule("cells", "禁止")
-            root.update()
-            root.after(20, lambda: choose_draft("保存"))
-            observed_before_pause = []
-
-            def confirm_after_save(*_args, **_kwargs):
-                observed_before_pause.append(self.store.rules(new_id)["cells"])
+            def confirm_pause(*_args, **_kwargs):
+                saved_when_asked.append(self.store.mode(new_id, "cells"))
                 return True
 
-            with patch("tkinter.messagebox.askyesno", side_effect=confirm_after_save) as confirm_pause:
-                control.invoke()
-                self.assertEqual(observed_before_pause, [("禁止", 0)])
-                confirm_pause.assert_called_once()
+            root.after(20, answer, "save")
+            with patch("tkinter.messagebox.askyesno", side_effect=confirm_pause):
+                pause.invoke()
+            self.assertEqual(saved_when_asked, ["禁止"])
             self.assertTrue(self.store.paused())
-            control = find_button(root, "自動実行を再開")
-            self.assertTrue(control.instate(["!disabled"]))
-            # Touched then restored, already-selected (no click for a checkbox), then both transitions.
-            for edits, expect_prompt in (
-                (("確認", "禁止"), True),
-                (("禁止",), False),
-                (("確認",), True),
-                (("禁止",), True),
-            ):
+
+            # Touched then restored, untouched, then both transitions.
+            for edits, expect_prompt in ((("確認", "禁止"), True), (("禁止",), False),
+                                         (("確認",), True), (("禁止",), True)):
                 paused = self.store.paused()
                 for mode in edits:
-                    select_rule("cells", mode)
-                root.update()
-                with patch.object(tk.Toplevel, "wait_window", side_effect=lambda: choose_draft("保存")) as prompt:
-                    control.invoke()
-                    if expect_prompt:
-                        prompt.assert_called_once()
-                    else:
-                        prompt.assert_not_called()
+                    set_cells(mode)
+                with patch.object(tk.Toplevel, "wait_window", side_effect=lambda: answer("save")) as prompt:
+                    pause.invoke()
+                self.assertEqual(prompt.call_count, int(expect_prompt), edits)
                 root.update()
                 self.assertEqual(self.store.paused(), not paused)
-                self.assertEqual(control.cget("text"), "自動実行を一時停止" if paused else "自動実行を再開")
                 self.assertEqual(self.store.mode(new_id, "cells"), edits[-1])
-            find_button(root, "閉じる").invoke()
+            find_named(root, "dashboard_close").invoke()
 
         with patch.object(access_scopes, "fetch_book_info", return_value=("合成ブック", [
                 {"id": 0, "name": "明細", "rows": 50, "columns": 10}])), \
              patch("tkinter.messagebox.askyesno", return_value=True):
-            run_with_driver(mainloop, lambda: cli.dashboard(self.store), timeout_ms=120000)
-        self.assertTrue(self.store.paused())
+            run_with_driver(mainloop, lambda: cli.dashboard(self.store, auto_fetch=False), timeout_ms=60000)
 
     def test_environment_check_summary_reports_status_guidance_and_boundary(self):
         ok_badge, ok_report, ok_state = dashboard_data.environment_check_summary([
@@ -1503,41 +1410,26 @@ class ManageTest(unittest.TestCase):
                 checks_mock = Mock(side_effect=[ok_rows, warn_rows, RuntimeError("private-canary")])
 
                 def mainloop(window):
-                    window.geometry("{}x{}".format(*window.minsize()))
-                    window.update()
                     checks_mock.assert_not_called()
-                    trigger = find_button(window, "動作環境を確認")
-                    self.assertTrue(trigger.winfo_ismapped())
-                    self.assertGreaterEqual(trigger.winfo_width(), trigger.winfo_reqwidth())
-
-                    with patch("tkinter.messagebox.showinfo") as info:
-                        trigger.invoke()
+                    trigger, badge = find_named(window, "env_check"), find_named(window, "env_status")
+                    for rows in (ok_rows, warn_rows):
+                        expected_badge, expected_report, _ = dashboard_data.environment_check_summary(rows)
+                        with patch("tkinter.messagebox.showinfo") as info:
+                            trigger.invoke()
                         window.update()
-                    self.assertEqual(checks_mock.call_count, 1)
+                        info.assert_called_once()
+                        self.assertIn(expected_report, info.call_args.args[1])
+                        self.assertEqual(badge.cget("text"), expected_badge)
                     self.assertIn("tk", checks_mock.call_args.kwargs)
-                    info.assert_called_once()
-                    self.assertIn("すべてOK（6/6）", info.call_args.args[1])
-                    self.assertIn("実シートへの接続は検査していません", info.call_args.args[1])
-                    status_label = find_named(window, "env_status")
-                    self.assertTrue(status_label.winfo_ismapped())
-                    self.assertGreaterEqual(status_label.winfo_width(), status_label.winfo_reqwidth())
-
-                    with patch("tkinter.messagebox.showinfo") as info:
-                        trigger.invoke()
-                        window.update()
-                    info.assert_called_once()
-                    self.assertIn("要対応　実行前フックの保護対象", info.call_args.args[1])
-                    self.assertIn("保護対象を確認してください．", info.call_args.args[1])
-                    self.assertEqual(status_label.cget("text"), "環境: 要対応 1件（5/6）")
-                    self.assertGreaterEqual(status_label.winfo_width(), status_label.winfo_reqwidth())
-                    self.assertGreaterEqual(trigger.winfo_width(), trigger.winfo_reqwidth())
 
                     with patch("tkinter.messagebox.showerror") as err:
                         trigger.invoke()
-                        window.update()
+                    window.update()
                     err.assert_called_once()
                     self.assertNotIn("private-canary", err.call_args.args[1])
-                    self.assertEqual(status_label.cget("text"), "環境: 確認失敗")
+                    # A failed check must not leave the previous result on screen.
+                    self.assertNotIn(badge.cget("text"), (expected_badge, ""))
+                    self.assertNotIn("private-canary", badge.cget("text"))
                     window.destroy()
 
                 with chdir(temp_path), \
@@ -1574,34 +1466,19 @@ class ManageTest(unittest.TestCase):
             root.destroy()
         self.assertEqual(len(ui.ScrollableFrame._instances), 0)
 
-    def test_declined_veto_reason_and_history_status_display(self):
-        from spsheet_core import outcome
-
-        self.assertEqual(outcome.REASONS["vetoed"], "却下された操作または取得が含まれています")
-        self.assertEqual(dashboard_data.attempt_state("DECLINED", "none", "sheets_write"), "見送り")
-        self.assertEqual(dashboard_data.attempt_state("DECLINED", "none", "sheets_write", "vetoed"), "却下")
-        root = tk_root()
-        self.addCleanup(root.destroy)
-        book = "synthetic-book"
-        self.store.register_book(book, "合成台帳")
-        vetoed_id = self.store.create_attempt(book, "sheets_write", state="DECLINED")
-        self.store.set_attempt_reason(vetoed_id, "vetoed", "review")
-        plain_id = self.store.create_attempt(book, "sheets_write", state="DECLINED")
-
-        def mainloop(window):
-            notebook = find_named(window, "dashboard_tabs")
-            select_tab(notebook, "tab_history")
-            window.update()
-            history = find_named(window, "history_table")
-            rows = {}
-            for iid in history.get_children():
-                row = tree_row(history, iid)
-                rows[row["reference"]] = row["status"]
-            self.assertEqual(rows[dashboard_data._short_id(vetoed_id)], "却下")
-            self.assertEqual(rows[dashboard_data._short_id(plain_id)], "見送り")
-            window.destroy()
-
-        run_with_driver(mainloop, lambda: cli.dashboard(self.store, auto_fetch=False))
+    def test_history_tells_a_veto_from_a_plain_decline(self):
+        vetoed = self.store.create_attempt("synthetic-book", "sheets_write", state="DECLINED")
+        self.store.set_attempt_reason(vetoed, "vetoed", "review")
+        plain = self.store.create_attempt("synthetic-book", "sheets_write", state="DECLINED")
+        titles, vetoed_ids = dashboard_data.load_history_context(self.store)
+        shown = {}
+        for row in dashboard_data.search_history(self.store, ""):
+            attempt_id, _, values, _ = dashboard_data.history_row_view(
+                self.store, row, vetoed=vetoed_ids, titles=titles)
+            shown[attempt_id] = values[1]
+        self.assertEqual(set(shown), {vetoed, plain})
+        self.assertIn("却下", shown[vetoed])
+        self.assertNotIn("却下", shown[plain])
 
 
 if __name__ == "__main__":

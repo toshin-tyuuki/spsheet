@@ -282,6 +282,27 @@ class InventoryResultsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             inventory_results.trace_result(data, "sheet-a", max_depth=-1)
 
+    def test_cycles_match_a_direct_search_of_each_edge(self):
+        from random import Random
+
+        random = Random(7)
+        for _ in range(60):
+            names = [f"s{i}" for i in range(random.randint(2, 7))]
+            pairs = [(random.choice(names), random.choice(names)) for _ in range(random.randint(1, 12))]
+            relations = [{"fromKind": "spreadsheet", "fromId": a, "relation": "IMPORTRANGE",
+                          "toKind": "spreadsheet", "toId": b, "resolved": random.random() < 0.8}
+                         for a, b in pairs if a != b]
+            result = inventory_results.trace_result(result_data(relations=relations), names[0])
+            for hop in result["hops"]:
+                edge, reached = hop["edge"], set()
+                pending = [edge["toId"]]
+                while pending:
+                    node = pending.pop()
+                    if node not in reached:
+                        reached.add(node)
+                        pending += [r["toId"] for r in relations if r["resolved"] and r["fromId"] == node]
+                self.assertEqual(hop["cycle"], hop["repeated"] and edge["resolved"] and edge["fromId"] in reached)
+
     def test_trace_switches_direction_mid_path(self):
         data = switched_data()
         result = inventory_results.trace_result(data, "form-switch")
