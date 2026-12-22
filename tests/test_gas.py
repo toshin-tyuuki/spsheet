@@ -2189,6 +2189,45 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
             self.assertNotIn(leaked, limited.text)
         self.assertIn(names.spreadsheet(MASTER), limited.text)
 
+    def test_full_hides_computed_names_and_file_ids_of_books_not_selected(self):
+        source = (
+            "function read(n) {\n"
+            f'  const other = SpreadsheetApp.openById("{MASTER}");\n'
+            "  other.getRange(`顧客台帳!A1:${n}`);\n"
+            '  other.getRange("顧客台帳!B" + n);\n'
+            "  other.getSheetByName(n ? '顧客台帳' : `顧客台帳${n}`);\n"
+            "  other.getRange('A1').setFormula(`=SUM('顧客台帳'!A${n})`);\n"
+            "  const area = `顧客台帳!C${n}`;\n"
+            "  other.getRange(area);\n"
+            "  other.getRange('D' + n);\n"
+            f'  DriveApp.getFileById("{MASTER}");\n'
+            "  let tab = other.getActiveSheet();\n"
+            "  if (tab.getName() === '顧客台帳') tab = other.getSheets()[0];\n"
+            "  console.log(`合計 ${n}`);\n"
+            "}\n"
+            "function again() { const tab = SpreadsheetApp.getActiveSheet(); }\n"
+        )
+        names = Pseudonyms(b"k" * 32)
+        for allowed in ({BOUND}, {BOUND, MASTER}):
+            with self.subTest(allowed=len(allowed)):
+                context = gas_redact.Context(names, "full", BOUND, allowed)
+                result = gas_redact.process({"Code.gs": source}, context)[0]
+                self.assertIsNotNone(result.text, result.reason)
+                self.assertIn("合計 ", result.text)
+                self.assertIn('getRange("D"' if '"D"' in result.text else "getRange('D'", result.text)
+                if MASTER in allowed:
+                    self.assertIn("`顧客台帳!A1:${n}`", result.text)
+                    self.assertIn(f'getFileById("{MASTER}")', result.text)
+                else:
+                    self.assertNotIn("顧客台帳", result.text)
+                    self.assertNotIn(MASTER, result.text)
+
+    def test_a_folder_id_is_not_offered_as_a_spreadsheet(self):
+        context = gas_redact.Context(Pseudonyms(b"k" * 32), "full", BOUND, {BOUND})
+        result = gas_redact.process({"Code.gs": f'DriveApp.getFolderById("{MASTER}");\n'}, context)[0]
+        self.assertIn("〈ファイルID_", result.text)
+        self.assertNotIn(MASTER, context.seen)
+
     def test_html_scriptlets_survive_in_links_and_limited_styles(self):
         page = (
             "<html><head><style>.x { color: red; }<?= cssClass ?></style></head>"

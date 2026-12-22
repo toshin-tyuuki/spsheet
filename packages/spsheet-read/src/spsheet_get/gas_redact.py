@@ -178,8 +178,9 @@ class Context:
     # observed revisions before publishing or exporting.
     revisions: object = field(default=None, repr=False)
 
-    def reveals(self, book) -> bool:
-        if isinstance(book, str) and book:
+    def reveals(self, book, *, seen=True) -> bool:
+        """seen=False: the ID may belong to another kind of file, so do not offer it as a spreadsheet."""
+        if seen and isinstance(book, str) and book:
             self.seen.add(book)
         if self.disclosure != "full" or book is None:
             return False
@@ -474,26 +475,48 @@ def sheet_name_subject(node, local_declarations):
     return None
 
 
-def is_sheet(node, local_declarations, depth=0):
-    """A sheet rather than another getName() producer. Index each source tree at most once."""
-    if node is None or depth > 8:
+def is_sheet(node, local_declarations):
+    """A sheet rather than another getName() producer. Index each source tree at most once.
+
+    A variable counts when every value given to it, in any scope of the file, is a sheet."""
+    if node is None:
         return False
-    if node.type == "subscript_expression":
-        return call_parts(node.child_by_field_name("object"))[0] == "getSheets"
-    if node.type != "identifier":
-        return call_parts(node)[0] in SHEET_PRODUCERS
     root = node
     while root.parent is not None:
         root = root.parent
-    if root not in local_declarations:
-        names = {}
-        for decl in walk(root):
-            if decl.type == "variable_declarator":
-                name = text(decl.child_by_field_name("name"))
-                names.setdefault(name, []).append(decl.child_by_field_name("value"))
-        local_declarations[root] = names
-    values = local_declarations[root].get(text(node), ())
-    return len(values) == 1 and is_sheet(values[0], local_declarations, depth + 1)
+    pending, names = [node], set()
+    while pending:
+        node = pending.pop()
+        if node.type == "subscript_expression":
+            if call_parts(node.child_by_field_name("object"))[0] != "getSheets":
+                return False
+        elif node.type != "identifier":
+            if call_parts(node)[0] not in SHEET_PRODUCERS:
+                return False
+        elif text(node) not in names:
+            names.add(text(node))
+            if root not in local_declarations:
+                local_declarations[root] = assigned_values(root)
+            values = local_declarations[root].get(text(node))
+            if not values:
+                return False
+            pending.extend(values)
+    return True
+
+
+def assigned_values(root):
+    """{variable name: every value declared or assigned to it} in one source tree."""
+    names = {}
+    for node in walk(root):
+        if node.type == "variable_declarator":
+            target, value = node.child_by_field_name("name"), node.child_by_field_name("value")
+        elif node.type == "assignment_expression":
+            target, value = node.child_by_field_name("left"), node.child_by_field_name("right")
+        else:
+            continue
+        if value is not None and target is not None and target.type == "identifier":
+            names.setdefault(text(target), []).append(value)
+    return names
 
 
 class _SheetLabels:
@@ -522,6 +545,7 @@ class Redactor:
         self._contexts = {}
         self._roots = {}
         self._secrets = {}
+        self._undisclosed = {}
 
     # --- labels ------------------------------------------------------------------------------
     def alias(self, label: str, value: str) -> str:
@@ -801,7 +825,7 @@ class Redactor:
                 kinds.pop(),
                 value,
                 book,
-                methods.pop() if len(methods) == 1 else roles[0][0],
+                "openById" if "openById" in methods else roles[0][0],
                 unique=self._constant_is_unique(node),
             )
             if replaced is not None:
@@ -818,7 +842,49 @@ class Redactor:
             and PROPERTY_KEY.fullmatch(value)
         ):
             return value
-        return self.plain(value)
+        return self.fragment(node, value)
+
+    def fragment(self, node, value: str) -> str:
+        """Text with no structural role of its own: hidden when it helps name something in a book not shown."""
+        kinds = frozenset() if self.limited else self.undisclosed_use(node)
+        if (
+            not kinds
+            or self.safe_constant(value)
+            or TEMPLATE_A1.fullmatch(value)
+            or (kinds == {"range"} and A1.fullmatch(value))
+        ):
+            return self.plain(value)
+        return self.secret() if contains_secret(value) else self.hidden("text", value)
+
+    def undisclosed_use(self, node) -> frozenset:
+        """What the whole expression around a literal (template, concatenation, choice) names in books not shown."""
+        top, path = node, [node]
+        while top not in self._undisclosed and (parent := top.parent) is not None:
+            if not (
+                parent.type
+                in ("parenthesized_expression", "ternary_expression", "template_substitution", "template_string")
+                or (
+                    parent.type == "binary_expression"
+                    and text(parent.child_by_field_name("operator")) in ("+", "||", "&&", "??")
+                )
+            ):
+                break
+            top = parent
+            path.append(top)
+        if top not in self._undisclosed:
+            kinds = set()
+            for method, receiver, index in self.roles(top):
+                kind = FIRST_ARGUMENT.get(method) if index == 0 else None
+                if kind == "value" and re.search(r"[`'\"]=", text(top)):
+                    kind = "formula"
+                if kind in ("file", "sheet", "range", "named", "formula") and not self.context.reveals(
+                    self.scripts.book(receiver)
+                ):
+                    kinds.add(kind)
+            self._undisclosed[top] = frozenset(kinds)
+        for part in path:
+            self._undisclosed[part] = self._undisclosed[top]
+        return self._undisclosed[top]
 
     def structural(self, node, kind, value, book, method, *, unique=True):
         # unique=False only downgrades the recorded reference below; the
@@ -831,9 +897,8 @@ class Redactor:
                     return value
                 self.counts["id"] += 1
                 return self.alias(self.names.spreadsheet(value), value)
-            if not self.limited:
-                return value
-            return self.hidden("id", value, "ファイルID")
+            # It may be the ID of a spreadsheet not selected for detail: shown only when it is a selected one.
+            return value if self.context.reveals(value, seen=False) else self.hidden("id", value, "ファイルID")
         if kind == "url":
             self.refer(node, method, file_id(value, True) if unique else None)
             return self.url(value)
@@ -890,6 +955,7 @@ class Redactor:
         self._contexts.clear()
         self._roots.clear()
         self._secrets.clear()
+        self._undisclosed.clear()
         self.source, self.pos, self.pieces = source, 0, []
         self.emit(tree.root_node)
         self.gap(len(source))
@@ -1040,7 +1106,7 @@ class Redactor:
             elif self.limited:
                 piece = value if TEMPLATE_A1.fullmatch(value) else self.plain(value)
             else:
-                piece = self.free_text(value)
+                piece = self.fragment(node, value)
             piece = piece.replace("\\", "\\\\").replace("`", "\\`").replace("${", "$\\{")
             self.gap(run[0].start_byte)
             self.piece(run[-1].end_byte, piece + "\n" * max(0, raw.count("\n") - piece.count("\n")))
