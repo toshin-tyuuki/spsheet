@@ -136,8 +136,9 @@ MCPツールは，T3の `T3_TEXT` に登録した本文を除き，既知の引�
 | Antigravity（Windows） | 2026-12-16 | 開発 | プローブ，各CLIのヘルプ，合成JSONに対する `show`・`check`，オフラインの `plan` |
 | Muse Code 1.5.1（Windows，`muse exec`） | 2026-12-22 | 通常 | 手順1〜5，`read_file`・`edit_file`・`write_file`・`search`，サブエージェントのシェル．MCPツールの呼び出しと，起動失敗・異常終了・時間切れの拒否は記録用のフックで確認 |
 | OpenCode 2.6.6（Windows，`opencode run --standalone`） | 2026-12-22 | 通常 | 手順1〜5，`read`・`edit`・`write`・`grep`，サブエージェントのシェル．MCPツールの呼び出しは記録用のフックで確認 |
+| Antigravity CLI 1.6.2（Windows，`agy --no-server -p`） | 2026-12-22 | 開発 | プローブ（サブエージェントのシェルを含む），手順2〜4．`read_file`・`edit_file`・`write_file`・`call_mcp_tool` は，両モードで拒否する合成パスで拒否を確認 |
 
-Muse CodeとOpenCodeは一時フォルダに複製したリポジトリで試したため，プローブには未コミットの変更の注意が表示された．対話画面と常駐サービスでの動作，OpenCodeの開発モード，Codex・Claude Code・Antigravityの通常モードは未確認である．
+12月22日の確認は，いずれも一時フォルダに複製したリポジトリで行った．Muse CodeとOpenCodeのプローブには，未コミットの変更の注意が表示された．対話画面と常駐サービスでの動作，OpenCodeの開発モード，Codex・Claude Code・Antigravityの通常モードは未確認である．
 
 ### AIのセッションを見分ける変数を加えるとき
 
@@ -159,6 +160,6 @@ env | cut -d= -f1
 | Codex | `CODEX_THREAD_ID` |
 | Muse Code | `MUSE_THREAD_ID` |
 | OpenCode | `AI_AGENT` |
-| Antigravity | 未確認．`AGENT_VARIABLES` の変数が設定されなければ，フックだけで止める |
+| Antigravity CLI | `ANTIGRAVITY_AGENT` |
 
 確認日はいずれも2026-12-22，OSはWindowsである．

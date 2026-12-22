@@ -74,7 +74,7 @@ def json_bytes(value, **kwargs) -> bytes:
 
 
 # Set by an AI agent for the commands it runs. Add a name only after seeing it in that agent's own shell.
-AGENT_VARIABLES = ("CLAUDECODE", "AI_AGENT", "CODEX_THREAD_ID", "MUSE_THREAD_ID")
+AGENT_VARIABLES = ("CLAUDECODE", "AI_AGENT", "CODEX_THREAD_ID", "MUSE_THREAD_ID", "ANTIGRAVITY_AGENT")
 
 
 def require_person() -> None:
