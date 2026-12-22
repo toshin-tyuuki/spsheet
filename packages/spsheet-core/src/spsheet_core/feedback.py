@@ -44,7 +44,7 @@ class Feedback:
         self.labels.update(labels if isinstance(labels, dict) else enumerate(labels, 1))
         self._label_keys = list(self.labels)
         host = toggle_parent if toggle_parent is not None else self.frame
-        self.toggle = ttk.Button(host, text="＋ AIへのメッセージ", command=self._toggle)
+        self.toggle = ttk.Button(host, name="feedback", text="＋ AIへのメッセージ", command=self._toggle)
         ui.tooltip(self.toggle, "確定・見送り時にAIへ添えるメモ（1件1行・500文字以内，合計4,000文字以内）．")
         if toggle_parent is not None:
             self.toggle.pack(side="left", padx=(6, 0))

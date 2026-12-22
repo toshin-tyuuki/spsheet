@@ -10,6 +10,10 @@ answer is definite only when every one of those values gives the same one.
 
 A value inside a container is addressed by a path of steps: a property name, or ITEM for some
 element of an array. The variable CONFIG and the path ("SHEETS", ITEM) address CONFIG.SHEETS[0].
+
+What cannot be followed is never dropped. A definite answer (string, origins) becomes unknown, and
+a literal inside an expression this module does not understand counts as used wherever the result
+is used: the path then ends in DEEP, and the use is marked as joined.
 """
 
 from __future__ import annotations
@@ -20,7 +24,10 @@ from itertools import product
 from typing import NamedTuple
 
 ITEM = None  # The step to some element of an array, or to a property whose name is computed.
-MAX_PATH = 5
+KEY = "\0key"  # The step to the property names of an object themselves.
+CALL = "\0call"  # The step to what a function returns.
+DEEP = "\0deep"  # Only the last step: this value or anything inside it.
+MAX_PATH = 5  # A longer path ends in DEEP.
 MAX_STRING = 100_000
 MAX_VISITS = 5_000_000  # Steps for one project; ordinary projects stay far below.
 
@@ -84,8 +91,15 @@ SAME_SHEET = {
     "sort",
 }
 # Array methods that return some of the same items, and those that return one of them.
-SAME_ITEMS = {"filter", "slice", "sort", "reverse"}
+SAME_ITEMS = {"filter", "slice", "sort", "reverse", "toSorted", "toReversed"}
 ONE_ITEM = {"find", "findLast", "at", "pop", "shift"}
+# Other standard methods whose result may hold the items of the receiver or of the arguments.
+HOLDERS = {
+    *("values", "entries", "concat", "flat", "flatMap", "map", "splice", "toSpliced", "with", "fill"),
+    *("from", "of", "assign", "fromEntries", "get", "next", "all"),
+}
+# Services whose methods turn their arguments into the result.
+CONVERTERS = {"Object", "Array", "String", "JSON", "Utilities"}
 # Calls whose result belongs to the same spreadsheet or form as the receiver.
 CHAIN_METHODS = (
     SHEET_PRODUCERS
@@ -130,8 +144,13 @@ ARRAY_ARGUMENTS = {
     "setValues": (ITEM, ITEM),
 }
 # Methods that put arguments, from this position on, into the array or Set.
-ADDING_METHODS = {"push": 0, "unshift": 0, "add": 0, "fill": 0, "splice": 2}
-MEMBERSHIP_METHODS = ("includes", "indexOf", "lastIndexOf", "has")
+ADDING_METHODS = {"push": 0, "unshift": 0, "add": 0, "set": 0, "fill": 0, "splice": 2}
+# Methods that look for the first argument in the receiver, or the other way around.
+MATCHING_METHODS = {
+    *("includes", "indexOf", "lastIndexOf", "has", "get", "hasOwnProperty"),
+    *("startsWith", "endsWith", "localeCompare", "match", "matchAll", "search", "replace", "replaceAll", "split"),
+    *("test", "exec"),
+}
 FUNCTIONS = {
     "function_declaration",
     "function_expression",
@@ -142,6 +161,7 @@ FUNCTIONS = {
 }
 BLOCKS = FUNCTIONS | {"catch_clause", "statement_block", "switch_body", "for_statement", "for_in_statement"}
 NAMES = {"identifier", "shorthand_property_identifier", "shorthand_property_identifier_pattern"}
+MEMBERS = {"member_expression", "subscript_expression"}
 ESCAPE = re.compile(r"\\(u\{[0-9a-fA-F]+\}|u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|\r\n|[\s\S])")
 
 _PARSER = None
@@ -345,11 +365,11 @@ def call_parts(call):
 
 
 def targets(pattern, path=(), default=None):
-    """Yield (name node, path into the assigned value, default expression) for each name a pattern binds."""
+    """Yield (name or property, path into the assigned value, default expression) for each target of a pattern."""
     pattern = unwrap(pattern)
     if pattern is None:
         return
-    if pattern.type in NAMES:
+    if pattern.type in NAMES or pattern.type in MEMBERS:
         if pattern.type == "shorthand_property_identifier_pattern":
             path += (text(pattern),)
         yield pattern, path, default
@@ -365,6 +385,44 @@ def targets(pattern, path=(), default=None):
             yield from targets(child, path if child.type == "rest_pattern" else (*path, ITEM))
 
 
+def clip(path):
+    """The path itself, or a shorter one that ends in DEEP and covers it."""
+    if DEEP in path:
+        path = path[: path.index(DEEP) + 1]
+    return path if len(path) <= MAX_PATH else (*path[: MAX_PATH - 1], DEEP)
+
+
+def beyond(steps, path):
+    """What is left of a path after the steps, or None when the steps lead to another place."""
+    loose, inexact = steps[-1:] == (DEEP,), path[-1:] == (DEEP,)
+    first, second = steps[:-1] if loose else steps, path[:-1] if inexact else path
+    for one, other in zip(first, second):
+        if one != other and (ITEM not in (one, other) or {one, other} & {KEY, CALL}):
+            return None
+    if KEY in second[len(first) :] + first[len(second) :] and (loose or inexact):
+        return None  # the names of properties are not values inside the object
+    if len(second) < len(first):
+        return (DEEP,) if inexact else None
+    return (DEEP,) if loose else path[len(first) :]
+
+
+def components(node):
+    """The expressions that the result of an operation this module does not follow may be made from."""
+    if node.type == "call_expression":
+        _, receiver, args = call_parts(node)
+        arguments = node.child_by_field_name("arguments")
+        tagged = [arguments] if arguments is not None and arguments.type == "template_string" else []
+        return [*([receiver] if receiver is not None else []), *args, *tagged]
+    if node.type == "new_expression":
+        arguments = node.child_by_field_name("arguments")
+        return elements(arguments) if arguments is not None else []
+    if node.type == "augmented_assignment_expression":
+        return [node.child_by_field_name("left"), node.child_by_field_name("right")]
+    if is_sum(node) or node.type == "template_string":
+        return [part for part in parts(node) if not isinstance(part, str)]
+    return elements(node) if node.type == "yield_expression" else []
+
+
 # --- names and values ----------------------------------------------------------------------------
 
 
@@ -375,6 +433,8 @@ class Project:
     tree that sees the global scope but does not change it, such as the script of an HTML page.
     """
 
+    consumers = frozenset()  # the methods whose arguments uses() reports; "getName" for compared tab names
+
     def __init__(self, trees=()):
         self.scopes = {}  # identifier -> the scope it is written in
         self.outer = {}  # scope -> the scope around it; the root of a tree has None
@@ -382,6 +442,7 @@ class Project:
         self.members = defaultdict(list)  # variable -> [(path, Entry)]: values assigned to its properties
         self.names = defaultdict(set)  # (root, name) -> the variables of that name in one tree
         self.flows = defaultdict(dict)  # literal or (variable, path) -> {key: (Use or (variable, path), joined)}
+        self.reads = defaultdict(set)  # variable -> the paths of it that flow somewhere
         self.visits = 0
         roots = [tree.root_node for tree in trees]
         self._shared = set(roots)
@@ -402,12 +463,13 @@ class Project:
 
     def _read(self, roots):
         values = []  # (Entry, target): what _follow() has to trace
+        calls, writes = [], []
         # An assignment may precede the declaration, also in another file.
-        for assignments, added in [self._declare(root, values) for root in roots]:
-            self._assign(assignments, values)
-            for container, value, path in added:
-                spread = value.type == "spread_element"
-                self._put(container, path, Entry(elements(value)[0], (ITEM,)) if spread else Entry(value), values)
+        for assignments in [self._declare(root, values, calls, writes) for root in roots]:
+            self._assign(assignments, values, writes)
+        self._connect(calls, writes, values)
+        if not self.consumers:
+            return
         for entry, target in values:
             if not entry.opaque:
                 self._flow(entry.node, entry.path, target)
@@ -440,16 +502,16 @@ class Project:
         while (node := unwrap(node)) is not None:
             if node.type in NAMES:
                 return self.variable(node), path
-            if node.type not in ("member_expression", "subscript_expression"):
+            if node.type not in MEMBERS:
                 break
             path = (property_name(node), *path)
             node = node.child_by_field_name("object")
         return None
 
     # Reading a tree
-    def _declare(self, root, values):
+    def _declare(self, root, values, calls, writes):
         """Record the scopes and declarations of a tree; return its assignments for _assign()."""
-        assignments, added, stack = [], [], [(root, None)]
+        assignments, stack = [], [(root, None)]
         while stack:
             node, scope = stack.pop()
             around = scope
@@ -464,25 +526,29 @@ class Project:
                 self._bind(values, root, owner, node.child_by_field_name("name"), node.child_by_field_name("value"))
             elif node.type == "for_in_statement":
                 left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
-                looped = text(node.child_by_field_name("operator")) == "of"
+                step = ITEM if text(node.child_by_field_name("operator")) == "of" else KEY
                 kind = text(node.child_by_field_name("kind"))
                 if kind:
                     owner = self._function(scope) if kind == "var" else scope
-                    self._bind(values, root, owner, left, right, (ITEM,), opaque=not looped)
+                    self._bind(values, root, owner, left, right, (step,))
                 else:
-                    assignments.append((left, right, (ITEM,), not looped))
+                    assignments.append((left, right, (step,)))
             elif node.type == "catch_clause":
                 self._bind(values, root, node, node.child_by_field_name("parameter"), opaque=True)
             elif node.type in ("assignment_expression", "augmented_assignment_expression"):
                 operator = text(node.child_by_field_name("operator")) or "="
-                known = operator in ("=", "||=", "&&=", "??=")
-                assignments.append((node.child_by_field_name("left"), node.child_by_field_name("right"), (), not known))
+                # After another operator, such as +=, the value is the whole expression.
+                value = node.child_by_field_name("right") if operator in ("=", "||=", "&&=", "??=") else node
+                assignments.append((node.child_by_field_name("left"), value, ()))
             elif node.type == "call_expression":
+                calls.append(node)
                 method, receiver, args = call_parts(node)
                 if method in ADDING_METHODS and receiver is not None:
-                    added.extend((receiver, value, (ITEM,)) for value in args[ADDING_METHODS[method] :])
+                    writes.extend((receiver, (ITEM,), Entry(value)) for value in args[ADDING_METHODS[method] :])
                 elif method == "assign" and text(receiver) == "Object":
-                    added.extend((args[0], value, ()) for value in args[1:])
+                    writes.extend((args[0], (), Entry(value)) for value in args[1:])
+                elif method == "defineProperty" and len(args) > 2:
+                    writes.append((args[0], (literal(args[1]),), Entry(args[2], ("value",))))
             elif node.type in FUNCTIONS:
                 self._parameters(values, root, node)
             if node.type in ("function_declaration", "generator_function_declaration"):
@@ -490,25 +556,35 @@ class Project:
             elif node.type in ("function_expression", "generator_function", "class_declaration"):
                 self._bind(values, root, scope, node.child_by_field_name("name"), node)
             stack.extend((child, scope) for child in reversed(node.children))
-        return assignments, added
+        return assignments
 
     def _parameters(self, values, root, function):
+        """What the parameters receive: known for a function written inside the call that runs it."""
         parent = outer_expression(function).parent
-        method, receiver, args = call_parts(parent.parent if parent and parent.type == "arguments" else None)
-        callback = receiver is not None and args and unwrap(args[0]) == function
-        known = CALLBACK_PARAMETERS.get(method, ()) if callback else ()
+        call = parent.parent if parent and parent.type == "arguments" else None
+        _, receiver, args = call_parts(call)
+        inline = receiver is not None and args and unwrap(args[0]) == function
+        given = self._given(call, function) if inline else {}
         for index, parameter in enumerate(parameters(function)):
-            path = known[index] if index < len(known) and parameter.type != "rest_pattern" else OPAQUE
-            if path == OPAQUE:
+            sources = given.get(index, ()) if parameter.type != "rest_pattern" else ()
+            for source in sources:
+                self._bind(values, root, function, parameter, *source)
+            if not sources:
                 self._bind(values, root, function, parameter, opaque=True)
-            elif path == CARRY:
+
+    @staticmethod
+    def _given(call, function):
+        """{position: [(expression, path)]} for the function that is the first argument of an array method."""
+        method, receiver, args = call_parts(call)
+        given = {}
+        for index, path in enumerate(CALLBACK_PARAMETERS.get(method, ())):
+            if path == CARRY:
                 # The initial value or, without one, the first element; then whatever the callback returns.
                 first = (args[1], ()) if len(args) > 1 else (receiver, (ITEM,))
-                self._bind(values, root, function, parameter, *first)
-                for value in returned(function):
-                    self._bind(values, root, function, parameter, value)
-            else:
-                self._bind(values, root, function, parameter, receiver, path)
+                given[index] = [first, *((value, ()) for value in returned(function))]
+            elif path != OPAQUE:
+                given[index] = [(receiver, path)]
+        return given
 
     def _bind(self, values, root, scope, pattern, value=None, path=(), *, opaque=False):
         for name, steps, default in targets(pattern, path):
@@ -528,27 +604,101 @@ class Project:
         self.entries.setdefault(variable, []).extend(added)
         values.extend((entry, (variable, ())) for entry in added)
 
-    def _assign(self, assignments, values):
-        for left, value, path, opaque in assignments:
-            left = unwrap(left)
-            if left is None:
-                continue
-            if left.type in ("member_expression", "subscript_expression"):
-                if not is_empty(value):
-                    self._put(left, (), Entry(left, (), True) if opaque else Entry(value, path), values)
-                continue
+    def _assign(self, assignments, values, writes):
+        for left, value, path in assignments:
             for name, steps, default in targets(left, path):
+                if name.type in MEMBERS:
+                    holder, index = name.child_by_field_name("object"), name.child_by_field_name("index")
+                    for entry in (Entry(value, steps), Entry(default)):
+                        if not is_empty(entry.node):
+                            writes.append((holder, (property_name(name),), entry))
+                    if index is not None and index.type != "number":
+                        writes.append((holder, (KEY,), Entry(index)))
+                    continue
                 variable = self.variable(name)
                 if self._changeable(name, variable):
-                    self._add(values, self._root(name), variable, name, value, steps, default, opaque)
+                    self._add(values, self._root(name), variable, name, value, steps, default, False)
 
-    def _put(self, container, path, entry, values):
-        """The entry becomes a value of the property, element or container an expression names."""
-        found = self.reference(container)
-        if found and self._changeable(container, found[0]):
-            variable, steps = found
-            self.members[variable].append((steps + path, entry))
-            values.append((entry, (variable, steps + path)))
+    def _connect(self, calls, writes, values):
+        """Give parameters what the calls pass, and a changed container the change under all its names.
+
+        Either may reveal another function or another name, so repeat until nothing is added."""
+        done, grown = set(), True
+        while grown:
+            grown = False
+            self._results.clear()
+            for call in calls:
+                for function, parameter, entry, steps in self._passed(call):
+                    if (function, parameter, entry) not in done:
+                        done.add((function, parameter, entry))
+                        grown = True
+                        self._pass(values, function, parameter, entry, steps)
+            for holder, steps, entry in writes:
+                for variable, path in self._places(holder):
+                    place = variable, clip(path + steps)
+                    if (place, entry) not in done and self._changeable(holder, variable):
+                        done.add((place, entry))
+                        grown = True
+                        self.members[variable].append((place[1], entry))
+                        values.append((entry, place))
+        self._results.clear()
+
+    def _passed(self, call):
+        """(function, parameter, Entry, steps) for each value a call gives to a function of the project."""
+        method, receiver, args = call_parts(call)
+        for function in self._functions(unwrap(call.child_by_field_name("function"))) - {None}:
+            if self._root(function) in self._shared and self._root(call) not in self._shared:
+                continue
+            several = parameters(function)
+            for index, parameter in enumerate(several):
+                rest = parameter.type == "rest_pattern"
+                spread = next((i for i, arg in enumerate(args) if arg.type == "spread_element"), len(args))
+                # From a spread on, any argument may arrive at any later position.
+                for position, arg in enumerate(args):
+                    if position == index or (rest and position > index) or (position >= spread and index >= spread):
+                        yield function, parameter, Entry(arg), (ITEM,) if rest else ()
+        if method in CALLBACK_PARAMETERS and receiver is not None and args and unwrap(args[0]).type not in FUNCTIONS:
+            for function in self._functions(unwrap(args[0])) - {None}:
+                given = self._given(call, function)
+                for index, parameter in enumerate(parameters(function)):
+                    for source in given.get(index, ()):
+                        yield function, parameter, Entry(*source), ()
+
+    def _pass(self, values, function, parameter, entry, steps):
+        if not steps:
+            self._bind(values, self._root(function), function, parameter, entry.node, entry.path)
+            return
+        for name, path, _ in targets(parameter):
+            variable = function, text(name)
+            self.members[variable].append((path + steps, entry))
+            values.append((entry, (variable, path + steps)))
+
+    def _places(self, holder):
+        """Every (variable, path) by which the container an expression evaluates to can be reached."""
+        found, pending = set(), [Entry(holder)]
+        while pending:
+            node, path, opaque = pending.pop()
+            self._spend()
+            if opaque:
+                continue
+            if node.type in NAMES:
+                place = self.variable(node), path
+                if place not in found:
+                    found.add(place)
+                    pending.extend(self._values(*place))
+            elif (following := self._step(node, path)) is not None:
+                pending.extend(Entry(*item) for item in following)
+            elif node.type == "call_expression":
+                method, receiver, args = call_parts(node)
+                if method == "assign" and args:
+                    pending.append(Entry(args[0], path))
+                elif method in ("sort", "reverse") and receiver is not None:
+                    pending.append(Entry(receiver, path))
+                elif method not in CHAIN_METHODS and (path or method in ("get", "next") or method not in HOLDERS):
+                    pending.extend(Entry(part, (DEEP,)) for part in components(node))
+            elif node.type == "new_expression" and path:  # the container is new, what it holds is not
+                pending.extend(Entry(part, (DEEP,)) for part in components(node))
+        return found
 
     def _root(self, node):
         node = self.scopes.get(node, node)
@@ -563,34 +713,29 @@ class Project:
     # What an expression may be
     def _step(self, node, path):
         """The expressions a value comes from, as (node, path), or None when the node itself is the source."""
-        if len(path) > MAX_PATH:
-            return None
         if node.type == "parenthesized_expression":
             inner = unwrap(node)
             return [(inner, path)] if inner is not node else None
         if node.type == "await_expression":
             return [(child, path) for child in elements(node)]
+        if node.type == "sequence_expression":
+            return [(elements(node)[-1], path)]
+        if node.type == "spread_element":
+            return [(child, clip((ITEM, *path))) for child in elements(node)]
         if branches := alternatives(node):
             return [(branch, path) for branch in branches]
-        if node.type in ("member_expression", "subscript_expression"):
-            return [(node.child_by_field_name("object"), (property_name(node), *path))]
+        if node.type in MEMBERS:
+            return [(node.child_by_field_name("object"), clip((property_name(node), *path)))]
+        if node.type == "call_expression":
+            return self._result(node, path)
         if not path:
             return None
-        step, rest = path[0], path[1:]
+        step, rest = path[0], path if path[0] == DEEP else path[1:]
+        if node.type in FUNCTIONS:
+            return [(value, rest) for value in returned(node)] if step in (CALL, DEEP) else None
         if node.type == "object":
-            found = []
-            for child in elements(node):
-                if child.type == "spread_element":
-                    found.extend((inner, path) for inner in elements(child))
-                elif child.type == "shorthand_property_identifier":
-                    if step in (ITEM, text(child)):
-                        found.append((child, rest))
-                elif child.type == "pair":
-                    key = pair_key(child)
-                    if ITEM in (step, key) or step == key:
-                        found.append((child.child_by_field_name("value"), rest))
-            return found
-        if step is not ITEM:
+            return self._property(node, step, rest, path)
+        if step not in (ITEM, DEEP) and not step.isdigit():
             return None
         if node.type == "array":
             return [
@@ -601,12 +746,74 @@ class Project:
         if node.type == "new_expression" and text(node.child_by_field_name("constructor")) == "Set":
             arguments = node.child_by_field_name("arguments")
             return [(child, path) for child in elements(arguments)[:1]] if arguments is not None else []
-        method, receiver, args = call_parts(node)
-        if receiver is not None and method in SAME_ITEMS:
-            return [(receiver, path)]
-        if receiver is not None and method == "map" and args and (function := unwrap(args[0])).type in FUNCTIONS:
-            return [(value, rest) for value in returned(function)]
         return None
+
+    @staticmethod
+    def _property(node, step, rest, path):
+        found = []
+        for child in elements(node):
+            if child.type == "spread_element":
+                found.extend((inner, path) for inner in elements(child))
+            elif child.type == "shorthand_property_identifier":
+                if step in (ITEM, DEEP, text(child)):
+                    found.append((child, rest))
+            elif child.type == "pair" and step == KEY:
+                key = child.child_by_field_name("key")
+                found.append((elements(key)[0] if key.type == "computed_property_name" else key, rest))
+            elif child.type in ("pair", "method_definition"):
+                method = child.type == "method_definition"
+                key = text(child.child_by_field_name("name")) if method else pair_key(child)
+                if step in (ITEM, DEEP, key) or (key is ITEM and step != CALL):
+                    found.append((child if method else child.child_by_field_name("value"), rest))
+        return found
+
+    def _result(self, node, path):
+        """_step() for a call: of a function of the project, or of a standard method that passes items on."""
+        method, receiver, args = call_parts(node)
+        function = unwrap(node.child_by_field_name("function"))
+        if self._functions(function) - {None}:
+            return [(function, clip((CALL, *path)))]
+        if receiver is None:
+            return None
+        if method in ONE_ITEM:
+            return [(receiver, clip((ITEM, *path)))]
+        if method in ("reduce", "reduceRight") and args and (functions := self._functions(unwrap(args[0])) - {None}):
+            first = (args[1], path) if len(args) > 1 else (receiver, clip((ITEM, *path)))
+            return [first, *((value, path) for function in functions for value in returned(function))]
+        static = text(receiver) in ("Object", "Array")
+        if static and method in ("freeze", "seal") and args:
+            return [(args[0], path)]
+        if not path or path[0] not in (ITEM, DEEP) or (static and not args):
+            return None
+        source, rest = args[0] if static else receiver, path if path[0] == DEEP else path[1:]
+        if method == "keys" and static:
+            return [(source, (KEY,))]
+        if method == "entries":
+            if rest and rest[0] is ITEM:
+                keys = [(source, (KEY,))] if static and len(rest) == 1 else []
+                return [(source, (ITEM, *rest[1:])), *keys]
+            return [(source, (DEEP,)), *([(source, (KEY,))] if static else [])]
+        if method in SAME_ITEMS or method == "values" or (static and method == "from" and len(args) == 1):
+            return [(source, path)]
+        if method == "concat":
+            return [(receiver, path)] + [
+                item for arg in args for item in ([(arg, path)] + ([(arg, rest)] if arg.type != "array" else []))
+            ]
+        if method in ("map", "flatMap") and args and (functions := self._functions(unwrap(args[0])) - {None}):
+            inner = rest if method == "map" else path
+            return [(value, inner) for function in functions for value in returned(function)]
+        return None
+
+    def _function_value(self, node, path, opaque):
+        return node if not opaque and not path and node.type in FUNCTIONS else None
+
+    def _functions(self, node):
+        """The functions of the project an expression may be, and None when it may be anything else."""
+        if node is None:
+            return set()
+        if node.type not in FUNCTIONS and ((found := self.reference(node)) is None or found[0] not in self.entries):
+            return set()
+        return self._collect(Project._function_value, [Entry(node)])
 
     def _collect(self, kind, start, seen=None):
         """The answers of kind (a method taking a source) over every value the start may have.
@@ -653,12 +860,10 @@ class Project:
 
     def _values(self, variable, path):
         """What a path into a variable may hold: from its own values, or assigned to that property."""
-        if len(path) > MAX_PATH:
-            return [Entry(self.entries[variable][0].node, path, True)] if self.entries.get(variable) else []
-        found = [Entry(node, steps + path, opaque) for node, steps, opaque in self.entries.get(variable, ())]
+        found = [Entry(node, clip(steps + path), opaque) for node, steps, opaque in self.entries.get(variable, ())]
         for steps, (node, inner, opaque) in self.members.get(variable, ()):
-            if len(steps) <= len(path) and all(ITEM in pair or pair[0] == pair[1] for pair in zip(steps, path)):
-                found.append(Entry(node, inner + path[len(steps) :], opaque))
+            if (rest := beyond(steps, path)) is not None:
+                found.append(Entry(node, clip(inner + rest), opaque))
         return found
 
     @staticmethod
@@ -728,12 +933,14 @@ class Project:
                 if not entry.opaque
             ]
         method, receiver, _ = call_parts(node)
-        if receiver is None or path not in ((), (ITEM,)):
+        if receiver is None:
             return False
-        if path:
-            return method == "getSheets"
-        if method in ONE_ITEM:
-            return [Entry(receiver, (ITEM,))]
+        if method == "getSheets":
+            return path[:1] in ((ITEM,), (DEEP,))
+        if method in HOLDERS:
+            return [Entry(part, (DEEP,)) for part in components(node)]
+        if path not in ((), (DEEP,)):
+            return False
         if method in SAME_SHEET:
             return [Entry(receiver)]
         return method in SHEET_PRODUCERS or method == "copyTo"  # Sheet.copyTo(book); Range.copyTo returns nothing
@@ -743,11 +950,20 @@ class Project:
         return node is not None and True in self._collect(Project._sheet, [Entry(node)])
 
     def _title(self, node, path, opaque):
-        method, receiver, args = call_parts(node) if not opaque and not path else (None, None, None)
-        if receiver is None or args:
+        """The sheet whose name the value is or is made from."""
+        if opaque:
             return None
-        # Only a sheet and a spreadsheet (its active sheet) have getSheetName; files and forms have getName.
-        return receiver if method == "getSheetName" or (method == "getName" and self.is_sheet(receiver)) else None
+        method, receiver, args = call_parts(node)
+        if receiver is not None and not args:
+            # Only a sheet and a spreadsheet (its active sheet) have getSheetName; files and forms have getName.
+            if method == "getSheetName" or (method == "getName" and self.is_sheet(receiver)):
+                return receiver
+        if method in CHAIN_METHODS - SAME_ITEMS or method in MATCHING_METHODS - {"replace", "replaceAll", "split"}:
+            return None  # cells, sheets and the results of a search, whatever name was used to get them
+        inside = components(node)
+        if receiver is not None and method not in HOLDERS and text(receiver) not in CONVERTERS:
+            inside = [receiver]  # a method of another service may take the name only to look something up
+        return [Entry(part, (DEEP,)) for part in inside]
 
     # Where a value is used
     def _follow(self, root):
@@ -755,15 +971,21 @@ class Project:
         for node in walk(root):
             if node.type == "call_expression":
                 method, receiver, args = call_parts(node)
-                for index, argument in enumerate(args) if method else ():
+                first = len(args)
+                for index, argument in enumerate(args) if method in self.consumers else ():
+                    if argument.type == "spread_element":
+                        first = min(first, index)  # what follows may arrive at any position from here on
                     path = ARRAY_ARGUMENTS.get(method, ()) if index == 0 else ()
-                    self._flow(argument, path, Use(method, receiver, index, node))
-            sides = compared(node)
-            for index, (side, path) in enumerate(sides):
+                    self._flow(argument, path, Use(method, receiver, min(index, first), node))
+            sides = compared(node) if "getName" in self.consumers else []
+            for index, (side, paths) in enumerate(sides):
                 others = sides[:index] + sides[index + 1 :]
-                for sheet in self._collect(Project._title, [Entry(side, path)]) - {None}:
-                    for other, steps in others:
-                        self._flow(other, steps, Use("getName", sheet, 0))
+                for path in paths:
+                    for sheet in self._collect(Project._title, [Entry(side, path)]) - {None}:
+                        for other, steps in ((other, steps) for other, several in others for steps in several):
+                            # NAME.startsWith("x") or NAME.includes("x") compares a part of the name.
+                            part = node.type == "call_expression" and not {ITEM, KEY} & {*path, *steps}
+                            self._flow(other, steps, Use("getName", sheet, 0), node if part else None)
 
     def _record(self, source, target, joined):
         # The same assignment written many times leads to the same place.
@@ -775,65 +997,94 @@ class Project:
             self._formulas[joined] = any(isinstance(part, str) and part.startswith("=") for part in parts(joined))
         return joined is not None and self._formulas[joined]
 
-    def _flow(self, node, path, target):
-        pending = [(node, path, target, None)]
+    def _flow(self, node, path, target, joined=None):
+        pending = [(node, path, target, joined)]
         while pending:
             node, path, target, joined = pending.pop()
             self._spend()
             if node.type in NAMES:
-                self._record((self.variable(node), path), target, joined)
+                variable = self.variable(node)
+                self.reads[variable].add(path)
+                self._record((variable, path), target, joined)
                 continue
-            method, receiver, _ = call_parts(node)
             if (following := self._step(node, path)) is not None:
                 pending.extend((*item, target, joined) for item in following)
-            elif method in ONE_ITEM and receiver is not None:
-                pending.append((receiver, (ITEM, *path), target, joined))
-            elif method in SAME_ITEMS and receiver is not None and not path:
+                continue
+            if literal(node) is not None or node.type == "regex":
+                self._record(node, target, node if path else joined)
+                continue
+            if not path and self._unpack(node, target, joined, pending):
+                continue
+            method, receiver, args = call_parts(node)
+            if method in SAME_ITEMS and receiver is not None:
                 # As an argument it is a string: NAME.slice(0, 3) is only part of the name.
                 pending.append((receiver, path, target, joined or (node if isinstance(target, Use) else None)))
-            elif literal(node) is not None:
-                self._record(node, target, node if path else joined)
-            elif path:
                 continue
-            elif is_sum(node) or node.type == "template_string":
-                joined = joined or node
+            if method in CHAIN_METHODS:
+                continue  # sheets, ranges and cells are not made from the names used to get them
+            if is_sum(node) or node.type == "template_string":
+                joined = node if joined is None or self.is_formula(node) else joined
                 if node.type == "template_string":
                     self._record(node, target, joined)
-                    inner = [
-                        part
-                        for child in node.children
-                        if child.type == "template_substitution"
-                        for part in elements(child)
-                    ]
+                pending.extend((part, (), target, joined) for part in self._pieces(node))
+                continue
+            if not isinstance(target, Use):
+                target = target[0], clip((*target[1], DEEP))
+            pending.extend((part, (DEEP,), target, joined or node) for part in components(node))
+
+    @staticmethod
+    def _pieces(node):
+        if node.type != "template_string":
+            return [node.child_by_field_name("left"), node.child_by_field_name("right")]
+        return [part for child in node.children if child.type == "template_substitution" for part in elements(child)]
+
+    def _unpack(self, node, target, joined, pending):
+        """Trace the values inside a container that a variable holds; False when the node is no such container."""
+        if isinstance(target, Use):
+            return node.type in ("object", "array")
+        variable, steps = target
+
+        def inside(value, step):
+            pending.append((value, (), (variable, clip((*steps, step))), joined))
+
+        if node.type == "object":
+            for child in elements(node):
+                if child.type == "pair":
+                    inside(child.child_by_field_name("value"), pair_key(child))
+                    key = child.child_by_field_name("key")
+                    inside(elements(key)[0] if key.type == "computed_property_name" else key, KEY)
+                elif child.type == "shorthand_property_identifier":
+                    inside(child, text(child))
+                elif child.type == "method_definition":
+                    inside(child, text(child.child_by_field_name("name")))
+                elif child.type == "spread_element":
+                    pending.extend((inner, (), target, joined) for inner in elements(child))
+        elif node.type == "array":
+            for child in elements(node):
+                if child.type == "spread_element":
+                    pending.extend((inner, (), target, joined) for inner in elements(child))
                 else:
-                    inner = [node.child_by_field_name("left"), node.child_by_field_name("right")]
-                pending.extend((part, (), target, joined) for part in inner)
-            elif not isinstance(target, Use) and len(target[1]) < MAX_PATH:
-                variable, steps = target
-                if node.type == "object":
-                    for child in elements(node):
-                        if child.type == "pair":
-                            to = variable, (*steps, pair_key(child))
-                            pending.append((child.child_by_field_name("value"), (), to, joined))
-                        elif child.type == "shorthand_property_identifier":
-                            pending.append((child, (), (variable, (*steps, text(child))), joined))
-                        elif child.type == "spread_element":
-                            pending.extend((inner, (), target, joined) for inner in elements(child))
-                elif node.type == "array":
-                    for child in elements(node):
-                        if child.type == "spread_element":
-                            pending.extend((inner, (), target, joined) for inner in elements(child))
-                        else:
-                            pending.append((child, (), (variable, (*steps, ITEM)), joined))
-                elif node.type == "new_expression" and node.child_by_field_name("arguments") is not None:
-                    if text(node.child_by_field_name("constructor")) == "Set":
-                        inner = elements(node.child_by_field_name("arguments"))[:1]
-                        pending.extend((part, (), target, joined) for part in inner)
+                    inside(child, ITEM)
+        elif node.type in FUNCTIONS:
+            for value in returned(node):
+                inside(value, CALL)
+        elif node.type == "new_expression" and text(node.child_by_field_name("constructor")) == "Set":
+            pending.extend((part, (), target, joined) for part in components(node)[:1])
+        elif call_parts(node)[0] == "map" and (args := call_parts(node)[2]):
+            functions = self._functions(unwrap(args[0])) - {None}
+            for function in functions:
+                for value in returned(function):
+                    inside(value, ITEM)
+            return bool(functions)
+        else:
+            return False
+        return True
 
     def uses(self, node):
         """[(Use, joined, names)]: every use a literal reaches, directly or through variables.
 
-        joined: the concatenation or template that holds the literal on the way, or None.
+        joined: the expression that holds the literal on the way when the value used is not the
+        literal itself for certain (a concatenation, a template, a conversion), or None.
         names: the (variable, path) pairs it passes through."""
         if node in self._uses:
             return self._uses[node]
@@ -843,23 +1094,38 @@ class Project:
             target, rest, joined, names = pending.pop()
             self._spend()
             if isinstance(target, Use):
-                if not rest:
-                    found.append((target, joined, names))
+                if rest in ((), (DEEP,)):
+                    found.append((target, joined or (node if rest else None), names))
                 continue
-            variable, path = target[0], target[1] + rest
+            variable, path = target[0], clip(target[1] + rest)
             state = variable, path, joined is None, self.is_formula(joined)
-            if len(path) > MAX_PATH or state in seen:
+            if state in seen:
                 continue
             seen.add(state)
             names += ((variable, path),)
-            for length in range(len(path) + 1):
-                # CONFIG[key] may read any property.
-                for steps in set(product(*({step, ITEM} for step in path[:length]))):
-                    for following, part in self.flows.get((variable, steps), {}).values():
-                        part = part if joined is None or self.is_formula(part) else joined
-                        pending.append((following, path[length:], part, names))
+            for steps in self._readers(variable, path):
+                left = beyond(steps, path)
+                if left is None:
+                    continue
+                for following, part in self.flows.get((variable, steps), {}).values():
+                    part = part if joined is None or self.is_formula(part) else joined
+                    pending.append((following, left, part, names))
         self._uses[node] = found
         return found
+
+    def _readers(self, variable, path):
+        """The recorded paths of a variable that may reach the path."""
+        recorded = self.reads.get(variable, ())
+        if path[-1:] == (DEEP,) or len(recorded) <= 2 ** len(path):
+            self.visits += len(recorded) // 16
+            return recorded
+        # CONFIG[key] may read any property.
+        return {
+            steps + end
+            for length in range(len(path) + 1)
+            for steps in product(*({step, ITEM} for step in path[:length]))
+            for end in ((), (DEEP,))
+        }
 
 
 def is_event(name, prop):
@@ -877,14 +1143,23 @@ def is_event(name, prop):
 
 
 def compared(node):
-    """[(expression, path)] whose values the node compares: ===, a switch case, LIST.includes(...)."""
-    if node.type == "binary_expression" and text(node.child_by_field_name("operator")) in ("===", "==", "!==", "!="):
-        return [(node.child_by_field_name("left"), ()), (node.child_by_field_name("right"), ())]
+    """[(expression, paths)] whose values the node compares: ===, a switch case, LIST.includes(...), MAP[...]."""
+    whole = ((),)
+    if node.type == "binary_expression":
+        left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
+        operator = text(node.child_by_field_name("operator"))
+        if operator in ("===", "==", "!==", "!="):
+            return [(left, whole), (right, whole)]
+        return [(right, ((KEY,),)), (left, whole)] if operator == "in" else []
+    if node.type == "subscript_expression":
+        index = unwrap(node.child_by_field_name("index"))
+        return [(node.child_by_field_name("object"), ((KEY,),)), (index, whole)] if index.type != "number" else []
     if node.type == "switch_case":
         value, switch = node.child_by_field_name("value"), node.parent.parent if node.parent else None
         subject = switch.child_by_field_name("value") if switch is not None else None
-        return [(subject, ()), (value, ())] if subject is not None and value is not None else []
+        return [(subject, whole), (value, whole)] if subject is not None and value is not None else []
     method, receiver, args = call_parts(node)
-    if method in MEMBERSHIP_METHODS and receiver is not None and args:
-        return [(receiver, (ITEM,)), (args[0], ())]
+    if method in MATCHING_METHODS and receiver is not None and args:
+        paths = ((KEY,),) if method == "hasOwnProperty" else ((ITEM,), ())
+        return [(receiver, paths), (args[0], whole)]
     return []

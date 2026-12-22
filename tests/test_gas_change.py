@@ -5,7 +5,6 @@ import os
 import stat
 import subprocess
 import tempfile
-import time
 import unittest
 from dataclasses import asdict
 from pathlib import Path
@@ -1486,20 +1485,47 @@ class GasChangeTest(OfflineProject):
             other = {name: body for name, body in placed.items() if name != "Sub/B.gs"} | changed
             self.assertNotEqual(gas._candidate_digest(other.items()), digest)
 
-    def test_a_large_edit_of_repeated_words_is_compared_quickly_and_completely(self):
+    def test_a_costly_comparison_stays_within_its_budget_and_complete(self):
         line = ["x", " ", "=", " ", "x", ";", "\n"]
-        before = line * 6000
-        # Changes at both ends leave nothing to skip between them.
-        after = ["first", *before[1:21000], "middle", *before[21000:-2], "last", "\n"]
-        started = time.perf_counter()
-        regions = list(gas._changes(before, after))
-        self.assertLess(time.perf_counter() - started, 5)
-        rebuilt, position = [], 0
-        for i1, i2, j1, j2 in regions:
-            rebuilt += before[position:i1] + after[j1:j2]
-            position = i2
-        self.assertEqual(rebuilt + before[position:], after)
-        self.assertLess(sum(i2 - i1 for i1, i2, _, _ in regions), 20)
+        lines, words = line * 6000, [word for i in range(4000) for word in (f"a{i}", " ")]
+        repeated = ["x", "=", "x", ";"] * 2000
+        spent = []
+
+        class Counted(gas._Matcher):
+            def find_longest_match(self, *place):
+                found = super().find_longest_match(*place)  # raises before the work when it exceeds the budget
+                spent.append(self.costs[place[1]] - self.costs[place[0]])
+                return found
+
+        for name, before, after in (
+            ("lines", lines, ["first", *lines[1:21000], "middle", *lines[21000:-2], "last", "\n"]),
+            ("one line", ["first", *repeated, "last"], ["other", *repeated, "end"]),
+            ("different words", words, [word.replace("a", "b") for word in words]),
+        ):
+            with self.subTest(name), patch.object(gas, "_Matcher", Counted):
+                spent.clear()
+                regions = gas._changes(before, after)
+                # One budget by token, then one by line and inside the lines.
+                self.assertLessEqual(sum(spent), 2 * gas.MAX_DIFF_WORK)
+                rebuilt, position = [], 0
+                for i1, i2, j1, j2 in regions:
+                    rebuilt += before[position:i1] + after[j1:j2]
+                    position = i2
+                self.assertEqual(rebuilt + before[position:], after)
+                with self.assertRaises(gas._TooLarge):
+                    gas._changes(before, after, lambda start, end: False)
+
+    def test_a_costly_edit_is_applied_unless_it_covers_hidden_text(self):
+        with patch.object(gas, "MAX_DIFF_WORK", 0):
+            self.assertEqual(
+                self.apply(self.plan([{"file": "lib/Util.gs", "old": "return 1;", "new": "return 2;"}]))[0], 0
+            )
+            start, end = (self.shared_text().index(name) for name in ("const SHEET", ";\n\nfunction report"))
+            old = self.shared_text()[start:end]
+            covering = {"file": "Code.gs", "old": old, "new": old.replace("const ", "let ")}
+            with self.assertRaisesRegex(ReviewError, "分けて"):
+                plan = gas.with_base(self.project, gas.GasPlan(self.label, "合成", [covering]))
+                gas.Change(self.history(engine.Store), self.project, plan, self.names)
 
     def test_gas_change_unsaved_items(self):
         self.assertEqual(gas.gas_change_unsaved_items({1, 2}, {1, 2}), ())
@@ -1557,12 +1583,7 @@ class GasChangeTest(OfflineProject):
                     var_name = str(checkbox.cget("variable"))
                     checkbox.invoke()
                     self.assertFalse(bool(root.tk.getboolean(root.getvar(var_name))))
-                    msg_toggle = next(
-                        w
-                        for w in widgets(root)
-                        if isinstance(w, ttk.Button) and "AIへのメッセージ" in str(w.cget("text"))
-                    )
-                    msg_toggle.invoke()
+                    find_named(root, "feedback").invoke()
                     msg_entry = next(w for w in widgets(root) if type(w) is ttk.Entry)
                     msg_entry.insert(0, "理由メモ")
                     self.assertEqual(msg_entry.get(), "理由メモ")
@@ -1601,7 +1622,7 @@ class GasChangeTest(OfflineProject):
                     self.assertEqual(len(exported), 1)
                     # A message typed after the export could never reach the AI.
                     self.assertFalse(msg_entry.winfo_ismapped())
-                    self.assertTrue(msg_toggle.instate(["disabled"]))
+                    self.assertTrue(find_named(root, "feedback").instate(["disabled"]))
                     with patch("tkinter.messagebox.askokcancel") as ask:
                         shell_self._request_escape()
                     ask.assert_not_called()

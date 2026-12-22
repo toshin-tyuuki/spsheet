@@ -1110,10 +1110,7 @@ class SheetsReviewGuiTest(unittest.TestCase):
             checkbox.invoke()
             after_val = bool(root.tk.getboolean(root.getvar(var_name)))
             self.assertNotEqual(before_val, after_val)
-            msg_toggle = next(
-                w for w in widgets(root) if isinstance(w, ttk.Button) and "AIへのメッセージ" in str(w.cget("text"))
-            )
-            msg_toggle.invoke()
+            find_named(root, "feedback").invoke()
             msg_entry = next(w for w in widgets(root) if type(w) is ttk.Entry and not w.cget("textvariable"))
             msg_entry.insert(0, "理由メモ")
             self.assertEqual(msg_entry.get(), "理由メモ")

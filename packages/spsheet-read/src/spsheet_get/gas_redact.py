@@ -197,6 +197,16 @@ class SelectedBooks:
         return self.allows(book)
 
 
+class EveryBook:
+    """Detailed disclosure of every spreadsheet except the omitted ones."""
+
+    def __init__(self, omitted=()):
+        self.omitted = omitted
+
+    def allows(self, book):
+        return book not in self.omitted
+
+
 class BookRevisions:
     """The policy revision first observed for each referenced spreadsheet.
 
@@ -298,6 +308,8 @@ def query_hides_secret(query: str) -> bool:
 
 class Scripts(gas_scope.Project):
     """The names and values of one Apps Script project, and the spreadsheets the context allows."""
+
+    consumers = frozenset(FIRST_ARGUMENT) | {"addItem"}
 
     def __init__(self, context: Context, trees=()):
         self.context = context
@@ -609,7 +621,7 @@ class Redactor:
         kinds = set()
         for use, joined, _ in self.scripts.uses(node):
             kind = self.kind(use)
-            if kind == "value" and self.scripts.is_formula(joined or node):
+            if kind == "value" and (self.scripts.is_formula(joined) or self.scripts.is_formula(node)):
                 kind = "formula"
             if kind in ("file", "sheet", "range", "named", "formula") and not self.context.reveals(
                 self.scripts.book(use.receiver)
@@ -723,7 +735,7 @@ class Redactor:
             flags = text(node.child_by_field_name("flags"))
             if contains_secret(pattern):
                 body = self.secret()
-            elif self.limited:
+            elif self.limited or self.undisclosed_use(node):
                 body = self.hidden("regex", pattern, "正規表現")
             else:
                 body = pattern
@@ -1110,7 +1122,7 @@ def process(files: dict[str, str], context: Context) -> list[Result]:
             context,
             [tree for tree, _ in trees.values()] + [tree for tree in scriptlets if not tree.root_node.has_error],
         )
-    except gas_scope.Exhausted:
+    except gas_scope.Exhausted, RecursionError:
         scripts = None
     results = []
     for name, source in files.items():

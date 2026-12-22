@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from gas_samples import changed_through_another_name
 from spsheet_auto.inventory_links import gas_links, structure_links
 
 BOOK_A = "bookAlpha1234567890ABCDE"
@@ -277,6 +278,22 @@ class GasLinksTest(unittest.TestCase):
             with self.subTest(body):
                 (link,) = gas_links(SCRIPT_ID, f"{head}{body}\nSpreadsheetApp.openById(ID);")
                 self.assertEqual((link["toId"], link["resolved"]), (None, False))
+
+    def test_a_property_changed_through_another_name_is_unresolved(self):
+        head = f"const C = {{ID: '{BOOK_A}'}};"
+        read = "SpreadsheetApp.openById(C.ID).getSheets();"
+        for name, code in changed_through_another_name(BOOK_B).items():
+            with self.subTest(name):
+                opened = [
+                    link for link in gas_links("script", f"{head} {code} {read}") if link["relation"] == "openById"
+                ]
+                self.assertEqual([(link["toId"], link["resolved"]) for link in opened], [(None, False)])
+        for code in ("const a = C; f(a.ID);", f"const a = {{...C}}; a.ID = '{BOOK_B}';"):
+            with self.subTest(code):
+                opened = [
+                    link for link in gas_links("script", f"{head} {code} {read}") if link["relation"] == "openById"
+                ]
+                self.assertEqual([(link["toId"], link["resolved"]) for link in opened], [(BOOK_A, True)])
 
     def test_sheets_reached_through_callbacks_are_read_from_their_book(self):
         source = f"SpreadsheetApp.openById('{BOOK_A}').getSheets().forEach(s => s.getRange('A1').getValues());"

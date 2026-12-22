@@ -14,6 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from gas_samples import changed_through_another_name
 from offline import OfflineProject, text_request
 from spsheet_core import access, guard, projects
 from spsheet_get import cell_exports, execution, gas, gas_records, gas_redact, gas_scope
@@ -2403,13 +2404,55 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
             "computed key": "const C = {main: '顧客台帳'}; o.getSheetByName(C[key]);",
             "constant in a range": "const A = '顧客台帳'; o.getRange(A + '!A1');",
             "constant in a template": "const A = '顧客台帳'; o.getRange(`${A}!A1:B${n}`);",
+            "iterator": "for (const [i, s] of o.getSheets().entries()) if (s.getName() === '顧客台帳') f();",
+            "values": "for (const s of o.getSheets().values()) if (s.getName() === '顧客台帳') f();",
+            "joined lists": "[].concat(o.getSheets()).forEach(s => s.getName() === '顧客台帳');",
+            "converted text": "const A = '顧客台帳'; o.getSheetByName(A.trim()); o.getSheetByName(String(A));",
+            "values of an object": "const C = {a: '顧客台帳'}; Object.values(C).forEach(n => o.getSheetByName(n));",
+            "entries of an object": "Object.entries({a: '顧客台帳'}).forEach(([k, n]) => o.getSheetByName(n));",
+            "names of properties": "const C = {'顧客台帳': 1}; for (const n in C) o.getSheetByName(n);",
+            "keys": "Object.keys({'顧客台帳': 1}).forEach(n => o.getSheetByName(n));",
+            "spread argument": "const L = ['顧客台帳']; o.getSheetByName(...L);",
+            "item of joined lists": "const L = ['q'].concat(['顧客台帳']); o.getSheetByName(L[1]);",
+            "copied object": "const C = JSON.parse(JSON.stringify({a: '顧客台帳'})); o.getSheetByName(C.a);",
+            "map": "const M = new Map([['a', '顧客台帳']]); o.getSheetByName(M.get('a'));",
+            "added text": "let A = 'q'; A += '顧客台帳'; o.getSheetByName(A);",
+            "own function": "const g = (b, n) => b.getSheetByName(n); g(o, '顧客台帳');",
+            "own function by name": "function g(n) { o.getSheetByName(n); } ['顧客台帳'].forEach(g);",
+            "result of a function": "const g = () => '顧客台帳'; o.getSheetByName(g());",
+            "sheet given to a function": "const g = x => x.getName() === '顧客台帳'; o.getSheets().filter(g);",
+            "converted name": "if (o.getSheets()[0].getName().trim() === '顧客台帳') f();",
+            "start of a name": "if (o.getSheets()[0].getName().startsWith('顧客台帳')) f();",
+            "pattern for a name": "if (/顧客台帳/.test(o.getSheets()[0].getName())) f();",
+            "sheets by name": "const m = {}; o.getSheets().forEach(s => { m[s.getName()] = s; }); m['顧客台帳'].clear();",
+            "table by name": "const m = {'顧客台帳': 1}; f(m[o.getSheets()[0].getName()]);",
         }
+        for depth in (5, 6, 7, 12):
+            nested = "{x: " * depth + "'顧客台帳'" + "}" * depth
+            cases[f"{depth} levels"] = f"const c = {nested}; o.getSheetByName(c{'.x' * depth});"
         for name, body in cases.items():
             for allowed in ((BOUND,), (BOUND, MASTER)):
                 with self.subTest(name, allowed=len(allowed)):
                     result = self.full(f"function f() {{ {other} {body} }}", allowed=allowed)[0]
                     self.assertIsNotNone(result.text, result.reason)
-                    self.assertEqual("顧客台帳" in result.text, MASTER in allowed)
+                    # Another caller could give a function a sheet of a book that is not selected.
+                    passed = name in ("own function", "sheet given to a function")
+                    self.assertEqual("顧客台帳" in result.text, MASTER in allowed and not passed)
+
+    def test_names_that_are_not_tabs_of_a_hidden_book_stay_readable(self):
+        o = f"const o = SpreadsheetApp.openById('{MASTER}'); const s = o.getSheets()[0]; const n = s.getName();"
+        for name, body in {
+            "file": "const g = DriveApp.getFilesByName(n).next(); if (g.getName() === '見積書') f();",
+            "form item": "FormApp.getActiveForm().getItems().forEach(i => i.getTitle().trim() === '見積書');",
+            "cell": "if (s.getRange('A1').getValue() === '見積書') f();",
+            "cell of a sheet found by name": "if (o.getSheetByName(n).getRange('A1').getValue().trim() === '見積書') f();",
+            "stored setting": "if (CacheService.getScriptCache().get(n) === '見積書') f();",
+            "row found by name": "if (s.getDataRange().getValues().find(r => r[0] === n)[1] === '見積書') f();",
+            "message": "Logger.log(n + '見積書'); g('見積書');",
+            "own function": "const g = (x, label) => { o.getSheetByName(x); Logger.log(label); }; g('q', '見積書');",
+        }.items():
+            with self.subTest(name):
+                self.assertIn("見積書", self.full(f"function f() {{ {o} {body} }}")[0].text)
 
     def test_a_local_name_never_borrows_the_book_of_an_outer_constant(self):
         head = f"const ID = '{BOUND}';\n"
@@ -2425,6 +2468,10 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
             "assigned in a page": {"Code.gs": f"var ID = '{BOUND}'; {read}", "P.html": f"<? ID = '{MASTER}'; ?>"},
             "own service": f"function f(SpreadsheetApp) {{ {head} {read} }}",
             "own global service": f"const SpreadsheetApp = lib; {head} {read}",
+            **{
+                f"changed by {how}": f"const C = {{ID: '{BOUND}'}}; {code} SpreadsheetApp.openById(C.ID).getSheetByName('顧客台帳');"
+                for how, code in changed_through_another_name(MASTER).items()
+            },
             "callback named e": "rows.forEach(e => e.range.getSheet().getParent().getSheetByName('顧客台帳'));",
             "local named event": "function f() { const event = g(); event.source.getSheetByName('顧客台帳'); }",
             "second parameter": "function f(a, e) { e.source.getSheetByName('顧客台帳'); }",
@@ -2437,6 +2484,8 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
             "inner constant": f"const ID = '{MASTER}'; function f() {{ const ID = '{BOUND}'; {read} }}",
             "event": "function onEdit(e) { const s = e.range.getSheet(); if (s.getName() === '顧客台帳') f(); }",
             "same name elsewhere": f"{head}function g(ID) {{}} function f() {{ {read} }}",
+            "only read": f"const C = {{ID: '{BOUND}'}}; const a = C; g(a.ID); const {{ID}} = a; {read}",
+            "copy changed": f"const C = {{ID: '{BOUND}'}}; const a = {{...C}}; a.ID = '{MASTER}'; const {{ID}} = C; {read}",
         }.items():
             with self.subTest(name):
                 self.assertIn("顧客台帳", self.full(source)[0].text)

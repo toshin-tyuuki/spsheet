@@ -41,7 +41,7 @@ from .plan import label
 EDITABLE = (".gs", ".js")
 ADDABLE = (".gs", ".js", ".html")
 MAX_EDITS = 200
-MAX_DIFF_AREA = 25_000_000  # token pairs compared at once; past this, lines are aligned first
+MAX_DIFF_WORK = 3_000_000  # token pairs looked at in one comparison, well under a second
 STANDALONE = share.STANDALONE
 MARKER = re.compile(r"〈[^〉\n]{0,80}〉|<spreadsheet-[0-9a-f]{6,}>|(?:シート|名前付き範囲)_[0-9a-f]{12,}")
 TOKENS = re.compile(MARKER.pattern + r"|\w+|\s+|[^\w\s]")
@@ -102,11 +102,31 @@ def _candidate_tree_digest(folder):
     )
 
 
-def _changes(before, after, *, by_line=True):
-    """Yield (i1, i2, j1, j2) for each region where the token lists differ.
+class _TooLarge(Exception):
+    pass
 
-    The shared start and end are skipped. SequenceMatcher is quadratic on repeated tokens, so a
-    large remainder is aligned line by line first and only the changed lines token by token.
+
+class _Matcher(difflib.SequenceMatcher):
+    """SequenceMatcher that spends a shared budget: on repeated tokens its work is up to cubic."""
+
+    def __init__(self, before, after, budget):
+        super().__init__(None, before, after, autojunk=False)
+        self.budget = budget
+        self.costs = list(accumulate((1 + len(self.b2j.get(token, ())) for token in before), initial=0))
+
+    def find_longest_match(self, alo, ahi, blo, bhi):
+        self.budget[0] -= self.costs[ahi] - self.costs[alo]
+        if self.budget[0] < 0:
+            raise _TooLarge
+        return super().find_longest_match(alo, ahi, blo, bhi)
+
+
+def _changes(before, after, replaceable=lambda start, end: True):
+    """The (i1, i2, j1, j2) of each region where the token lists differ.
+
+    The shared start and end are skipped. When the rest takes too much work to compare token by
+    token, it is aligned line by line first. A region that is still too much counts as replaced
+    as a whole if replaceable(i1, i2) allows it; otherwise _TooLarge is raised.
     """
     head, tail, limit = 0, 0, min(len(before), len(after))
     while head < limit and before[head] == after[head]:
@@ -114,21 +134,27 @@ def _changes(before, after, *, by_line=True):
     while tail < limit - head and before[-1 - tail] == after[-1 - tail]:
         tail += 1
     old, new = before[head : len(before) - tail], after[head : len(after) - tail]
-    split = by_line and len(old) * len(new) > MAX_DIFF_AREA
-    if split:
-        old, new = _lines(old), _lines(new)
-        at_old, at_new = (list(accumulate(map(len, rows), initial=head)) for rows in (old, new))
-    else:
-        at_old, at_new = range(head, len(before) + 1), range(head, len(after) + 1)
-    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
-        if tag == "equal":
-            continue
-        a, b, c, d = at_old[i1], at_old[i2], at_new[j1], at_new[j2]
-        if split:
-            for k1, k2, l1, l2 in _changes(before[a:b], after[c:d], by_line=False):
-                yield a + k1, a + k2, c + l1, c + l2
-        else:
-            yield a, b, c, d
+
+    def compare(old, new, budget):
+        try:
+            return [tuple(places) for tag, *places in _Matcher(old, new, budget).get_opcodes() if tag != "equal"]
+        except _TooLarge:
+            return None
+
+    found = compare(old, new, [MAX_DIFF_WORK])
+    if found is None:
+        found, budget = [], [MAX_DIFF_WORK]
+        rows, others = _lines(old), _lines(new)
+        at, to = (list(accumulate(map(len, lines), initial=0)) for lines in (rows, others))
+        for i1, i2, j1, j2 in compare(rows, others, budget) or [(0, len(rows), 0, len(others))]:
+            a, b, c, d = at[i1], at[i2], to[j1], to[j2]
+            inner = compare(old[a:b], new[c:d], budget)
+            if inner is None:
+                if not replaceable(head + a, head + b):
+                    raise _TooLarge
+                inner = [(0, b - a, 0, d - c)]
+            found.extend((a + k1, a + k2, c + l1, c + l2) for k1, k2, l1, l2 in inner)
+    return [(i1 + head, i2 + head, j1 + head, j2 + head) for i1, i2, j1, j2 in found]
 
 
 def _lines(tokens):
@@ -541,7 +567,24 @@ class Change:
         for token in before:
             offsets.append(offsets[-1] + len(token))
         edit = Edit(number, name, False, [], [])
-        for i1, i2, j1, j2 in _changes(before, after):
+
+        def shown(start, end):
+            """Whether the tokens are all shared as written, so that writing them again changes nothing else."""
+            first, last = script.position(offsets[start]), script.position(offsets[end])
+            if first is None or last is None:
+                return False
+            return all(
+                script.verbatim[i] for i in range(bisect_left(script.orig, first), bisect_left(script.orig, last))
+            )
+
+        try:
+            regions = _changes(before, after, shown)
+        except _TooLarge:
+            raise ReviewError(
+                f"変更 {number}：{name} の変更範囲は，伏せ字や仮名を含み，大きすぎて比べられません．変更する箇所ごとに分けてください．",
+                reason="request_invalid",
+            ) from None
+        for i1, i2, j1, j2 in regions:
             first, last = script.position(offsets[i1]), script.position(offsets[i2])
             check(
                 first is not None and last is not None,

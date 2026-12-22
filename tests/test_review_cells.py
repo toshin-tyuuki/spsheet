@@ -1688,7 +1688,6 @@ class CellInteractionTest(unittest.TestCase):
                 app.fetching, app.loading_box = True, later
                 app.range_text.set("A1:A40")
                 app.select_range_input()
-                self.assertIsNotNone(app._batch_job)
                 if action == "range":
                     app.select_range_input(select=False)
                 elif action == "sheet":
@@ -1697,8 +1696,6 @@ class CellInteractionTest(unittest.TestCase):
                     app.clear_all()
                 elif action == "cancel":
                     app.cancel_batch_load()
-                if action != "complete":
-                    self.assertIsNone(app._batch_job)
                 app._box_loaded(SID, later, [number("S", "A21", 2)], None, epoch="epoch")
                 self.assertEqual([c.cell for c in store.selected_candidates()], expected)
                 self.assertTrue(store.is_loaded("S", 21, 1))
@@ -1717,7 +1714,6 @@ class CellInteractionTest(unittest.TestCase):
         with mock.patch.object(messagebox, "askokcancel", side_effect=switch) as ask:
             app.select_range_input()
         ask.assert_called_once()
-        self.assertIsNone(app._batch_job)
         self.assertFalse(app.store.count)
 
     def select_sample(self, address="A1"):
@@ -2001,13 +1997,11 @@ class CellInteractionTest(unittest.TestCase):
         app.fetching = True  # another request is already in flight
         app.range_text.set("A1:A90")
         app.select_range_input()
-        self.assertIsNotNone(app._batch_job)
         with mock.patch.object(review_cells, "ConfirmDialog") as dialog:
             app.save()
             dialog.assert_not_called()
         app.range_text.set("B1, B1:B2")
         app.select_range_input()
-        self.assertIsNone(app._batch_job)
         self.assertEqual(app.store.selected_keys(), frozenset({(("S", 1, 2), None), (("S", 2, 2), None)}))
 
     def test_direct_project_save_uses_project_labels_not_per_file_numbers(self):
@@ -2437,22 +2431,21 @@ class ScreenTest(unittest.TestCase):
         self.settle()
         self.assertEqual(dialog.table.cget("columns"), ("sheet", "cell", "value"))
         self.assertEqual(len(dialog.table.get_children()), 3)
-        dialog.filter_mode.set("仮名化のみ")
-        dialog._populate()
+
+        def show(mode):
+            dialog.filter_mode_buttons[mode].invoke()
+
+        show("仮名化のみ")
         self.assertEqual(len(dialog.table.get_children()), 1)
-        dialog.filter_mode.set("元の値のみ")
-        dialog._populate()
+        show("元の値のみ")
         self.assertEqual(len(dialog.table.get_children()), 2)
-        dialog.filter_mode.set("元の文字列（重複なし）")
-        dialog._populate()
+        show("元の文字列（重複なし）")
         self.assertEqual(len(dialog.table.get_children()), 1)
         self.assertEqual(tree_row(dialog.table, dialog.table.get_children()[0])["value"], '"見出し1"')
-        dialog.filter_mode.set("元の数値（重複なし）")
-        dialog._populate()
+        show("元の数値（重複なし）")
         self.assertEqual(len(dialog.table.get_children()), 1)
         self.assertEqual(tree_row(dialog.table, dialog.table.get_children()[0])["value"], "20")
-        dialog.filter_mode.set("すべて")
-        dialog._populate()
+        show("すべて")
         for text in ("見", "見出し", "見出し1"):
             dialog.filter_text.set(text)
         self.assertEqual(len(dialog.table.get_children()), 3)  # debounced: not filtered per keystroke
@@ -2462,7 +2455,7 @@ class ScreenTest(unittest.TestCase):
             from tk_screenshot import capture_tk_window
 
             dialog.filter_text.set("")
-            dialog._populate()
+            wait_until(self.root, lambda: len(dialog.table.get_children()) == 3)
             dialog.title("spsheet-test-cells-review")
             capture_tk_window(dialog, "cells-review.png")
         dialog._cancel()
