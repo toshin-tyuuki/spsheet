@@ -40,7 +40,7 @@ materials:
     - docs/user
 
 relations:
-  search_paths: ["."]
+  search_paths: [docs, scripts, .agents]
 
 external_systems:
   - name: Google Sheets
