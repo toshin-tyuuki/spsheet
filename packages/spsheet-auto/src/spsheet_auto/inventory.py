@@ -82,9 +82,20 @@ def contents_dir():
 def save_content(text):
     """フォルダ走査で取得した本文を，内容のハッシュを名前にして非公開で保存する．"""
     path = contents_dir() / f"{hashlib.sha256(text.encode('utf-8')).hexdigest()}.json"
-    if not path.is_file():
+    if read_content(path.name) is None:
         save_private_text(path, text)
     return path
+
+
+def read_content(name):
+    """保存した本文のバイト列を返す．ないか，名前のハッシュと一致しなければNoneを返す．"""
+    if not isinstance(name, str) or not re.fullmatch(r"[0-9a-f]{64}\.json", name):
+        return None
+    try:
+        raw = projects.direct(contents_dir() / name).read_bytes()
+    except OSError, ValueError:
+        return None
+    return raw if hashlib.sha256(raw).hexdigest() == name[:64] else None
 
 
 def _check_private(path):
@@ -415,8 +426,12 @@ def fetch_script_project(transport, script_id, *, executions=True):
         "status": "ok",
         "executions": {"metrics": None, "processes": None},
     }
-    if not executions:
-        return record
+    return add_executions(transport, record) if executions else record
+
+
+def add_executions(transport, record):
+    """照合できたスクリプトの記録に，取得できる範囲の実行状況を加えて返す．"""
+    script_id = record["scriptId"]
     try:
         raw_metrics = transport.get_json(
             f"{SCRIPT_BASE}/projects/{quote(script_id, safe='')}/metrics", {"metricsGranularity": "DAILY"}
@@ -656,7 +671,7 @@ def _reusable_relations(previous, current):
     for check in previous["relationChecks"]:
         key = (check["kind"], check["id"])
         content = check.get("content")
-        if content and not (contents_dir() / content).is_file():
+        if content and read_content(content) is None:
             continue
         if check["status"] == "ok" and before(*key) and before(*key) == after(*key):
             found[key] = []
@@ -781,8 +796,7 @@ def collect_inventory(
             inside = script_id in sheet_stats["ids"] or project["parentId"] in sheet_stats["ids"]
             if project["status"] == "ok" and not inside:
                 return None
-            if project["status"] != "ok" or not executions:
-                return project
+            return add_executions(transport, project) if executions and project["status"] == "ok" else project
         return fetch_script_project(transport, script_id, executions=executions)
 
     for index, project in enumerate(_in_order(fetch_project, script_ids, workers), 1):
@@ -829,7 +843,7 @@ def collect_inventory(
             script_candidates = raw_candidates
         except (InventoryError, ValueError, OSError) as exc:
             script_candidates = {"status": "failed", "error": {"httpStatus": getattr(exc, "status", None)}}
-    supplied = set(script_ids)
+    supplied = set(effective_script_ids)
     fetched = [project for project in projects if project["status"] == "ok"]
     incomplete_search = bool(
         sheet_stats["incomplete_search"] or script_stats["incomplete_search"] or form_stats["incomplete_search"]
@@ -1507,7 +1521,9 @@ def _prepare_interactive(args, ask):
         print("credentials.json が見つかりました．実行時にブラウザで同意を求めます．")
     else:
         print("OAuthクライアントのJSONが見つかりません．次の手順で用意してください．")
-        print("1. Google Cloudでプロジェクトを作成し，Drive APIとApps Script APIを有効にします．")
+        print(
+            "1. Google Cloudでプロジェクトを作成し，Drive API，Apps Script API，Sheets API，Forms APIを有効にします．"
+        )
         print("2. OAuthクライアントID（種類: デスクトップアプリ）を作成し，JSONをダウンロードします．")
         print(f"3. ダウンロードしたJSONを {credentials_path} として配置します．")
         print("4. このコマンドを再実行します．")

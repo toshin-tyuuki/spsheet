@@ -11,7 +11,9 @@ from unittest.mock import patch
 
 from offline import OfflineProject
 from spsheet_auto import inventory, inventory_share
+from spsheet_get import gas_redact
 from spsheet_get.cli import read_main
+from spsheet_get.redact import Pseudonyms
 
 NOW = datetime(2026, 12, 22, tzinfo=timezone.utc)
 ROOT, SUB, EMPTY = "folderRoot000000000001", "folderSub0000000000002", "folderEmpty00000000003"
@@ -161,6 +163,36 @@ class FolderTest(OfflineProject):
             {name for (kind, _), name in content.items() if kind == "spreadsheet"},
         )
         self.assertFalse(any("/spreadsheets/" in url for url, _ in transport.calls))
+
+    def test_a_damaged_saved_content_is_read_again_and_repaired(self):
+        first, _ = self.scan()
+        content = {(c["kind"], c["id"]): c["content"] for c in first["relationChecks"]}
+        damaged = self.home / "inventory/contents" / content["script", STANDALONE]
+        original = damaged.read_bytes()
+        damaged.write_bytes(b"{}")
+        second, _ = self.scan(None, "--reuse")
+        self.assertNotIn(STANDALONE, {c["id"] for c in second["relationChecks"] if c.get("reused")})
+        self.assertEqual(damaged.read_bytes(), original)
+
+    def test_each_script_is_checked_once_even_with_executions(self):
+        transport = Drive()
+        inventory.collect_inventory(transport, [BOUND], executions=True, now=NOW, folder=ROOT)
+        urls = [url for url, _ in transport.calls]
+        self.assertEqual(sum(url.endswith(f"/projects/{BOUND}") for url in urls), 1)
+        self.assertTrue(any(url.endswith(f"/projects/{BOUND}/metrics") for url in urls))
+
+    def test_the_id_of_an_omitted_file_is_hidden_even_when_it_looks_like_a_word(self):
+        context = gas_redact.Context(Pseudonyms(b"k" * 32), "full", None)
+        clean = inventory_share._Cleaner(context, {BOOK}, {"plainwordidentifier"})
+        self.assertEqual(clean(f"x-plainwordidentifier {BOOK}"), f"x-{inventory_share.OMITTED} {BOOK}")
+        self.assertEqual(inventory_share._Cleaner(context, {BOOK}, set())("そのまま"), "そのまま")
+
+    def test_an_unreadable_newer_result_is_reported(self):
+        self.scan()
+        (self.home / "inventory" / "inventory-99999999.json").write_text("{", encoding="utf-8")
+        with redirect_stderr(StringIO()) as errors:
+            self.assertIsNotNone(inventory_share._load(None))
+        self.assertIn("inventory-99999999.json", errors.getvalue())
 
     def test_share_hides_credentials_and_omits_forbidden_files(self):
         self.scan()
