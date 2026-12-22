@@ -260,6 +260,12 @@ gspread.oauth().open('台帳2')
                           ("Roster", "Roster!A1", True),
                           ("Roster", "Roster!B1", True)])
 
+    def test_a_tab_inside_the_range_wins_over_the_receiver(self):
+        refs = analyze("ws = gc.open_by_key('syntheticbook1234567890').worksheet('Roster')\n"
+                       "ws.get_values(\"'Missing'!A1:B2\")\n"
+                       "ws.get_values('A1:B2')\n")
+        self.assertEqual([r["tab"] for r in by_method(refs, "get_values")], ["Missing", "Roster"])
+
     def test_api_batch_ranges_are_split_per_reference(self):
         source = ("service.spreadsheets().values().batchGet("
                   "spreadsheetId='syntheticbook1234567890', "

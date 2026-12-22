@@ -11,7 +11,7 @@ import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from offline import OfflineProject, text_request
 from spsheet_core import access, guard, projects
@@ -2108,6 +2108,18 @@ class HookTest(unittest.TestCase):
             ):
                 review._copy_sources([source])
             self.assertEqual(existing.read_text(encoding="utf-8"), "existing")
+
+    def test_gas_rejection_needs_confirmation_before_anything_is_sent(self):
+        for answer, result in ((False, None), (True, gas.REJECTED)):
+            with self.subTest(answer=answer):
+                review = gas.GasReview.__new__(gas.GasReview)
+                review.root, review.shell, review.result = Mock(), None, None
+                review.feedback = Mock(commit=Mock(return_value=True))
+                with patch("tkinter.messagebox.askyesno", return_value=answer) as ask:
+                    review.reject()
+                self.assertEqual(ask.call_args.kwargs["default"], "no")
+                self.assertEqual(review.feedback.commit.called, answer)
+                self.assertIs(review.result, result)
 
     def test_gas_review_escape_yields_to_modal_child(self):
         calls = []

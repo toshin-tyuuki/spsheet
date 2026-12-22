@@ -342,8 +342,11 @@ class Change:
             raise ReviewError("共有記録と照合できません．管理者に確認してください．", reason="gas_release_mismatch") from None
         _checked_manifest(self.plan, raw)
         files, self.skipped, originals = share.read_sources(self.folder)
-        if recorded is None or recorded != share.digests(originals):
-            raise ReviewError("共有後に原本が変更されたか，原本の記録がありません．人が配置先と原本を確認してください．",
+        if recorded is None:
+            raise ReviewError("共有時の原本の記録がありません．人が内容を確認して再共有してください．",
+                              reason="gas_redaction_changed")
+        if recorded != share.digests(originals):
+            raise ReviewError("共有後に原本が変更されました．人が配置先と原本を確認してください．",
                               reason="gas_source_changed")
         return json.loads(raw), files, originals
 

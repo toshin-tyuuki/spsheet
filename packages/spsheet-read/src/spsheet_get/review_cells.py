@@ -1999,7 +1999,7 @@ class CellReview:
                         f"提案範囲に既に別の仮名化が設定されたセルが {len(conflicts)} 件あります．\n"
                         "AIの仮名化提案で上書きしますか？\n"
                         "（「いいえ」を選ぶと既存の仮名化を残して追加します）",
-                        parent=self.root,
+                        parent=self.root, default="cancel",
                     )
                     if choice is None:
                         return
@@ -2277,7 +2277,7 @@ class CellReview:
             self._idle("読み込み済みのスプレッドシートを表示しています．")
             return
         if self.store.count and not messagebox.askokcancel(
-            "スプレッドシートの切り替え", f"別のスプレッドシートを読み込むと，選択中の {self.store.count} 件が破棄されます．続けますか？", parent=self.root,
+            "スプレッドシートの切り替え", f"別のスプレッドシートを読み込むと，選択中の {self.store.count} 件が破棄されます．続けますか？", parent=self.root, default="cancel",
         ):
             self.id_text.set(self.store.spreadsheet_id)
             self.show_source()
@@ -2466,7 +2466,7 @@ class CellReview:
                 "広範囲の読み込み確認",
                 f"{label} には未読み込みのセルが最大約 {est_cells:,} 件あります．\n"
                 f"Google Sheets から読み込み，{action}しますか？（読み込み中でも中止できます）",
-                parent=parent or self.root,
+                parent=parent or self.root, default="cancel",
             ):
                 self.status.set("読み込みを取り消しました．")
                 return
@@ -2583,7 +2583,7 @@ class CellReview:
                 self.on_id_submit()
                 return
             if self.store.spreadsheet_id and not messagebox.askokcancel(
-                "一覧を再試行", f"次のスプレッドシートの読み込みを再試行しますか？\n{self.retry_id}", parent=self.root
+                "一覧を再試行", f"次のスプレッドシートの読み込みを再試行しますか？\n{self.retry_id}", parent=self.root, default="cancel"
             ):
                 return
             self.id_text.set(self.retry_id)
@@ -3066,7 +3066,7 @@ class CellReview:
                 text += "\n同じグループで型と値が同じセルには，シートをまたいで同じ仮名を使います．"
             if warnings:
                 text += "\n" + "\n".join(warnings)
-            if not messagebox.askokcancel("仮名化の確認", text, parent=self.root):
+            if not messagebox.askokcancel("仮名化の確認", text, parent=self.root, default="cancel"):
                 return
         self._begin_undo()
         self.store.apply_groups(changed)
@@ -3204,7 +3204,7 @@ class CellReview:
         inside = sum(map(self.store.is_selected, proposed))
         comparison = f"提案内 {inside}/{len(proposed)} 件，提案外 {len(candidates) - inside} 件" if proposed else ""
         groups = dict(self.store.selected_keys())
-        if issues and not messagebox.askokcancel("共有前の確認" if self.share else "保存前の確認", "\n".join(issues) + "\n確認画面に進みますか？", parent=self.root):
+        if issues and not messagebox.askokcancel("共有前の確認" if self.share else "保存前の確認", "\n".join(issues) + "\n確認画面に進みますか？", parent=self.root, default="cancel"):
             return False
         suggested = self.suggestion.save_as
         dest_hint = f"shared/{suggested.name}" if (self.share and suggested) else ""
@@ -3375,7 +3375,7 @@ class CellReview:
             except OSError:
                 message = "保存できませんでした．フォルダの場所，空き容量，書き込み権限を確認して，もう一度試しますか？"
             self.status.set("保存できませんでした．選択は残っています．")
-            if not messagebox.askokcancel("保存できませんでした", message, parent=self.root):
+            if not messagebox.askokcancel("保存できませんでした", message, parent=self.root, default="cancel"):
                 return
         self._record_save(spreadsheet_id, selected_keys)
         saved = Path(destination)

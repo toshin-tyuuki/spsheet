@@ -291,6 +291,8 @@ def _choose_structure_disclosure(project, spreadsheet_id, *, auto_level=None, ti
             finally:
                 shell._cancelling = False
             return
+        if accepted == "reject" and not review_frame.confirm_reject(root, reject_effect):
+            return
         if not feedback.commit():
             return
         if accepted == "reject":
@@ -316,9 +318,10 @@ def _choose_structure_disclosure(project, spreadsheet_id, *, auto_level=None, ti
         shell.mark_committed()
         root.destroy()
 
+    reject_effect = "このファイルの数式・設定の取得を，管理画面で解除するまで止めます．"
     buttons = review_frame.decisions(layout, on_decline=lambda: finish(False), on_reject=lambda: finish("reject"),
                                      on_execute=lambda: finish(True), execute_label="取得する",
-                                     reject_effect="このファイルの数式・設定の取得を，管理画面で解除するまで止めます．")
+                                     reject_effect=reject_effect)
     ui.tooltip(buttons["execute"], "選んだ範囲で今回の数式・設定を取得します．")
     shell.bind_window(close_confirmed, before_cancel=lambda: confirm_close(feedback_sent=False))
     try:

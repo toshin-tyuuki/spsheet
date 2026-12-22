@@ -2,6 +2,7 @@ import time
 import unittest
 from unittest import mock
 
+from spsheet_core import parse_cell
 from spsheet_get import formula
 
 
@@ -200,6 +201,8 @@ class FormulaBindingTest(unittest.TestCase):
         table = formula.bind("=SUM(orders)", catalog=catalog, names=names, sheet_id=0)
         self.assertEqual(table.resolution, formula.Resolution.RESOLVED)
         self.assertEqual(table.sheet_dependencies, ("Sales",))
+        spelled = formula.bind("=SUM(sales!A1)", catalog=catalog, names=names, sheet_id=0)
+        self.assertEqual(spelled.sheet_dependencies, ("Sales",))
         missing = formula.bind('=INDIRECT("Missing!A1")', catalog=catalog, names=names, sheet_id=0)
         self.assertEqual(missing.resolution, formula.Resolution.UNRESOLVED)
         self.assertIsNone(missing.normal_form)
@@ -400,6 +403,10 @@ class FormulaBindingTest(unittest.TestCase):
                 formula.dependencies(text)
                 formula.normalize_formula(text, 1, 1)
                 self.assertLess(time.perf_counter() - start, 3.0, text[:6])
+
+    def test_overlong_row_is_a_parse_failure(self):
+        self.assertEqual(parse_cell("A10000000"), (10000000, 1))
+        self.assertIsNone(parse_cell("A" + "9" * 5000))
 
     def test_extract_id_and_column_number_boundaries(self):
         from spsheet_core import column_number, extract_id

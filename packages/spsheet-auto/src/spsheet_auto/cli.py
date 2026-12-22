@@ -1401,7 +1401,9 @@ def dashboard(store, *, auto_fetch=True):
     env_check_button.configure(command=check_environment)
     pause_button.configure(command=toggle_pause)
     refresh_button.configure(command=refresh)
-    root.bind("<F5>", lambda _e: refresh())
+    from spsheet_core.task_shell import modal_child_open
+
+    root.bind("<F5>", lambda _e: None if modal_child_open(root) else refresh())
 
     def cleanup():
         if not resolve_editor_draft("管理画面の終了"):

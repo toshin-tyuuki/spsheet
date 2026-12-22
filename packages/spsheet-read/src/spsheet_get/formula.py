@@ -411,7 +411,7 @@ def bind(source, row=1, col=1, *, sheet_id=None, names=None,
             title = sheet_title(token)
             identity, resolution = _sheet_resolution(index, title)
             references.append(FormulaReference((start, end), "sheet", identity, None, resolution))
-            sheet_dependencies.add(title)
+            sheet_dependencies.add(index.sheet_titles.get(identity[1], title) if identity else title)
             pending_sheet, pending_sheet_end = identity, end
             continue
         endpoint = named_endpoints.get(start, ...)

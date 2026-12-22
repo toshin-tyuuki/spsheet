@@ -206,7 +206,7 @@ class GridView(ttk.Frame):
             canvas.delete("all")
         self.corner.configure(width=self.head_w)
         self.body.configure(scrollregion=(0, 0, 1, 1))
-        self.body.create_text(24, 24, text=text, anchor="nw", fill="#536478", font=self.font, tags="message")
+        self.body.create_text(24, 24, text=text, anchor="nw", fill=ui.MUTED, font=self.font, tags="message")
 
     def set_sheet(self, sheet: SheetInfo, start: tuple[int, int] = (1, 1), highlight: CellRange | None = None) -> None:
         self.sheet = sheet

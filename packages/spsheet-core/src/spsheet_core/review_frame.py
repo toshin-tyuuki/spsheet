@@ -216,6 +216,13 @@ def reason_block(parent, text, *, heading="AIからの依頼（理由）", badge
     return box, reason_text, toggle
 
 
+def confirm_reject(parent, effect):
+    """Ask before a rejection, which outlives this screen."""
+    from tkinter import messagebox
+
+    return messagebox.askyesno("却下", effect + "\n却下しますか？", parent=parent, default="no")
+
+
 def decisions(frame, *, on_decline, on_execute, execute_label, on_reject=None, reject_label=REJECT,
               reject_effect=None):
     """The same three decisions, in the same places, on every screen."""

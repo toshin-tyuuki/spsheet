@@ -1272,6 +1272,9 @@ class ReviewFailed(RuntimeError):
 REJECTED = "rejected"  # review(): the person rejected this read; None is a decline.
 
 
+REJECT_EFFECT = "このファイルのGAS共有を，管理画面で解除するまで止めます．"
+
+
 class GasReview:
     """The person checks what will be shared and confirms it. Closing the window shares nothing."""
 
@@ -1331,7 +1334,7 @@ class GasReview:
         self.share_button = review_frame.decisions(
             layout, on_decline=self.cancel, on_reject=self.reject if spreadsheet_id else None,
             on_execute=self.share, execute_label="共有する",
-            reject_effect="このファイルのGAS共有を，管理画面で解除するまで止めます．")["execute"]
+            reject_effect=REJECT_EFFECT)["execute"]
         ui.tooltip(self.share_button, "確認後に，選んだファイルで新しい版をAIに共有します．")
 
         # Collapsible auxiliary controls (folder path/import actions, legend, AI message)
@@ -1476,9 +1479,11 @@ class GasReview:
         self.preview.tag_raise("found_current")
         body.add(preview_frame, weight=1)
 
+        from spsheet_core.task_shell import modal_child_open
+
         root.bind("<Escape>", lambda _e: self._escape())
         root.bind("<Control-f>", lambda _e: (self.find_entry.focus_set(), self.find_entry.select_range(0, "end"), "break")[2])
-        root.bind("<F5>", lambda _e: self.reload())
+        root.bind("<F5>", lambda _e: None if modal_child_open(root) else self.reload())
         root.bind("<FocusIn>", self._check_folder_changes, add="+")
         outer.bind("<Configure>", self._sync_compact_header, add="+")
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -1619,6 +1624,7 @@ class GasReview:
                 self.reference_box, variable=var,
                 text=f"{self.pseudonyms.spreadsheet(book)}",
                 command=lambda book=book: self._toggle_reference(book),
+                state="normal" if self.choice.get() == "full" else "disabled",
             )
             check.pack(side="left", padx=(0, 8))
             ui.tooltip(check, ref_tip)
@@ -1973,7 +1979,9 @@ class GasReview:
             self._cancelling = False
 
     def reject(self):
-        if self.feedback.commit():
+        from spsheet_core import review_frame
+
+        if review_frame.confirm_reject(self.root, REJECT_EFFECT) and self.feedback.commit():
             self.result = REJECTED
             self._committed = True
             if self.shell is not None:

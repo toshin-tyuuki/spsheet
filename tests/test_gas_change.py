@@ -224,6 +224,13 @@ class GasChangeTest(OfflineProject):
                          ("gas_history_unconfirmed", "prepare"))
         self.assertEqual(self.candidates(), [])
 
+    def test_missing_original_record_asks_for_a_new_share(self):
+        plan = write.load_plan(self.util_plan())
+        with patch.object(gas_records, "gas_originals_and_books", return_value=(None, None)), \
+                self.assertRaises(ReviewError) as missing:
+            gas.Change(self.history(engine.Store), self.project, plan, self.names)
+        self.assertEqual(missing.exception.reason, "gas_redaction_changed")
+
     def test_saved_plan_cannot_be_silently_rebased_after_republication(self):
         edits = [{"file": "lib/Util.gs", "old": "return 1;", "new": "return 2;"}]
         path = self.plan(edits)

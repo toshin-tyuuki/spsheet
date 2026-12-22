@@ -40,7 +40,7 @@ def column_number(label: str) -> int:
     return value
 
 
-def parse_cell(text, *, any_case=True, absolute=True, row_digits=None):
+def parse_cell(text, *, any_case=True, absolute=True, row_digits=9):
     """(row, column) for one A1 cell, or None. Strict spellings pass any_case=False
     (lowercase columns rejected) or absolute=False ($ rejected); row_digits caps
     the row's digits before int() so overlong rows stay a parse failure."""
@@ -49,7 +49,7 @@ def parse_cell(text, *, any_case=True, absolute=True, row_digits=None):
     match = CELL_RE.fullmatch(text)
     if match is None or (not any_case and match["col"] != match["col"].upper()) \
             or (not absolute and (match["col_abs"] or match["row_abs"])) \
-            or (row_digits is not None and len(match["row"]) > row_digits):
+            or len(match["row"]) > row_digits:
         return None
     return int(match["row"]), column_number(match["col"])
 

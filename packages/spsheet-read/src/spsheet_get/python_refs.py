@@ -985,9 +985,9 @@ class _Analyzer:
                          created_sheet=created)
                 else:
                     for item in ranges:
-                        item_tab = tab
-                        if item_tab is None and item is not None:
-                            item_tab = self._sheet_from_range(item)
+                        item_tab = self._sheet_from_range(item) if item is not None else None
+                        if item_tab is None:
+                            item_tab = tab
                         emit(node, method, operation, book, item_tab, item,
                              tab_unresolved=item is None,
                              created_sheet=created)
@@ -1004,9 +1004,9 @@ class _Analyzer:
                          created_sheet=created)
                 else:
                     for item in ranges:
-                        item_tab = tab
-                        if item_tab is None and item is not None:
-                            item_tab = self._sheet_from_range(item)
+                        item_tab = self._sheet_from_range(item) if item is not None else None
+                        if item_tab is None:
+                            item_tab = tab
                         emit(node, method, operation, book, item_tab, item,
                              tab_unresolved=item is None or item_tab is None,
                              created_sheet=created)
