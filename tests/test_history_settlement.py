@@ -165,6 +165,11 @@ class AppendAuthorizationReleaseTest(unittest.TestCase):
 
 
 class HistoryPendingSettlementTest(unittest.TestCase):
+    def setUp(self):
+        # A refused settlement is written to errors.log; keep it out of the person's own log.
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(access, "home", return_value=self.home))
+
     def fresh_store(self):
         store = engine.Store(":memory:")
         self.addCleanup(store.db.close)
@@ -234,6 +239,7 @@ class HistoryPendingSettlementTest(unittest.TestCase):
         row = store.attempt(attempt)
         self.assertEqual((row[6], row[9]), ("HISTORY_PENDING", "applied"))
         self.assertEqual(self.job_status(store, digest), "確認中")
+        self.assertTrue((self.home / "errors.log").is_file())
         with store.db:
             store.db.execute("UPDATE jobs SET status='適用済み・履歴未確定' WHERE digest=?", (digest,))
         self.assertTrue(store.resolve_write(attempt, "HISTORY_PENDING", applied=True))
@@ -291,8 +297,6 @@ class HistoryPendingSettlementTest(unittest.TestCase):
                 self.assertEqual(store.attempt(attempt)[6], "HISTORY_PENDING")
 
     def test_dashboard_record_resolution_and_offer_follow_the_recorded_effect(self):
-        folder = self.enterContext(tempfile.TemporaryDirectory())
-        self.enterContext(patch.object(access, "home", return_value=Path(folder)))
         store = self.fresh_store()
         plan = write_plan()
         _digest, attempt = make_history_pending(store, plan, applied=False)
