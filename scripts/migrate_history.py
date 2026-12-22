@@ -31,7 +31,7 @@ import sqlite3
 import sys
 import tempfile
 
-from spsheet_core import access, projects
+from spsheet_core import access, projects, require_person
 
 POST_V5_TABLES = frozenset({"write_vetoes", "write_veto_members", "write_veto_labels",
                             "write_attempt_pre_values", "attempt_proposals",
@@ -876,6 +876,7 @@ def migrate(folder):
 
 
 if __name__ == "__main__":
+    require_person()
     if len(sys.argv) != 1 or not sys.stdin.isatty():
         sys.exit("引数を付けずに対話端末から実行してください．")
     if input("管理画面を閉じ，受信プロセスとすべての依頼が停止していることを確認してください．"

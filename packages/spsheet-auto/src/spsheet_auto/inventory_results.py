@@ -2,12 +2,15 @@
 
 ``spsheet-auto inventory-results`` の本体．結果の形式は棚卸しコマンドが
 保存したものと変えず，読み取りだけを行う．結果にはファイル一覧がまとまっ
-ているため，実行は人だけが行い，実行前フックも拒否する（--helpを除く）．
+ているため，実行は人だけが行う．AIからの実行は，実行前フックとこのコマンド
+自身が止める（--helpを除く）．
 結果の中身は，人が指定した範囲だけを端末に表示する．
 """
 from collections import Counter
 from pathlib import Path
 import json
+
+from spsheet_core import require_person
 
 from . import inventory
 
@@ -25,6 +28,7 @@ def result_candidates(folder=None):
 
 def load_result(path):
     """非公開フォルダ内の結果を読み，形式を確認する．"""
+    require_person()
     path = Path(path)
     try:
         inventory._check_private(path)
@@ -754,6 +758,7 @@ def build_parser(prog=None):
 
 def run(args):
     import sys
+    require_person()
     if args.search is not None and not args.search.strip():
         print("検索する文字列を入力してください．", file=sys.stderr)
         return 1

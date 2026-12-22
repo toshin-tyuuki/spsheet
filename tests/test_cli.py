@@ -9,6 +9,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+import as_person  # noqa: F401
 from spsheet_get import cli
 from spsheet_get import structure as s
 from test_structure import FakeHTTP

@@ -18,7 +18,7 @@ from dataclasses import replace
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from spsheet_core import google, outcome, projects, review_style as ui, task_shell
+from spsheet_core import google, outcome, projects, require_person, review_style as ui, task_shell
 from spsheet_core.review_style import ThreadWorker
 from .cell_args import (SEARCH_MODES, Suggestion, build_parser, extract_spreadsheet_id, group_name,
                         suggestion_from_args)
@@ -3588,6 +3588,7 @@ def main(argv=None, prog=None) -> None:
         sys.stdout.reconfigure(encoding="utf-8")
     parser = build_parser(prog)
     suggestion = suggestion_from_args(parser, parser.parse_args(argv))
+    require_person()
     root = tk.Tk()
     # A project keeps one label per typed value across saves; without one, labels are per file.
     factory = (lambda: cell_exports.project_pseudonyms(suggestion.project)) if suggestion.project else None

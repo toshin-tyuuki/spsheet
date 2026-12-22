@@ -13,7 +13,7 @@ from collections import defaultdict, deque
 from datetime import datetime, timezone
 from pathlib import Path
 
-from spsheet_core import MAX_COLUMN, google, projects, ID, cell, column, parse_cell, quote_sheet, utf8_stdio
+from spsheet_core import MAX_COLUMN, google, projects, ID, cell, column, parse_cell, quote_sheet, require_person, utf8_stdio
 from spsheet_core.google import grid_error_status, is_grid_timeout, is_splittable_grid_error
 
 from . import compact
@@ -652,6 +652,7 @@ def main(argv=None, prog=None):
     utf8_stdio(stderr=False)
     parser = build_parser(prog)
     args = parser.parse_args(argv)
+    require_person()
     if any(not ID.fullmatch(i) for i in [args.spreadsheet_id, *args.follow_id]):
         parser.error("スプレッドシートのIDはURLの /d/ と /edit の間の文字列です")
     if args.project:

@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import as_person  # noqa: F401
 from spsheet_core import guard, protection
 from spsheet_core.guard import inspect_event
 
@@ -760,21 +761,10 @@ class ProtectionTest(HookCase):
             sh("spsheet-auto inventory-results --trace synthetic-id --trace-depth 1"),
             sh("spsheet-auto inventory-results --trace synthetic-id --depth 1 --ai-brief"),
         ]])
-        # Inline execution of the inventory modules uses the person's own Google
-        # login, so it stays refused while developing too (unlike the
-        # service-account modules). Mock tests run through unittest stay allowed.
-        self.check([(event, "人だけが実行", "人だけが実行") for event in [
+        # Calling the module's functions in development is left to require_person (test_person_only.py).
+        self.check([(event, "モジュール", ALLOW) for event in [
             sh('python -c "import spsheet_auto.inventory; spsheet_auto.inventory.main()"'),
-            sh('python -c "from spsheet_auto import inventory; inventory.main()"'),
-            sh('python -c "import spsheet_auto.inventory as inv; inv.main()"'),
-            sh('python -c "import runpy; runpy.run_module(\'spsheet_auto.inventory\')"'),
-            sh('python -c "import runpy; runpy.run_path(\'' + REPO
-               + '/packages/spsheet-auto/src/spsheet_auto/inventory.py\')"'),
             sh('python -c "import importlib; importlib.import_module(\'spsheet_auto.inventory\')"'),
-            sh('python -c "from importlib import import_module as im; '
-               'im(name=\'spsheet_auto.inventory_results\')"'),
-            sh('python -c "import spsheet_auto.inventory_results"'),
-            sh("python -c \"import subprocess; subprocess.run(['python', '-m', 'spsheet_auto.inventory'])\""),
         ]])
         self.check([(event, ALLOW, ALLOW) for event in [
             sh("clasp --help"), ps("clasp pull -h"), sh("git grep -n 'clasp pull' docs"),
@@ -795,6 +785,30 @@ class ProtectionTest(HookCase):
             sh("python -m inventory"),
         ]])
 
+    def test_a_launcher_option_value_does_not_hide_the_command(self):
+        self.check([(event, "人だけが実行", "人だけが実行") for event in [
+            sh("timeout -s KILL 60 spsheet-auto manage"), sh("sudo -u someone clasp pull"),
+            ps("wsl -d Ubuntu -u someone -- spsheet-write apply p.json"),
+            sh("xargs -I {} spsheet-read structure {}"),
+            sh("sudo -u someone bash -c 'spsheet-auto manage'"),
+            sh("npm exec --package x -- clasp pull"),
+        ]])
+        self.check([(event, ALLOW, ALLOW) for event in [
+            sh("timeout -s KILL 60 git status"), sh("sudo -u someone ls docs"),
+            ps("wsl -d Ubuntu -- git log --oneline"),
+            # After the real command, a protected name is only its argument.
+            sh("git ls-files | xargs -n 20 grep -l clasp"), sh("git ls-files -z | xargs -0 rg clasp"),
+            sh("timeout -s KILL 60 git grep clasp"), sh("timeout -s KILL 60 mytool run clasp"),
+        ]])
+
+    def test_braced_environment_names_are_the_same_variable(self):
+        self.check([(event, reason, reason) for event, reason in [
+            (ps(r'Get-Content "${env:USERPROFILE}\.spsheet-auto\history.sqlite"'), "許可・承認"),
+            (ps(r'Get-Content "${env:APPDATA}\gspread\service_account.json"'), "認証情報"),
+            (ps('Write-Output ${env:SPSHEET_WRITE_KEY}'), "環境変数"),
+            (ps('Write-Output "${env:SPSHEET_WRITE_KEY}"'), "環境変数"),
+        ]])
+        self.check([(ps(r'Get-ChildItem "${env:USERPROFILE}\toshin\docs"'), ALLOW, ALLOW)])
     def test_inventory_results_and_credentials_are_private(self):
         self.check([(event, reason, reason) for event, reason in [
             (claude("Read", file_path=HOME + "/.spsheet-auto/inventory/inventory-20261219.json"),

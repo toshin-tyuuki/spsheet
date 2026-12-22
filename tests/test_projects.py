@@ -6,6 +6,7 @@ from contextlib import chdir, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import as_person  # noqa: F401
 from spsheet_core import projects
 from spsheet_get import review_cells_logic, structure
 from spsheet_get.cell_args import build_parser, suggestion_from_args

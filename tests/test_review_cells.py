@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import as_person  # noqa: F401
 from spsheet_core import projects
 from spsheet_get import cell_exports, review_cells, review_cells_logic as rcl
 from spsheet_get.cell_args import (MAX_REASON, MAX_SUGGESTIONS, Suggestion,

@@ -10,6 +10,7 @@ from pathlib import Path
 from tkinter import ttk
 from unittest.mock import Mock, patch
 
+import as_person  # noqa: F401
 from spsheet_auto import cli, dashboard_data, diagnostics
 from spsheet_core import access, access_scopes, management_reads, outcome, permissions, review_style
 from spsheet_write.engine import Store as WriteStore

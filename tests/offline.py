@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import as_person  # noqa: F401
 from spsheet_core import access, outcome, projects, receiver
 
 

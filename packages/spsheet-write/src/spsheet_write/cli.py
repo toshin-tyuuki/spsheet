@@ -9,7 +9,7 @@ from pathlib import Path
 import sys
 import sqlite3
 
-from spsheet_core import access, google, outcome as results, projects
+from spsheet_core import access, google, outcome as results, projects, require_person
 from . import gas, undo_flow
 from .approval import backup_sources
 from .gas import GasPlan
@@ -1638,6 +1638,8 @@ def _main(argv, *, expected_ref=None):
     else:
         args = vars(parser.parse_args(argv))
     command = args.pop("command")
+    if command != "plan":
+        require_person()
 
     def plan_invalid(message, hint):
         if results.request_ref.get() is not None:

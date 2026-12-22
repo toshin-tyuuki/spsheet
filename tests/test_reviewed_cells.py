@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+import as_person  # noqa: F401
 from spsheet_get import structure as s
 from test_structure import FakeHTTP
 

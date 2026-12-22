@@ -6,7 +6,7 @@ import time
 import webbrowser
 from pathlib import Path
 
-from spsheet_core import access, extract_id, management_reads, utf8_stdio
+from spsheet_core import access, extract_id, management_reads, require_person, utf8_stdio
 
 from . import dashboard_data
 
@@ -1435,6 +1435,8 @@ def main(argv=None):
         "inventory-results", help="保存した棚卸し結果を一覧・要約・検索します．人が実行します．")
     inventory_results.add_arguments(results_parser)
     args = parser.parse_args(argv)
+    if args.command in ("manage", "start"):
+        require_person()
     if args.command == "start":
         from .server import start
         return start()

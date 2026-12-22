@@ -7,6 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import as_person  # noqa: F401
 from spsheet_get import compact
 from spsheet_write import cli
 from spsheet_write.changes import ChangePlan, selected_plan

@@ -13,6 +13,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import as_person  # noqa: F401
 from spsheet_auto import cli as auto, server
 from spsheet_core import access, google, outcome, projects, receiver
 from spsheet_get import cli as read

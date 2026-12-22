@@ -4,7 +4,7 @@
 共有ドライブ，更新時刻）と，内容の開示（セル値やGASのソース）は分離する．
 このコマンドは内容を取得しない．結果は実行ユーザーの非公開フォルダ
 （既定は ~/.spsheet-auto/inventory/）に保存し，AIには渡さない．
-実行は人だけが行い，実行前フックも拒否する．
+実行は人だけが行う．AIからの実行は，実行前フックとこのコマンド自身が止める．
 """
 from datetime import datetime, timezone
 from pathlib import Path
@@ -14,7 +14,7 @@ import re
 import secrets
 import time
 
-from spsheet_core import access, json_bytes, projects
+from spsheet_core import access, json_bytes, projects, require_person
 from spsheet_core.google import retry_delay
 
 DRIVE_BASE = "https://www.googleapis.com/drive/v3"
@@ -890,6 +890,7 @@ def load_user_credentials(credentials_path, token_path, *, scopes=SCOPES):
 
     認証情報の中身は表示しない．初回はブラウザで人の同意が必要である．
     """
+    require_person()
     credentials_path, token_path = Path(credentials_path), Path(token_path)
     required = tuple(scopes)
     try:
@@ -1140,6 +1141,7 @@ def _progress_printer():
 def run(args, *, credentials_loader=None, transport_factory=None, now=None,
         input_fn=None, interactive=False):
     import sys
+    require_person()
     folder = default_inventory_dir()
     if not args.credentials:
         args.credentials = str(folder / "credentials.json")

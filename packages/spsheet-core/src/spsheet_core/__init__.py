@@ -1,4 +1,5 @@
 import json
+import os
 import re
 import sys
 
@@ -70,6 +71,19 @@ def json_bytes(value, **kwargs) -> bytes:
     """UTF-8 JSON bytes with non-ASCII kept as is; callers pass their own options."""
     kwargs.setdefault("ensure_ascii", False)
     return json.dumps(value, **kwargs).encode("utf-8")
+
+
+# Set by an AI agent for the commands it runs. Add a name only after seeing it in that agent's own shell.
+AGENT_VARIABLES = ("CLAUDECODE", "AI_AGENT")
+
+
+def require_person() -> None:
+    """Stop a command only a person may run when an AI agent started this process.
+
+    This catches mistakes the hook cannot see, such as a script that calls the CLI.
+    """
+    if any(os.environ.get(name) for name in AGENT_VARIABLES):
+        raise SystemExit("この操作は人だけが実行できます．AIの画面からではなく，別の端末を開いて人が実行してください．")
 
 
 def utf8_stdio(*, stderr=True) -> None:

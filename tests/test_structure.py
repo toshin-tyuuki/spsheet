@@ -5,6 +5,7 @@ import sys
 from unittest import mock
 import unittest
 
+import as_person  # noqa: F401
 from spsheet_get import structure as s
 from spsheet_get import formula
 from spsheet_get import compact, show

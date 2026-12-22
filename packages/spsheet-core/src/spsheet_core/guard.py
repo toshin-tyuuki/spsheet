@@ -212,8 +212,13 @@ class Operation:
     additions: tuple[tuple[str, str], ...] = ()
 
 
+def plain_env(text):
+    """${env:NAME} is another spelling of $env:NAME."""
+    return re.sub(r"\$\{(env:\w+)\}", r"$\1", text, flags=re.IGNORECASE)
+
+
 def normalize(text):
-    text = text.replace("\\", "/").casefold()
+    text = plain_env(text.replace("\\", "/").casefold())
     for token, path in (("%userprofile%", HOME), ("$env:userprofile", HOME), ("${home}", HOME), ("$home", HOME),
                         ("%appdata%", HOME + "/appdata/roaming"), ("$env:appdata", HOME + "/appdata/roaming")):
         text = text.replace(token, path)
@@ -437,6 +442,9 @@ READ_ONLY = {"cat", "type", "get-content", "gc", "head", "tail", "less", "more",
 GIT_READ_ONLY = {"status", "diff", "log", "show", "grep", "ls-files", "ls-tree", "check-ignore",
                  "rev-list", "diff-tree", "shortlog", "blame", "rev-parse", "cat-file", "describe"}
 NETWORK = {"curl", "wget", "invoke-webrequest", "iwr", "invoke-restmethod", "irm", "http", "https"}
+# Certainly a program, not the value of a launcher option: the words after it are its own arguments.
+PROGRAMS = {*READ_ONLY, *NETWORK, *HUMAN_ONLY, *RUNNERS, "git", "gh", "node", "cp", "mv", "rm", "mkdir", "touch",
+            "tee", "sed", "awk", "make", "cargo", "go", "docker"}
 
 
 def program(word):
@@ -520,6 +528,10 @@ def commands(command, depth=0, *, windows_ps=False, cwd=""):
     for assign in command.env:
         yield ":assignment", [assign]
     i = 0
+    launched = False
+    # Launcher options seen so far. Each may take the next word as its value (sudo -u root x),
+    # so that many words are checked as a command without ending the search for the real one.
+    values = 0
     while i < len(words):
         raw = words[i]
         word = program(raw)
@@ -607,14 +619,22 @@ def commands(command, depth=0, *, windows_ps=False, cwd=""):
         if "=" in raw:
             yield ":assignment", [raw]
             continue
-        if word in PREFIXES or raw.startswith("-") or (i > 1 and NUMBER.fullmatch(raw)):
+        if word in PREFIXES:
+            launched, values = True, 0
+            continue
+        if raw.startswith("-"):
+            values = 0 if raw == "--" else values + launched
+            continue
+        if i > 1 and NUMBER.fullmatch(raw):
             continue
         if sub := next((sub for sub in RUNNERS.get(word, ()) if tuple(words[i:i + len(sub)]) == sub), None):
             i += len(sub)
-            while i < len(words) and words[i].startswith("-"):
+            launched, values = True, 0
+            while i < len(words) and words[i].startswith("-") and words[i] != "--":
                 if words[i] in {"-c", "--call"} and i + 1 < len(words):  # npm exec -c 'command line'
                     yield from nested(syntax.bash(words[i + 1]))
                     return
+                values += "=" not in words[i]
                 i += 1
             continue
         if word in {"eval", "invoke-expression", "iex"}:
@@ -691,7 +711,9 @@ def commands(command, depth=0, *, windows_ps=False, cwd=""):
                 yield ":python", [command.stdin]
             return
         yield word, (_ps_flat_args(command.ps_args) if i == 1 and command.ps_args is not None else args)
-        return
+        if not values or word in PROGRAMS:
+            return
+        values -= 1
 
 
 def asks_help(args):
@@ -1128,22 +1150,6 @@ def restricted(name):
             or root == "spsheet_get" and bool(child) and child not in PURE)
 
 
-def _personal_inventory_module(name):
-    # The inventory commands sign in with the person's own Google login, so
-    # executing them inline stays refused even while developing, unlike the
-    # service-account modules above. Writing such an import into a file is
-    # still only refused in normal use (through restricted() below).
-    lowered = name.casefold()
-    return lowered in {"spsheet_auto.inventory", "spsheet_auto.inventory_results"} or lowered.startswith(
-        ("spsheet_auto.inventory.", "spsheet_auto.inventory_results."))
-
-
-def _personal_inventory_file(path, cwd):
-    resolved = absolute(path, cwd)
-    return resolved.rsplit("/", 1)[-1] in {"inventory.py", "inventory_results.py"} and (
-        "/packages/spsheet-auto/src/spsheet_auto/" in resolved)
-
-
 def google_url(value):
     host = urlsplit(value).hostname
     return host == "googleapis.com" or bool(host and host.endswith(".googleapis.com"))
@@ -1157,9 +1163,6 @@ def check_python(source, cwd, developing, executing):
         if executing:
             raise
         return None
-    if executing and (any(map(_personal_inventory_module, modules))
-                      or any(_personal_inventory_file(path, cwd) for path, _ in files)):
-        return deny(None, human_reason("spsheet-auto inventory"))
     if executing:
         if any(map(google_url, urls)):
             return deny("network")
@@ -1210,7 +1213,7 @@ def check_command(name, args, cwd, developing):
         flat_args = [v for a in args for v in (a if isinstance(a, tuple) else (a,))]
         env_drive = name in ENV_PATH_COMMANDS and any(arg.casefold().startswith("env:") for arg in flat_args)
         for arg in flat_args:
-            raw_var = arg.casefold()
+            raw_var = plain_env(arg.casefold())
             if name in ENV_PATH_COMMANDS and not env_drive:
                 continue
             var = raw_var.split("=")[0].lstrip("$").removeprefix("env:").lstrip("\\/")
