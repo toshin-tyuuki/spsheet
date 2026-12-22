@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from contextlib import chdir, redirect_stderr, redirect_stdout
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import as_person  # noqa: F401
 from spsheet_core import projects

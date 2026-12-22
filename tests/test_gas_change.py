@@ -605,7 +605,7 @@ class GasChangeTest(OfflineProject):
         self.assertEqual(self.original("lib/Util.gs").decode(), UTIL)
 
     def test_reproduction_books_reject_an_inconsistent_recorded_set(self):
-        store = self.history()
+        self.history()
         marked = {"disclosure": "full", "revealed_books_format": share.REVEALED_BOOKS_FORMAT}
         books = gas._reproduction_books(marked, [MASTER])
         self.assertEqual(books, frozenset({MASTER}))

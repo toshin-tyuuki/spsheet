@@ -919,7 +919,7 @@ class AutoTest(unittest.TestCase):
         self.store.update(SID, {}, append_ids={0})
 
         original = plan(op("append", values=[[1]]))
-        applied = self.accepting(original)
+        self.accepting(original)
         deliberate_repeat = plan(op("append", values=[[1.0]]))
         self.http.batch_update.side_effect = self.rejection(400)
         rejected = self.accepting(deliberate_repeat, permit_append=True)

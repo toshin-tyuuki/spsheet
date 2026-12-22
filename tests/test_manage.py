@@ -916,7 +916,7 @@ class ManageTest(unittest.TestCase):
         self.addCleanup(root.destroy)
         book = "synthetic-book"
         self.store.register_book(book, "合成台帳")
-        attempt_id = self.store.create_attempt(book, "sheets_write", proposal_ref="d" * 64, state="DECLINED")
+        self.store.create_attempt(book, "sheets_write", proposal_ref="d" * 64, state="DECLINED")
 
         def mainloop(window):
             notebook = find_named(window, "dashboard_tabs")

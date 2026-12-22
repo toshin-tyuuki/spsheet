@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import re
 
-from spsheet_core import MAX_COLUMN, cell, column as column_label, column_number, parse_cell, quote_sheet, unquote_sheet
+from spsheet_core import MAX_COLUMN, cell, column_number, parse_cell, quote_sheet, unquote_sheet
 
 MAX_CELLS = 200  # the largest range the AI may suggest
 TILE_ROWS, TILE_COLS = 20, 10  # cells are read in blocks of this size

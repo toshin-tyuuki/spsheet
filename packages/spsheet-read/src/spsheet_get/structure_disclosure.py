@@ -38,9 +38,7 @@ def _choose_structure_disclosure(project, spreadsheet_id, *, auto_level=None, ti
     outer.pack(fill="both", expand=True)
     layout = review_frame.build(outer, "AIに渡す数式・設定を確認",
                                 [(f"案件　{project}", "CardStrong.TLabel")], scroll=True)
-    footer, frame, card, options, toggles = (
-        layout.footer, layout.body, layout.card, layout.options, layout.toggles
-    )
+    frame, card, options, toggles = layout.body, layout.card, layout.options, layout.toggles
     header_title = layout.title_widget
     compact_state = {"short": False}
 

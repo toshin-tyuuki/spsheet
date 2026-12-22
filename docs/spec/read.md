@@ -20,9 +20,9 @@ unit: read
 
 読み取りパッケージの配布名は `spsheet-read`，Pythonモジュール名は `spsheet_get` である．`spsheet-read` と `spsheet-get` の入口はそれぞれ `cli.read_main` と `cli.main`．`request._submit` は `execution.read_request` で引数を検査する．直接実行では解析済みの引数を渡し，受信プロセスへ転送するときは依頼種別と元の引数列を渡す．〔コード: packages/spsheet-read/pyproject.toml，read/cli.py，read/request.py〕
 
-[構造抽出](../../packages/spsheet-read/src/spsheet_get/structure.py)では，メタデータだけ取得できたタブと，グリッドの抽出を完了したタブを区別する．タブの種類，行数・列数，識別情報を取得できない場合，そのタブを空とみなすと依存関係の欠落を見逃す．〔コード: read/structure.py，read/grid_read.py:7〕
+[構造抽出](../../packages/spsheet-read/src/spsheet_get/structure.py)では，メタデータだけ取得できたタブと，グリッドの抽出を完了したタブを区別する．タブの種類，行数・列数，識別情報を取得できない場合，そのタブを空とみなすと依存関係の欠落を見逃す．〔コード: read/structure.py，read/grid_read.py〕
 
-- `GridReadSpec` はブック，タブIDと名前，半開区間の矩形，取得項目，観測単位を保持する．応答に対象ブックの GRID タブが一つ，データブロックが一つだけ含まれることを確認する．開始位置が指定と一致し，右端・下端を超えていなければ，末尾のセルが省略されていても受け付ける．〔コード: read/grid_read.py:15,40〕
+- `GridReadSpec` はブック，タブIDと名前，半開区間の矩形，取得項目，観測単位を保持する．応答に対象ブックの GRID タブが一つ，データブロックが一つだけ含まれることを確認する．開始位置が指定と一致し，右端・下端を超えていなければ，末尾のセルが省略されていても受け付ける．〔コード: read/grid_read.py の GridReadSpec・validate_grid_response〕
 - `grid_payloads` は行数の指定があればその単位で分割し，指定がなければ全行を一括取得する．500行を超えるタブで分割対象のエラーが起きた場合は500行ずつ取得する．ただし HTTP 503 では分割前にもう一度一括取得を試し，再び分割対象のエラーが出た場合に限って分割する．〔コード: read/structure.py〕
 - `compact.to_v2` は従来形式の構造を版2へ変換する．`show.render_sheet` はタブ色（`tab_color`）がある場合に `タブ色` を表示する．`structure.mask_ids` は非辞書・非文字列を安全に飛ばし，長さ降順の単一正規表現で置換する．`review_output` は共有前の確認，`check` は既定形式の判定を担当する．形式検査だけでは配置の証跡を確認できない．構造の理由 `--reason` は印字可能な1〜600文字（空白のみ不可），`--request-detail` は `--reason` を必須とするフラグで今回だけシート名や文字も共有する希望を示す．GASの依頼にも同じ `--reason`（`--verify` とは併用不可）を指定できる．指定行範囲の依頼（`request header`）の各範囲は1行に制限する（値がその行の見出しである必要はない）．セル依頼（旧BR 006 仕様）では `--suggest` 最大12件・1件200セル以下・理由600文字以下，`--mask-if` 最大12件（部分一致・完全一致・正規表現，同一セルへの異グループ指定不可）を `cell_args.py` で検証し，正規表現の照合は `regex_search.py` の期限付き別プロセスで行う．〔コード: read/compact.py，read/show.py，read/structure.py，read/execution.py，read/check.py，read/cell_args.py，read/regex_search.py，read/cell_exports.py〕
 - 指定行範囲の依頼 `--header` の範囲も `cell_selection.parse_range` で解釈する．タブは，引用符付きの名前（内部の `'` は `''`），`[A-Za-z0-9_.]+` の無引用名，または `sheet_id:<数字>` で指定する．`sheet_id:` の場合はタブIDでタブを引き，タブ名で指定した場合も，取得範囲は実際のタブ名を引用符で囲み内部の `'` を二重化して組み立てる．登録行を自動で取得するとき，結果の `sheet` には構造の取得が実効で「許可」かつ自動承認する内容が「シート名や文字も共有する」のときだけ実際のタブ名を入れ，それ以外では仮名を入れる（`sheet_id` は変わらない）．取得中に構造の設定（規則・期限・一時停止・自動承認する内容）が変われば配置を止める．旧記録の登録行専用タブ名設定は移行スクリプトが捨てる．〔コード: read/cell_selection.py，read/structure.py，read/execution.py の _perform〕
@@ -53,7 +53,7 @@ spsheet は数式を実行せずに構文を解析し，参照先と依存関係
 ## 3. 公開ファイルの生成と照合
 <!-- section: read-publication -->
 
-公開するデータは種別ごとに保存先と利用方法が異なる．以下のパスは案件フォルダからの相対位置である．BR-004，BR-005，BR-007～BR-010 を参照する．〔コード: read/publication.py:26〕
+公開するデータは種別ごとに保存先と利用方法が異なる．以下のパスは案件フォルダからの相対位置である．BR-004，BR-005，BR-007～BR-010 を参照する．〔コード: read/publication.py〕
 
 | 種別 | 位置・形式 | 作成と利用 |
 |---|---|---|
@@ -69,7 +69,7 @@ GASの貼り付け・ファイル・フォルダ取り込みでは，走査（`_
 
 GAS変更案の受理前照合と読み取り側の照合（`request` の `--verify`，`verify_shared`，`read_shared`，`gas.verified_contents`，`active_gas_release`，原本記録の読み取り）では，共有元と仮名生成情報を登録せずに解決する．`project_pseudonyms(create=False)`，`gas_project_id(create=False)`，`gas_source_id(register=False)` は読み取り専用に開いた登録記録（識別子は識別子ファイル）と既存の鍵・索引・識別子だけを読み，ホーム，DBファイル，表，鍵行，識別子ファイル，配置フォルダを作らない．未共有の案件や原本は拒否し（照合として「共有なし」等で終える），フォルダの作成と登録は共有時の責務に残す．候補照合で配置フォルダを引く場合は `existing_folder` を使い，`ensure_folder` で作り直さない．識別子ファイルがない案件は，移行スクリプトで旧絶対パスの行を移すまで解決できない．照合は対象の取得・共有が「禁止」設定でも行える．新たな取得・共有は止まるが，登録済みの共有の照合だけは妨げない．〔コード: read/gas_records.py の gas_project_id，gas_source_id，read/cell_exports.py の project_pseudonyms，read/gas.py の existing_folder〕
 
-[Publication](../../packages/spsheet-read/src/spsheet_get/publication.py) は次の順で永続化する．この順序がファイルとDBの間で障害が起きた場合の照合点になる．〔コード: read/publication.py:42–88，read/execution.py〕
+[Publication](../../packages/spsheet-read/src/spsheet_get/publication.py) は次の順で永続化する．この順序がファイルとDBの間で障害が起きた場合の照合点になる．〔コード: read/publication.py，read/execution.py〕
 
 1. 配置先と内容のSHA-256を含む参照を検査し，配置予定の記録 `PENDING` と試行 `VISIBLE_UNCONFIRMED` を同一トランザクションで確定する．
 2. 次の書き込みトランザクションで保存先（`os.path.lexists` によるリンク含む存在検査）と権限を再検査してから配置処理を呼び出す．公開開始と完了は別のフラグで記録し，`cell_exports.publish` は `publisher` が `None` の場合を含め公開開始前の `BaseException` で `pending_cells` を解除する．公開後に正式な記録の確定（`releases` への記録と `pending_cells` の解除）が失敗した場合は，公開したばかりのファイル（内容が一致するものだけ）を撤回し，`pending_cells` 行も解除して同じ名前を再利用できる状態に戻す．撤回や解除まで失敗した場合は `pending_cells` 行を残し，照合の手がかりとする．

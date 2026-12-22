@@ -712,7 +712,6 @@ def compare_prepared_write(plan, selected, http, *, pre_values=None):
         if len(blocks) != 1:
             results.append((number, item["range"], "判定不能（範囲を確認できない）"))
             continue
-        block = blocks[0]
         try:
             validate_grid_response(
                 GridReadSpec(plan.spreadsheet_id, plan.tabs[tab], title,

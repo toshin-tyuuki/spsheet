@@ -108,7 +108,7 @@ flowchart TD
     X --> O
 ```
 
-Sheets の変更では，送信直前に対象を再取得する．再取得から更新までの間に別の利用者が編集すると，変更が競合することがある．〔コード: write/sheet_review.py:29，write/engine.py，core/google.py の batch_update_bytes〕〔資料: docs/developer/README.md，保証と運用上の制約，2026-12-17〕
+Sheets の変更では，送信直前に対象を再取得する．再取得から更新までの間に別の利用者が編集すると，変更が競合することがある．〔コード: write/sheet_review.py の apply_once，write/engine.py，core/google.py の batch_update_bytes〕〔資料: docs/developer/README.md，保証と運用上の制約，2026-12-17〕
 
 ```mermaid
 sequenceDiagram
@@ -301,7 +301,7 @@ spsheet が依頼を受け付けてから結果を返すまでの判定条件を
 
 BR-004 では，今回の取得で「シート名や文字も共有する」は今回だけ選べる．手動セルの個人保存は常に伏せる．構造の自動承認する内容は選好（`disclosure_prefs.auto_level`）そのものが有効値である．登録行で渡すタブ名は構造の自動承認に従い，構造の取得が実効で「許可」かつ自動承認が「渡す」のときだけ本名を渡す．次回以降の自動許可と自動承認する内容の設定は，取得と履歴の記録が済んでから保存する．旧形式のDBは `scripts/migrate_history.py` で一度だけ移行し，旧実効値を自動承認の明示値へ固定し，旧「渡せる範囲の上限」の表と登録行専用のタブ名設定を捨てる（移行手順は [履歴DBの更新と復旧](../developer/integration-db.md)）．〔コード: core/access.py の _auto_disclosure・Store.update，read/execution.py の _perform，write/gas.py の _reproduction_books〕
 
-BR-016 で削除が他の要素に影響する場合は，人が追加承認したチケットと送信に使うチケットが同一のオブジェクトかどうかも検査する．異なる場合は追加承認を求める．〔コード: write/approval.py:33〕
+BR-016 で削除が他の要素に影響する場合は，人が追加承認したチケットと送信に使うチケットが同一のオブジェクトかどうかも検査する．異なる場合は追加承認を求める．〔コード: write/approval.py の ReviewTicket〕
 
 BR-022 のSheets却下は，確認画面で対象と解除方法を確認してから記録する．下部ボタンは現在選択中の変更だけ，行ボタンはその変更だけを対象とし，一緒に承認する単位で記録する．確認をやめた場合は却下もAIへのメッセージも記録せず，状態は変えない．却下済みは選択から外れるが，残りの変更は引き続き確認・適用でき，すべてを却下すると画面を閉じる．〔コード: write/cli.py の reject_targets・reject_confirmation_text・denied_op_numbers〕
 

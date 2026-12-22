@@ -18,7 +18,7 @@ from dataclasses import replace
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from spsheet_core import google, outcome, projects, require_person, review_style as ui, task_shell
+from spsheet_core import column as column_label, google, outcome, projects, require_person, review_style as ui, task_shell
 from spsheet_core.review_style import ThreadWorker
 from .cell_args import (SEARCH_MODES, Suggestion, build_parser, extract_spreadsheet_id, group_name,
                         suggestion_from_args)
@@ -31,7 +31,7 @@ from .cell_search_panel import (
 from .cell_selection import (
     DEFAULT_GROUP, TILE_COLS, TILE_ROWS,
     Candidate, CellRange, SheetInfo, SelectionStore, approved_payload, cell,
-    column_label, parse_user_ranges, proposal_group_targets, proposal_keys,
+    parse_user_ranges, proposal_group_targets, proposal_keys,
 )
 
 DETAIL_HINT = "橙枠＝選択範囲　✓＝追加済み　〈〉＝仮名化済み（未追加は共有されません）"
@@ -2131,7 +2131,7 @@ class CellReview:
 
                 try:
                     self.worker.submit(lambda pattern=query, vals=values: match_indices(pattern, vals), complete)
-                except Exception as exc:
+                except Exception:
                     self.cancel_batch_load(quiet=True)
                     self.refresh_selection()
                     self.status.set("条件を照合できなかったため，追加と仮名化を元に戻しました．")

@@ -220,9 +220,10 @@ assert cell_fetch.fetch_book_sheets(Client(), SID)[1][0].id == 7
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_unsaved_items_helpers_for_cell_and_structure_reviews(self):
+        from spsheet_core import column as column_label
         from spsheet_get import review_cells_logic as rcl, structure_disclosure
         from spsheet_get.cell_args import SearchSuggestion
-        from spsheet_get.cell_selection import column_label, parse_range
+        from spsheet_get.cell_selection import parse_range
         from spsheet_get.cell_search_panel import SearchSuggestionView
 
         # Structure disclosure review

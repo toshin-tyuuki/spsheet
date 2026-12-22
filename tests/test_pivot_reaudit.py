@@ -274,6 +274,9 @@ class PivotReauditDisplayTest(unittest.TestCase):
         bare = compile_changes(proposal, titles={0: "明細", 1: "集計"})
         shown = "\n".join(row for _number, row in observed_rows(proposal, bare, previous))
         self.assertIn("値のレイアウト VERTICAL", shown.split("→ ", 1)[1])
+        # Without a compiled request, the definition is built from the proposal: same text.
+        bare.compiled.clear()
+        self.assertEqual("\n".join(row for _number, row in observed_rows(proposal, bare, previous)), shown)
 
     def test_compile_reorders_value_bucket_with_metrics(self):
         old = {"source": {"sheetId": 0, "startRowIndex": 0, "endRowIndex": 50,

@@ -13,14 +13,14 @@ from types import SimpleNamespace
 from unittest import mock
 
 import as_person  # noqa: F401
-from spsheet_core import projects
+from spsheet_core import column as column_label, projects
 from spsheet_get import cell_exports, review_cells, review_cells_logic as rcl
 from spsheet_get.cell_args import (MAX_REASON, MAX_SUGGESTIONS, Suggestion,
                                    build_parser, extract_spreadsheet_id, suggestion_from_args)
 from spsheet_get.cell_fetch import candidates_from_response, fetch_book_sheets, fetch_candidates, typed_value
 from spsheet_get.cell_grid import GridView
 from spsheet_get.cell_selection import (MAX_FETCH_CELLS, TILE_COLS, TILE_ROWS, Candidate, CellRange,
-                                        SelectionStore, SheetInfo, approved_payload, column_label,
+                                        SelectionStore, SheetInfo, approved_payload,
                                         parse_range, proposal_keys, ranges_union_size, split_cell)
 from spsheet_get.review_cells import CellReview, CommandDialog, ConfirmDialog, main
 from spsheet_get.review_cells_logic import follow_up_command, write_payload

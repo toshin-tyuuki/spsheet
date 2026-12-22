@@ -10,9 +10,10 @@ import sys
 from spsheet_core import access, google, projects
 from spsheet_get import cell_args, cell_exports, gas, gas_redact, structure
 from spsheet_core import outcome
+from spsheet_core.google import metadata_sheets
 from .cell_fetch import SHEET_FIELDS, fetch_candidates
 from .cell_selection import approved_payload
-from .grid_read import metadata_sheets, sheet_id
+from .grid_read import sheet_id
 from .publication import Publication
 from .structure_disclosure import _choose_structure_disclosure
 

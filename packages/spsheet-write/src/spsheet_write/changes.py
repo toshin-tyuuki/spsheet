@@ -1019,7 +1019,7 @@ def _keep_pivot_settings(request, old):
 def _compile_request(state, index, op, name, item, gid, grid, ctx):
     """Generate one API request and apply its state changes in proposal order."""
     batch = state.batch
-    tabs, meta, sizes, ids = state.tabs, state.meta, state.sizes, state.ids
+    tabs, meta, sizes = state.tabs, state.meta, state.sizes
     if op == "add":
         rows, cols = item["rows"], item["cols"]
         state.visible.add(gid)
@@ -2200,7 +2200,7 @@ def _pivot_after_definition_text(item, names, plan, batch, number, old_pivot, gi
             pivot = candidate
     if pivot is None:
         try:
-            built = Pivot(plan.tabs[item["source"]], item["area"], item["groups"],
+            pivot = Pivot(plan.tabs[item["source"]], item["area"], item["groups"],
                           item["metrics"]).request(gid)["updateCells"]["rows"][0]["values"][0]["pivotTable"]
         except (ValueError, TypeError, KeyError, IndexError):
             return _pivot_proposal_text(item, names, plan)

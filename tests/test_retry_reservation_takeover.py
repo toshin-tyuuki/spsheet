@@ -13,7 +13,6 @@ original proposal, only when the selected fingerprint is exactly the
 reservation being claimed, and only when the old owner is terminally
 closed without any effect. Every other history keeps the reservation shut.
 """
-import json
 import unittest
 
 from spsheet_write.changes import ChangePlan, approval_groups, selected_plan

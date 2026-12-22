@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from spsheet_core.google import metadata_sheets, sheet_id
+from spsheet_core.google import sheet_id
 
 GRID_EXTRACTION_STATES = frozenset({
     "complete", "metadata_only_object", "metadata_only_data_source",

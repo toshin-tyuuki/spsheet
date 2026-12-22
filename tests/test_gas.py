@@ -719,7 +719,6 @@ class FolderTest(OfflineProject):
             self.assertTrue(gas.verify_release_acl((retained, *retained.rglob("*"))))
 
     def test_unmigrated_legacy_registration_stops_marker_creation(self):
-        from contextlib import closing
         legacy_id = "project-" + "cd" * 16
         with cell_exports._registry() as db, db:
             db.execute("CREATE TABLE IF NOT EXISTS gas_projects "

@@ -15,7 +15,6 @@ from spsheet_get import (
     cell_exports,
     check,
     cli,
-    compact,
     execution,
     redact,
     review_cells,
@@ -30,7 +29,6 @@ from spsheet_get.cell_selection import (
     CellRange,
     SelectionStore,
     SheetInfo,
-    approved_payload,
     parse_range,
 )
 from spsheet_get.grid_read import GridReadSpec, validate_grid_response

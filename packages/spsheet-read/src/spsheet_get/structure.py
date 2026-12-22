@@ -14,13 +14,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from spsheet_core import MAX_COLUMN, google, projects, ID, cell, column, parse_cell, quote_sheet, require_person, utf8_stdio
-from spsheet_core.google import grid_error_status, is_grid_timeout, is_splittable_grid_error
+from spsheet_core.google import grid_error_status, is_grid_timeout, is_splittable_grid_error, metadata_sheets
 
 from . import compact
 from . import pivot, redact
 from .formula import analyze, bind, catalog_index, derive, uses_decimal_comma, workbook_catalog, workbook_names
 from .cell_selection import parse_range
-from .grid_read import GridReadSpec, grid_cells, metadata_sheets, validate_grid_response
+from .grid_read import GridReadSpec, grid_cells, validate_grid_response
 from .progress import Progress
 
 META_FIELDS = (
@@ -724,7 +724,7 @@ def extract(client, args, reviewed_cells=None, titles=None, *, reviewed_meta=Non
             try:
                 inspect_args = argparse.Namespace(**{**vars(args), "header": headers})
                 data, imports = inspect_one(client, spreadsheet_id, inspect_args, progress)
-            except Exception as exc:
+            except Exception:
                 if spreadsheet_id == args.spreadsheet_id:
                     raise
                 result.setdefault("failed_imports", []).append({"spreadsheet_id": spreadsheet_id, "error": "unavailable"})

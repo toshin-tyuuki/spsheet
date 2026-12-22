@@ -2,7 +2,7 @@ import unittest
 from datetime import datetime
 from unittest.mock import Mock, patch
 
-from spsheet_write import approval, changes, cli, sheet_review
+from spsheet_write import changes, cli, sheet_review
 from spsheet_write.changes import ChangePlan, ReviewError, ReviewRow, compile_changes, describe, review_rows
 from test_changes import ADD, op, plan
 from test_write import SID, metadata
@@ -205,7 +205,7 @@ class SheetsWriteAuditTest(unittest.TestCase):
         meta = metadata()
         meta["namedRanges"] = [{"namedRangeId": "abc", "range": {"sheetId": 0}, "name": "単価"}]
         with patch.object(formula, "analyze", wraps=formula.analyze) as analyze:
-            proposal = ChangePlan(SID, "参照", {"明細": 0}, [redefine, write])
+            ChangePlan(SID, "参照", {"明細": 0}, [redefine, write])
         analyze.assert_called_once_with("=A1+1", decimal_comma=None)
         with self.assertRaisesRegex(ReviewError, "名前付き範囲"):
             compile_changes(plan(redefine, op("write", range="A1", values=[[{"formula": "=単価"}]])), meta)
@@ -798,7 +798,7 @@ class SheetsReviewGuiTest(unittest.TestCase):
         import tkinter as tk
 
         from spsheet_core.task_shell import TaskReviewShell
-        from tk_support import pump, raise_first, tk_root
+        from tk_support import raise_first, tk_root
 
         tk_root().destroy()  # skip unless GUI tests are enabled, as elsewhere
         errors = []
@@ -1245,7 +1245,6 @@ class SheetsReviewGuiTest(unittest.TestCase):
         self.assertIs(accepted[0], ticket)
 
     def test_permission_options_uses_single_custom_control(self):
-        import tkinter as tk
         from tkinter import ttk
         from spsheet_core import review_style as ui
         from spsheet_write import gui

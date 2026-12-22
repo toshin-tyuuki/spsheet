@@ -2,7 +2,6 @@
 import hashlib
 import json
 import os
-from pathlib import Path
 import sqlite3
 from unittest.mock import patch
 
@@ -147,7 +146,7 @@ class PublicationTest(OfflineProject):
             db.execute("INSERT INTO project_keys VALUES (?, ?)", (legacy, b"k" * 32))
         with self.assertRaisesRegex(ValueError, "migrate_history"):
             cell_exports.gas_project_id(other)
-        names = cell_exports.project_pseudonyms(self.project)
+        cell_exports.project_pseudonyms(self.project)
         exported = cell_exports.export_project_pseudonyms(self.project)
         with self.assertRaisesRegex(ValueError, "migrate_history"):
             cell_exports.import_project_pseudonyms(other, exported)

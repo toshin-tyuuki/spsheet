@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 from offline import OfflineProject
 from spsheet_core import projects
-from spsheet_get import cell_exports, gas as share, gas_records
+from spsheet_get import gas as share, gas_records
 from spsheet_write import gas
 
 

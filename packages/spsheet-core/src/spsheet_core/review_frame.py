@@ -159,7 +159,6 @@ def build(parent, title, rows=(), *, scroll=False):
 def reason_block(parent, text, *, heading="AIからの依頼（理由）", badge="",
                  collapsed_lines=3, max_lines=8, badge_style="WarnStrong.TLabel"):
     """Independent, collapsible AI reason panel placed directly under the target card."""
-    import tkinter as tk
     from tkinter import ttk
     from spsheet_core import review_style as ui
 

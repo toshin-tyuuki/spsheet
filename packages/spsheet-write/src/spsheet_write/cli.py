@@ -13,7 +13,7 @@ from spsheet_core import access, google, outcome as results, projects, require_p
 from . import gas, undo_flow
 from .approval import backup_sources
 from .gas import GasPlan
-from .changes import (ChangePlan, ReviewError, ReviewRow, approval_groups, default_choices, definition_links,
+from .changes import (ReviewError, ReviewRow, approval_groups, default_choices, definition_links,
                       destructive, load_plan, merge_loss_indices)
 from .sheet_review import ReviewSelection, apply_once, settle_review, target
 

@@ -6,10 +6,11 @@ from unittest import mock
 import unittest
 
 import as_person  # noqa: F401
+from spsheet_core.google import metadata_sheets
 from spsheet_get import structure as s
 from spsheet_get import formula
 from spsheet_get import compact, show
-from spsheet_get.grid_read import GridReadSpec, metadata_sheets, validate_grid_response
+from spsheet_get.grid_read import GridReadSpec, validate_grid_response
 
 
 class MetadataIdentityTest(unittest.TestCase):

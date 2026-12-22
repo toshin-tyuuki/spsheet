@@ -5,7 +5,6 @@ project lives in the temporary workspace from OfflineProject.
 """
 import json
 import time
-from pathlib import Path
 from unittest.mock import patch
 
 from offline import OfflineProject

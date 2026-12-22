@@ -159,9 +159,9 @@ class GasLinksTest(unittest.TestCase):
     def test_constant_concat_template_and_object_member_references(self):
         source = "\n".join([
             f"const TARGET = '{BOOK_A}';",
-            f"const PART = 'bookBeta1234567890ABC';",
+            "const PART = 'bookBeta1234567890ABC';",
             "const OBJ = { ID: PART + 'DEF' };",
-            f"const ALIAS = TARGET;",
+            "const ALIAS = TARGET;",
             "function f() {",
             "  SpreadsheetApp.openById(TARGET);",
             "  SpreadsheetApp.openById(OBJ.ID);",
@@ -181,9 +181,9 @@ class GasLinksTest(unittest.TestCase):
     def test_reassignment_and_shadowing_make_references_unresolved(self):
         source = "\n".join([
             f"const GLOBAL_ID = '{BOOK_A}';",
-            f"SpreadsheetApp.openById(GLOBAL_ID);",
+            "SpreadsheetApp.openById(GLOBAL_ID);",
             "function f(GLOBAL_ID) {",
-            f"  SpreadsheetApp.openById(GLOBAL_ID);",
+            "  SpreadsheetApp.openById(GLOBAL_ID);",
             "}",
             f"let CHANGED = '{BOOK_A}';",
             f"CHANGED = '{BOOK_B}';",
@@ -401,7 +401,7 @@ class GasLinksTest(unittest.TestCase):
 
         config = "\n".join([
             f"const TARGET_ID = '{BOOK_A}';",
-            f"const ss = SpreadsheetApp.openById(TARGET_ID);",
+            "const ss = SpreadsheetApp.openById(TARGET_ID);",
             f"const CFG = {{ id: '{BOOK_B}' }};",
             "function localOnly() {",
             f"  const LOCAL_ONLY = '{IMPORTED}';",
@@ -445,7 +445,7 @@ class GasLinksTest(unittest.TestCase):
 
         config = "\n".join([
             f"const TARGET_ID = '{BOOK_A}';",
-            f"const ss = SpreadsheetApp.openById(TARGET_ID);",
+            "const ss = SpreadsheetApp.openById(TARGET_ID);",
             f"const CFG = {{ id: '{BOOK_A}' }};",
         ])
         main = "\n".join([

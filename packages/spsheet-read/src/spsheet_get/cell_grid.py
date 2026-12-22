@@ -8,8 +8,8 @@ import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import ttk
 
-from spsheet_core import review_style as ui
-from .cell_selection import CellRange, SheetInfo, DEFAULT_COLS, DEFAULT_ROWS, cell, column_label
+from spsheet_core import cell, column as column_label, review_style as ui
+from .cell_selection import CellRange, SheetInfo, DEFAULT_COLS, DEFAULT_ROWS
 
 HEAD_BG, BORDER = ui.SUBTLE, ui.LINE
 SELECTED_BG, SELECTED_FG = ui.CELL_SELECTED_BG, ui.CELL_SELECTED_FG

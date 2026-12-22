@@ -1,4 +1,3 @@
-import sqlite3
 import tempfile
 import time
 import unittest

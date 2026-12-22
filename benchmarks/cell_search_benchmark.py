@@ -180,7 +180,7 @@ def run(rows: int, sheet_cols: int, repeats: int, latency_ms: float, mode: str) 
     values = synthetic_column(rows)
     area = CellRange(SHEET, 1, COLUMN_A, rows, COLUMN_A)
     expected = {
-        "head": f"A1",
+        "head": "A1",
         "middle": f"A{(rows + 1) // 2}",
         "tail": f"A{rows}",
     }

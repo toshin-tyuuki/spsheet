@@ -12,8 +12,12 @@ AIに実装やテストを依頼するときは [spsheet-dev](../../.agents/skil
 uv sync --locked
 uv run --locked --no-sync python scripts/run_tests.py
 uv audit --locked
+uvx ruff@0.17.8 check --fix .
+uvx ruff@0.17.8 format .
 git diff --check
 ```
+
+Pythonのコードは，コミット前にRuffで整形する．規則と版は `pyproject.toml` に固定する．検査するのは構文エラー，未使用の名前，importの順だけである．`check --fix` は未使用のimportを消すため，別のファイルがそこからimportしている名前まで消えることがある．名前は定義元からimportし，修正後に全テストを実行する．Ruffの版を上げるときは，全体の整形とこの手順の版の更新を同時に行う．
 
 `scripts/run_tests.py` は `python -m unittest discover -s tests` と同じテストを複数のプロセスで並列に実行し，失敗の内容と，時間のかかったテストを表示する．並列数は `-j`，対象のファイルは `-p` で変えられる．
 
