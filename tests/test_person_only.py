@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from spsheet_auto import cli as auto
-from spsheet_auto import inventory, inventory_results
+from spsheet_auto import inventory, inventory_results, inventory_share
 from spsheet_core import AGENT_VARIABLES, require_person
 from spsheet_get import cli as read
 from spsheet_get import review_cells, structure
@@ -41,6 +41,7 @@ class PersonOnlyTest(unittest.TestCase):
             "inventory module": lambda: inventory.main([]),
             "inventory-results": lambda: auto.main(["inventory-results"]),
             "inventory-results module": lambda: inventory_results.main([]),
+            "inventory-share": lambda: inventory_share.run(None),
             "Google sign-in": lambda: inventory.load_user_credentials("credentials.json", "token.json"),
             "saved inventory": lambda: inventory_results.load_result("missing.json"),
             "migration": lambda: runpy.run_path(str(MIGRATE), run_name="__main__"),

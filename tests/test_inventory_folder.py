@@ -1,0 +1,240 @@
+"""フォルダの走査と案件への一括共有の契約．通信と許可データは合成物だけを使う．"""
+
+import json
+import re
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timedelta, timezone
+from io import StringIO
+from pathlib import Path
+from unittest.mock import patch
+
+from offline import OfflineProject
+from spsheet_auto import inventory, inventory_share
+from spsheet_get.cli import read_main
+
+NOW = datetime(2026, 12, 22, tzinfo=timezone.utc)
+ROOT, SUB, EMPTY = "folderRoot000000000001", "folderSub0000000000002", "folderEmpty00000000003"
+BOOK, BANNED = "bookAlpha1234567890abcd", "bookBanned1234567890abc"
+EXTERNAL = "bookExternal1234567890a"
+FORM, STANDALONE = "formAlpha1234567890abcd", "gasAlone1234567890abcde"
+BOUND, BANNED_GAS, OUTSIDE = "gasBound1234567890abcde", "gasBanned1234567890abcd", "gasOutside1234567890abc"
+TOKEN = "xoxb-" + "123456789012-synthetic"
+
+
+def drive(ident, name, mime, parent, **extra):
+    return {"id": ident, "name": name, "mimeType": mime, "parents": [parent], "modifiedTime": "2026-12-01", **extra}
+
+
+class Drive:
+    """2階層のフォルダと，その中のブック2件，フォーム，GASを返す合成の接続．"""
+
+    def __init__(self):
+        self.calls = []
+        self.children = {
+            ROOT: [
+                drive(SUB, "下位/月次", inventory.FOLDER_MIME, ROOT),
+                drive(EMPTY, "空", inventory.FOLDER_MIME, ROOT),
+                drive(BOOK, "売上台帳", inventory.SPREADSHEET_MIME, ROOT),
+                drive("shortcut1", "別の場所", inventory.SHORTCUT_MIME, ROOT, shortcutDetails={"targetId": EXTERNAL}),
+                drive("pdf1", "資料", "application/pdf", ROOT),
+            ],
+            SUB: [
+                drive(BANNED, "禁止された台帳", inventory.SPREADSHEET_MIME, SUB),
+                drive(FORM, "申込", inventory.FORM_MIME, SUB),
+                drive(STANDALONE, "独立GAS", inventory.SCRIPT_MIME, SUB),
+            ],
+        }
+
+    def get_json(self, url, params):
+        self.calls.append((url, dict(params)))
+        if url.endswith("/drive/v3/files"):
+            parents = re.findall(r"'([^']+)' in parents", params["q"])
+            return {"files": [entry for parent in parents for entry in self.children.get(parent, ())]}
+        ident = url.rsplit("/", 1)[1]
+        if "/drive/v3/files/" in url:
+            return {"id": ident, "name": "部門共有", "mimeType": inventory.FOLDER_MIME}
+        if "/spreadsheets/" in url:
+            return self.book(ident, params)
+        if "/forms/" in url:
+            return {
+                "formId": ident,
+                "linkedSheetId": BOOK,
+                "info": {"title": "申込"},
+                "items": [{"itemId": "1a", "title": "氏名"}],
+            }
+        if url.endswith("/content"):
+            ident = url.split("/")[-2]
+            code = f"function run() {{ const token = '{TOKEN}'; SpreadsheetApp.openById('{EXTERNAL}'); }} // 担当メモ"
+            return {"scriptId": ident, "files": [{"name": "main", "type": "SERVER_JS", "source": code}]}
+        parent = {BOUND: BOOK, BANNED_GAS: BANNED, OUTSIDE: "elsewhere"}.get(ident)
+        return {"scriptId": ident, "title": f"GAS {ident}", "parentId": parent, "updateTime": "2026-12-01"}
+
+    @staticmethod
+    def book(ident, params):
+        props = {
+            "sheetId": 0,
+            "title": "明細",
+            "index": 0,
+            "sheetType": "GRID",
+            "gridProperties": {"rowCount": 3, "columnCount": 2, "frozenRowCount": 1},
+        }
+        sheet = {"properties": props}
+        if "stringValue" in params["fields"]:
+            sheet["data"] = [{"rowData": [{"values": [{"effectiveValue": {"stringValue": "担当者"}}]}]}]
+        elif "ranges" in params:
+            formula = f'=IMPORTRANGE("{EXTERNAL}","明細!A1")&"{TOKEN}"'
+            sheet["data"] = [{"rowData": [{}, {"values": [{"userEnteredValue": {"formulaValue": formula}}]}]}]
+        return {"spreadsheetId": ident, "properties": {"title": "台帳", "locale": "ja_JP"}, "sheets": [sheet]}
+
+
+class FolderTest(OfflineProject):
+    now = NOW
+
+    def scan(self, transport=None, *options):
+        transport = transport or Drive()
+        self.now += timedelta(seconds=1)
+        argv = ["--folder", f"https://drive.google.com/drive/folders/{ROOT}?usp=sharing", "--without-executions"]
+        for ident in (BOUND, BANNED_GAS, OUTSIDE):
+            argv += ["--script-id", ident]
+        with redirect_stdout(StringIO()), redirect_stderr(StringIO()) as errors:
+            code = inventory.main(
+                [*argv, *options],
+                credentials_loader=lambda *_a, **_k: object(),
+                transport_factory=lambda _credentials: transport,
+                now=self.now,
+            )
+        self.assertEqual((code, errors.getvalue()), (0, ""))
+        latest = max((self.home / "inventory").glob("inventory-*.json"))
+        return json.loads(latest.read_text(encoding="utf-8")), transport
+
+    def share(self, *answers):
+        remaining = iter(answers)
+
+        def ask(_prompt):
+            try:
+                return next(remaining)
+            except StopIteration:
+                raise EOFError from None
+
+        args = type("Args", (), {"project": self.project, "file": None})
+        return inventory_share.run(args, input_fn=ask)
+
+    def shared(self):
+        return sorted((self.project / "data").iterdir())
+
+    def test_scan_keeps_the_folder_tree_and_reads_only_what_is_inside(self):
+        result, transport = self.scan()
+        folders = {entry["id"]: (entry["parentId"], entry["path"]) for entry in result["folder"]["folders"]}
+        self.assertEqual(
+            folders,
+            {ROOT: (None, "部門共有"), SUB: (ROOT, "部門共有/下位/月次"), EMPTY: (ROOT, "部門共有/空")},
+        )
+        self.assertEqual(result["folder"]["otherFiles"], {"application/pdf": 1})
+        self.assertEqual(result["forms"][0]["path"], "部門共有/下位/月次")
+        self.assertEqual({p["scriptId"] for p in result["scriptProjects"]}, {BOUND, BANNED_GAS})
+        self.assertEqual(result["summary"]["script_ids_outside_folder"], 1)
+        read = " ".join(url for url, _ in transport.calls if "/drive/" not in url and not url.endswith(OUTSIDE))
+        self.assertNotIn(OUTSIDE, read)
+        self.assertNotIn(EXTERNAL, read)
+        relations = {(e["fromId"], e["relation"], e["toId"]) for e in result["relations"]}
+        self.assertNotIn(None, {source for source, _, _ in relations})
+        self.assertLessEqual(
+            {
+                (BOOK, "IMPORTRANGE", EXTERNAL),
+                (FORM, "responsesTo", BOOK),
+                (BOUND, "boundTo", BOOK),
+                (STANDALONE, "openById", EXTERNAL),
+            },
+            relations,
+        )
+
+    def test_reuse_needs_the_saved_content(self):
+        first, _ = self.scan()
+        content = {(c["kind"], c["id"]): c["content"] for c in first["relationChecks"]}
+        (self.home / "inventory/contents" / content["script", STANDALONE]).unlink()
+        second, transport = self.scan(None, "--reuse")
+        reused = {(c["kind"], c["id"]) for c in second["relationChecks"] if c.get("reused")}
+        self.assertEqual(reused, set(content) - {("script", STANDALONE), ("form", FORM)})
+        self.assertEqual(
+            {c["content"] for c in second["relationChecks"] if c["kind"] == "spreadsheet"},
+            {name for (kind, _), name in content.items() if kind == "spreadsheet"},
+        )
+        self.assertFalse(any("/spreadsheets/" in url for url, _ in transport.calls))
+
+    def test_share_hides_credentials_and_omits_forbidden_files(self):
+        self.scan()
+        store = self.history()
+        store.update(BANNED, {"structure": ("禁止", 0)})
+        self.assertEqual(self.share("y", "y"), 0)
+        (folder,) = self.shared()
+        self.assertRegex(folder.name, r"^scan-\d{8}-")
+        index = json.loads((folder / "index.json").read_text(encoding="utf-8"))
+        self.assertEqual({item["id"] for item in index["items"]}, {BOOK, FORM, STANDALONE, BOUND})
+        self.assertIn("部門共有/下位/月次", {entry["path"] for entry in index["folder"]["folders"]})
+        self.assertEqual(index["coverage"]["omittedByPolicy"], {"spreadsheets": 1, "scripts": 1})
+        text = "".join(path.read_text(encoding="utf-8") for path in folder.rglob("*") if path.is_file())
+        for hidden in (TOKEN, BANNED, BANNED_GAS, "禁止された台帳"):
+            self.assertNotIn(hidden, text)
+        for kept in (EXTERNAL, "売上台帳", "担当者", "氏名", "担当メモ", "〈秘密〉"):
+            self.assertIn(kept, text)
+        for item in index["items"]:
+            for name in [item["file"]] if "file" in item else [entry["file"] for entry in item["files"]]:
+                self.assertTrue((folder / name).is_file())
+        with redirect_stdout(StringIO()):
+            self.assertEqual(read_main(["show", str(folder / "sheets/0001.json")]), 0)
+        self.assertEqual(store.mode(BOOK, "structure"), "許可")
+        self.assertEqual(store.mode(BANNED, "structure"), "禁止")
+        self.assertEqual({row[1] for row in store.history()}, {BOOK, "独立型スクリプト"})
+        self.assertEqual(list((self.home / "inventory").glob("review-*")), [])
+
+    def test_nothing_is_shared_without_a_yes(self):
+        self.scan()
+        for answers in (("n",), ("",), (), ("y",)):
+            with self.subTest(answers):
+                self.assertEqual(self.share(*answers), 1)
+                self.assertEqual(self.shared(), [])
+        self.assertEqual(self.history().mode(BOOK, "structure"), "確認")
+        self.assertEqual(list((self.home / "inventory").glob("review-*")), [])
+
+    def test_a_policy_change_during_the_review_stops_the_share(self):
+        self.scan()
+        real = inventory_share._omitted
+        with patch.object(
+            inventory_share, "_omitted", side_effect=[real(self.history(), self.scan()[0]), ({BOOK}, set())]
+        ):
+            self.assertEqual(self.share("y", "n"), 1)
+        self.assertEqual(self.shared(), [])
+
+    def test_a_script_with_an_unknown_parent_is_not_read(self):
+        class Unverified(Drive):
+            def get_json(self, url, params):
+                if url.endswith(f"/projects/{OUTSIDE}"):
+                    raise inventory.InventoryError("synthetic", 503)
+                return super().get_json(url, params)
+
+        transport = Unverified()
+        result = inventory.collect_inventory(transport, [OUTSIDE, BOUND], executions=False, now=NOW, folder=ROOT)
+        self.assertEqual(result["summary"]["script_projects_failed"], 1)
+        read = [url for url, _ in transport.calls if url.endswith("/content")]
+        self.assertEqual([url.split("/")[-2] for url in read], [BOUND, STANDALONE])
+
+
+class FolderInputTest(unittest.TestCase):
+    def test_folder_id_cannot_change_the_drive_query(self):
+        self.assertEqual(inventory.parse_folder(f" {ROOT} "), ROOT)
+        for value in ("a' or 'b", "a/b", "", str(Path("x") / "y")):
+            with self.subTest(value), self.assertRaises(ValueError):
+                inventory.parse_folder(value)
+
+    def test_a_file_is_not_accepted_as_a_folder(self):
+        class File:
+            def get_json(self, url, _params):
+                return {"id": BOOK, "name": "台帳", "mimeType": inventory.SPREADSHEET_MIME}
+
+        with self.assertRaises(inventory.InventoryError):
+            inventory.enumerate_folder(File(), BOOK)
+
+
+if __name__ == "__main__":
+    unittest.main()

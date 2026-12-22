@@ -1001,6 +1001,8 @@ class ProtectionTest(HookCase):
                     # Viewing saved results shows the whole file list: also for a person only.
                     sh("spsheet-auto inventory-results"),
                     sh("spsheet-auto inventory-results --latest"),
+                    sh("spsheet-auto inventory-share --project demo"),
+                    sh("python -m spsheet_auto.inventory_share --project demo"),
                     sh("python -m spsheet_auto.inventory_results --latest"),
                     codex("spsheet-auto", "inventory-results"),
                     # The extended inventory options stay for a person only, in both modes.

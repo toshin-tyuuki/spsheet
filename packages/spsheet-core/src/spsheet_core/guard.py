@@ -44,7 +44,7 @@ REASONS = {
     "key_variables": "受信プロセスの設定，書き込み鍵，共有したGASの読み取りアカウントの環境変数（SPSHEET_RECEIVER，SPSHEET_WRITE_KEY，SPSHEET_GAS_READER）は人だけが設定します．AIは参照・変更できません．",
     "dev_switch": "開発用の環境への切替（SPSHEET_GUARD_DEV の設定）はAIが行えません．",
     "reviewed": "reviewed/ と旧 reviewed-cells のセル値は，AIへの共有が確定したものか判別できないため，人だけが扱えます．",
-    "inventory": "棚卸しの結果にはファイル一覧がまとまっています．非公開の保存先で人が確認し，AIへ一括で渡さないでください．",
+    "inventory": "棚卸しの結果にはファイル一覧がまとまっています．人が spsheet-auto inventory-share で確認し，案件の data/ に共有した内容だけを使ってください．",
     "shared": "共有済みのセル値（shared/）とGASソース（sources/）は共有の手続きだけが書き込めます．読み取りはできます．",
     "shared_cwd": "shared/ と sources/ へ作業フォルダを移す操作（cd，Set-Location，Push-Location）はできません．移動せず，パスを指定して読み取ってください．",
     "agent_settings": "エージェントの設定ファイルはAIが変更できません．フックの無効化や開発用の環境への切替を防ぐためです．",
@@ -63,7 +63,7 @@ def human_reason(command):
         "spsheet-read": "直接取得・手動共有の入口です．AIの取得依頼には spsheet-read request を使います．",
         "spsheet-get": "直接取得・手動共有の入口です．AIの取得依頼には spsheet-read request を使います．",
         "spsheet-write": "変更の確認・適用・再確認を担当する入口です．AIの変更案は spsheet-write plan で作成します．",
-        "spsheet-auto": "管理画面や受信プロセスの起動と棚卸しは人が管理します．棚卸しの結果はAIに渡さず，非公開フォルダで確認してください．",
+        "spsheet-auto": "管理画面や受信プロセスの起動と棚卸しは人が管理します．棚卸しの結果は，人が spsheet-auto inventory-share で確認し，案件に共有した内容だけを使ってください．",
         "clasp": "人のGoogleログインを使う操作です．",
     }
     return HUMAN.format(command, purpose[tool])
@@ -609,13 +609,14 @@ MODULES = {
     "spsheet_auto.cli": ("spsheet-auto", ()),
     "spsheet_auto.inventory": ("spsheet-auto", ("inventory",)),
     "spsheet_auto.inventory_results": ("spsheet-auto", ("inventory-results",)),
+    "spsheet_auto.inventory_share": ("spsheet-auto", ("inventory-share",)),
 }
 # Commands that connect to Google directly or open a window a human must answer.
 HUMAN_ONLY = {
     "spsheet-read": {"structure", "review-cells"},
     "spsheet-get": {"structure", "review-cells"},
     "spsheet-write": {"review", "apply", "retry"},
-    "spsheet-auto": {"manage", "start", "inventory", "inventory-results"},
+    "spsheet-auto": {"manage", "start", "inventory", "inventory-results", "inventory-share"},
     "clasp": set(),
 }
 
@@ -1263,6 +1264,7 @@ CLI_ARGS = {
         "--reuse": 0,
         "--candidate-pages": 1,
     },
+    "auto inventory-share": {"--project": 1, "file": "?"},
     "auto inventory-results": {
         "file": "?",
         "--latest": 0,

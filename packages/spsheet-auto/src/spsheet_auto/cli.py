@@ -1630,7 +1630,7 @@ def main(argv=None):
     commands.add_parser("start", help="受信を開始します．人が実行します．")
     commands.add_parser("check", help="実行環境を確認します．")
     commands.add_parser("check-receiver", help="受信側との通信を確認します．")
-    from . import inventory, inventory_results
+    from . import inventory, inventory_results, inventory_share
 
     inventory_parser = commands.add_parser(
         "inventory", help="人のGoogleログインでDriveを棚卸しし，非公開フォルダに保存します．人が実行します．"
@@ -1640,6 +1640,10 @@ def main(argv=None):
         "inventory-results", help="保存した棚卸し結果を一覧・要約・検索します．人が実行します．"
     )
     inventory_results.add_arguments(results_parser)
+    share_parser = commands.add_parser(
+        "inventory-share", help="フォルダを指定した棚卸しの結果を確認し，案件に共有します．人が実行します．"
+    )
+    inventory_share.add_arguments(share_parser)
     args = parser.parse_args(argv)
     if args.command in ("manage", "start"):
         require_person()
@@ -1656,6 +1660,8 @@ def main(argv=None):
         return inventory.run(args, interactive=not tail and inventory._stdin_isatty())
     if args.command == "inventory-results":
         return inventory_results.run(args)
+    if args.command == "inventory-share":
+        return inventory_share.run(args)
 
     from spsheet_core import receiver
 
