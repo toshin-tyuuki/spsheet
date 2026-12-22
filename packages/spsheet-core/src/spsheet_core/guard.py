@@ -1259,6 +1259,7 @@ CLI_ARGS = {
         "--all-gas": 0,
         "--structure-json": 1,
         "--max-targets": 1,
+        "--reuse": 0,
         "--candidate-pages": 1,
     },
     "auto inventory-results": {

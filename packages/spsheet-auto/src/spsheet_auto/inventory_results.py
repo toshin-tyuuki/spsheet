@@ -8,6 +8,7 @@
 """
 
 import json
+import re
 from collections import Counter
 from pathlib import Path
 
@@ -26,8 +27,22 @@ def result_candidates(folder=None):
     return sorted(files, key=lambda path: path.name, reverse=True)
 
 
+# 端末の表示を操作できる文字．ファイル名は，共有相手など他人も付けられる．
+_UNPRINTABLE = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ud800-\udfff]")
+
+
+def _printable(value):
+    if isinstance(value, str):
+        return _UNPRINTABLE.sub("?", value)
+    if isinstance(value, list):
+        return [_printable(item) for item in value]
+    if isinstance(value, dict):
+        return {_printable(key): _printable(item) for key, item in value.items()}
+    return value
+
+
 def load_result(path):
-    """非公開フォルダ内の結果を読み，形式を確認する．"""
+    """非公開フォルダ内の結果を読み，形式を確認する．制御文字は「?」に置き換える．"""
     require_person()
     path = Path(path)
     try:
@@ -48,7 +63,7 @@ def load_result(path):
         raise inventory.InventoryError(
             "結果ファイルの形式が現在の版と異なります．現在のコマンドで棚卸しを再実行してください．"
         )
-    return data
+    return _printable(data)
 
 
 def _entries(data, key):
@@ -133,9 +148,32 @@ def _node(kind, ident):
     return (_kind(kind), ident if isinstance(ident, str) and ident else None)
 
 
-def _node_text(node):
+def _names(data):
+    """IDからファイル名やGASのタイトルを引く表．"""
+    names = {}
+    for key, id_key, name_key in (
+        ("spreadsheets", "id", "name"),
+        ("forms", "id", "name"),
+        ("scriptProjects", "scriptId", "title"),
+        ("scriptFiles", "id", "name"),
+    ):
+        for entry in _entries(data, key):
+            ident, name = entry.get(id_key), entry.get(name_key)
+            if isinstance(ident, str) and isinstance(name, str) and name:
+                names.setdefault(ident, name)
+    return names
+
+
+def _counted(lines):
+    """同じ行を1行にまとめ，件数を添える．数式の多い列では，同じ関係がセルの数だけ並ぶ．"""
+    return [line if count == 1 else f"{line}（同じ関係 {count}件）" for line, count in Counter(lines).items()]
+
+
+def _node_text(node, names):
     kind, ident = node
     label = _KIND_LABELS.get(kind, kind or "不明")
+    if ident in names:
+        label += f"「{names[ident]}」"
     return f"{label} {ident}" if ident else f"{label} （未確定）"
 
 
@@ -169,11 +207,11 @@ def _is_same_book_tab_reference(entry):
     return True
 
 
-def _relation_text(entry):
+def _relation_text(entry, names):
     source, target = _edge_nodes(entry)
     relation = entry.get("relation") if isinstance(entry.get("relation"), str) else ""
     label = _RELATION_LABELS.get(relation, relation or "関係不明")
-    text = f"{_node_text(source)} --{label}({relation or '?'})--> {_node_text(target)}"
+    text = f"{_node_text(source, names)} --{label}({relation or '?'})--> {_node_text(target, names)}"
     return text if _is_resolved(entry) else f"{text}（未解決）"
 
 
@@ -270,6 +308,7 @@ def _relation_summary_lines(data):
     if not (_has_list(data, "forms") or _has_list(data, "relations") or _has_list(data, "relationChecks")):
         return ["フォーム・関係（未収録）　旧形式の結果には含まれません．"]
     lines = []
+    names = _names(data)
     relations = _relations(data)
     unresolved = _unresolved_relations(data)
     if _has_list(data, "relations"):
@@ -278,7 +317,7 @@ def _relation_summary_lines(data):
         )
     if unresolved:
         lines.append("未解決の関係:")
-        lines.extend(f"- {_relation_text(entry)}" for entry in unresolved)
+        lines.extend(_counted(f"- {_relation_text(entry, names)}" for entry in unresolved))
     if _has_list(data, "relationChecks"):
         checks = _relation_checks(data)
         not_ok = [check for check in checks if not _check_is_ok(check)]
@@ -286,7 +325,7 @@ def _relation_summary_lines(data):
         if not_ok:
             lines.append("未処理・失敗の確認:")
             for check in not_ok:
-                lines.append(f"- {_node_text((check['kind'], check['id']))}（{check['status'] or '状態不明'}）")
+                lines.append(f"- {_node_text((check['kind'], check['id']), names)}（{check['status'] or '状態不明'}）")
         checked = {(check["kind"], check["id"]) for check in checks if check["id"]}
         missing = sorted(
             {
@@ -298,7 +337,7 @@ def _relation_summary_lines(data):
         )
         if missing:
             lines.append("確認記録のない関係先:")
-            lines.extend(f"- {_node_text(node)}（確認記録なし）" for node in missing)
+            lines.extend(f"- {_node_text(node, names)}（確認記録なし）" for node in missing)
     elif _has_list(data, "relations"):
         lines.append("関係の確認（未収録）　確認記録は含まれません．")
     return lines
@@ -412,8 +451,8 @@ def format_search(data, query):
             f"- フォーム {entry.get('name') or '（名前なし）'}"
             f"（ID {entry.get('id')}，更新 {entry.get('modifiedTime') or '不明'}）"
         )
-    for entry in found["relations"]:
-        lines.append(f"- 関係 {_relation_text(entry)}")
+    names = _names(data)
+    lines.extend(_counted(f"- 関係 {_relation_text(entry, names)}" for entry in found["relations"]))
     for candidate in found["scriptCandidates"]:
         count = f"{candidate['count']}件" if candidate["count"] is not None else "件数不明"
         lines.append(f"- GAS候補 {candidate['name']}（{count}）")
@@ -621,15 +660,27 @@ def trace_result(data, target_id, *, max_depth=None):
     }
 
 
+def find_targets(data, text):
+    """IDまたは名前から追跡の起点を探し，候補のIDを返す．ID，名前の完全一致，部分一致の順に優先する．"""
+    text = str(text).strip()
+    if text in _known_nodes(data):
+        return [text]
+    folded = text.casefold()
+    names = {ident: name.casefold() for ident, name in _names(data).items()}
+    exact = [ident for ident, name in names.items() if name == folded]
+    return exact or [ident for ident, name in names.items() if folded in name] or [text]
+
+
 def format_trace(data, target_id, *, max_depth=None):
     """追跡結果を端末表示用にまとめる．辺の方向とデータ流を混同しない注記を付ける．"""
     result = trace_result(data, target_id, max_depth=max_depth)
+    names = _names(data)
     if not result["found"]:
-        return f"追跡「{target_id}」: 結果の中に見つかりませんでした．IDを確認してください．"
+        return f"追跡「{target_id}」: 結果の中に見つかりませんでした．IDまたは名前を確認してください．"
     if result["roots"]:
-        head = "，".join(_node_text(node) for node in result["roots"])
+        head = "，".join(_node_text(node, names) for node in result["roots"])
     else:
-        head = _node_text(result["known"].get(result["target"], (None, result["target"])))
+        head = _node_text(result["known"].get(result["target"], (None, result["target"])), names)
     lines = [
         f"追跡「{target_id}」: {head}",
         "注記　辺は参照・結び付きの方向です．IMPORTRANGEのデータは参照先から参照元へ流れ，"
@@ -645,7 +696,8 @@ def format_trace(data, target_id, *, max_depth=None):
     if root_checks:
         lines.append("起点の確認:")
         lines.extend(
-            f"- {_node_text((check['kind'], check['id']))}（{check['status'] or '状態不明'}）" for check in root_checks
+            f"- {_node_text((check['kind'], check['id']), names)}（{check['status'] or '状態不明'}）"
+            for check in root_checks
         )
     if max_depth == 0:
         lines.append("段数0のため辿りませんでした．")
@@ -654,12 +706,17 @@ def format_trace(data, target_id, *, max_depth=None):
     def hop_text(hop):
         entry, direction = hop["edge"], hop["direction"]
         relation = entry.get("relation") if isinstance(entry.get("relation"), str) else ""
-        text = "  " * hop["depth"] + f"- {_relation_text(entry)}"
+        text = "  " * hop["depth"] + f"- {_relation_text(entry, names)}"
         repeat_note = ""
         if hop["repeated"]:
             repeat_note = "循環のため展開しません" if hop.get("cycle") else "到達済みのため展開しません"
-        extras = [part for part in (_flow_note(relation, direction), repeat_note) if part]
-        return text + (f"（{'，'.join(extras)}）" if extras else "")
+        flow_note = _flow_note(relation, direction)
+        plain = text + (f"（{flow_note}）" if flow_note else "")
+        # 同じ関係の2件目以降は，到達済みでも別の行にせず1件目に数える．
+        if not repeat_note or (plain in shown and not hop["cycle"]):
+            shown.add(plain)
+            return plain
+        return text + f"（{'，'.join(part for part in (flow_note, repeat_note) if part)}）"
 
     for direction, title in (
         ("upstream", "上流（このIDを指す辺の元）:"),
@@ -667,9 +724,10 @@ def format_trace(data, target_id, *, max_depth=None):
     ):
         selected = [hop for hop in result["hops"] if hop["direction"] == direction]
         lines.append(title)
+        shown = set()
         if not selected:
             lines.append("- なし")
-        lines.extend(hop_text(hop) for hop in selected)
+        lines.extend(_counted(hop_text(hop) for hop in selected))
     if result["unresolved"]:
         lines.append("未確定の関係（辿れません）:")
 
@@ -678,10 +736,10 @@ def format_trace(data, target_id, *, max_depth=None):
             if source[1] is None and dest[1] is not None:
                 relation = entry.get("relation") if isinstance(entry.get("relation"), str) else ""
                 label = _RELATION_LABELS.get(relation, relation or "関係不明")
-                return f"参照元不明・未解決 --{label}({relation or '?'})--> {_node_text(dest)}（未解決）"
-            return _relation_text(entry)
+                return f"参照元不明・未解決 --{label}({relation or '?'})--> {_node_text(dest, names)}（未解決）"
+            return _relation_text(entry, names)
 
-        lines.extend(f"- {unresolved_text(entry)}" for entry in result["unresolved"])
+        lines.extend(_counted(f"- {unresolved_text(entry)}" for entry in result["unresolved"]))
     if result["truncated"]:
         lines.append("段数の上限で打ち切られています．--depthを大きくすると続きを辿れます．")
     return "\n".join(lines)
@@ -818,7 +876,12 @@ def add_arguments(parser):
     parser.add_argument(
         "--search", default=None, metavar="文字列", help="名前やIDで検索します（対象は --latest 省略時は最新の結果）．"
     )
-    group.add_argument("--trace", default=None, metavar="ID", help="IDを起点に上流・下流の関係を辿ります．")
+    group.add_argument(
+        "--trace",
+        default=None,
+        metavar="IDまたは名前",
+        help="指定したファイルやGASを起点に上流・下流の関係を辿ります．",
+    )
     parser.add_argument(
         "--depth",
         "--trace-depth",
@@ -908,6 +971,16 @@ def run(args):
         else:
             print(str(exc), file=sys.stderr)
         return 1
+    if trace_id is not None:
+        targets = find_targets(data, trace_id)
+        if len(targets) > 1:
+            print("名前に一致する対象が複数あります．IDを指定してください．", file=sys.stderr)
+            if not ai_brief:
+                names = _names(data)
+                for ident in targets:
+                    print(f"- {names[ident]}（ID {ident}）", file=sys.stderr)
+            return 1
+        trace_id = targets[0]
     if ai_brief:
         brief = build_ai_brief(data, trace_id, max_depth=depth)
         print(json.dumps(brief, ensure_ascii=True, indent=2))

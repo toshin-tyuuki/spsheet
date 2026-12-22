@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
@@ -566,6 +567,112 @@ class RelationsTest(unittest.TestCase):
         self.assertEqual([c["status"] for c in checks], ["ok", "not_processed", "not_processed"])
         self.assertEqual(checks[1]["reason"], "max_targets")
         self.assertEqual(result["summary"]["relation_not_processed"], 2)
+
+    def test_parallel_result_matches_serial_result(self):
+        def fake_fetch(_transport, kind, ident, *, parent_id=None, parent_kind=None):
+            # 先に始めた対象ほど遅く終わらせる．
+            time.sleep({"form-a": 0.05, "form-b": 0.03}.get(ident, 0))
+            if ident == "sheet-b":
+                raise inventory.InventoryError("synthetic", 503)
+            return [_edge(kind, ident, "IMPORTRANGE", "spreadsheet", "sheet-a")]
+
+        def collect(workers):
+            return inventory.collect_inventory(
+                FakeTransport(),
+                ["script-bound", "script-form-bound", "script-standalone"],
+                now=NOW,
+                all_forms=True,
+                all_sheets=True,
+                all_gas=True,
+                workers=workers,
+            )
+
+        with patch.object(inventory, "_fetch_links", fake_fetch):
+            self.assertEqual(collect(4), collect(1))
+
+    def test_reuse_refetches_only_changed_targets(self):
+        calls = []
+
+        def fake_fetch(_transport, kind, ident, *, parent_id=None, parent_kind=None):
+            calls.append(ident)
+            return [_edge(kind, ident, "IMPORTRANGE", "spreadsheet", "sheet-a")]
+
+        def collect(previous=None):
+            calls.clear()
+            return inventory.collect_inventory(
+                FakeTransport(),
+                ["script-bound"],
+                executions=False,
+                now=NOW,
+                all_forms=True,
+                all_sheets=True,
+                gas_ids=["script-bound"],
+                previous=previous,
+            )
+
+        with patch.object(inventory, "_fetch_links", fake_fetch):
+            first = json.loads(json.dumps(collect()))
+            second = collect(first)
+            # フォームは，回答先の変更が更新時刻に表れる保証がない．
+            self.assertEqual(calls, ["form-a", "form-b"])
+            self.assertEqual(second["relations"], first["relations"])
+            self.assertEqual(second["summary"]["relation_reused"], 3)
+
+            changed = json.loads(json.dumps(second))
+            next(entry for entry in changed["spreadsheets"] if entry["id"] == "sheet-b")["modifiedTime"] = "older"
+            next(entry for entry in changed["scriptProjects"])["parentId"] = "moved"
+            self.assertEqual(collect(changed)["relations"], first["relations"])
+            self.assertEqual(calls, ["script-bound", "form-a", "form-b", "sheet-b"])
+
+            for key, value in (("relationVersion", 0), ("relationVersion", None)):
+                other = json.loads(json.dumps(first))
+                other["source"][key] = value
+                collect(other)
+                self.assertEqual(len(calls), 5)
+            mixed = json.loads(json.dumps(first))
+            mixed["summary"]["structure_files"] = 1
+            collect(mixed)
+            self.assertEqual(len(calls), 5)
+
+    def test_interrupted_details_are_saved_and_resumed(self):
+        calls = []
+        stop_at = ["sheet-b"]
+
+        def fake_fetch(_transport, kind, ident, *, parent_id=None, parent_kind=None):
+            if ident in stop_at:
+                raise KeyboardInterrupt
+            calls.append(ident)
+            return [_edge(kind, ident, "IMPORTRANGE", "spreadsheet", "sheet-a")]
+
+        def main(output, *options):
+            with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+                code = inventory.main(
+                    ["--all-sheets", "--without-executions", "--output", str(output), *options],
+                    credentials_loader=lambda *_a, **_k: object(),
+                    transport_factory=lambda _c: FakeTransport(),
+                    now=NOW,
+                )
+            return code, json.loads(output.read_text(encoding="utf-8"))
+
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            private_dir(folder),
+            patch.object(inventory, "_fetch_links", fake_fetch),
+        ):
+            code, saved = main(Path(folder) / "inventory-1.json")
+            self.assertEqual(code, 130)
+            checks = {check["id"]: check for check in saved["relationChecks"] if check["kind"] == "spreadsheet"}
+            self.assertEqual(checks["sheet-a"]["status"], "ok")
+            self.assertEqual(
+                (checks["sheet-b"]["status"], checks["sheet-b"]["reason"]), ("not_processed", "interrupted")
+            )
+            self.assertEqual(saved["summary"]["relation_not_processed"], 1)
+
+            stop_at.clear()
+            code, saved = main(Path(folder) / "inventory-2.json", "--reuse")
+            self.assertEqual(code, 0)
+            self.assertEqual(calls, ["sheet-a", "sheet-b"])
+            self.assertEqual({edge["fromId"] for edge in saved["relations"]}, {"sheet-a", "sheet-b"})
 
     def test_relation_failures_recorded_without_raw_error(self):
         def fake_fetch(_transport, kind, ident, *, parent_id=None, parent_kind=None):
@@ -1629,7 +1736,7 @@ class AuthorizedTransportTest(unittest.TestCase):
         transport = inventory.AuthorizedTransport(object(), session=session, sleep=sleeps.append)
         self.assertEqual(transport.get_json("https://example.invalid/x", {"a": "1"}), {"ok": True})
         self.assertEqual(len(session.calls), 3)
-        self.assertEqual(sleeps, [1, 2])
+        self.assertEqual([int(wait) for wait in sleeps], [1, 2])
         self.assertEqual(session.calls[0][1], {"a": "1"})
         self.assertFalse(session.calls[0][3])
         transport.close()
@@ -1642,7 +1749,25 @@ class AuthorizedTransportTest(unittest.TestCase):
         sleeps = []
         transport = inventory.AuthorizedTransport(object(), session=session, sleep=sleeps.append)
         self.assertEqual(transport.get_json("https://example.invalid/x", {}), {"ok": True})
-        self.assertEqual(sleeps, [1])
+        self.assertEqual([int(wait) for wait in sleeps], [1])
+
+    def test_rate_limit_outlasts_the_quota_window(self):
+        session = FakeSession([FakeResponse(429)] * 20)
+        sleeps = []
+        transport = inventory.AuthorizedTransport(object(), session=session, sleep=sleeps.append)
+        with self.assertRaises(inventory.InventoryError) as caught:
+            transport.get_json("https://example.invalid/x", {})
+        self.assertEqual(caught.exception.status, 429)
+        self.assertGreaterEqual(sum(sleeps), 60)
+
+    def test_read_timeout_is_not_repeated_for_every_retry(self):
+        from requests.exceptions import ReadTimeout
+
+        session = FakeSession([ReadTimeout("synthetic-secret")] * 20)
+        transport = inventory.AuthorizedTransport(object(), session=session, sleep=lambda _: None)
+        with self.assertRaises(inventory.InventoryError):
+            transport.get_json("https://example.invalid/x", {})
+        self.assertEqual(len(session.calls), 2)
 
     def test_permanent_status_keeps_only_status(self):
         session = FakeSession([FakeResponse(403, {"error": "synthetic-secret"})])
@@ -1979,7 +2104,7 @@ class InteractiveTest(unittest.TestCase):
                 seen["scopes"] = scopes
                 return object()
 
-            ask, _prompts = _answers(["script-bound", "", "", "y"])
+            ask, _prompts = _answers(["script-bound", "", "", "", "y"])
             stdout, stderr = StringIO(), StringIO()
             with redirect_stdout(stdout), redirect_stderr(stderr):
                 code = inventory.main(
@@ -2011,7 +2136,7 @@ class InteractiveTest(unittest.TestCase):
                 return object()
 
             transport = FakeTransport()
-            ask, _prompts = _answers(["script-standalone", "", "n", "y"])
+            ask, _prompts = _answers(["script-standalone", "", "n", "", "y"])
             with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
                 code = inventory.main(
                     [],
@@ -2046,7 +2171,7 @@ class InteractiveTest(unittest.TestCase):
     def test_interactive_cancel_at_confirmation_saves_nothing(self):
         with tempfile.TemporaryDirectory() as folder, private_dir(folder):
             Path(folder, "credentials.json").write_text("{}", encoding="utf-8")
-            ask, _prompts = _answers(["", "", "y", "n"])
+            ask, _prompts = _answers(["", "", "y", "", "n"])
             with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
                 code = inventory.main(
                     [],

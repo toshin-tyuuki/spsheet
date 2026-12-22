@@ -10,13 +10,15 @@
 import os
 import re
 import secrets
+import threading
 import time
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
 from spsheet_core import access, json_bytes, projects, require_person
-from spsheet_core.google import retry_delay
+from spsheet_core.google import MAX_WAIT, TIMEOUT, retry_delay
 
 DRIVE_BASE = "https://www.googleapis.com/drive/v3"
 SCRIPT_BASE = "https://script.googleapis.com/v1"
@@ -48,7 +50,11 @@ def required_scopes(executions=True, relation_scopes=()):
 
 FORMAT_VERSION = 1
 RETRIABLE = {429, 500, 502, 503, 504}
+# 関係の抽出規則の版．規則を変えたら上げる．版の違う結果からは関係を引き継がない．
+RELATION_VERSION = 1
 MAX_PAGES = 10000
+# 同時に送る要求の数．Sheets APIの1人あたり毎分60回の枠を，少数の並列で使い切れる．
+WORKERS = 4
 
 
 class InventoryError(RuntimeError):
@@ -80,6 +86,41 @@ def _texts(value):
     if not isinstance(value, list):
         return []
     return [item for item in value if isinstance(item, str) and item]
+
+
+def _in_order(function, items, workers):
+    """functionを並列に呼び，結果をitemsの順に返す．workersが1なら順番に呼ぶ．"""
+    items = list(items)
+    if workers <= 1 or len(items) <= 1:
+        yield from map(function, items)
+        return
+    from concurrent.futures import Future, wait
+
+    futures = [Future() for _ in items]
+    pending = deque(zip(futures, items))
+
+    def work():
+        while True:
+            try:
+                future, item = pending.popleft()
+            except IndexError:
+                return
+            try:
+                future.set_result(function(item))
+            except BaseException as exc:
+                future.set_exception(exc)
+
+    # ThreadPoolExecutorは終了時に通信中の要求を待つ．Ctrl+Cですぐ終われるようdaemonにする．
+    for _ in range(min(workers, len(items))):
+        threading.Thread(target=work, daemon=True).start()
+    try:
+        for future in futures:
+            # Windowsでは時間制限のない待機をCtrl+Cで中断できない．
+            while not future.done():
+                wait([future], timeout=0.5)
+            yield future.result()
+    finally:
+        pending.clear()
 
 
 def normalize_drive_file(raw, mime_type):
@@ -455,6 +496,56 @@ def _edge_key(edge):
     )
 
 
+def _target_state(data):
+    """対象の更新時刻と，解析結果を左右する親を返す関数を作る．変化を判定できない対象はNoneになる．
+
+    フォームは，回答先の変更が更新時刻に表れる保証がないため，常にNoneとする．
+    """
+    sheets = {entry["id"]: entry for entry in data["spreadsheets"]}
+    files = {entry["id"]: entry for entry in data["scriptFiles"]}
+    projects = {project["scriptId"]: project for project in data["scriptProjects"]}
+
+    def state(kind, ident):
+        if kind == "spreadsheet":
+            return sheets.get(ident, {}).get("modifiedTime")
+        if kind != "script":
+            return None
+        project = projects.get(ident)
+        if project is None:
+            modified = files.get(ident, {}).get("modifiedTime")
+            return modified and (modified, None, False, False)
+        if project["status"] != "ok" or not project["updateTime"]:
+            return None
+        return (
+            project["updateTime"],
+            project["parentId"],
+            bool(project.get("parentForm")),
+            bool(project.get("parentSpreadsheet")),
+        )
+
+    return state
+
+
+def _reusable_relations(previous, current):
+    """前回の結果から，更新されていない対象の関係を {(種別，ID): 辺の一覧} で返す．"""
+    if previous is None or previous["source"].get("relationVersion") != RELATION_VERSION:
+        return {}
+    # 構造JSON由来の辺は，Googleから取得した辺と区別できない．
+    if previous["summary"].get("structure_files"):
+        return {}
+    before, after = _target_state(previous), _target_state(current)
+    found = {}
+    for check in previous["relationChecks"]:
+        key = (check["kind"], check["id"])
+        if check["status"] == "ok" and before(*key) and before(*key) == after(*key):
+            found[key] = []
+    for edge in previous["relations"]:
+        edges = found.get((edge["fromKind"], edge["fromId"]))
+        if edges is not None and edge["relation"] != "boundTo":
+            edges.append(edge)
+    return found
+
+
 def collect_inventory(
     transport,
     script_ids,
@@ -472,6 +563,8 @@ def collect_inventory(
     structure_jsons=(),
     max_targets=None,
     candidate_pages=None,
+    previous=None,
+    workers=1,
 ):
     """Driveの列挙と，指定されたscriptIdの照合をまとめる．内容は取得しない．
 
@@ -480,6 +573,8 @@ def collect_inventory(
     progressが指定された場合は，(種類，ページ番号，件数) を呼ぶ．
     種類は "spreadsheet"，"script"，"project"，"form"，"relation"．
     projectでは件数は照合対象の総数である．
+    previousに前回の結果を渡すと，更新されていない対象の関係を引き継ぐ．
+    詳査の途中で中断された場合は，残りを未処理として記録し，そこまでの結果を返す．
     """
     form_ids = parse_target_ids(form_ids)
     sheet_ids = parse_target_ids(sheet_ids)
@@ -510,13 +605,16 @@ def collect_inventory(
     def page_progress(kind):
         return (lambda page, count: progress(kind, page, count)) if progress else None
 
-    spreadsheets, sheet_stats = enumerate_drive_files(
-        transport, SPREADSHEET_MIME, progress=page_progress("spreadsheet")
-    )
-    script_files, script_stats = enumerate_drive_files(transport, SCRIPT_MIME, progress=page_progress("script"))
-    forms, form_stats = [], {"skipped": 0, "duplicates": 0, "incomplete_search": False}
+    listings = [(SPREADSHEET_MIME, "spreadsheet"), (SCRIPT_MIME, "script")]
     if relations:
-        forms, form_stats = enumerate_drive_files(transport, FORM_MIME, progress=page_progress("form"))
+        listings.append((FORM_MIME, "form"))
+    listed = list(
+        _in_order(
+            lambda item: enumerate_drive_files(transport, item[0], progress=page_progress(item[1])), listings, workers
+        )
+    )
+    (spreadsheets, sheet_stats), (script_files, script_stats) = listed[:2]
+    forms, form_stats = listed[2] if relations else ([], {"skipped": 0, "duplicates": 0, "incomplete_search": False})
     sheets_by_id = {entry["id"]: entry for entry in spreadsheets}
     files_by_id = {entry["id"]: entry for entry in script_files}
     forms_by_id = {entry["id"]: entry for entry in forms}
@@ -539,8 +637,11 @@ def collect_inventory(
         "script": set(files_by_id) | set(script_ids),
     }
     projects = []
-    for index, script_id in enumerate(script_ids, 1):
-        project = fetch_script_project(transport, script_id, executions=executions)
+    fetched_projects = _in_order(
+        lambda script_id: fetch_script_project(transport, script_id, executions=executions), script_ids, workers
+    )
+    for index, project in enumerate(fetched_projects, 1):
+        script_id = project["scriptId"]
         parent_id = project["parentId"]
         project["parentKind"] = "bound" if parent_id else "standalone" if project["status"] == "ok" else "unknown"
         project["parentSpreadsheet"] = sheets_by_id.get(parent_id) if parent_id else None
@@ -669,28 +770,27 @@ def collect_inventory(
 
     projects_by_id = {project["scriptId"]: project for project in projects}
     relation_checks = []
-    relation_fetched = relation_failed = relation_not_processed = 0
+    relation_fetched = relation_failed = 0
     relation_received = relation_parse_failed = 0
     source_allowed = bool(gas_ids or all_gas)
-    to_fetch = targets if max_targets is None else targets[:max_targets]
-    for index, target in enumerate(to_fetch, 1):
+    reusable = _reusable_relations(previous, result)
+    reused = [target for target in targets if (target["kind"], target["id"]) in reusable]
+    for target in reused:
+        added = sum(1 for raw in reusable[target["kind"], target["id"]] if add_edge(raw))
+        relation_checks.append(
+            {**target, "status": "ok", "relationCount": added, "received": False, "parsed": True, "reused": True}
+        )
+    remaining = [target for target in targets if (target["kind"], target["id"]) not in reusable]
+    to_fetch = remaining if max_targets is None else remaining[:max_targets]
+
+    def not_processed(target, reason):
+        relation_checks.append(
+            {**target, "status": "not_processed", "reason": reason, "received": False, "parsed": False}
+        )
+
+    def fetch_target(target):
+        """(辺の一覧またはNone, 応答を受信したか, HTTPステータス) を返す．"""
         kind, ident = target["kind"], target["id"]
-        if kind == "script" and not source_allowed:
-            # 対象の組み立てで除外する二重の守り．ここへ来たら取得せず未処理として残す．
-            relation_not_processed += 1
-            relation_checks.append(
-                {
-                    "kind": kind,
-                    "id": ident,
-                    "status": "not_processed",
-                    "reason": "gas_not_specified",
-                    "received": False,
-                    "parsed": False,
-                }
-            )
-            if progress:
-                progress("relation", index, len(to_fetch))
-            continue
         parent_id = parent_kind = None
         if kind == "script":
             project = projects_by_id.get(ident)
@@ -712,41 +812,37 @@ def collect_inventory(
         except (InventoryError, ValueError) as exc:
             # 通信エラーと，受信後の解析失敗を区別する．例外の本文は記録しない．
             received = bool(getattr(exc, "response_received", False) or recording.received or fetch_returned)
-            relation_failed += 1
-            if received:
-                relation_received += 1
-                relation_parse_failed += 1
-            relation_checks.append(
-                {
-                    "kind": kind,
-                    "id": ident,
-                    "status": "failed",
-                    "error": {"httpStatus": getattr(exc, "status", None)},
-                    "received": received,
-                    "parsed": False,
-                }
-            )
-        else:
-            relation_fetched += 1
-            relation_received += 1
-            added = sum(1 for raw in raw_edges if add_edge(raw))
-            relation_checks.append(
-                {"kind": kind, "id": ident, "status": "ok", "relationCount": added, "received": True, "parsed": True}
-            )
-        if progress:
-            progress("relation", index, len(to_fetch))
-    for target in targets[len(to_fetch) :]:
-        relation_not_processed += 1
-        relation_checks.append(
-            {
-                "kind": target["kind"],
-                "id": target["id"],
-                "status": "not_processed",
-                "reason": "max_targets",
-                "received": False,
-                "parsed": False,
-            }
-        )
+            return None, received, getattr(exc, "status", None)
+        return raw_edges, True, None
+
+    done = 0
+    interrupted = False
+    if any(target["kind"] == "script" for target in to_fetch) and not source_allowed:
+        raise AssertionError("GASのソースは明示した対象だけを取得する．")  # 対象の組み立てと二重に守る．
+    try:
+        for target, (raw_edges, received, status) in zip(to_fetch, _in_order(fetch_target, to_fetch, workers)):
+            relation_received += received
+            if raw_edges is None:
+                relation_failed += 1
+                relation_parse_failed += received
+                check = {"status": "failed", "error": {"httpStatus": status}, "received": received, "parsed": False}
+            else:
+                relation_fetched += 1
+                added = sum(1 for raw in raw_edges if add_edge(raw))
+                check = {"status": "ok", "relationCount": added, "received": True, "parsed": True}
+            relation_checks.append({**target, **check})
+            done += 1
+            if progress:
+                progress("relation", done, len(to_fetch))
+    except KeyboardInterrupt:
+        # 時間のかかる詳査だけは，中断までに取得した分を残す．
+        interrupted = True
+        done = len(relation_checks) - len(reused)
+    for target in to_fetch[done:]:
+        not_processed(target, "interrupted")
+    for target in remaining[len(to_fetch) :]:
+        not_processed(target, "max_targets")
+    relation_not_processed = len(remaining) - done
     # 単独GAS（Drive上のスクリプトファイルで未指定のもの）は候補として残す．
     relation_candidates = 0
     for entry in script_files:
@@ -792,6 +888,7 @@ def collect_inventory(
     result["relations"] = edges
     result["relationChecks"] = relation_checks
     result["source"]["relationsEnabled"] = True
+    result["source"]["relationVersion"] = RELATION_VERSION
     # 受信と解析成功を別々に記録する．contentFetchedは実際に詳細応答を受信したこと，
     # contentParsedはそのうち少なくとも1対象の解析に成功したことを表す．
     # 構造JSONだけの場合はオフラインで読んだだけなので，Google側の受信とは区別する．
@@ -817,6 +914,8 @@ def collect_inventory(
         if structure_ok:
             sentences.append("指定された構造JSONから参照を抽出しました．")
         result["source"]["note"] = "".join(sentences)
+    if reused:
+        result["source"]["note"] += "更新されていない対象の関係は，前回の結果から引き継ぎました．"
     result["summary"].update(
         {
             "forms": len(forms),
@@ -827,6 +926,8 @@ def collect_inventory(
             ),
             "relation_targets": len(targets),
             "relation_fetched": relation_fetched,
+            "relation_reused": len(reused),
+            "relation_interrupted": interrupted,
             "relation_received": relation_received,
             "relation_parse_failed": relation_parse_failed,
             "relation_failed": relation_failed,
@@ -865,50 +966,59 @@ class AuthorizedTransport:
     """人のOAuth認証情報でGoogle APIへGETだけを行う．応答本文は表示しない．
 
     付与と更新は，既存の書き込み経路と同じAuthorizedSessionに任せる．
+    requestsのSessionはスレッド間で共有できないため，スレッドごとに作る．
     """
 
-    def __init__(self, credentials, *, session=None, timeout=30, retries=3, sleep=time.sleep):
-        if session is None:
-            from google.auth.transport.requests import AuthorizedSession
-
-            session = AuthorizedSession(credentials)
-        self._session = session
-        self._timeout = timeout
-        self._retries = retries
+    def __init__(self, credentials, *, session=None, sleep=time.sleep):
+        self._credentials = credentials
+        self._shared = session
+        self._local = threading.local()
+        self._sessions = [] if session is None else [session]
         self._sleep = sleep
 
-    def get_json(self, url, params):
-        from requests.exceptions import ConnectionError, RequestException, Timeout
+    def _session(self):
+        if self._shared is not None:
+            return self._shared
+        if not hasattr(self._local, "session"):
+            from google.auth.transport.requests import AuthorizedSession
 
-        for attempt in range(self._retries + 1):
+            self._local.session = AuthorizedSession(self._credentials)
+            self._sessions.append(self._local.session)
+        return self._local.session
+
+    def get_json(self, url, params):
+        from requests.exceptions import ConnectionError, ReadTimeout
+
+        attempt = 0
+        while True:
+            status, retries = None, 0
             try:
-                response = self._session.get(url, params=params or {}, timeout=self._timeout, allow_redirects=False)
-            except ConnectionError, Timeout:
-                if attempt < self._retries:
-                    self._sleep(retry_delay(attempt, 8))
-                    continue
-                raise InventoryError("Google APIへの接続に失敗しました．") from None
-            except RequestException:
-                raise InventoryError("Google APIへの接続に失敗しました．") from None
+                response = self._session().get(url, params=params or {}, timeout=TIMEOUT, allow_redirects=False)
+            except ReadTimeout:
+                # 大きすぎるブックは何度送っても時間切れになる．
+                retries = 1
+            except ConnectionError:
+                retries = 3
             except Exception:
                 # 認証の更新失敗なども，内容を含めずに接続失敗として扱う．
-                raise InventoryError("Google APIへの接続に失敗しました．") from None
-            status = response.status_code
-            if 200 <= status < 300:
-                try:
-                    return response.json()
-                except ValueError:
-                    raise InventoryError("Google APIの応答を確認できません．") from None
-            if status in RETRIABLE and attempt < self._retries:
-                self._sleep(retry_delay(attempt, 8))
-                continue
-            raise InventoryError("Google APIへの接続に失敗しました．", status)
-        raise InventoryError("Google APIへの接続に失敗しました．")  # pragma: no cover
+                pass
+            else:
+                status = response.status_code
+                if 200 <= status < 300:
+                    try:
+                        return response.json()
+                    except ValueError:
+                        raise InventoryError("Google APIの応答を確認できません．") from None
+                # 429は毎分の割り当てが戻るまで（合計で1分以上）待つ．
+                retries = 6 if status == 429 else 3 if status in RETRIABLE else 0
+            if attempt >= retries:
+                raise InventoryError("Google APIへの接続に失敗しました．", status)
+            self._sleep(retry_delay(attempt, MAX_WAIT, jitter=True))
+            attempt += 1
 
     def close(self):
-        close = getattr(self._session, "close", None)
-        if close is not None:
-            close()
+        for session in self._sessions:
+            session.close()
 
 
 def _ensure_private_dir(path):
@@ -1145,6 +1255,11 @@ def add_arguments(parser):
         help="関連の詳査対象数の上限を指定します（省略時は上限なし）．--relationsを含みます．",
     )
     parser.add_argument(
+        "--reuse",
+        action="store_true",
+        help="最新の結果と比べ，更新されていないスプレッドシートとGASの関係を引き継ぎます．中断した詳査の再開にも使えます．",
+    )
+    parser.add_argument(
         "--candidate-pages",
         type=int,
         default=None,
@@ -1230,15 +1345,27 @@ def _prepare_interactive(args, ask):
         ask,
         True,
     )
+    relations = _ask_yes_no(
+        "ファイル間の依存関係も調べますか？"
+        "（一覧にあるフォーム・スプレッドシート・GASをすべて読むため時間がかかり，内容を読む権限が必要です） [y/N]: ",
+        ask,
+        False,
+    )
+    if relations:
+        args.all_forms = args.all_sheets = args.all_gas = args.reuse = True
     print("次の内容で実行します．")
     print("取得するもの:")
     print("- スプレッドシートとスクリプトファイルの一覧（ID，名前，親フォルダ，共有ドライブ，作成・更新時刻）")
     print(f"- 指定したscriptIdの親ID・タイトル・作成/更新時刻（{len(script_ids)}件）")
     if executions:
         print("- 実行状況の集計と最近の実行記録")
+    if relations:
+        print("- フォームの一覧と回答先，数式と設定式，GASのソース（関係だけを保存し，本文は保存しません）")
+        print("  前回の結果があれば，更新されていないスプレッドシートとGASの関係を引き継ぎます．")
     print("取得しないもの:")
-    print("- セル値とGASのソース")
-    print("- ファイルの内容")
+    print("- 数式以外のセル値とフォームの回答" if relations else "- セル値とGASのソース")
+    if not relations:
+        print("- ファイルの内容")
     print("要求する権限:")
     for scope in required_scopes(
         executions,
@@ -1262,20 +1389,32 @@ def _prepare_interactive(args, ask):
     return True
 
 
-def _progress_printer():
+def _progress_printer(stream):
+    labels = {"spreadsheet": "スプレッドシート", "script": "スクリプトファイル", "form": "フォーム"}
+
     def show(kind, page, count):
-        if kind == "spreadsheet":
-            print(f"スプレッドシートを列挙しています: {page}ページ，{count}件")
-        elif kind == "script":
-            print(f"スクリプトファイルを列挙しています: {page}ページ，{count}件")
-        elif kind == "form":
-            print(f"フォームを列挙しています: {page}ページ，{count}件")
-        elif kind == "relation":
-            print(f"関連の詳査 {page}/{count}件目が終わりました．")
+        if kind in labels:
+            line = f"{labels[kind]}を列挙しています: {page}ページ，{count}件"
         else:
-            print(f"scriptIdの照合 {page}/{count}件目が終わりました．")
+            line = f"{'関連の詳査' if kind == 'relation' else 'scriptIdの照合'} {page}/{count}件目が終わりました．"
+        # printは改行を別に書くため，並列の表示が混ざる．
+        stream.write(line + "\n")
 
     return show
+
+
+def _latest_relations():
+    """関係を記録した最新の結果を返す．なければNoneを返す．"""
+    from .inventory_results import load_result, result_candidates
+
+    for path in result_candidates():
+        try:
+            data = load_result(path)
+        except InventoryError:
+            continue
+        if isinstance(data.get("relationChecks"), list):
+            return data
+    return None
 
 
 def run(args, *, credentials_loader=None, transport_factory=None, now=None, input_fn=None, interactive=False):
@@ -1369,13 +1508,18 @@ def run(args, *, credentials_loader=None, transport_factory=None, now=None, inpu
         )
         return 1
     transport = transport_factory(credentials) if transport_factory else AuthorizedTransport(credentials)
+    progress = None
+    if interactive:
+        progress = _progress_printer(sys.stdout)
+    elif sys.stderr.isatty():
+        progress = _progress_printer(sys.stderr)
     try:
         inventory = collect_inventory(
             transport,
             script_ids,
             executions=not args.without_executions,
             now=now,
-            progress=_progress_printer() if interactive else None,
+            progress=progress,
             relations=relations_enabled,
             form_ids=form_ids,
             sheet_ids=sheet_ids,
@@ -1386,6 +1530,8 @@ def run(args, *, credentials_loader=None, transport_factory=None, now=None, inpu
             structure_jsons=structure_jsons,
             max_targets=max_targets,
             candidate_pages=candidate_pages,
+            previous=_latest_relations() if relations_enabled and getattr(args, "reuse", False) else None,
+            workers=1 if transport_factory else WORKERS,
         )
     except InventoryError as exc:
         status = f"（HTTP {exc.status}）" if exc.status else ""
@@ -1435,7 +1581,7 @@ def run(args, *, credentials_loader=None, transport_factory=None, now=None, inpu
     if relations_enabled:
         print(
             f"フォーム {summary.get('forms', 0)}件，関連 {summary.get('relations', 0)}件，"
-            f"詳査した対象 {summary.get('relation_fetched', 0)}件"
+            f"詳査した対象 {summary.get('relation_fetched', 0)}件，引き継いだ対象 {summary.get('relation_reused', 0)}件"
             f"（失敗 {summary.get('relation_failed', 0)}件，"
             f"未処理 {summary.get('relation_not_processed', 0)}件）．"
         )
@@ -1453,6 +1599,9 @@ def run(args, *, credentials_loader=None, transport_factory=None, now=None, inpu
     candidates_partial = bool(summary.get("script_candidates_failed"))
     if candidates_partial:
         print("警告：スクリプト候補の取得が完了しませんでした．取得できた結果は保存しています．", file=sys.stderr)
+    if summary.get("relation_interrupted"):
+        print("関連の詳査を中断しました．--reuseを付けて再実行すると，残りから続けられます．", file=sys.stderr)
+        return 130
     return (
         1
         if (

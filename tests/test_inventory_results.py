@@ -245,6 +245,53 @@ class InventoryResultsTest(unittest.TestCase):
             finally:
                 outside.unlink(missing_ok=True)
 
+    def test_loaded_names_cannot_control_the_terminal(self):
+        with tempfile.TemporaryDirectory() as folder, private_dir(folder):
+            data = result_data()
+            data["spreadsheets"][0]["name"] = "\x1b]0;title\x07A\nB\u202eC\x9b2J"
+            path = save(folder, "inventory-20261219T010203Z.json", data)
+            shown = inventory_results.summarize_result(inventory_results.load_result(path))
+            self.assertIn("?]0;title?A?B?C?2J", shown)
+            self.assertNotRegex(shown, r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u202a-\u202e]")
+
+    def test_trace_accepts_unique_name_without_leaking_it_to_brief(self):
+        with tempfile.TemporaryDirectory() as folder, private_dir(folder):
+            save(folder, "inventory-20261219T010203Z.json", linked_data())
+
+            def main(*argv):
+                stdout, stderr = StringIO(), StringIO()
+                with redirect_stdout(stdout), redirect_stderr(stderr):
+                    code = inventory_results.main(list(argv))
+                return code, stdout.getvalue(), stderr.getvalue()
+
+            self.assertEqual(main("--trace", "alpha"), main("--trace", "Alpha sheet"))
+            code, shown, _ = main("--trace", "alpha", "--depth", "1")
+            self.assertEqual(code, 0)
+            self.assertIn("スクリプト「Bound job」 script-bound --", shown)
+            code, shown, errors = main("--trace", "sheet")
+            self.assertEqual((code, shown), (1, ""))
+            self.assertIn("Beta sheet（ID sheet-b）", errors)
+
+            self.assertEqual(main("--trace", "alpha", "--ai-brief"), main("--trace", "sheet-a", "--ai-brief"))
+            code, shown, errors = main("--trace", "sheet", "--ai-brief")
+            self.assertEqual((code, shown), (1, ""))
+            self.assertNotIn("sheet-b", errors)
+            self.assertNotIn("Beta", errors)
+
+    def test_trace_counts_parallel_relations_on_one_line(self):
+        relation = {
+            "fromKind": "spreadsheet",
+            "fromId": "sheet-b",
+            "relation": "IMPORTRANGE",
+            "toKind": "spreadsheet",
+            "toId": "sheet-a",
+            "resolved": True,
+        }
+        relations = [{**relation, "location": {"sheetId": 0, "cell": f"A{row}"}} for row in range(1, 51)]
+        shown = inventory_results.format_trace(result_data(relations=relations), "sheet-b")
+        self.assertEqual(shown.count("--参照(IMPORTRANGE)-->"), 1)
+        self.assertIn("同じ関係 50件", shown)
+
     def test_main_latest_and_search(self):
         with tempfile.TemporaryDirectory() as folder, private_dir(folder):
             save(folder, "inventory-20260101T000000Z.json", result_data(generated_at="2026-01-01T00:00:00Z"))
@@ -885,7 +932,8 @@ class InventoryResultsTest(unittest.TestCase):
         shown = inventory_results.format_trace(data, "sheet-a")
         # 本当に自分を指すIMPORTRANGEだけが循環であり，別タブ参照は循環としない．
         self.assertEqual(shown.count("循環のため展開しません"), 1)
-        self.assertEqual(shown.count("到達済みのため展開しません"), 2)
+        self.assertEqual(shown.count("到達済みのため展開しません"), 1)
+        self.assertEqual(shown.count("同じ関係 2件"), 1)
 
         brief = inventory_results.build_ai_brief(data, "sheet-a")
         self.assertEqual(brief["counts"]["nodes"], 1)

@@ -31,7 +31,11 @@ spsheet の `spsheet-auto` は人が用途別に起動する．管理画面と�
 
 [棚卸し](../user/inventory.md)では，フォームの回答先（`forms.body.readonly`）とスプレッドシートの数式（`spreadsheets.readonly`）を対象指定時だけ読み取る（`--max-targets 0` ではどちらの権限も要求しない）．GASの親は `parentId` で照合する．実行履歴の候補名から親やIDを推定しない．`--script-id` だけではソースを取得しない．
 
-`relations` に参照元と参照先の種別・ID，関係の種類，解決状態を記録する．`relationChecks` は対象ごとの受信（`received`），解析（`parsed`），未処理の理由を示す．`source.contentFetched` はGoogleから詳細応答を1件以上受信したこと，`source.contentParsed` はそのうち1件以上の解析に成功したことを示す．ローカルの構造JSONはこの集計に含めない．`--trace` は両方向に関係をたどる．確定した関係がない既知の起点も残し，同方向の複数の参照や経路の合流だけでは循環と判定しない．参照元のIDがない未解決の関係は，参照先が追跡範囲にある場合だけ未確定として示し，経路や循環の判定には使わない．GASは全ファイルの最上位スコープを共有して解析し（`gas_links_project`），値が一意に決まらない名前は未解決とする．表名は参照先のタブIDを決めるためだけに取得し，保存しない．`--ai-brief` の出力ではIDをその出力内だけの連番に置き換え，名前，保存先，生の数式やソース，エラー詳細を含めない．人が確認した範囲だけを別途共有する．〔コード: auto/inventory.py，auto/inventory_fetch.py，auto/inventory_links.py，auto/inventory_candidates.py，auto/inventory_results.py〕
+Driveの一覧，scriptIdの照合，詳細の取得は最大4件を並列に行い，結果は並列数によらず同じ順序で記録する．構文解析は1件ずつ行う．応答は200秒まで待つ．再試行は，429では最大6回（合計で1分以上待つ），接続失敗と500・502・503・504では最大3回，応答待ちの時間切れでは1回とする．詳細の取得中にCtrl+Cを受けると，残りを未処理（`reason` は `interrupted`）として保存し，終了コード130を返す．〔コード: auto/inventory.py の _in_order・AuthorizedTransport〕
+
+`--reuse` は，関係を記録した最新の結果から，確認が `ok` で状態が変わっていない対象の関係を引き継ぐ．状態は，スプレッドシートでは `modifiedTime`，GASでは `updateTime`（照合していない独立型は `modifiedTime`）と親で比べる．フォームは引き継がない．関係の抽出規則の版（`source.relationVersion`）が異なる結果と，構造JSONを使った結果からも引き継がない．抽出規則を変えたら `RELATION_VERSION` を上げる．〔コード: auto/inventory.py の _reusable_relations〕
+
+`relations` に参照元と参照先の種別・ID，関係の種類，解決状態を記録する．`relationChecks` は対象ごとの受信（`received`），解析（`parsed`），未処理の理由を示す．`source.contentFetched` はGoogleから詳細応答を1件以上受信したこと，`source.contentParsed` はそのうち1件以上の解析に成功したことを示す．ローカルの構造JSONはこの集計に含めない．`--trace` は両方向に関係をたどる．確定した関係がない既知の起点も残し，同方向の複数の参照や経路の合流だけでは循環と判定しない．参照元のIDがない未解決の関係は，参照先が追跡範囲にある場合だけ未確定として示し，経路や循環の判定には使わない．GASは全ファイルの最上位スコープを共有して解析し（`gas_links_project`），値が一意に決まらない名前は未解決とする．表名は参照先のタブIDを決めるためだけに取得し，保存しない．`--ai-brief` の出力ではIDをその出力内だけの連番に置き換え，名前，保存先，生の数式やソース，エラー詳細を含めない．人が確認した範囲だけを別途共有する．人向けの表示では名前を併記し，結果を読み込むときに制御文字と双方向制御文字を「?」に置き換える．〔コード: auto/inventory.py，auto/inventory_fetch.py，auto/inventory_links.py，auto/inventory_candidates.py，auto/inventory_results.py〕
 
 管理画面の補助機能はいずれも自動送信や自動確定を行わない．〔コード: auto/cli.py の run_local_environment_checks・dashboard，auto/dashboard_data.py の diagnostic_text・prepare_unresolved_write・compare_prepared_write，auto/diagnostics.py，core/receiver.py，auto/server.py〕
 

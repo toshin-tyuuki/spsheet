@@ -86,14 +86,14 @@ unit: core
 ## 4. 接続と回帰テスト
 <!-- section: core-tests -->
 
-[Google接続](../../packages/spsheet-core/src/spsheet_core/google.py)では，読み取り用の `RetryingReader` は，`exc.response.status_code`（取得できない場合のみ `exc.code`）で429・500・502のAPIエラーを判定し，初回の後に最大5回再試行する．待機は指数増加に乱数を加え，上限64秒．`_matches_batch_reply` は `duplicateSheet` のID・名前一致も検証し，条件付き書式の更新では `body.get("index")` を使う．書き込み側で未適用と断定する `APIError` は HTTP 400・401・403・404・429 のみとする．グリッドの分割は [read](read.md) 側で別に行う．書き込み側は予約前に認証更新を済ませ，自動更新による再送とリダイレクトを抑止する．BR-018 を参照．〔コード: core/google.py〕
+[Google接続](../../packages/spsheet-core/src/spsheet_core/google.py)では，読み取り用の `RetryingReader` は，`exc.response.status_code`（取得できない場合のみ `exc.code`）で429・500・502のAPIエラーを判定し，初回の後に最大5回再試行する．待機は指数増加に乱数を加え，上限64秒．`_matches_batch_reply` は `duplicateSheet` のID・名前一致も検証し，条件付き書式の更新では `body.get("index")` を使う．書き込み側で未適用と断定する `APIError` は HTTP 400・401・403・404・429 のみとする．グリッドの分割は [read](read.md) 側で別に行う．書き込み側は予約前に認証更新を済ませ，自動更新による再送とリダイレクトを抑止する．BR-018 を参照．gspread は読み込みに時間がかかるため，接続するときだけ `google_client.py` から読み込む．〔コード: core/google.py，core/google_client.py〕
 
 | テスト | 変更後に確認する事象 |
 |---|---|
 | [test_access.py](../../tests/test_access.py) | 旧DBの保全と初期化失敗時のロールバック，補助表が欠落した既存v7 DBへの追加と行の保持，`restore_veto` による却下解除，処理開始後の例外分類，保存先のリンク・ハードリンク拒否，旧形式DBの拒否（旧上限表と登録行タブ名行を含む），明示していない自動値が保存で変わらないこと |
 | [test_guard.py](../../tests/test_guard.py) | 合成イベントの構文解析，通常・開発モードの保護判定，拒否時に入力本文を出さないこと |
-| [test_inventory.py](../../tests/test_inventory.py) | Drive列挙がメタデータに限ること，親IDと実行状況の照合，内容を取得しないこと，既存ファイルへの保存拒否 |
-| [test_inventory_results.py](../../tests/test_inventory_results.py) | 結果の一覧・要約・検索が対象範囲だけを表示すること，非公開フォルダ外と旧形式の結果を拒否すること |
+| [test_inventory.py](../../tests/test_inventory.py) | Drive列挙がメタデータに限ること，親IDと実行状況の照合，内容を取得しないこと，並列取得の結果が順次取得と一致すること，更新された対象だけの再取得，中断時の保存と再開，既存ファイルへの保存拒否 |
+| [test_inventory_results.py](../../tests/test_inventory_results.py) | 結果の一覧・要約・検索が対象範囲だけを表示すること，非公開フォルダ外と旧形式の結果を拒否すること，名前に含まれる制御文字の置き換え |
 | [test_migrate_history.py](../../tests/test_migrate_history.py) | v5・v6・移行前のv7からの移行での設定・履歴・却下記録の保持とバックアップ，補助表がないv6 DBの移行後に `Store` で開いて欠落表を追加すること，旧実効値の固定と再実行の安全性 |
 | [test_policy_snapshot.py](../../tests/test_policy_snapshot.py) | 版と設定の同時取得，未編集の期限切れ設定の保持，明示的な自動「シート名や文字も共有する」がスナップショットと一覧要約で有効なこと，競合・期限切れでも次の実効値が保たれること，禁止では自動値があっても取得しないこと |
 | [test_sheets_contract.py](../../tests/test_sheets_contract.py) | 応答不一致時の非成功，送信回数 |

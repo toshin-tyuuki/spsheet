@@ -9,6 +9,7 @@ Forms・Sheets・Apps ScriptのGET応答から，次の資源への関係だけ�
 """
 
 import json
+import threading
 from urllib.parse import quote
 
 __all__ = ["fetch_links"]
@@ -16,6 +17,8 @@ __all__ = ["fetch_links"]
 FORMS_BASE = "https://forms.googleapis.com/v1"
 SHEETS_BASE = "https://sheets.googleapis.com/v4"
 SCRIPT_BASE = "https://script.googleapis.com/v1"
+# 通信は並列に行うが，構文解析器は共有しているため，解析は1件ずつ行う．
+_ANALYSIS_LOCK = threading.Lock()
 _KINDS = ("script", "form", "spreadsheet")
 _EXTERNAL_IMPORT_FUNCTIONS = frozenset({"IMPORTXML", "IMPORTHTML", "IMPORTDATA", "IMPORTFEED"})
 _DYNAMIC_REFERENCE_NAMES = frozenset({"INDIRECT", "OFFSET", "UNRESOLVED_INDIRECT_TARGET", "AMBIGUOUS_INDIRECT_TARGET"})
@@ -276,15 +279,20 @@ def _sheet_id(props):
 
 
 def _spreadsheet_links(transport, ident):
-    from spsheet_core import cell as a1_cell
-    from spsheet_get.formula import catalog_index, uses_decimal_comma, workbook_catalog, workbook_names
-    from spsheet_get.structure import setting_formulas
-
     raw = _get_json(
         transport,
         f"{SHEETS_BASE}/spreadsheets/{quote(ident, safe='')}",
         {"fields": _SPREADSHEET_FIELDS, "includeGridData": "true"},
     )
+    with _ANALYSIS_LOCK:
+        return _spreadsheet_rows(raw, ident)
+
+
+def _spreadsheet_rows(raw, ident):
+    from spsheet_core import cell as a1_cell
+    from spsheet_get.formula import catalog_index, uses_decimal_comma, workbook_catalog, workbook_names
+    from spsheet_get.structure import setting_formulas
+
     if not isinstance(raw, dict) or raw.get("spreadsheetId") != ident:
         raise _bad_response()
     sheets = raw.get("sheets", [])
@@ -463,7 +471,8 @@ def _script_links(transport, ident, parent_id, parent_kind):
     # GASの全ファイルは同じグローバルスコープを共有するため，ファイルごとに
     # 孤立させずプロジェクトとして一度に解決する（行番号は各ファイルのもの）．
     try:
-        found = gas_links_project(ident, sources, parent_id=parent_id, parent_kind=parent_kind)
+        with _ANALYSIS_LOCK:
+            found = gas_links_project(ident, sources, parent_id=parent_id, parent_kind=parent_kind)
     except Exception as exc:
         status = getattr(exc, "status", None)
         raise _error(status if type(status) is int else None, received=True) from None
