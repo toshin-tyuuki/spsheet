@@ -27,7 +27,7 @@ spsheet の `spsheet-auto` は人が用途別に起動する．管理画面と�
 | `check` | 作業場所，Python，パッケージ，Tk，保護状態を検査 | ローカル環境の検査．Googleの接続成功は判定しない |
 | `check-receiver` | 受信側への疎通を検査 | 業務依頼の適用結果は判定しない |
 | `inventory` | 人のGoogleログインでDriveを列挙し，非公開フォルダへ保存する．オプション省略時は対話的に案内する | 既定はメタデータと実行状況のみ．人の明示指定でフォーム回答先，数式，GASソース，構造JSONを解析し，本文を保存せず関係と処理状況を記録する．`--folder` では配下だけを調べ，本文も非公開フォルダに保存する |
-| `inventory-results` | 保存した棚卸し結果の一覧・要約・検索を表示する | 関係をたどり，人の指定で匿名化した分析用要約を表示する．外部へ送信しない．非公開フォルダ内の結果だけを対象とする |
+| `inventory-results` | 保存した棚卸し結果の一覧・要約・検索を表示する | 関係をたどり，人の指定で匿名化した分析用要約を表示するか，名前を含む相関図を新しいファイルに保存する．外部へ送信しない．非公開フォルダ内の結果だけを対象とする |
 | `inventory-share` | フォルダの走査結果を人が一括で確認し，案件の `data/scan-<日時>/` に共有する | 認証情報を伏せ，禁止・却下されたブックを除く．人が承認しなければ何も共有しない |
 
 [棚卸し](../user/inventory-advanced.md)では，フォームの回答先（`forms.body.readonly`）とスプレッドシートの数式（`spreadsheets.readonly`）を対象指定時だけ読み取る（`--max-targets 0` ではどちらの権限も要求しない）．GASの親は `parentId` で照合する．実行履歴の候補名から親やIDを推定しない．`--script-id` だけではソースを取得しない．
@@ -41,6 +41,8 @@ Driveの一覧，scriptIdの照合，詳細の取得は最大4件を並列に行
 `--reuse` は，同じ範囲（`source.folderId`）を調べて関係を記録した最新の結果から，確認が `ok` で状態が変わっていない対象の関係を引き継ぐ．状態は，スプレッドシートでは `modifiedTime`，GASでは `updateTime`（照合していない独立型は `modifiedTime`）と親で比べる．フォームは引き継がない．関係の抽出規則の版（`source.relationVersion`）が異なる結果と，構造JSONを使った結果，保存した本文が失われた対象からも引き継がない．抽出規則か本文の形式を変えたら `RELATION_VERSION` を上げる．〔コード: auto/inventory.py の _reusable_relations〕
 
 `relations` に参照元と参照先の種別・ID，関係の種類，解決状態を記録する．`relationChecks` は対象ごとの受信（`received`），解析（`parsed`），未処理の理由を示す．`source.contentFetched` はGoogleから詳細応答を1件以上受信したこと，`source.contentParsed` はそのうち1件以上の解析に成功したことを示す．ローカルの構造JSONはこの集計に含めない．`--trace` は両方向に関係をたどる．確定した関係がない既知の起点も残し，同方向の複数の参照や経路の合流だけでは循環と判定しない．参照元のIDがない未解決の関係は，参照先が追跡範囲にある場合だけ未確定として示し，経路や循環の判定には使わない．グラフの参照範囲も関係 `chart` として記録する．GASは全ファイルの最上位スコープを共有して解析し（`gas_links_project`），値が一意に決まらない名前は未解決とする．名前の解決はGASの共有と同じ `read/gas_scope.py` で行う．表名は参照先のタブIDを決めるためだけに取得し，保存しない．`--ai-brief` の出力ではIDをその出力内だけの連番に置き換え，名前，保存先，生の数式やソース，エラー詳細を含めない．人が確認した範囲だけを別途共有する．人向けの表示では名前を併記し，結果を読み込むときに制御文字と双方向制御文字を「?」に置き換える．〔コード: auto/inventory.py，auto/inventory_fetch.py，auto/inventory_links.py，auto/inventory_candidates.py，auto/inventory_results.py〕
+
+相関図は，Mermaidの図と，記号をファイルに対応付ける表からなるMarkdownである．つながりのあるファイルごとに図を分け，場所ごとに囲む．矢印はデータの流れの向きとし，`IMPORTRANGE` と読み取り候補は参照先から参照元へ描く．向きの分からない参照と親子の結び付きは別の線で，未解決の関係は点線で示す．同じファイル間に向きの分かる関係か結び付きがあれば参照を省き，同じブック内の参照も省く．特定できない参照先は参照元ごとに別の点とする．関係のないファイルは件数だけを示す．名前に含まれるMermaidとMarkdownの記号は無効にする．`--mask-names` はファイル名とフォルダ名を，`--mask-ids` はIDを固定の文字か連番に置き換え，対応表は残さない．Mermaidの既定の上限（線500本，5万文字）を超える図には注記を付ける．`--trace` と併用した場合は追跡した範囲だけを描く．既存のファイルは上書きしない．`inventory-share` は，伏せる処理を終えた `index.json` の内容から同じ形式の `diagram.md` を作るため，除いた対象と認証情報は図に現れない．〔コード: auto/inventory_diagram.py，auto/inventory_graph.py，auto/inventory_results.py の _write_diagram，auto/inventory_share.py の build_bundle〕
 
 管理画面の補助機能はいずれも自動送信や自動確定を行わない．〔コード: auto/cli.py の dashboard，auto/dashboard_history.py，auto/dashboard_data.py の diagnostic_text・prepare_unresolved_write・compare_prepared_write，auto/diagnostics.py，core/receiver.py，auto/server.py〕
 

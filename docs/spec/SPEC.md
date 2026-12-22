@@ -58,7 +58,7 @@ spsheet は依頼をコマンド内で直接実行するか，人が起動した
 | 変更案の作成（実行AI・人） | `spsheet-write plan` | 変更案を検査して保存し，送信の指定があれば実行する | 提案ファイルと処理結果 |〔コード: write/cli.py〕|
 | 確認・適用（人） | `review`，`apply`，`retry` | 変更案をオフラインで確認する，適用する，または再確認する | 差分・適用結果または候補 |〔コード: write/cli.py〕|
 | 許可・履歴の管理（人） | `spsheet-auto manage` | 実行側で許可を設定し，試行ごとの履歴を調べる | 設定変更・履歴照合 |〔コード: auto/cli.py〕|
-| 棚卸し（人） | `spsheet-auto inventory`，`inventory-results`，`inventory-share` | 人のGoogleアカウントで一覧を取得し，指定したファイルの依存関係を追跡する．人が選んだ範囲を匿名化して表示できる．フォルダを指定した場合は，配下の構造・設問・GASのソースを人が一括で確認して案件に共有できる | 個人保存先の棚卸し結果，案件の `data/scan-<日時>/` |〔コード: auto/inventory.py，auto/inventory_results.py，auto/inventory_share.py〕|
+| 棚卸し（人） | `spsheet-auto inventory`，`inventory-results`，`inventory-share` | 人のGoogleアカウントで一覧を取得し，指定したファイルの依存関係を追跡する．人が選んだ範囲を匿名化して表示し，関係を相関図（Mermaid）として保存できる．フォルダを指定した場合は，配下の構造・設問・GASのソースを人が一括で確認して案件に共有できる | 個人保存先の棚卸し結果，案件の `data/scan-<日時>/` |〔コード: auto/inventory.py，auto/inventory_results.py，auto/inventory_diagram.py，auto/inventory_share.py〕|
 
 ## 4. 構成と処理の図解
 <!-- section: architecture -->
@@ -154,7 +154,7 @@ spsheet のコードを参照する際は，次の表の単位名を実装ディ
 | auto | [spsheet_auto](../../packages/spsheet-auto/src/spsheet_auto/) | 待受け，管理画面，診断，棚卸しと走査結果の共有 |
 | 共通 | [benchmarks](../../benchmarks/)，[tests](../../tests/) | 合成データで数式解析・構造抽出・セル検索を測定し，オフライン数式コーパス比較とモック契約検査を行う |
 
-主なファイルと役割は次のとおり．`core/management_reads.py` は管理画面の一覧・許可・却下理由を一括取得する読取モデル，`core/task_shell.py` は確認画面の終了操作（破棄確認とモーダル子画面の判定）の共通部品，`auto/dashboard_data.py` は管理画面のTk非依存の検索・整形・照合準備，`auto/inventory.py`，`auto/inventory_results.py`，`auto/inventory_share.py` は人専用の棚卸しコマンド，`read/gas_records.py` はGASの案件・原本・共有記録，`read/review_cells_logic.py` はセル確認画面のTk非依存の判定と整形，`read/cell_fetch.py` はセル確認のTk非依存の取得処理，`read/structure_disclosure.py` は構造取得の開示確認画面，`read/cell_search.py` と `read/cell_search_panel.py` は検索提案の分割取得・照合と画面状態，`scripts/migrate_history.py` は履歴DBとGAS登録記録の一発移行スクリプトである．回帰テストは `tests/test_cell_review_headless.py` と `tests/test_sheets_write_audit.py` を参照する．〔コード: core/management_reads.py，read/cell_fetch.py，read/structure_disclosure.py，read/cell_search.py，read/cell_search_panel.py，scripts/migrate_history.py，tests/test_cell_review_headless.py，tests/test_sheets_write_audit.py〕
+主なファイルと役割は次のとおり．`core/management_reads.py` は管理画面の一覧・許可・却下理由を一括取得する読取モデル，`core/task_shell.py` は確認画面の終了操作（破棄確認とモーダル子画面の判定）の共通部品，`auto/dashboard_data.py` は管理画面のTk非依存の検索・整形・照合準備，`auto/inventory.py`，`auto/inventory_results.py`，`auto/inventory_share.py` は人専用の棚卸しコマンド，`auto/inventory_graph.py` は棚卸し結果の関係の読み取りと追跡，`auto/inventory_diagram.py` は相関図の生成，`read/gas_records.py` はGASの案件・原本・共有記録，`read/review_cells_logic.py` はセル確認画面のTk非依存の判定と整形，`read/cell_fetch.py` はセル確認のTk非依存の取得処理，`read/structure_disclosure.py` は構造取得の開示確認画面，`read/cell_search.py` と `read/cell_search_panel.py` は検索提案の分割取得・照合と画面状態，`scripts/migrate_history.py` は履歴DBとGAS登録記録の一発移行スクリプトである．回帰テストは `tests/test_cell_review_headless.py` と `tests/test_sheets_write_audit.py` を参照する．〔コード: core/management_reads.py，read/cell_fetch.py，read/structure_disclosure.py，read/cell_search.py，read/cell_search_panel.py，scripts/migrate_history.py，tests/test_cell_review_headless.py，tests/test_sheets_write_audit.py〕
 
 ## 6. サブシステム間インターフェース
 <!-- section: interfaces -->
@@ -456,3 +456,4 @@ spsheet 本体の変更履歴は [CHANGELOG](../../CHANGELOG.md) を参照する
 | 2026-12-22 | なし | 棚卸し共有の公開直前の排他，`--folder` と個別指定の併用禁止を分冊へ反映 | Claude |
 | 2026-12-22 | なし | GASの名前解決の共通化（`gas_scope`），グラフの参照範囲，取り消し用データの読み取り専用の参照，管理画面の履歴の分離（`dashboard_history`）を本編と分冊へ反映 | Claude |
 | 2026-12-23 | なし | GASの追えない値を伏せる側に倒す解決規則，変更案の差分の作業量の予算，構造の取得と棚卸しで共通の認証情報の伏せ処理（`secret_text`），グラフの確認提案，取り消しの表示条件を本編と分冊へ反映 | Claude |
+| 2026-12-23 | なし | 棚卸し結果の相関図（`inventory-results --diagram`，共有フォルダの `diagram.md`）と，関係の追跡の分離（`inventory_graph`）を本編と分冊へ反映 | Claude |
