@@ -13,6 +13,9 @@ import sqlite3
 import sys
 import time
 from collections import Counter
+from contextlib import ExitStack, contextmanager, suppress
+from pathlib import Path
+from tempfile import mkdtemp
 
 from spsheet_core import access, json_bytes, outcome, projects, require_person
 from spsheet_core.google import require_local
@@ -251,17 +254,70 @@ def build_bundle(data, omitted_books, omitted_scripts, pseudonyms):
 
 
 def _write_files(folder, files):
-    folder.mkdir(mode=0o700)
     for name, content in files.items():
         path = folder / name
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         projects.write_new(path, content, mode=0o600)
 
 
-def _remove_private(folder):
-    shutil.rmtree(folder, ignore_errors=True)
-    if folder.exists():
-        print(f"非公開の作業フォルダを削除できませんでした．手動で削除してください: {folder}", file=sys.stderr)
+@contextmanager
+def _fixed_directory(*directories):
+    """Windowsでは親から順に改名を止め，POSIXでは末尾のディレクトリを開いたまま使う．"""
+    with ExitStack() as stack:
+        if os.name == "nt":
+            import _winapi
+
+            # FILE_LIST_DIRECTORY，読み書き共有のみ（削除・改名不可），FILE_FLAG_BACKUP_SEMANTICS．
+            for directory in directories:
+                handle = _winapi.CreateFile(str(directory), 1, 3, 0, _winapi.OPEN_EXISTING, 0x02000000, 0)
+                stack.callback(_winapi.CloseHandle, handle)
+            yield None
+        else:
+            fd = os.open(directories[-1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            stack.callback(os.close, fd)
+            yield fd
+
+
+def _remove_private(folder, identity):
+    try:
+        with _fixed_directory(folder.parent, folder) as fd:
+            current = folder.lstat() if fd is None else os.fstat(fd)
+            if not os.path.samestat(identity, current):
+                raise OSError("作業フォルダが置き換わりました．")
+            # 固定中は中身だけを消す．使用中のファイルがあっても，ほかは削除する．
+            if fd is None:
+                shutil.rmtree(folder, ignore_errors=True)
+            else:
+                shutil.rmtree(".", dir_fd=fd, ignore_errors=True)
+        if os.path.samestat(identity, folder.lstat()):
+            folder.rmdir()
+            return
+    except OSError, NotImplementedError:
+        pass
+    print(
+        f"非公開の作業フォルダを確認できないか，削除できませんでした．保存先を確認してください: {folder}",
+        file=sys.stderr,
+    )
+
+
+def _destination(project):
+    """案件の data フォルダと，途中で別の案件に入れ替わっていないかを確かめる識別情報を返す．"""
+    root = projects.project(project.name)
+    parent = projects.direct(root / "data")
+    return parent, [(found.st_dev, found.st_ino) for found in (root.stat(), parent.stat())]
+
+
+@contextmanager
+def _publication_target(parent, identities):
+    """照合済みの data を移動先に固定する．DBの排他では案件の改名は防げない．"""
+    with _fixed_directory(parent.parent.parent, parent.parent, parent) as fd:
+        if fd is not None:
+            info = os.fstat(fd)
+            if (info.st_dev, info.st_ino) != identities[1]:
+                raise ValueError("共有先が変わりました．")
+        if _destination(parent.parent)[1] != identities:
+            raise ValueError("案件が変わりました．")
+        yield fd
 
 
 def _not_shared(exc):
@@ -284,20 +340,22 @@ def _confirm_and_share(store, project, data, ask):
 
     omitted = _omitted(store, data)
     try:
-        files, counts, books, script_parents = build_bundle(data, *omitted, project_pseudonyms(project))
-    except inventory.InventoryError as exc:
-        print(str(exc), file=sys.stderr)
-        return 1
-    try:
         private = inventory._ensure_private_dir(inventory.default_inventory_dir())
-        parent = projects.direct(projects.project(project.name) / "data")
+        parent, identities = _destination(project)
         if private.stat().st_dev != parent.stat().st_dev:
             print("非公開の準備場所と案件は同じボリュームに置いてください．共有していません．", file=sys.stderr)
             return 1
     except (OSError, ValueError) as exc:
         return _not_shared(exc)
-    review = private / f"review-{projects.timestamp()}"
     try:
+        files, counts, books, script_parents = build_bundle(data, *omitted, project_pseudonyms(project))
+    except inventory.InventoryError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    review_identity = None
+    try:
+        review = Path(mkdtemp(prefix="review-", dir=private))
+        review_identity = review.lstat()
         _write_files(review, files)
         print(f"次の内容を案件「{project.name}」に共有します．共有後はAIが読めます．")
         print(f"調査日時　{data['generated_at']}")
@@ -332,13 +390,15 @@ def _confirm_and_share(store, project, data, ask):
     except (KeyboardInterrupt, OSError, sqlite3.Error) as exc:
         return _not_shared(exc)
     finally:
-        _remove_private(review)
-    staged = private / f"publish-{projects.timestamp()}"
-    folder = None
+        if review_identity is not None:
+            _remove_private(review, review_identity)
+    identity = folder = None
+    placed = False
     try:
         # 確認用のコピーは編集できるため，承認した内容から非公開領域に作り直す．
+        staged = Path(mkdtemp(prefix="publish-", dir=private))
+        identity = staged.lstat()
         _write_files(staged, files)
-        identity = staged.stat()
         with store.policy_write():
             if _omitted(store, data) != omitted:
                 print(
@@ -346,8 +406,14 @@ def _confirm_and_share(store, project, data, ask):
                     file=sys.stderr,
                 )
                 return 1
-            folder = projects.fresh_path(parent / f"scan-{projects.timestamp()}")
-            staged.rename(folder)
+            with _publication_target(parent, identities) as fd:
+                if not os.path.samestat(identity, staged.lstat()):
+                    raise ValueError("共有用のフォルダが変わりました．")
+                folder = projects.fresh_path(parent / f"scan-{projects.timestamp()}")
+                os.rename(staged, folder if fd is None else folder.name, dst_dir_fd=fd)
+                placed = True
+                if _destination(project)[1] != identities:
+                    raise ValueError("公開中に案件が移動しました．")
         print(f"共有しました　{folder}")
         print(f"AIには「{folder.as_posix()}/index.json から読んで分析して」のように依頼してください．")
         for book in books:
@@ -368,25 +434,25 @@ def _confirm_and_share(store, project, data, ask):
                     f"許可設定が変わったため，{GRANT_DAYS}日間の許可を保存しませんでした　{names.get(book, book)}",
                     file=sys.stderr,
                 )
-    except (KeyboardInterrupt, OSError, sqlite3.Error) as exc:
+    except (KeyboardInterrupt, OSError, ValueError, sqlite3.Error) as exc:
         interrupted = isinstance(exc, KeyboardInterrupt)
         if folder is None:
             return _not_shared(exc)
-        try:
-            placed = os.path.samestat(identity, folder.stat())
-        except FileNotFoundError:
-            if not interrupted:  # 移動が失敗し，共有先もない．
-                return _not_shared(exc)
-            placed = False
-        except OSError:
-            placed = False
+        if not placed:  # 移動の途中で止まった．
+            with suppress(OSError):
+                placed = os.path.samestat(identity, folder.stat())
+            if not placed and not interrupted:
+                with suppress(OSError):
+                    if os.path.samestat(identity, staged.lstat()):
+                        return _not_shared(exc)
         if not interrupted:
             access.record_error(exc, stage="history" if placed else "execute")
         status = "共有済みです．" if placed else "共有結果は不明です．"
         print(f"{status}再実行せず，共有先と，履歴・許可の記録を確認してください．　{folder}", file=sys.stderr)
         return 130 if interrupted else 3
     finally:
-        _remove_private(staged)
+        if identity is not None and not placed:
+            _remove_private(staged, identity)
     return 0
 
 

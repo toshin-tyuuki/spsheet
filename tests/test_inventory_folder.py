@@ -1,7 +1,9 @@
 """フォルダの走査と案件への一括共有の契約．通信と許可データは合成物だけを使う．"""
 
 import json
+import os
 import re
+import shutil
 import sqlite3
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -12,7 +14,7 @@ from unittest.mock import patch
 
 from offline import OfflineProject
 from spsheet_auto import inventory, inventory_share
-from spsheet_core import access
+from spsheet_core import access, projects
 from spsheet_get import gas_redact
 from spsheet_get.cli import read_main
 from spsheet_get.redact import Pseudonyms
@@ -113,7 +115,9 @@ class FolderTest(OfflineProject):
         return json.loads(latest.read_text(encoding="utf-8")), transport
 
     def share(self, *answers):
-        remaining = iter(answers)
+        return self.share_with(iter(answers))
+
+    def share_with(self, remaining):
 
         def ask(_prompt):
             try:
@@ -266,32 +270,38 @@ class FolderTest(OfflineProject):
         self.assertEqual(self.share("y", "y"), 1)
         self.assertEqual(self.shared(), [])
 
+    def during_publication(self, *, before=None, after=None, grant="y"):
+        rename = os.rename
+
+        def move(source, target, **options):
+            if not Path(target).name.startswith("scan-"):
+                return rename(source, target, **options)
+            if before:
+                before(Path(source))
+            rename(source, target, **options)
+            if after:
+                after(Path(source))
+
+        with patch.object(os, "rename", move):
+            return self.share("y", grant)
+
     def test_interrupt_at_rename_without_confirmation_reports_uncertainty(self):
         self.scan()
-        rename = Path.rename
 
-        def interrupt(source, target):
-            if target.parent == self.project / "data":
-                raise KeyboardInterrupt
-            return rename(source, target)
+        def interrupt(_source):
+            raise KeyboardInterrupt
 
-        with patch.object(Path, "rename", interrupt):
-            self.assertEqual(self.share("y", "n"), 130)
+        self.assertEqual(self.during_publication(before=interrupt), 130)
         self.assertEqual(self.shared(), [])
         self.assertIn("結果は不明", self.err.getvalue())
 
     def test_interrupt_after_rename_reports_existing_share_without_grant(self):
         self.scan()
-        rename = Path.rename
 
-        def interrupt(source, target):
-            result = rename(source, target)
-            if result.parent == self.project / "data":
-                raise KeyboardInterrupt
-            return result
+        def interrupt(_source):
+            raise KeyboardInterrupt
 
-        with patch.object(Path, "rename", interrupt):
-            self.assertEqual(self.share("y", "y"), 130)
+        self.assertEqual(self.during_publication(after=interrupt), 130)
         (folder,) = self.shared()
         self.assertTrue((folder / "index.json").is_file())
         self.assertIn(str(folder), self.err.getvalue())
@@ -300,18 +310,103 @@ class FolderTest(OfflineProject):
 
     def test_a_file_error_before_publication_is_reported_as_not_shared(self):
         self.scan()
-        rename = Path.rename
 
-        def refuse(source, target):
-            if target.parent == self.project / "data":
-                raise PermissionError
-            return rename(source, target)
+        def refuse(_source):
+            raise PermissionError
 
-        with patch.object(Path, "rename", refuse):
-            self.assertEqual(self.share("y", "y"), 1)
+        self.assertEqual(self.during_publication(before=refuse), 1)
         self.assertEqual(self.shared(), [])
         self.assertEqual(list((self.home / "inventory").glob("publish-*")), [])
         self.assertEqual(self.history().mode(BOOK, "structure"), "確認")
+
+    def test_replacement_at_final_move_never_receives_files(self):
+        self.scan()
+        original = self.project.with_name("original")
+
+        def replace(_source):
+            self.project.rename(original)
+            projects.project(self.project.name, create=True)
+
+        result = self.during_publication(before=replace)
+        self.assertEqual(self.shared(), [])
+        self.assertEqual(self.history().mode(BOOK, "structure"), "確認")
+        if os.name == "nt":
+            self.assertEqual(result, 1)
+            self.assertFalse(original.exists())
+        else:
+            self.assertEqual(result, 3)
+            self.assertEqual(len(list((original / "data").iterdir())), 1)
+
+    def test_cleanup_preserves_replacements(self):
+        self.scan()
+        markers = []
+
+        def replace(path):
+            if path.exists():
+                path.rename(self.home / ("moved-" + path.name))
+            path.mkdir()
+            markers.append(path / "keep")
+            markers[-1].write_text("keep")
+
+        def answers():
+            (review,) = (self.home / "inventory").glob("review-*")
+            replace(review)
+            yield "n"
+
+        self.assertEqual(self.share_with(answers()), 1)
+
+        def refuse(path):
+            replace(path)
+            raise PermissionError
+
+        self.assertEqual(self.during_publication(before=refuse), 3)
+        self.assertEqual(self.shared(), [])
+        self.assertEqual(self.during_publication(after=replace), 0)
+        self.assertEqual(len(markers), 3)
+        self.assertTrue(all(path.is_file() for path in markers))
+
+    def test_replacement_at_recursive_delete_preserves_unrelated_files(self):
+        folder = self.home / "inventory" / "review-replaced"
+        folder.mkdir(parents=True)
+        (folder / "private").touch()
+        moved = folder.with_name("original")
+        remove = shutil.rmtree
+        attempts = []
+
+        def replace_then_remove(path, **options):
+            attempts.append(path)
+            if os.name == "nt":
+                with self.assertRaises(PermissionError):
+                    folder.rename(moved)
+            else:
+                folder.rename(moved)
+                folder.mkdir()
+                (folder / "keep").touch()
+            remove(path, **options)
+
+        with patch.object(shutil, "rmtree", replace_then_remove), redirect_stderr(self.err):
+            inventory_share._remove_private(folder, folder.lstat())
+        self.assertTrue(attempts)
+        if os.name == "nt":
+            self.assertFalse(folder.exists())
+        else:
+            self.assertTrue((folder / "keep").is_file())
+            self.assertFalse((moved / "private").exists())
+
+    def test_a_file_in_use_does_not_keep_the_rest_of_the_review_copy(self):
+        self.scan()
+        opened = []
+
+        def answers():
+            (review,) = (self.home / "inventory").glob("review-*")
+            opened.append(next(path for path in review.rglob("*") if path.is_file()).open("rb"))
+            self.addCleanup(opened[0].close)
+            yield "n"
+
+        self.assertEqual(self.share_with(answers()), 1)
+        left = [path for path in (self.home / "inventory").glob("review-*/**/*") if path.is_file()]
+        self.assertLessEqual(len(left), 1)
+        self.assertEqual("非公開の作業フォルダ" in self.err.getvalue(), bool(left))
 
     def test_a_file_error_after_publication_names_the_shared_folder(self):
         self.scan()
@@ -319,6 +414,44 @@ class FolderTest(OfflineProject):
             self.assertEqual(self.share("y", "y"), 3)
         (folder,) = self.shared()
         self.assertIn(str(folder), self.err.getvalue())
+
+    def test_moving_the_shared_folder_does_not_undo_the_publication(self):
+        self.scan()
+
+        def move(*_args, **_options):
+            (folder,) = self.shared()
+            folder.rename(folder.with_name("moved"))
+            raise OSError
+
+        with patch.object(access.Store, "log", move):
+            self.assertEqual(self.share("y", "n"), 3)
+        self.assertEqual([path.name for path in self.shared()], ["moved"])
+        self.assertIn("共有済み", self.err.getvalue())
+
+    def test_a_replaced_project_does_not_receive_the_share(self):
+        self.scan()
+        original = self.project.with_name("original")
+
+        def answers():
+            self.project.rename(original)
+            projects.project(self.project.name, create=True)
+            yield "y"
+            yield "y"
+
+        self.assertEqual(self.share_with(answers()), 1)
+        self.assertEqual(self.shared(), [])
+        self.assertEqual(list((original / "data").iterdir()), [])
+        self.assertEqual(self.history().mode(BOOK, "structure"), "確認")
+
+    def test_existing_private_folders_are_never_removed(self):
+        self.scan()
+        kept = [self.home / "inventory" / f"{kind}-fixed" / "keep.txt" for kind in ("review", "publish")]
+        for path in kept:
+            path.parent.mkdir()
+            path.write_text("keep", encoding="utf-8")
+        with patch.object(projects, "timestamp", return_value="fixed"):
+            self.assertEqual(self.share("y", "n"), 0)
+        self.assertTrue(all(path.is_file() for path in kept))
 
     def test_interrupt_during_history_does_not_deny_publication(self):
         self.scan()
@@ -351,19 +484,16 @@ class FolderTest(OfflineProject):
 
     def test_a_ban_cannot_come_between_the_final_check_and_the_share(self):
         self.scan()
-        manager, rename = self.manager(), Path.rename
+        manager = self.manager()
         attempts = []
 
-        def ban(source, target):
-            if target.parent == self.project / "data":
-                self.assertTrue(source.is_relative_to(self.home))
-                with self.assertRaises(sqlite3.OperationalError) as error:
-                    manager.update(BOOK, {"structure": ("禁止", 0)})
-                attempts.append(error.exception.sqlite_errorcode)
-            return rename(source, target)
+        def ban(source):
+            self.assertTrue(source.is_relative_to(self.home))
+            with self.assertRaises(sqlite3.OperationalError) as error:
+                manager.update(BOOK, {"structure": ("禁止", 0)})
+            attempts.append(error.exception.sqlite_errorcode)
 
-        with patch.object(Path, "rename", ban):
-            self.assertEqual(self.share("y", "n"), 0)
+        self.assertEqual(self.during_publication(before=ban, grant="n"), 0)
         self.assertEqual(attempts, [sqlite3.SQLITE_BUSY])
         self.assertEqual(len(self.shared()), 1)
         self.assertEqual(manager.mode(BOOK, "structure"), "確認")

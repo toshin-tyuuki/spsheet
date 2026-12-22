@@ -218,6 +218,17 @@ class GasLinksTest(unittest.TestCase):
         self.assertEqual([link["toId"] for link in links], [BOOK_A, BOOK_B, BOOK_A, BOOK_B, BOOK_A, IMPORTED])
         self.assertTrue(all(link["resolved"] for link in links))
 
+    def test_template_escapes_and_comments_preserve_the_exact_reference(self):
+        source = "\\n".join(
+            [
+                f"SpreadsheetApp.openById(`{BOOK_A}\\x41`);",
+                f"SpreadsheetApp.openById(`${{/* id */ '{BOOK_A}'}}`);",
+            ]
+        )
+        links = gas_links(SCRIPT_ID, source)
+        self.assert_link_keys(links)
+        self.assertEqual([(link["toId"], link["resolved"]) for link in links], [(BOOK_A + "A", True), (BOOK_A, True)])
+
     def test_reassignment_and_shadowing_make_references_unresolved(self):
         source = "\n".join(
             [
@@ -269,6 +280,31 @@ class GasLinksTest(unittest.TestCase):
         self.assert_link_keys(links)
         self.assertEqual([(link["toId"], link["line"]) for link in links], [(BOOK_A, 6)])
 
+    def test_comments_do_not_shift_call_argument_positions(self):
+        source = f"SpreadsheetApp.openById(/* target */ ('{BOOK_A}'));"
+        links = gas_links(SCRIPT_ID, source)
+        self.assert_link_keys(links)
+        self.assertEqual([(link["toId"], link["resolved"]) for link in links], [(BOOK_A, True)])
+
+    def test_block_variables_do_not_hide_or_borrow_the_outer_book(self):
+        source = "\n".join(
+            [
+                f"const ss = SpreadsheetApp.openById('{BOOK_A}');",
+                "function f(list) { for (const ss of list) { ss.getRange('A1').getValues(); } }",
+                "function g() { try { f(); } catch (ss) { ss.getRange('A1').getValues(); } }",
+                f"function h() {{ if (1) {{ const ss = SpreadsheetApp.openById('{BOOK_B}');",
+                "ss.getRange('A1').getValues(); }",
+                "ss.getRange('A1').setValue(1); }",
+                f"function k() {{ let t = ss; if (1) {{ t = SpreadsheetApp.openById('{BOOK_B}'); }}",
+                "t.getRange('A1').setValue(1); }",
+            ]
+        )
+        links = gas_links(SCRIPT_ID, source)
+        self.assertEqual(
+            [(link["line"], link["toId"]) for link in links if link["relation"].endswith("Candidate")],
+            [(5, BOOK_B), (6, BOOK_A), (8, None)],
+        )
+
     def test_app_aliases_resolve_but_shadowing_and_other_receivers_do_not(self):
         source = "\n".join(
             [
@@ -276,6 +312,8 @@ class GasLinksTest(unittest.TestCase):
                 f"SA.openById('{BOOK_A}');",
                 "const other = { openById: function (id) { return id; } };",
                 f"other.openById('{BOOK_B}');",
+                f"const shadow = (/* arg */ {{app: SpreadsheetApp}}) => SpreadsheetApp.openById('{BOOK_B}');",
+                f"const alias = SpreadsheetApp => SpreadsheetApp.openById('{BOOK_B}');",
                 "function f(SpreadsheetApp) {",
                 f"  SpreadsheetApp.openById('{BOOK_B}');",
                 "}",

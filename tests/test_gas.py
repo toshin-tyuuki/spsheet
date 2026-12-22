@@ -2244,11 +2244,48 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
             "list": "o.getSheets().forEach(s => { if (['顧客台帳'].includes(s.getName())) s.hideSheet(); });",
             "named list": "const skip = ['顧客台帳']; for (const s of o.getSheets()) if (skip.indexOf(s.getName()) < 0) s.hideSheet();",
         }
+        loops |= {
+            "parentheses": "o.getSheets().forEach(s => { if ((s.getName()) === ('顧客台帳')) s.hideSheet(); });",
+            "reversed": "o.getSheets().forEach(s => { if ('顧客台帳' !== ((s).getName())) s.hideSheet(); });",
+            "list parentheses": "o.getSheets().forEach(s => (['顧客台帳']).includes((s.getName())));",
+            "found": "const t = o.getSheets().find(s => s.isSheetHidden()); if (t.getName() === '顧客台帳') t.showSheet();",
+            "later": "let t = null; t = o.getSheets()[0]; if (t.getName() === '顧客台帳') t.hideSheet();",
+            "outer loop variable": "let t; for (t of o.getSheets()) if (t.getName() === '顧客台帳') t.hideSheet();",
+            "parenthesized callback": "o.getSheets().forEach((s => s.getName() === '顧客台帳'));",
+            "constant argument": "const tab = '顧客台帳'; o.getSheetByName(/* tab */ (tab));",
+            "callback comments": "o.getSheets().forEach(/* item */ s => s.getName(/* no args */) === '顧客台帳');",
+            "destructuring assignment": "let t; [t] = o.getSheets(); if (t.getName() === '顧客台帳') t.hideSheet();",
+            "assignment after loop": "let t; for (t of o.getSheets()) {} if (t && t.getName() === '顧客台帳') t.hideSheet();",
+            "callback parameter comment": "o.getSheets().forEach((/* item */ s) => s.getName() === '顧客台帳');",
+            "second sort parameter": "o.getSheets().sort((a, b) => b.getName() === '顧客台帳' ? 1 : 0);",
+            "reduce element": "o.getSheets().reduce((n, s) => n + (s.getName() === '顧客台帳'), 0);",
+            "findLast callback": "o.getSheets().findLast((s) => s.getName() === '顧客台帳');",
+            "var loop binding escapes loop": "for (var t of o.getSheets()) {} if (t && t.getName() === '顧客台帳') t.hideSheet();",
+            "array destructuring": "const [t] = o.getSheets(); if (t.getName() === '顧客台帳') t.hideSheet();",
+            "conditional binding": "const t = true ? o.getSheets()[0] : null; if (t && t.getName() === '顧客台帳') t.hideSheet();",
+            "existing or new": "const t = o.getSheetByName('q') || o.insertSheet('q'); if (t.getName() === '顧客台帳') t.hideSheet();",
+            "assigned in place": "let t; if ((t = o && o.getActiveSheet()).getName() === '顧客台帳') t.hideSheet();",
+            "renamed": "o.insertSheet().setName('顧客台帳');",
+            "renamed variable": "const t = o.getSheets()[0].activate(); t.setName('顧客台帳');",
+            "copied to another book": "SpreadsheetApp.getActiveSheet().copyTo(o).setName('顧客台帳');",
+            "activated": "o.setActiveSheet(o.getSheetByName('q')).setName('顧客台帳');",
+            "activated by the app": "if (SpreadsheetApp.setActiveSheet(o.getSheets()[0]).getName() === '顧客台帳') f();",
+            "default element": "const [s=null]=o.getSheets(); if(s && s.getName()==='顧客台帳') s.hideSheet();",
+            "default parameter": "o.getSheets().forEach((s=null)=>s.getName()==='顧客台帳');",
+            "clear and rename": "o.insertSheet().clear().setName('顧客台帳');",
+            "hide and rename": "o.getSheets()[0].hideSheet().setName('顧客台帳');",
+            "last index": "o.getSheets().forEach(t=>['顧客台帳'].lastIndexOf(t.getName()));",
+            "set membership": "o.getSheets().forEach(t=>new Set(['顧客台帳']).has(t.getName()));",
+            "comments are not arguments": "o.getSheetByName(/* tab */ '顧客台帳').getName();",
+        }
         # The other function gives the same names to the bound spreadsheet, and to things that are not sheets.
         own = (
             "function own() { const o = SpreadsheetApp.getActive(); const a = o.getSheets();"
             " for (const s of a) if (s.getName() === '自分の表') s.hideSheet();"
-            " DriveApp.getFiles().forEach(s => { if (s.getName() === '普通のファイル') s.setTrashed(true); }); }\n"
+            " DriveApp.getFiles().forEach(s => { if (s.getName() === '普通のファイル') s.setTrashed(true); });"
+            " SpreadsheetApp.getActive().insertSheet().setName('自分の新しい表');"
+            " DriveApp.getFileById(id).setName('ファイルの新しい名前'); }\n"
+            "function unrelated() { let s, t, a; s = 1; t = 42; a = []; }\n"
         )
         for name, body in loops.items():
             source = f'function f() {{ const o = SpreadsheetApp.openById("{MASTER}"); {body} }}\n{own}'
@@ -2260,6 +2297,66 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
                     self.assertEqual("顧客台帳" in result.text, MASTER in allowed)
                     self.assertIn("自分の表", result.text)
                     self.assertIn("普通のファイル", result.text)
+                    self.assertIn("自分の新しい表", result.text)
+                    self.assertIn("ファイルの新しい名前", result.text)
+
+    def test_template_reference_selects_only_the_exact_book(self):
+        source = (
+            f"SpreadsheetApp.openById(`{MASTER}\\x41`).getSheetByName('末尾あり');"
+            f"SpreadsheetApp.openById(`${{/* id */ '{MASTER}'}}`).getSheetByName('末尾なし');"
+        )
+        for book in (MASTER, MASTER + "A"):
+            context = gas_redact.Context(Pseudonyms(b"k" * 32), "full", BOUND, {BOUND, book})
+            result = gas_redact.process({"Code.gs": source}, context)[0]
+            self.assertIsNotNone(result.text, result.reason)
+            self.assertEqual("末尾あり" in result.text, book != MASTER)
+            self.assertEqual("末尾なし" in result.text, book == MASTER)
+
+    def test_sheet_bindings_cross_files_but_local_names_take_precedence(self):
+        files = {
+            "Use.gs": """
+                function use() { if (tab.getName() === "別の表") tab.hideSheet(); }
+                function local() { const tab = SpreadsheetApp.getActiveSheet(); tab.setName("自分の表"); }
+                function other() { const tab = DriveApp.getFileById(id); tab.setName("ファイル"); }
+                function mixed() {
+                    const [s=tab] = SpreadsheetApp.getActive().getSheets();
+                    if (s.getName() === "未確定") s.hideSheet();
+                }
+            """,
+            "Global.gs": f'const tab = SpreadsheetApp.openById("{MASTER}").getSheets()[0];',
+        }
+        for allowed in ({BOUND}, {BOUND, MASTER}):
+            context = gas_redact.Context(Pseudonyms(b"k" * 32), "full", BOUND, allowed)
+            result = gas_redact.process(files, context)[0]
+            self.assertIsNotNone(result.text, result.reason)
+            self.assertEqual("別の表" in result.text, MASTER in allowed)
+            self.assertIn("自分の表", result.text)
+            self.assertIn("ファイル", result.text)
+            self.assertNotIn("未確定", result.text)
+
+    def test_a_variable_updated_from_itself_many_times_is_processed_quickly(self):
+        # Following every definition of r at every step grew exponentially: 40 steps would never finish.
+        step = "r = r.offset(1, 0); r.setValue('=顧客台帳!A1');"
+        source = f'function f() {{ let r = SpreadsheetApp.openById("{MASTER}").getRange("A1"); {step * 40} }}'
+        context = gas_redact.Context(Pseudonyms(b"k" * 32), "full", BOUND, {BOUND})
+        self.assertNotIn("顧客台帳", gas_redact.process({"Code.gs": source}, context)[0].text)
+
+    def test_a_variable_updated_from_itself_stays_in_its_book_unless_another_book_is_assigned(self):
+        start = "let r = SpreadsheetApp.getActiveSheet().getRange('A1'); r = r.offset(1, 0);"
+        other = f"SpreadsheetApp.openById('{MASTER}').getRange('A1')"
+        write = "r.setValue('=顧客台帳!A1');"
+        for body, shown in (
+            (f"{start} {write}", True),
+            (f"{start} r = {other}; {write}", False),
+            (f"{start} let q = r; q = {other}; r = q.offset(1, 0); {write}", False),
+            (f"function g(r) {{ r = r.offset(1, 0); {write} }} {start}", False),
+            (f"{start} [{other}].forEach(r => {{ {write} }});", False),
+            ("let r; r = r.offset(1, 0); " + write, False),
+        ):
+            with self.subTest(body):
+                context = gas_redact.Context(Pseudonyms(b"k" * 32), "full", BOUND, {BOUND})
+                result = gas_redact.process({"Code.gs": f"function f() {{ {body} }}"}, context)[0]
+                self.assertEqual("顧客台帳" in result.text, shown)
 
     def test_a_sheet_variable_that_cannot_be_followed_is_not_shown_as_the_bound_book(self):
         sources = (

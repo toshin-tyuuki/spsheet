@@ -796,6 +796,14 @@ class DependenciesTests(unittest.TestCase):
                     "target": None,
                     "resolved": False,
                 },
+                {
+                    "file": "Code.gs",
+                    "line": 21,
+                    "api": "setName",
+                    "spreadsheet": BOOK,
+                    "target": "変更後の表",
+                    "resolved": False,
+                },
             ],
         )
         code, ledger, _out = self.run_custom(structures=[self.write_json("kinds.json", doc)], manifests=[manifest])
@@ -813,6 +821,7 @@ class DependenciesTests(unittest.TestCase):
                 15: "file",
                 17: "file",
                 19: "url",
+                21: "sheet",
             },
         )
         self.assertIsNone(gas[9]["sheet"])
@@ -826,6 +835,7 @@ class DependenciesTests(unittest.TestCase):
         self.assertNotIn("Code.gs:9", missing_evidence)
         self.assertNotIn("Code.gs:13", missing_evidence)
         self.assertNotIn("Code.gs:15", missing_evidence)
+        self.assertNotIn("Code.gs:21", missing_evidence)
         self.assertTrue(
             any(
                 "名前付き範囲が構造の入力にありません" in p["reason"] and "Code.gs:9" in " ".join(p["evidence"])

@@ -54,14 +54,6 @@ _CHAIN_METHODS = {
 }
 _ALL_READ_METHODS = _READ_METHODS | _FORM_READ_METHODS
 _BOOK_METHODS = _CHAIN_METHODS | _ALL_READ_METHODS | _WRITE_METHODS
-_FUNCTION_TYPES = {
-    "function_declaration",
-    "generator_function_declaration",
-    "function_expression",
-    "generator_function",
-    "arrow_function",
-    "method_definition",
-}
 _BAD = object()
 
 
@@ -153,41 +145,6 @@ def _parent_kind(parent_kind):
     return None
 
 
-def _binding_names(node, out=None):
-    if out is None:
-        out = []
-    if node is None:
-        return out
-    if node.type == "identifier":
-        out.append(gas_redact.text(node))
-    elif node.type == "assignment_pattern":
-        _binding_names(node.child_by_field_name("left"), out)
-    elif node.type == "pair":
-        _binding_names(node.child_by_field_name("value"), out)
-    elif node.type in ("object_pattern", "array_pattern", "rest_pattern", "shorthand_property_identifier_pattern"):
-        for child in node.named_children:
-            _binding_names(child, out)
-    return out
-
-
-def _param_names(func):
-    params = func.child_by_field_name("parameters")
-    names = []
-    if params is not None and params.type == "formal_parameters":
-        for child in params.named_children:
-            _binding_names(child, names)
-    elif params is not None:
-        _binding_names(params, names)
-    else:
-        body = func.child_by_field_name("body")
-        for child in func.named_children:
-            if child is body:
-                break
-            if child.type == "identifier":
-                names.append(gas_redact.text(child))
-    return names
-
-
 class _SharedRoot:
     """プロジェクト全ファイルの最上位スコープだけを共有する表．
 
@@ -224,7 +181,7 @@ class _SharedRoot:
 
 
 class _Scopes:
-    """1ファイル内の宣言を関数スコープごとに集める．
+    """1ファイル内の宣言を，関数とブロックのスコープごとに集める．
 
     最上位スコープの表だけは，プロジェクト共有（``_shared``）が付いた
     場合に全ファイル分を参照する．関数スコープはファイル内に閉じる．
@@ -238,7 +195,10 @@ class _Scopes:
         self.params = {root.id: set()}
         self._root_id = root.id
         self._shared = None
-        self._visit(root, root)
+        assigned = []
+        self._visit(root, (root.id,), assigned)
+        for node, scopes in assigned:  # 後で現れる宣言にも結び付けるため，宣言を集めた後に登録する．
+            self._assignment(node, scopes)
 
     def _declarators_for(self, scope, name):
         # 共有時は他ファイルの最上位スコープも共有表で引く．値ノードが
@@ -279,22 +239,40 @@ class _Scopes:
                 member_value if member_value is not None else _BAD
             )
 
-    def _visit(self, node, scope):
-        if node.type in _FUNCTION_TYPES:
+    def _owner(self, scopes, name):
+        """代入先の変数を宣言したスコープ．関数内に宣言がなければ，その関数のスコープ．"""
+        return next(s for s in scopes if s in self.params or name in self.declarators.get(s, {}))
+
+    def _shadow(self, pattern, scope_id):
+        for part, _, _ in gas_redact.binding_targets(pattern):
+            self._bucket(self.declarators, scope_id).setdefault(gas_redact.text(part), []).append(_BAD)
+
+    def _visit(self, node, scopes, assigned):
+        """scopes は内側から最上位までのスコープのID．self.params にあるものは関数か最上位である．"""
+        function = next(s for s in scopes if s in self.params)
+        if node.type in gas_redact.FUNCTIONS:
             if node.type in ("function_declaration", "generator_function_declaration"):
                 name_node = node.child_by_field_name("name")
                 if name_node is not None and name_node.type == "identifier":
-                    self._bucket(self.declarators, scope.id).setdefault(gas_redact.text(name_node), []).append(node)
-            self.params.setdefault(node.id, set(_param_names(node)))
-            for child in node.children:
-                self._visit(child, node)
-            return
+                    self._bucket(self.declarators, function).setdefault(gas_redact.text(name_node), []).append(node)
+            self.params[node.id] = {
+                gas_redact.text(part)
+                for parameter in gas_redact.parameters(node)
+                for part, _, _ in gas_redact.binding_targets(parameter)
+            }
+        if node.type in gas_redact.BLOCKS:
+            scopes = (node.id, *scopes)
         if node.type == "variable_declarator":
-            self._declarator(node, scope.id)
+            kind = gas_redact.text(node.parent.child_by_field_name("kind")) or "var"
+            self._declarator(node, gas_redact.declaration_scope(node, kind).id)
+        elif node.type == "for_in_statement" and (kind := node.child_by_field_name("kind")) is not None:
+            self._shadow(node.child_by_field_name("left"), gas_redact.declaration_scope(node, gas_redact.text(kind)).id)
+        elif node.type == "catch_clause":
+            self._shadow(node.child_by_field_name("parameter"), node.id)
         elif node.type == "assignment_expression":
-            self._assignment(node, scope.id)
+            assigned.append((node, scopes))
         for child in node.children:
-            self._visit(child, scope)
+            self._visit(child, scopes, assigned)
 
     def _declarator(self, node, scope_id):
         name_node = node.child_by_field_name("name")
@@ -305,10 +283,9 @@ class _Scopes:
             bucket.setdefault(name, []).append(value if value is not None else _BAD)
             self._register_object(scope_id, name, value)
         else:
-            for name in _binding_names(name_node):
-                bucket.setdefault(name, []).append(_BAD)
+            self._shadow(name_node, scope_id)
 
-    def _assignment(self, node, scope_id):
+    def _assignment(self, node, scopes):
         left = node.child_by_field_name("left")
         value = node.child_by_field_name("right")
         # assignment_expression の演算子は名前付きフィールドではないため子から探す．
@@ -323,6 +300,7 @@ class _Scopes:
             return
         if left.type == "identifier":
             name = gas_redact.text(left)
+            scope_id = self._owner(scopes, name)
             self._bucket(self.assignments, scope_id).setdefault(name, []).append(stored)
             if plain:
                 self._register_object(scope_id, name, value)
@@ -331,24 +309,17 @@ class _Scopes:
             prop = left.child_by_field_name("property")
             if obj is not None and obj.type == "identifier" and prop is not None and prop.type == "property_identifier":
                 key = (gas_redact.text(obj), gas_redact.text(prop))
-                self._bucket(self.member_assignments, scope_id).setdefault(key, []).append(stored)
+                self._bucket(self.member_assignments, self._owner(scopes, key[0])).setdefault(key, []).append(stored)
         else:
-            for name in _binding_names(left):
-                self._bucket(self.assignments, scope_id).setdefault(name, []).append(_BAD)
-
-    def chain(self, node):
-        scopes, current = [], node
-        while current is not None:
-            if current.type in _FUNCTION_TYPES or current.parent is None:
-                scopes.append(current)
-            current = current.parent
-        return scopes
+            for part, _, _ in gas_redact.binding_targets(left):
+                name = gas_redact.text(part)
+                self._bucket(self.assignments, self._owner(scopes, name)).setdefault(name, []).append(_BAD)
 
     def name_values(self, name_node):
         """名前の宣言・代入値の一覧．影になる宣言があればそこで止める．"""
         name = gas_redact.text(name_node)
         collected = []
-        for scope in self.chain(name_node):
+        for scope in gas_redact.scope_chain(name_node):
             if name in self.params.get(scope.id, ()):
                 collected.append(_BAD)
                 break
@@ -364,35 +335,14 @@ class _Scopes:
     def string(self, node, depth=0):
         if node is None or node is _BAD or depth > 8:
             return None
-        if node.type == "string":
-            return gas_redact.unescape(gas_redact.text(node)[1:-1])
-        if node.type == "template_string":
-            parts = []
-            for child in node.children:
-                if child.type == "string_fragment":
-                    parts.append(gas_redact.unescape(gas_redact.text(child)))
-                elif child.type == "template_substitution":
-                    if child.named_child_count != 1:
-                        return None
-                    value = self.string(child.named_children[0], depth + 1)
-                    if value is None:
-                        return None
-                    parts.append(value)
-            return "".join(parts)
-        if node.type == "parenthesized_expression" and node.named_child_count == 1:
-            return self.string(node.named_children[0], depth + 1)
-        if node.type == "binary_expression":
-            operator = node.child_by_field_name("operator")
-            if operator is not None and gas_redact.text(operator) == "+":
-                left = self.string(node.child_by_field_name("left"), depth + 1)
-                right = self.string(node.child_by_field_name("right"), depth + 1)
-                return left + right if left is not None and right is not None else None
-            return None
+        return gas_redact.constant_string(node, self._string_reference, depth)
+
+    def _string_reference(self, node, depth):
         if node.type == "member_expression":
             return self.member_string(node, depth)
-        if node.type != "identifier":
-            return None
-        return self._resolved_values(self.name_values(node), depth)
+        if node.type == "identifier":
+            return self._resolved_values(self.name_values(node), depth)
+        return None
 
     def _single_string(self, values, depth):
         results = set()
@@ -420,7 +370,7 @@ class _Scopes:
         return self._member(gas_redact.text(obj), gas_redact.text(prop), node, depth)
 
     def _member(self, obj_name, member, use_node, depth):
-        chain = self.chain(use_node)
+        chain = list(gas_redact.scope_chain(use_node))
         decl_scope_id, decl_values = None, []
         for scope in chain:
             if obj_name in self.params.get(scope.id, ()):
@@ -477,10 +427,11 @@ class _Scopes:
 
     def is_event_param(self, node):
         name = gas_redact.text(node)
-        for scope in self.chain(node):
+        chain = list(gas_redact.scope_chain(node))
+        for scope in chain:
             if name in self.params.get(scope.id, ()):
                 return True
-        return not self._declarators_for(self.chain(node)[-1], name) and not self.name_values(node)
+        return not self._declarators_for(chain[-1], name) and not self.name_values(node)
 
 
 def _line(node):
@@ -526,8 +477,9 @@ def _gas_links_in_tree(script_id, root, scopes, parent, effective_kind):
         """式が属するブックを (種別, ID) の組で返す．辿れない受け手は None．"""
         if node is None or depth > 12:
             return None
-        if node.type == "parenthesized_expression" and node.named_child_count == 1:
-            return book(node.named_children[0], depth + 1)
+        if node.type == "parenthesized_expression":
+            inner = gas_redact.unwrap(node)
+            return book(inner, depth + 1) if inner is not node else None
         if node.type == "subscript_expression":
             return book(node.child_by_field_name("object"), depth + 1)
         if node.type == "call_expression":

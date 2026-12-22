@@ -75,6 +75,7 @@ _GAS_TARGET_KINDS = {
     "getSheetByName": "sheet",
     "getName": "sheet",
     "insertSheet": "sheet",
+    "setName": "sheet",
     "getRange": "range",
     "getRangeList": "range",
     "getRangeByName": "named",
@@ -1476,7 +1477,15 @@ class _Proposer:
         spreadsheet = entry["spreadsheet"]
         detail = entry.get("detail") or {}
         target_kind = detail.get("target_kind")
-        if entry["api"] == "insertSheet":
+        if entry["api"] == "setName":
+            self.propose(
+                "manual-check",
+                spreadsheet,
+                "タブ名を変更するsetNameの参照です．既存タブの欠落ではないため，変更後の名前を人と確認してください．",
+                None,
+                entry,
+            )
+        elif entry["api"] == "insertSheet":
             self.propose(
                 "manual-check",
                 spreadsheet,
