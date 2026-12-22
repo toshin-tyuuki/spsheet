@@ -323,6 +323,23 @@ class PublicationTest(OfflineProject):
         }
         path = cell_exports.publish(self.project, payload, name="crash-before.json", publisher=gate)
         self.assertEqual(cell_exports.read_shared(path, book), path.read_bytes())
+        gate.complete("PUBLISHED", "published")
+        # The aborted first attempt under this name does not count against the confirmed one.
+        self.assertEqual(cell_exports.verify_shared(self.project, path.name, book, store=store)[0], path)
+
+    def test_next_share_removes_the_staged_link_left_by_a_crash(self):
+        store = self.history()
+        path, book, _attempt, _gate = self._placed_cells(store, "crash-staged.json")
+        identity, locator = self._crash_pending(path)
+        staged = self.home / "release-staging" / ("a" * 32)
+        staged.hardlink_to(path)
+        unrelated = staged.with_name("b" * 32)
+        unrelated.write_bytes(path.read_bytes())
+        self._next_cells_share(store, book)
+        self.assertFalse(staged.exists())
+        self.assertTrue(unrelated.exists())
+        self.assertEqual(cell_exports.read_shared(path, book), path.read_bytes())
+        self.assertIsNone(self._registry_rows(identity, locator)[1])
 
     def test_next_share_leaves_pending_when_placed_bytes_differ(self):
         store = self.history()

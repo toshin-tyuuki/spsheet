@@ -433,9 +433,12 @@ def _verify_tree(folder, digest):
     if hashlib.sha256(raw).hexdigest() != digest:
         raise ValueError("共有記録と一致しません．")
     verified = {}
-    entries = [item for item in json.loads(raw)["files"] if item["status"] == "shared"]
-    validate_relative_names([item["name"] for item in entries])
-    files = {item["name"]: item["sha256"] for item in entries}
+    try:
+        files = [(item["name"], item["sha256"]) for item in json.loads(raw)["files"] if item["status"] == "shared"]
+        validate_relative_names([name for name, _ in files])
+    except AttributeError, KeyError, TypeError:
+        raise ValueError("共有一覧の形式が正しくありません．") from None
+    files = dict(files)
     dirs = {parent.as_posix() for name in files for parent in Path(name).parents if parent != Path(".")}
 
     def visit(root):

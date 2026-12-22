@@ -254,11 +254,15 @@ def _gas_original_record(folder):
     """The recorded originals for one shared folder, read without registering anything.
 
     A missing registry, table or row is simply no record (None), exactly like an
-    empty registry; callers distinguish that from a malformed record themselves.
+    empty registry, and so is a stored value that is not JSON; callers distinguish
+    other malformed records themselves.
     """
     path = Path(folder).name
     row = _readonly_row("gas_originals", "SELECT files FROM gas_originals WHERE path=?", (path,))
-    return json.loads(row[0]) if row else None
+    try:
+        return json.loads(row[0]) if row else None
+    except TypeError, ValueError:
+        return None
 
 
 def gas_originals_and_books(folder):

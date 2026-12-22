@@ -778,6 +778,13 @@ class GasChangeTest(OfflineProject):
         self.assertIs(gas_records.gas_disclosed_books(self.shared), gas_records.INVALID_RECORDED_BOOKS)
         self.assertEqual(gas_records.gas_originals_and_books(self.shared), (plain, gas_records.INVALID_RECORDED_BOOKS))
 
+    def test_a_broken_original_record_is_refused_as_missing(self):
+        for broken in ("{", None):
+            with self.subTest(broken=broken), patch.object(gas_records, "_readonly_row", return_value=(broken,)):
+                self.assertEqual(
+                    gas_records.gas_originals_and_books(self.shared), (None, gas_records.INVALID_RECORDED_BOOKS)
+                )
+
     def test_gas_originals_and_books_reads_the_record_once(self):
         real = gas_records._gas_original_record
         expected = real(self.shared)

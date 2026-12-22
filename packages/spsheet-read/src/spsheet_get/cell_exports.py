@@ -384,6 +384,16 @@ def reconcile_pending_cells(store, project):
             pass  # Left pending for the next share to reconcile.
 
 
+def _drop_staged_link(path):
+    """Remove the staged name of a published file when publish_bytes stopped before its cleanup."""
+    if path.stat().st_nlink == 1:
+        return
+    folder = projects.direct(_home() / "release-staging")
+    for staged in folder.iterdir() if folder.is_dir() else ():
+        if staged.is_file() and not staged.is_symlink() and staged.samefile(path):
+            staged.unlink()
+
+
 def _reconcile_pending_cell(store, project, identity, locator, recorded):
     folder_name, separator, filename = locator.partition("/")
     if separator != "/" or folder_name != "shared" or not filename or "/" in filename:
@@ -392,7 +402,8 @@ def _reconcile_pending_cell(store, project, identity, locator, recorded):
     rows = store.db.execute(
         "SELECT i.scope,i.digest,i.state,a.book FROM publication_intents i "
         "LEFT JOIN attempts a ON a.attempt_id=i.attempt_id "
-        "WHERE i.project_id=? AND i.locator=?",
+        # An aborted share published nothing and freed its name for a later one.
+        "WHERE i.project_id=? AND i.locator=? AND i.state<>'ABORTED'",
         (identity, locator),
     ).fetchall()
     complete = None  # (book, digest) to record; None means delete the pending row only.
@@ -400,7 +411,7 @@ def _reconcile_pending_cell(store, project, identity, locator, recorded):
         if recorded is not None or any(state == "CONFIRMED" for _scope, _digest, state, _book in rows):
             return
     else:
-        if path.is_symlink() or path.is_junction() or not path.is_file() or path.stat().st_nlink != 1:
+        if path.is_symlink() or path.is_junction() or not path.is_file():
             return
         data = path.read_bytes()
         digest = hashlib.sha256(data).hexdigest()
@@ -422,6 +433,9 @@ def _reconcile_pending_cell(store, project, identity, locator, recorded):
                 return
         else:
             complete = (book, digest)
+        _drop_staged_link(path)
+        if path.stat().st_nlink != 1:
+            return
     with _registry() as db, db:
         db.execute("BEGIN IMMEDIATE")
         if not db.execute("SELECT 1 FROM pending_cells WHERE project=? AND path=?", (identity, locator)).fetchone():
@@ -473,7 +487,8 @@ def verify_shared(project, name, book, *, kind="cells", store=None):
 
     def intent_rows(db):
         return db.execute(
-            "SELECT state, digest, scope FROM publication_intents WHERE project_id=? AND locator=?",
+            "SELECT state, digest, scope FROM publication_intents "
+            "WHERE project_id=? AND locator=? AND state<>'ABORTED'",
             (identity, f"shared/{path.name}"),
         ).fetchall()
 

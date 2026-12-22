@@ -116,8 +116,8 @@ def project_id(project_folder, *, create=True, missing_message="案件IDがあ�
     if not _valid_project_id(identity):
         candidate = "project-" + secrets.token_hex(16)
         try:
-            with open(direct(marker), "x", encoding="ascii", newline="\n") as out:
-                write_synced(out, candidate + "\n")
+            # Published whole: an interrupted creation must not leave an empty marker, which is refused.
+            write_new(direct(marker), (candidate + "\n").encode("ascii"))
             identity = candidate
         except FileExistsError:
             identity = direct(marker).read_text(encoding="ascii").strip()
