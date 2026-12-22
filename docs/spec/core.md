@@ -61,7 +61,7 @@ unit: core
 | `retry_attempts` | 再試行の試行と元の提案指紋の対応 | v6→v7移行スクリプトでは作らず，次に `Store` で開いたときに欠落分として追加する |
 | `write_attempt_pre_values` | 試行ごとの送信前 `userEnteredValue`（結果不明の照合専用） | 確定時に削除し，未解決行は90日で期限切れにする．期限切れの行は，履歴DBを開いたときと読み取ったときに削除する．v7→v8移行では空で追加する |
 | `write_undo_links` | 元の試行ID，取り消しの試行ID，記録時刻 | 書き込み側で必要時に作成する．復元用のセル値は含まない．〔コード: write/engine.py の _ensure_undo_links・record_undo_link〕 |
-| `write_attempt_undo_snapshots` | 変更前の入力値・数式・メモ，セル位置と適用後の照合用要約（平文） | 試行IDとブックを照合し，適用済みの試行だけを参照できる．1試行5,000セル・1 MiB，全体20 MiBまで．超過時は古い順に削除する．7日で失効し，接続・記録・参照時に削除する．未適用確定，取り消し成功，個別削除でも消去する |
+| `write_attempt_undo_snapshots` | 変更前の入力値・数式・メモ，セル位置と適用後の照合用要約（平文） | 試行IDとブックを照合し，適用済みの試行だけを参照できる．1試行5,000セル・1 MiB，全体20 MiBまで．超過時は古い順に削除する．7日で失効し，接続時と記録時に削除する．参照は読み取りだけで行い，期限切れの行を返さない．未適用確定，取り消し成功，個別削除でも消去する |
 | `attempt_proposals` | 変更の試行と，送った提案ファイルの案件名・`changes/` 内のファイル名（案件の `changes/` にある提案を送ったときだけ．受信プロセス経由でも送信側から受け取る） | 管理画面の再確認と照合はこのファイルだけを読み，提案指紋が一致する場合に使う．記録がない・ファイルが動いた・書き換えられた場合は探索せず人がファイルを選ぶ．履歴DBの版は変えず，`Store` で開いたときに欠落分として追加する |
 | `publication_intents` | 案件識別子，種別，相対位置，ダイジェスト，判断根拠と状態 | 配置予定の記録と配置完了の記録を区別する |
 | `gas_candidate_intents` | 試行，候補識別子，候補ダイジェスト，元にした共有した版 | 配置処理が中断した場合の照合材料 |
@@ -104,7 +104,7 @@ unit: core
 
 〔コード: tests/test_access.py，tests/test_guard.py，tests/test_inventory.py，tests/test_inventory_folder.py，tests/test_inventory_results.py，tests/test_migrate_history.py，tests/test_policy_snapshot.py，tests/test_policy_ui.py，tests/test_sheets_contract.py，tests/test_typed_results.py，tests/test_manage.py〕
 
-BR-029の復元用データは，記録時刻から7日を経過した時点で失効する．期限切れの行を削除できなければ，参照を中止する．合成DBで期限の直前・期限ちょうど・直後，削除失敗，UTF-8での容量上限，呼び出し側のロールバックを検証する．〔コード: core/access.py の undo_snapshot，tests/test_access.py〕
+BR-029の復元用データは，記録時刻から7日を経過した時点で失効する．参照時は失効した行を無視するだけで，削除しない．履歴を表示する画面が，ほかの書き込みの終了を待たずに済む．合成DBで期限の直前・期限ちょうど・直後，UTF-8での容量上限，呼び出し側のロールバックを検証する．〔コード: core/access.py の undo_snapshot，tests/test_access.py〕
 
 ## 5. AI操作の実行前保護
 <!-- section: core-guard -->
