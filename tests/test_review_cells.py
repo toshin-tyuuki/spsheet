@@ -1417,6 +1417,31 @@ class SheetSwitchTest(unittest.TestCase):
         self.app.store.reset.assert_not_called()
         self.app.worker.submit.assert_called_once()
 
+    def test_only_a_confirmed_switch_stops_current_work(self):
+        self.app.cancel_batch_load = mock.Mock()
+        self.app.id_text.get.return_value = "not an id"
+        self.app.on_id_submit()
+        self.app.id_text.get.return_value = SID
+        self.app.on_id_submit()
+        self.app.id_text.get.return_value = "z" * 30
+        self.app.store.count = 1
+        with mock.patch.object(messagebox, "askokcancel", return_value=False):
+            self.app.on_id_submit()
+        self.app.cancel_batch_load.assert_not_called()
+        with mock.patch.object(messagebox, "askokcancel", return_value=True):
+            self.app.on_id_submit()
+        self.app.cancel_batch_load.assert_called_once()
+
+    def test_a_failed_view_read_leaves_an_unrelated_addition_running(self):
+        box = CellRange("名簿", 1, 1, 20, 10)
+        self.app.grid = mock.Mock()
+        self.app.grid.visible_range.return_value = box
+        self.app.store = SelectionStore()
+        self.app.store.reset(SID, ["名簿"])
+        self.app._selection_job = job = {"timer": None}
+        self.app._box_loaded(SID, box, None, TimeoutError())
+        self.assertIs(self.app._selection_job, job)
+
     def test_failed_switch_restores_loaded_id(self):
         self.app.on_id_submit()
         self.app.worker.submit.call_args.args[1](None, RuntimeError())

@@ -160,7 +160,8 @@ def render_sheet(sheet: dict, page: dict | None = None, searched: bool = False) 
             title = title[:-1] + f"，表示 {first}–{last}/{page['total']}）"
         lines += ["", title]
         for item in formulas:
-            times = f" ×{item['count']}" if item.get("count", 1) > 1 else ""
+            count = item.get("count")
+            times = f" ×{count}" if isinstance(count, int) and count > 1 else ""
             lines.append(f"{_ranges(item.get('ranges'))}{times}  {_one_line(item.get('formula'))}")
     if sheet.get("dependencies"):
         lines += ["", "## 参照先"]
@@ -178,7 +179,7 @@ def render_sheet(sheet: dict, page: dict | None = None, searched: bool = False) 
     if sheet.get("formula_analysis_issues"):
         lines += ["", "## 解析・参照の確認が必要な式"]
         lines += [
-            f"{item.get('cell')}  {item.get('resolution', 'Unresolved')}  {', '.join(item.get('warnings', []))}"
+            f"{item.get('cell')}  {item.get('resolution', 'Unresolved')}  {', '.join(map(str, _items(item.get('warnings'))))}"
             for item in sheet["formula_analysis_issues"]
             if isinstance(item, dict)
         ]
@@ -410,10 +411,15 @@ def _page_sheet(
     return selected, page
 
 
+def _items(value) -> list:
+    """A list as is; a malformed single value is still shown, as one item."""
+    return value if isinstance(value, list) else [] if value is None else [value]
+
+
 def _rule(item: dict) -> str:
     parts = [str(item.get("type", "-"))]
     if "values" in item:
-        parts.append(" | ".join(compact.flat(value) for value in item["values"]))
+        parts.append(" | ".join(compact.flat(value) for value in _items(item["values"])))
     for key in ("strict", "dropdown", "format", "gradient", "extra", "input_message"):
         if key in item:
             parts.append(f"{key}={compact.flat(item[key])}")

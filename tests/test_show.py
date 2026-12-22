@@ -62,6 +62,15 @@ class ShowCommandTest(unittest.TestCase):
         document["spreadsheets"][0]["sheets"][0]["charts"][0]["unexpected"] = "unknown"
         self.assertEqual(run_show(document)[0], 1)
 
+    def test_malformed_items_are_still_displayed(self):
+        sheet = {
+            "name": "S",
+            "formulas": [{"formula": "=A1", "count": "多数", "ranges": ["B1"]}],
+            "formula_analysis_issues": [{"cell": "B1", "warnings": None}],
+            "data_validations": [{"type": "LIST", "values": 3, "ranges": ["C1"]}],
+        }
+        self.assertIn("=A1", show.render_sheet(sheet))
+
     def test_unlisted_text_inside_charts_and_banding_is_refused(self):
         for section, item in (
             ("charts", {"chart_id": 1, "series_axis_titles": [{"text": "合成の秘密"}]}),

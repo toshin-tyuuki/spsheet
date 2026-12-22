@@ -2251,10 +2251,19 @@ class CellReview:
         job = self._selection_job
         if job is None or self._screen_closing:
             return
-        if job["index"] >= len(job["chunks"]):
+        # Many small ranges make many chunks: loop, and give the window a turn every 5,000 cells or 500 chunks.
+        chunks, cells = job["chunks"], 0
+        last = min(len(chunks), job["index"] + 500)
+        while job["index"] < last and (not cells or cells + chunks[job["index"]].size <= 5000):
+            cells += chunks[job["index"]].size
+            self._add_selection_chunk(job, chunks[job["index"]])
+        if job["index"] >= len(chunks):
             self._apply_regex_masks(job)
             return
-        area = job["chunks"][job["index"]]
+        self.status.set(f"{job['label']} を追加中…（{job['processed']:,}/{job['total']:,} セル）")
+        job["timer"] = self.root.after(1, self._add_next_selection_chunk)
+
+    def _add_selection_chunk(self, job, area) -> None:
         self.store.include_loaded_blanks(area)
         keys = set(self.store.selectable_keys_in(area))
         job["added"] += self.store.set_selected(keys, True)
@@ -2289,14 +2298,6 @@ class CellReview:
         job["masked"] += sum(self.store.is_masked(key) for key in keys)
         job["index"] += 1
         job["processed"] += area.size
-        self.status.set(f"{job['label']} を追加中…（{job['processed']:,}/{job['total']:,} セル）")
-        if job["index"] >= len(job["chunks"]):
-            self._apply_regex_masks(job)
-        else:
-            if job["total"] <= 5000:
-                self._add_next_selection_chunk()
-            else:
-                job["timer"] = self.root.after(1, self._add_next_selection_chunk)
 
     def _apply_regex_masks(self, job) -> None:
         from .regex_search import match_indices
@@ -2480,6 +2481,12 @@ class CellReview:
         self.request_id += 1
         return self.request_id
 
+    def _drop_pending_list(self) -> int:
+        """Ignore the answer to an earlier list request, and return the new request's token."""
+        self.retry_id = None
+        self.set_retry(bool(self.failed_box))
+        return self._next_request()
+
     def _busy(self, message: str) -> None:
         self.status.set(message)
         self.root.configure(cursor="watch")
@@ -2495,11 +2502,6 @@ class CellReview:
         if self.submit_timer is not None:
             ui.cancel_after(self.root, self.submit_timer)
             self.submit_timer = None
-        token = self._next_request()
-        self.retry_id = None
-        self.cancel_batch_load(quiet=True)
-        self._prefetch_queue = []
-        self.set_retry(bool(self.failed_box))
         text = self.id_text.get()
         spreadsheet_id = extract_spreadsheet_id(text)
         if self.share and self.suggestion.spreadsheet_id and spreadsheet_id != self.suggestion.spreadsheet_id:
@@ -2509,6 +2511,7 @@ class CellReview:
             self._idle("IDまたはURLの形式が正しくありません．URLは /spreadsheets/d/ を含むものを指定してください．")
             return
         if spreadsheet_id == self.store.spreadsheet_id and self.sheets:
+            self._drop_pending_list()
             self.id_text.set(spreadsheet_id)
             self.show_source()
             self._idle("読み込み済みのスプレッドシートを表示しています．")
@@ -2523,6 +2526,10 @@ class CellReview:
             self.show_source()
             self._idle("切り替えを取り消しました．")
             return
+        # Only a confirmed switch stops the work on the current spreadsheet.
+        token = self._drop_pending_list()
+        self.cancel_batch_load(quiet=True)
+        self._prefetch_queue = []
         self.id_text.set(spreadsheet_id)
         self._busy("シート一覧を読み込み中…")
         self.worker.submit(
@@ -2923,7 +2930,8 @@ class CellReview:
             self.failed_box = box
             cancelled = self._batch_job is not None
             self.grid.refresh()
-            self.cancel_batch_load(quiet=True)
+            if cancelled:
+                self.cancel_batch_load(quiet=True)
             self.set_retry(True)
             self.refresh_detail()
             hint = " 操作を中止しました．再試行後，もう一度操作してください．" if cancelled else ""
@@ -2937,6 +2945,8 @@ class CellReview:
                 or window.last_col < box.first_col
             ):
                 self._fetch_view()
+            elif self._search_pending():
+                self._advance_search()  # a search waiting for this read has its own batches to read
             return
         dropped = self.store.update(box, candidates)
         self.store.mark_loaded(box)

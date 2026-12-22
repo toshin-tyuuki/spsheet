@@ -352,6 +352,8 @@ def collect(document, *, unknown_only: bool = False) -> Report:
         _add_text(report, "title", spreadsheet, "title")
         if "default_format" in spreadsheet:
             _add_setting_text(report, "format", {"format": spreadsheet["default_format"]}, "既定書式")
+        if "theme" in spreadsheet:
+            _add_setting_text(report, "format", {"format": spreadsheet["theme"]}, "テーマ")
         for named in _list(report, spreadsheet, "named_ranges"):
             if isinstance(named, dict):
                 for key in named.keys() - KNOWN_NAMED_RANGE_KEYS:

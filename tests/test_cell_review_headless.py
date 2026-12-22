@@ -139,6 +139,32 @@ class ChunkMaskSnapshotTest(unittest.TestCase):
         self.assertEqual(store.masked_count, area.size)
         self.assertIsNone(app._selection_job)
 
+    def test_many_separate_rows_are_added_without_recursion(self):
+        store = SelectionStore()
+        store.reset(SID, ["S"], epoch="e1", sheet_ids={"S": 0})
+        areas = [CellRange("S", row, 1, row, 1) for row in range(1, 4001, 2)]
+        store.mark_loaded(CellRange("S", 1, 1, 4000, 1))
+        waiting = []
+        app = object.__new__(CellReview)
+        app.store = store
+        app._undo_stack, app._redo_stack = [], []
+        app._selection_job = None
+        app.status = SimpleNamespace(set=mock.Mock())
+        app.target_label = "保存対象"
+        app._show_cancel_load = mock.Mock()
+        app.refresh_selection = mock.Mock()
+        app.cancel_load_button = None
+        app.root = SimpleNamespace(after=lambda _delay, callback: waiting.append(callback))
+        app._screen_closing = False
+        app._load_ranges_then = lambda areas, on_complete, **kwargs: on_complete()
+
+        app._add_ranges(areas)
+        self.assertEqual(len(waiting), 1)  # the window gets a turn in between
+        while waiting:
+            waiting.pop()()
+        self.assertIsNone(app._selection_job)
+        self.assertEqual(store.count, len(areas))
+
     def test_between_chunk_value_change_uses_explicit_coordinates_and_apply_groups_check(self):
         class DeferredRoot:
             def __init__(self):
