@@ -28,6 +28,7 @@ import sqlite3
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from dataclasses import dataclass, replace
+from itertools import accumulate
 from operator import itemgetter
 
 from spsheet_core import access, outcome, projects, receiver
@@ -40,6 +41,7 @@ from .plan import label
 EDITABLE = (".gs", ".js")
 ADDABLE = (".gs", ".js", ".html")
 MAX_EDITS = 200
+MAX_DIFF_AREA = 25_000_000  # token pairs compared at once; past this, lines are aligned first
 STANDALONE = share.STANDALONE
 MARKER = re.compile(r"〈[^〉\n]{0,80}〉|<spreadsheet-[0-9a-f]{6,}>|(?:シート|名前付き範囲)_[0-9a-f]{12,}")
 TOKENS = re.compile(MARKER.pattern + r"|\w+|\s+|[^\w\s]")
@@ -75,9 +77,17 @@ def _reproduction_books(manifest, recorded):
 
 
 def _candidate_digest(files):
-    """Hash the same ordered path/body framing for the reviewed and the placed tree."""
+    """Hash the same ordered path/body framing for the reviewed and the placed tree.
+
+    Folder names are case-folded for both order and content: a case-insensitive file system keeps
+    one spelling of a folder that two candidate paths share.
+    """
     digest = hashlib.sha256()
+    framed = []
     for name, body in files:
+        folder, slash, leaf = name.rpartition("/")
+        framed.append((folder.casefold() + slash + leaf, body))
+    for name, body in sorted(framed):
         encoded = name.encode("utf-8")
         digest.update(len(encoded).to_bytes(4, "big"))
         digest.update(encoded)
@@ -87,8 +97,49 @@ def _candidate_digest(files):
 
 
 def _candidate_tree_digest(folder):
-    files = sorted((path.relative_to(folder).as_posix(), path) for path in folder.rglob("*") if path.is_file())
-    return _candidate_digest((name, path.read_bytes()) for name, path in files)
+    return _candidate_digest(
+        (path.relative_to(folder).as_posix(), path.read_bytes()) for path in folder.rglob("*") if path.is_file()
+    )
+
+
+def _changes(before, after, *, by_line=True):
+    """Yield (i1, i2, j1, j2) for each region where the token lists differ.
+
+    The shared start and end are skipped. SequenceMatcher is quadratic on repeated tokens, so a
+    large remainder is aligned line by line first and only the changed lines token by token.
+    """
+    head, tail, limit = 0, 0, min(len(before), len(after))
+    while head < limit and before[head] == after[head]:
+        head += 1
+    while tail < limit - head and before[-1 - tail] == after[-1 - tail]:
+        tail += 1
+    old, new = before[head : len(before) - tail], after[head : len(after) - tail]
+    split = by_line and len(old) * len(new) > MAX_DIFF_AREA
+    if split:
+        old, new = _lines(old), _lines(new)
+        at_old, at_new = (list(accumulate(map(len, rows), initial=head)) for rows in (old, new))
+    else:
+        at_old, at_new = range(head, len(before) + 1), range(head, len(after) + 1)
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+        if tag == "equal":
+            continue
+        a, b, c, d = at_old[i1], at_old[i2], at_new[j1], at_new[j2]
+        if split:
+            for k1, k2, l1, l2 in _changes(before[a:b], after[c:d], by_line=False):
+                yield a + k1, a + k2, c + l1, c + l2
+        else:
+            yield a, b, c, d
+
+
+def _lines(tokens):
+    """Tokens grouped into hashable lines."""
+    rows, row = [], []
+    for token in tokens:
+        row.append(token)
+        if "\n" in token:
+            rows.append(tuple(row))
+            row = []
+    return [*rows, tuple(row)] if row else rows
 
 
 @dataclass
@@ -490,10 +541,7 @@ class Change:
         for token in before:
             offsets.append(offsets[-1] + len(token))
         edit = Edit(number, name, False, [], [])
-        matcher = difflib.SequenceMatcher(None, before, after, autojunk=False)
-        for tag, i1, i2, j1, j2 in matcher.get_opcodes():
-            if tag == "equal":
-                continue
+        for i1, i2, j1, j2 in _changes(before, after):
             first, last = script.position(offsets[i1]), script.position(offsets[i2])
             check(
                 first is not None and last is not None,
@@ -651,7 +699,7 @@ class Change:
         }
         manifest_bytes = (json.dumps(manifest, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode("utf-8")
         data["manifest.json"] = manifest_bytes
-        return data, _candidate_digest(sorted(data.items()))
+        return data, _candidate_digest(data.items())
 
     def export_candidate(self, changed, candidate_id, expected_digest, *, on_placed, artifact=None):
         """Write an immutable private candidate without modifying the source or published copy.
@@ -774,6 +822,9 @@ def review(change, on_export, on_failure=None):
         # Display the executor-only outcome until acknowledged. A terminal
         # review (including a failed one) must not offer a second export.
         body.destroy()
+        # Nothing typed from here on would reach the AI.
+        feedback.set_visible(False)
+        feedback.toggle.configure(state="disabled")
         apply_button.destroy()
         reject_button.destroy()
         status.set(message)

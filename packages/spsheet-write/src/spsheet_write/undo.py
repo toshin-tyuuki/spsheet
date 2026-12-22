@@ -24,12 +24,14 @@ from spsheet_core import cell, column_number
 from spsheet_core.access import UNDO_MAX_BYTES, UNDO_MAX_CELLS, UNDO_VALUE_KEYS, undo_cells, undo_value_ok
 
 from .changes import ChangePlan, ReviewError, canonical, entered
+from .plan import MAX_SAFE_INTEGER
 
 __all__ = [
     "ExcludedCell",
     "UndoBuild",
     "ParsedUndo",
     "build_undo_payload",
+    "undo_notice",
     "parse_undo_payload",
     "build_undo_plan",
     "check_undo_conflicts",
@@ -38,6 +40,20 @@ __all__ = [
 
 _RANGE = re.compile(r"([A-Z]{1,3})([1-9][0-9]*)(?::([A-Z]{1,3})([1-9][0-9]*))?")
 _MAX_PLAN_CHANGES = 500
+_UNAVAILABLE = "適用後に「変更を取り消す」を使えません．"
+# Notice shown before approval for each UndoBuild.reason. "" marks trials that undo never covers;
+# a reason missing here still gets the general notice.
+_NOTICES = {
+    "unsupported_trial": "",
+    "empty": "",
+    "too_many_cells": f"対象が{UNDO_MAX_CELLS:,}セルを超えるため，{_UNAVAILABLE}",
+    "too_large": f"取り消し用の記録が{UNDO_MAX_BYTES // 1024**2} MiBを超えるため，{_UNAVAILABLE}",
+}
+
+
+def undo_notice(reason):
+    """What to tell the person about a build reason; "" when nothing needs saying."""
+    return "" if reason is None else _NOTICES.get(reason, f"元に戻せないセルを含むため，{_UNAVAILABLE}")
 
 
 @dataclass(frozen=True)
@@ -70,7 +86,7 @@ def _normalized(value):
     """Copy with integral floats as ints and empty strings as blank, so equal states digest alike."""
     result = dict(value)
     number = result.get("numberValue")
-    if type(number) is float and number.is_integer() and abs(number) <= 2**53 - 1:
+    if type(number) is float and number.is_integer() and abs(number) <= MAX_SAFE_INTEGER:
         result["numberValue"] = int(number)
     if result.get("stringValue") == "":
         del result["stringValue"]
@@ -136,10 +152,13 @@ def _build(plan, reviewed, excluded):
     previous = _previous_of(reviewed)
     if not isinstance(tabs, dict) or not isinstance(changes, list) or not changes or previous is None:
         return UndoBuild(None, None, 0, tuple(excluded), "invalid_input")
+    # Decided before the size limits, so a trial undo never covers is not reported as too large.
+    if not all(
+        isinstance(item, dict) and item.get("sheet") in tabs and item.get("op") in ("write", "note") for item in changes
+    ):
+        return UndoBuild(None, None, 0, tuple(excluded), "unsupported_trial")
     targets = {}
     for item in changes:
-        if not isinstance(item, dict) or item.get("sheet") not in tabs:
-            return UndoBuild(None, None, 0, tuple(excluded), "unsupported_trial")
         gid = tabs[item["sheet"]]
         bounds = rect_bounds(item.get("range"))
         if type(gid) is not int or gid < 0 or bounds is None:
@@ -163,7 +182,7 @@ def _build(plan, reviewed, excluded):
                     if "value" in cell:
                         return UndoBuild(None, None, 0, tuple(excluded), "unsupported_trial")
                     cell["value"] = entered(value)
-        elif op == "note":
+        else:
             text = item.get("text")
             if text is not None and not (
                 isinstance(text, str) and len(text) <= 50000 and all(c.isprintable() or c in "\n\t" for c in text)
@@ -182,8 +201,6 @@ def _build(plan, reviewed, excluded):
                     if "note" in cell:
                         return UndoBuild(None, None, 0, tuple(excluded), "unsupported_trial")
                     cell["note"] = text or ""
-        else:
-            return UndoBuild(None, None, 0, tuple(excluded), "unsupported_trial")
     cells, applied = [], []
     for gid, row, col in sorted(targets):
         target = targets[(gid, row, col)]

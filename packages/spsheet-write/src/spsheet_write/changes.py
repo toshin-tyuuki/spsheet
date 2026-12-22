@@ -15,7 +15,16 @@ from spsheet_core import ID, MAX_COLUMN, cell, column, column_number, json_bytes
 from spsheet_core.google import is_splittable_grid_error, metadata_sheets
 
 from . import formatting
-from .plan import FUNCTIONS, LOCAL_TAB_CELLS, Pivot, ReviewError, check, integer, label
+from .plan import (
+    FUNCTIONS,
+    LOCAL_TAB_CELLS,
+    MAX_SAFE_INTEGER,
+    Pivot,
+    ReviewError,
+    check,
+    integer,
+    label,
+)
 
 
 class SendRejected(Exception):
@@ -63,13 +72,18 @@ def area(gid, text, size):
     return dict(sheetId=gid, startRowIndex=y, endRowIndex=bottom, startColumnIndex=x, endColumnIndex=right)
 
 
+def blank(value):
+    """Whether a value leaves a cell empty: null or "" in a proposal, or the userEnteredValue of either."""
+    return value in (None, "", {}, {"stringValue": ""})
+
+
 def entered(value):
     if value is None:
         return {}
     if type(value) is bool:
         return {"boolValue": value}
     if type(value) in (int, float):
-        check(abs(value) <= 2**53 - 1 and math.isfinite(value))
+        check(abs(value) <= MAX_SAFE_INTEGER and math.isfinite(value))
         return {"numberValue": value}
     if isinstance(value, str):
         check(len(value) <= 50000)
@@ -665,7 +679,7 @@ class _CompileState:
             batch.observations.append((0, name, grid, guard))
         self.touched, self.structural, self.written = set(), set(), set()
         self.chart_positions, self.text_runs, self.text_formatted = {}, set(), set()
-        self.chart_updates, self.chart_deletes, self.chart_position_fields = set(), set(), {}
+        self.claims = {}  # (kind, id) -> parts changed by this plan; None once deleted
         self.book_properties = set()
         self.plan_merges, self.noted = {}, set()  # gid -> [(grid, mode)]; noted cells
         self.pivot_outputs, self.pivot_cells = {}, set()  # gid -> anchors written; every pivot anchor touched
@@ -685,6 +699,12 @@ class _CompileState:
         self.tab_order = tab_order
         self.copies = set()
         self.book_cells = _book_cell_total(live) if meta else None
+
+    def claim(self, kind, object_id, parts, message):
+        """Refuse a second change to the same part of an existing object; parts=None deletes the whole object."""
+        held = self.claims.get((kind, object_id), set())
+        check(held is not None and not (held if parts is None else held & parts), message)
+        self.claims[kind, object_id] = None if parts is None else held | parts
 
     def track_cells(self, delta):
         if self.book_cells is None:
@@ -1362,7 +1382,7 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
                 v = entered(value)
                 batch.formulas |= "formulaValue" in v
                 cells.append({"userEnteredValue": v} if v else {})
-                if value is None and meta is None and name in tabs:
+                if blank(value) and meta is None and name in tabs:
                     batch.deletions.append(f"{show(name)} {cell(r + 1, c + 1)} の値を消去")
             data.append({"values": cells})
         batch.writes.append((index, name, grid, data, item["range"]))
@@ -1529,21 +1549,12 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
     if op in ("chartUpdate", "chartDelete"):
         chart_id = item["id"]
         check(integer(chart_id, 0, 2**31 - 1), "グラフのIDを確認してください．")
-        chart_key = (gid, chart_id)
-        if op == "chartDelete":
-            check(
-                chart_key not in state.chart_deletes
-                and chart_key not in state.chart_updates
-                and chart_key not in state.chart_position_fields,
-                "同じグラフの変更と削除を同じ変更案に併用できません．変更案を分けてください．",
-            )
-            state.chart_deletes.add(chart_key)
-        else:
-            check(
-                chart_key not in state.chart_updates and chart_key not in state.chart_deletes,
-                "同じグラフの更新を同じ変更案で複数回指定できません．変更案を分けてください．",
-            )
-            state.chart_updates.add(chart_key)
+        state.claim(
+            "chart",
+            chart_id,
+            None if op == "chartDelete" else {"spec"},
+            "同じグラフの更新の重複や，削除と他の変更の併用はできません．変更案を分けてください．",
+        )
         number, found = (None, None)
         if meta:
             number, found = _find_chart(meta, gid, chart_id)
@@ -1605,22 +1616,17 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
     if op == "chartPosition":
         chart_id = item["id"]
         check(integer(chart_id, 0, 2**31 - 1), "グラフのIDを確認してください．")
-        position_key = (gid, chart_id)
-        check(
-            position_key not in state.chart_deletes,
-            "同じグラフの削除と位置の変更を同じ変更案に併用できません．変更案を分けてください．",
-        )
         specified_fields = [
             api_name
             for item_key, api_name in (("anchor", "anchorCell"), ("width", "widthPixels"), ("height", "heightPixels"))
             if item_key in item
         ]
-        seen_fields = state.chart_position_fields.setdefault(position_key, set())
-        check(
-            not (set(specified_fields) & seen_fields),
-            "同じグラフの同じ位置項目を同じ変更案で複数回指定できません．変更案を分けてください．",
+        state.claim(
+            "chart",
+            chart_id,
+            set(specified_fields),
+            "同じグラフの削除と位置の変更の併用や，同じ位置項目の重複指定はできません．変更案を分けてください．",
         )
-        seen_fields.update(specified_fields)
         specified_overlay = {}
         number, found = (None, None)
         if meta:
@@ -1801,6 +1807,12 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
         check(name in tabs, "既存の交互の背景色だけを更新・削除できます．")
         banding_id = item["id"]
         check(integer(banding_id, 0, 2**31 - 1), "交互の背景色のIDを確認してください．")
+        state.claim(
+            "banding",
+            banding_id,
+            None if op == "bandingDelete" else {"spec"},
+            "同じ交互の背景色の更新や削除を重ねて指定できません．変更案を分けてください．",
+        )
         found = _find_banding(meta, gid, banding_id) if meta else None
         check(not meta or found is not None, "対象の交互の背景色がありません．", "target_changed")
         if op == "bandingDelete":
@@ -2107,6 +2119,14 @@ def compile_changes(plan, meta=None, *, allocations=None, titles=None):
             len(names) == len(named_changes) and len(set(ids)) == len(ids),
             "同じ名前付き範囲を複数回変更する案は分けてください．",
         )
+        # Each name appears once in a plan, so an addition can only collide with the book as it is now.
+        existing = {normalized_name(n["name"]) for n in (meta or {}).get("namedRanges", [])}
+        for item in named_changes:
+            check(
+                item["op"] != "name" or normalized_name(item["name"]) not in existing,
+                f"同じ名前の名前付き範囲 {show(item['name'])} があります．範囲を変える場合は redefine を指定してください．",
+                "target_changed",
+            )
         named_changes = [item for item in named_changes if item["op"] != "name"]
     if named_changes and batch.formulas:
         from spsheet_get.formula import bind, roles
@@ -3291,11 +3311,11 @@ def review_rows(plan, batch, previous=None, removed=()):
                     if old:
                         overwritten += 1
                     prefix = display_observation(data) + " → "
-                if new:
+                if name in plan.tabs and blank(new) and (previous is None or not blank(old)):
+                    risk, after = "danger", "消去（空白）"
+                elif new:
                     risk = "warn" if old or "formulaValue" in new else ""
                     after = display(new)
-                elif name in plan.tabs:
-                    risk, after = "danger", "消去（空白）"
                 else:
                     risk, after = "", "空白"
                 notes.append((f"    {cell(y + 1, x + 1)}　{prefix}{after}", risk))
@@ -3305,10 +3325,11 @@ def review_rows(plan, batch, previous=None, removed=()):
         for ref in batch.rich:
             yield ReviewRow("    " + ref, "warn")
     if previous is not None:
-        from .undo import build_undo_payload
+        from .undo import build_undo_payload, undo_notice
 
-        if build_undo_payload(plan, previous).reason in ("excluded", "unrestorable"):
-            yield ReviewRow("元に戻せないセルを含むため，適用後に「変更を取り消す」を使えません．", "warn")
+        notice = undo_notice(build_undo_payload(plan, previous).reason)
+        if notice:
+            yield ReviewRow(notice, "warn")
     if any(item["op"] == "spreadsheetProperties" for item in plan.changes):
         yield ReviewRow(
             "スプレッドシート全体の地域・時刻の設定が変わります．ブック全体の日付・数値の解釈に影響します．", "warn"
@@ -4163,15 +4184,16 @@ def changed_runs(update, previous, name, batch):
                 "計算結果・ピボット・データソース表のセルです．生成元を確認してください．",
                 "manual_review_required",
             )
-            changed = old.get("userEnteredValue", {}) != value
+            old_value = old.get("userEnteredValue", {})
+            changed = old_value != value
             if changed:
                 if not run:
                     start = x
                 run.append(entry)
-                batch.overwrites += bool(old.get("userEnteredValue"))
+                batch.overwrites += bool(old_value)
                 if old.get("textFormatRuns") or old.get("chipRuns"):
                     batch.rich.append(f"{show(name)}!{cell(y + 1, x + 1)}")
-                if not value:
+                if blank(value) and not blank(old_value):
                     batch.deletions.append(f"{show(name)}!{cell(y + 1, x + 1)} の値を消去")
                 if "formulaValue" in value:
                     batch.formulas = True
@@ -4273,7 +4295,7 @@ def destructive(item, existing_tabs=None):
         or (
             item["op"] == "write"
             and (existing_tabs is None or item["sheet"] in existing_tabs)
-            and any(v is None or v == "" for row in item["values"] for v in row)
+            and any(blank(v) for row in item["values"] for v in row)
         )
         or (item["op"] == "note" and not item.get("text") and (existing_tabs is None or item["sheet"] in existing_tabs))
         or (

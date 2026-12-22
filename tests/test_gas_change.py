@@ -5,6 +5,7 @@ import os
 import stat
 import subprocess
 import tempfile
+import time
 import unittest
 from dataclasses import asdict
 from pathlib import Path
@@ -1476,6 +1477,30 @@ class GasChangeTest(OfflineProject):
         self.assertFalse(share.is_standalone("独立型スクリプト-../x"))
         self.assertNotEqual(read.main(["request", "gas", "--project", self.project.name, "--standalone", "../x"]), 0)
 
+    def test_candidate_digest_matches_a_tree_that_kept_another_folder_spelling(self):
+        reviewed = {"Sub/A.gs": b"a", "sub/B.gs": b"b", "sub/a.gs": b"c"}
+        placed = {"Sub/A.gs": b"a", "Sub/B.gs": b"b", "Sub/a.gs": b"c"}
+        digest = gas._candidate_digest(reviewed.items())
+        self.assertEqual(gas._candidate_digest(placed.items()), digest)
+        for changed in ({"Sub/b.gs": b"b"}, {"Other/B.gs": b"b"}):
+            other = {name: body for name, body in placed.items() if name != "Sub/B.gs"} | changed
+            self.assertNotEqual(gas._candidate_digest(other.items()), digest)
+
+    def test_a_large_edit_of_repeated_words_is_compared_quickly_and_completely(self):
+        line = ["x", " ", "=", " ", "x", ";", "\n"]
+        before = line * 6000
+        # Changes at both ends leave nothing to skip between them.
+        after = ["first", *before[1:21000], "middle", *before[21000:-2], "last", "\n"]
+        started = time.perf_counter()
+        regions = list(gas._changes(before, after))
+        self.assertLess(time.perf_counter() - started, 5)
+        rebuilt, position = [], 0
+        for i1, i2, j1, j2 in regions:
+            rebuilt += before[position:i1] + after[j1:j2]
+            position = i2
+        self.assertEqual(rebuilt + before[position:], after)
+        self.assertLess(sum(i2 - i1 for i1, i2, _, _ in regions), 20)
+
     def test_gas_change_unsaved_items(self):
         self.assertEqual(gas.gas_change_unsaved_items({1, 2}, {1, 2}), ())
         self.assertEqual(gas.gas_change_unsaved_items({1, 2}, {1}), ("選択の変更",))
@@ -1527,11 +1552,8 @@ class GasChangeTest(OfflineProject):
                         pump(root, 4)
                         capture_tk_window(root, "gas-review.png")
                     # Uncheck edit 2 and enter an AI message.
-                    checkbox = next(
-                        w
-                        for w in widgets(root)
-                        if isinstance(w, ttk.Checkbutton) and str(w.cget("text")).startswith("変更 2　")
-                    )
+                    # One box per edit, in proposal order.
+                    checkbox = [w for w in widgets(root) if isinstance(w, ttk.Checkbutton)][1]
                     var_name = str(checkbox.cget("variable"))
                     checkbox.invoke()
                     self.assertFalse(bool(root.tk.getboolean(root.getvar(var_name))))
@@ -1577,6 +1599,9 @@ class GasChangeTest(OfflineProject):
                     find_named(root, "execute").invoke()
                     pump(root, 3)
                     self.assertEqual(len(exported), 1)
+                    # A message typed after the export could never reach the AI.
+                    self.assertFalse(msg_entry.winfo_ismapped())
+                    self.assertTrue(msg_toggle.instate(["disabled"]))
                     with patch("tkinter.messagebox.askokcancel") as ask:
                         shell_self._request_escape()
                     ask.assert_not_called()

@@ -1,8 +1,10 @@
 """Formatting, borders, data validation, and conditional format rule compilation."""
 
 import re
+import unicodedata
+from datetime import date
 
-from .plan import check, integer, label
+from .plan import MAX_SAFE_INTEGER, check, integer, label
 
 THEME_COLORS = frozenset(
     (
@@ -119,8 +121,64 @@ def _number_text(value):
         number = float(value[:-1] if value.endswith("%") else value)
     except ValueError:
         number = float("nan")
-    check(number == number and abs(number) != float("inf"), "数値の文字列で指定してください．")
+    # NaN and infinity fail the comparison too.
+    check(abs(number) <= MAX_SAFE_INTEGER, "数値の文字列（絶対値が2^53未満）で指定してください．")
     return value
+
+
+_ERAS = {"明治": 1867, "M": 1867, "大正": 1911, "T": 1911, "昭和": 1925, "S": 1925, "平成": 1988, "H": 1988}
+_ERAS |= {"令和": 2018, "R": 2018}
+_MONTHS = "january february march april may june july august september october november december".split()
+_TIME = re.compile(r"(?:\s+|T)\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:\s*[AP]M)?$", re.I)
+_WEEKDAY = re.compile(
+    r"^(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s*|\s*\((?:[月火水木金土日](?:曜日?)?|[a-z]{3,9})\)", re.I
+)
+
+
+def _month(word):
+    return next((i for i, name in enumerate(_MONTHS, 1) if name.startswith(word.lower())), 0)
+
+
+def _date_readings(text):
+    """(year or None, month, day) readings of a typed date; empty when the text is not written as one."""
+    if m := re.fullmatch(r"(明治|大正|昭和|平成|令和|[MTSHR])\s*(元|\d{1,2})[年./-](\d{1,2})[月./-](\d{1,2})日?", text):
+        return [(_ERAS[m[1]] + (1 if m[2] == "元" else int(m[2])), int(m[3]), int(m[4]))]
+    if m := re.fullmatch(r"(?:(\d{4}|\d{2})年\s*)?(\d{1,2})月(?:\s*(\d{1,2})日)?", text):
+        return [(m[1] and int(m[1]), int(m[2]), int(m[3] or 1))] if m[1] or m[3] else []
+    if m := re.fullmatch(r"(\d{1,4})([-/.])(\d{1,2})\2(\d{1,4})", text):
+        a, b, c = int(m[1]), int(m[3]), int(m[4])
+        if len(m[1]) == 4:
+            return [(a, b, c)]
+        # The book's locale decides between month/day/year, day/month/year and a short year first.
+        return [(c, a, b), (c, b, a)] + ([(a, b, c)] if len(m[4]) <= 2 else [])
+    if m := re.fullmatch(r"(\d{1,4})[-/](\d{1,4})", text):
+        a, b = int(m[1]), int(m[2])
+        if len(m[1]) == 4:
+            return [(a, b, 1)]
+        if len(m[2]) == 4:
+            return [(b, a, 1)]
+        return [(None, a, b), (None, b, a)]
+    if m := re.fullmatch(r"([a-z]{3,9})\.?[\s-]*(\d{4})", text, re.I):
+        return [(int(m[2]), _month(m[1]), 1)]
+    if m := re.fullmatch(
+        r"([a-z]{3,9})\.?[\s-]*(\d{1,2})(?:st|nd|rd|th)?(?:(?:,\s*|[\s-]+)(\d{4}|\d{2}))?", text, re.I
+    ):
+        return [(m[3] and int(m[3]), _month(m[1]), int(m[2]))]
+    if m := re.fullmatch(r"(\d{1,2})(?:st|nd|rd|th)?[\s-]*([a-z]{3,9})\.?(?:,?[\s-]*(\d{4}|\d{2}))?", text, re.I):
+        return [(m[3] and int(m[3]), _month(m[2]), int(m[1]))]
+    return []
+
+
+def _date_text(value):
+    text = unicodedata.normalize("NFKC", value).strip()
+    for year, month, day in _date_readings(_WEEKDAY.sub("", _TIME.sub("", text))):
+        try:
+            # Without a year, accept any day that exists in some year.
+            date(2000 if year is None else year + 2000 if year < 100 else year, month, day)
+        except ValueError:
+            continue
+        return value
+    check(False, "実在する日付を YYYY-MM-DD などの形式で指定してください（数式と relativeDate も使えます）．")
 
 
 def _condition_value(kind, value):
@@ -131,8 +189,7 @@ def _condition_value(kind, value):
         )
         return {"relativeDate": value["relativeDate"]}
     if type(value) in (int, float) and kind.startswith("NUMBER_"):
-        check(value == value and abs(value) != float("inf"), "数値の条件値を指定してください．")
-        return {"userEnteredValue": str(value)}
+        return {"userEnteredValue": _number_text(str(value))}
     check(isinstance(value, str) and label(value, 50000), "条件値を確認してください．")
     if kind in ("CUSTOM_FORMULA", "ONE_OF_RANGE"):
         return {"userEnteredValue": _formula(value)}
@@ -140,6 +197,8 @@ def _condition_value(kind, value):
         check(not value.startswith("="), "選択肢に = で始まる文字列は指定できません．")
     elif kind.startswith("NUMBER_"):
         _number_text(value)
+    elif kind.startswith("DATE_") and not value.startswith("="):
+        _date_text(value)
     return {"userEnteredValue": value}
 
 
@@ -184,7 +243,6 @@ def _gradient_point(point):
         check("value" in point, "グラデーションの数値点には value を指定してください．")
         value = point["value"]
         if type(value) in (int, float):
-            check(value == value and abs(value) != float("inf"))
             value = str(value)
         out["value"] = _number_text(value)
     return out

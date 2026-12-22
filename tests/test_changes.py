@@ -304,6 +304,40 @@ class ChangesTest(unittest.TestCase):
                 rows = changes.review_rows(mixed, compile_changes(mixed))
                 self.assertEqual([r.op_id for r in rows if r.role == "operation" and r.tag == "danger"], [2])
 
+    def test_clearing_an_existing_value_is_a_deletion_for_null_and_empty_string(self):
+        from spsheet_write.changes import omit_unchanged, review_rows
+
+        filled, blank_cell = {"userEnteredValue": {"numberValue": 1}}, {}
+        for value in (None, ""):
+            for before, cleared in ((filled, True), (blank_cell, False)):
+                with self.subTest(value=value, before=before):
+                    proposal = plan(op("write", range="A1", values=[[value]]))
+                    batch = compile_changes(proposal, metadata())
+                    previous = {(0, 0, 0): before}
+                    omit_unchanged(proposal, batch, previous)
+                    self.assertEqual(bool(batch.deletions), cleared)
+                    rows = review_rows(proposal, compile_changes(proposal, metadata()), previous)
+                    details = [row for row in rows if row.role == "detail"]
+                    self.assertEqual(any(row.text.endswith("消去（空白）") for row in details), cleared)
+
+    def test_adding_an_existing_range_name_is_refused(self):
+        meta = metadata()
+        meta["namedRanges"] = [{"namedRangeId": "abc", "range": {"sheetId": 0}, "name": "Total"}]
+        for name in ("Total", "total"):
+            with self.subTest(name=name), self.assertRaises(ReviewError) as stopped:
+                compile_changes(plan(op("name", range="A2:B4", name=name)), meta)
+            self.assertEqual(stopped.exception.reason, "target_changed")
+        compile_changes(plan(op("name", range="A2:B4", name="Other")), meta)
+
+    def test_one_existing_object_is_not_changed_twice(self):
+        delete = op("bandingDelete", id=5)
+        update = op("bandingUpdate", range="A1:B2", id=5, firstBandColor="#ffffff", secondBandColor="#000000")
+        chart = op("chartDelete", id=5)
+        for pair in ((delete, delete), (delete, update), (update, delete), (update, update), (chart, chart)):
+            with self.subTest(pair=pair), self.assertRaises(ReviewError):
+                compile_changes(plan(*pair))
+        compile_changes(plan(delete, chart, dict(delete, id=6)))
+
     def test_new_tab_single_batch(self):
         proposal = plan(
             ADD,

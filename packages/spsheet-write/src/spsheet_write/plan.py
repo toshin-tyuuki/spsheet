@@ -30,6 +30,8 @@ def check(ok, message="変更案の項目または値が不正です．", reason
 
 
 LOCAL_TAB_CELLS = 10_000_000
+# Largest number magnitude a proposal may write or compare against.
+MAX_SAFE_INTEGER = 2**53 - 1
 
 
 def integer(n, low=1, high=LOCAL_TAB_CELLS):

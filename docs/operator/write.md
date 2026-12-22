@@ -120,9 +120,9 @@ uv run --locked --no-sync spsheet-write plan --project 受付管理 --changes dr
 | merge / unmerge | `range` を結合・解除する．結合は `mode` に MERGE_ALL，MERGE_COLUMNS，MERGE_ROWS．結合ごとに左上（行ごとの結合では各行の左端，列ごとの結合では各列の上端）以外の値，メモ，入力規則は失われ，削除・消去として扱われる．削除・消去が禁止されている場合，これらを失う結合は手動で選んでも適用できない．新規タブでは，結合で失われる位置への入力・メモの指定は，操作順にかかわらず同じ案に含められない．既存の結合と重なる結合や，現在の結合と一致しない解除は止まる．既存タブでは単独操作にする．既に結合されている範囲の左上以外のセルへの入力，メモ，部分書式と，結合範囲に重なる並べ替えは受け付けない |
 | dimension | `axis`（ROWS または COLUMNS），`start`，`count` に加え，`size`（幅・高さのピクセル数）か `hidden`（true で非表示，false で再表示）のどちらか一方．両方とも省略すると内容に合わせて自動調整する |
 | note | `range` の各セルのメモを `text` にする．`null` か空文字列で消去する（削除として扱う）．メモは構造JSONに含まれないため，今のメモは人の確認画面だけで示される |
-| bandingAdd / bandingUpdate / bandingDelete | 交互の背景色．追加は `range`，`firstBandColor`，`secondBandColor`（`"#FFFFFF"` などの色）．更新と削除は構造JSONの `banded_ranges` の `banded_range_id` を整数のまま `id` に指定する |
+| bandingAdd / bandingUpdate / bandingDelete | 交互の背景色．追加は `range`，`firstBandColor`，`secondBandColor`（`"#FFFFFF"` などの色）．更新と削除は構造JSONの `banded_ranges` の `banded_range_id` を整数のまま `id` に指定する．同じ背景色への更新や削除は，1つの案で重ねて指定できない |
 | groupAdd / groupDelete / groupUpdate | 行・列のグループ化．`axis`，`start`，`count` で範囲を指定する．解除と更新は既存のグループと範囲が完全に一致する必要がある．更新は `collapsed`（true で折りたたむ）だけを変える．同じ案で追加したグループの解除・更新は別の案に分ける |
-| name / redefine / unname | 名前付き範囲の `name`．追加・変更は `range`，変更・削除は構造JSONの `namedRangeId` を `id` に指定 |
+| name / redefine / unname | 名前付き範囲の `name`．追加・変更は `range`，変更・削除は構造JSONの `namedRangeId` を `id` に指定．既にある名前は追加できないため，範囲を変えるときは redefine を使う |
 
 グラフの種類が確認できない場合は更新できない．同じグラフの仕様変更は1回にまとめる．仕様と位置は一緒に変更できるが，削除とは併用できない．位置と寸法，ファイル全体の地域とタイムゾーンは，同じ項目を重ねて指定しない．
 

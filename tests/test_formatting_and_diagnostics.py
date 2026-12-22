@@ -381,6 +381,59 @@ class FormattingAndRulesTest(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ReviewError):
                 plan(bad)
 
+    def test_date_conditions_accept_typed_dates_and_refuse_impossible_ones(self):
+        from spsheet_write.formatting import condition
+
+        for value in (
+            "2026-12-22",
+            "2026/2/1 13:30",
+            "12/31/2026",
+            "31/12/2026",
+            "26/12/22",
+            "2/29",
+            "2024.02.29",
+            "2026年12月22日（火）",
+            "令和8年12月22日",
+            "December 22, 2026",
+            "Tue, 22 Dec 2026",
+            "22-Dec-26",
+            "12月22日",
+            "=TODAY()",
+        ):
+            with self.subTest(value=value):
+                condition("DATE_EQ", [value])
+        for value in (
+            "2026-02-30",
+            "2025/2/29",
+            "13/13/2026",
+            "来週",
+            "abc",
+            "46000",
+            "1.5",
+            "Foo 3, 2026",
+            "+TODAY()",
+        ):
+            with self.subTest(value=value), self.assertRaises(ReviewError):
+                condition("DATE_EQ", [value])
+
+    def test_number_conditions_share_the_cell_value_limit(self):
+        from spsheet_write.formatting import condition, gradient
+
+        limit = 2**53 - 1
+        for value in (limit, -limit, str(limit), "50%"):
+            with self.subTest(value=value):
+                condition("NUMBER_EQ", [value])
+        for value in (limit + 1, -limit - 1, str(limit + 2), 1e300, "nan", "inf", float("nan")):
+            with self.subTest(value=value), self.assertRaises(ReviewError):
+                condition("NUMBER_EQ", [value])
+        with self.assertRaises(ReviewError):
+            gradient(
+                {
+                    "minpoint": {"type": "NUMBER", "value": limit + 1, "color": "#ffffff"},
+                    "maxpoint": {"type": "MAX", "color": "#000000"},
+                }
+            )
+
     def test_omit_unchanged_keeps_formula_flags_from_condition_values(self):
         cases = (
             (op("validation", range="C2:C5", type="CUSTOM_FORMULA", values=["=C2>0"]), True),

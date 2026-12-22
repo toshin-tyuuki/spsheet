@@ -298,6 +298,25 @@ class BuildUndoPayloadTest(unittest.TestCase):
         self.assertEqual(result.reason, "too_large")
         self.assertNotIn("a" * 64, repr(result))
 
+    def test_every_limit_is_announced_before_approval_and_untracked_trials_are_not(self):
+        over = [["new"] for _ in range(access.UNDO_MAX_CELLS + 1)]
+        big = entered_cell({"stringValue": "a" * (access.UNDO_MAX_BYTES + 1)})
+        column = write("明細", f"A1:A{len(over)}", over)
+        notices = {}
+        for name, changes, previous in (
+            ("cells", [column], {}),
+            ("bytes", [write("明細", "A1", [["new"]])], {(0, 0, 0): big}),
+            ("untracked", [column, {"op": "freeze", "sheet": "明細"}], {}),
+            ("unchanged", [write("明細", "A1", [[None]])], {}),
+        ):
+            fake = SimpleNamespace(spreadsheet_id=SID, tabs=TABS, changes=changes)
+            notices[name] = undo.undo_notice(undo.build_undo_payload(fake, reviewed(previous)).reason)
+        self.assertTrue(notices["cells"] and notices["bytes"])
+        self.assertNotEqual(notices["cells"], notices["bytes"])
+        self.assertEqual((notices["untracked"], notices["unchanged"]), ("", ""))
+        self.assertTrue(undo.undo_notice("a_reason_added_later"))
+        self.assertEqual(undo.undo_notice(None), "")
+
     def test_huge_note_range_is_rejected_before_expanding_it(self):
         # A duck-typed plan: ChangePlan compilation would itself walk the
         # range, so this isolates build_undo_payload's own bound. The range

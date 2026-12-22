@@ -86,7 +86,7 @@
 | 2つ | `NUMBER_BETWEEN`，`NUMBER_NOT_BETWEEN`，`DATE_BETWEEN`，`DATE_NOT_BETWEEN` |
 | 1つ以上 | `ONE_OF_LIST`（`choices` と同じ），`ONE_OF_RANGE`（`=` で始まる参照式1つ．`source` と同じ） |
 
-数値の条件値は数値か数値の文字列で指定する．日付の条件値には `{"relativeDate": "TODAY"}`（`YESTERDAY`，`TOMORROW` も可）も使える．
+数値の条件値は数値か数値の文字列で，絶対値を9,007,199,254,740,991以下にする．日付の条件値は `"2026-12-22"` のような日付の文字列，`=` で始まる数式，`{"relativeDate": "TODAY"}`（`YESTERDAY`，`TOMORROW` も可）のいずれかで指定する．日付として読めない文字列や実在しない日付は受け付けない．`12/22/2026` のような書き方はファイルの地域で読み方が変わるため，`YYYY-MM-DD` を使う．
 
 ```json
 {"op": "validation", "sheet": "受付", "range": "G2:G100", "type": "NUMBER_BETWEEN", "values": [0, 100]}
