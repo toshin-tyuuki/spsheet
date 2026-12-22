@@ -685,6 +685,15 @@ function updateSummary() {
 class AnalysisTest(unittest.TestCase):
     """A typical bound project: a config object, a custom menu, onEdit, formulas and Slack."""
 
+    def test_a_formula_whose_equals_sign_comes_from_elsewhere_is_still_a_formula(self):
+        book = "const s = SpreadsheetApp.openById('" + MASTER + "').getSheets()[0]; const tab = 'SecretTab';"
+        for prefix in ("const p = '=';", "const p = eq(); function eq() { return '='; }", "const p = x ? '=' : '';"):
+            source = f"{prefix} {book} s.getRange('A1').setValue(p + tab + '!A1');"
+            context = gas_redact.Context(Pseudonyms(b"k" * 32), "full", BOUND)
+            (result,) = gas_redact.process({"Main.gs": source}, context)
+            with self.subTest(prefix):
+                self.assertNotIn("SecretTab", result.text)
+
     def test_config_objects_menus_comparisons_and_formulas_keep_their_meaning(self):
         names = Pseudonyms(b"k" * 32)
         structure = limited(

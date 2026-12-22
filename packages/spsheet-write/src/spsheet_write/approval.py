@@ -15,6 +15,7 @@ from .changes import (
     compile_changes,
     omit_unchanged,
     review_rows,
+    tab_key,
 )
 from .plan import proposal_fields
 
@@ -93,11 +94,11 @@ def backup_sources(plan, unchanged=()):
 def _unique_backup_name(prefix, title, used):
     base = (prefix + title)[:100].rstrip()
     name, suffix = base, 1
-    while name.casefold() in used:
+    while tab_key(name) in used:
         suffix += 1
         tail = f"_{suffix}"
         name = base[: 100 - len(tail)].rstrip() + tail
-    used.add(name.casefold())
+    used.add(tab_key(name))
     return name
 
 
@@ -134,15 +135,15 @@ def _prepare_backup(plan, source, reviewed, ticket_allocations, previous_ticket)
         return "", (), None, ()
     stamp = previous_ticket.backup_stamp if previous_ticket else datetime.now().strftime("%Y%m%d_%H%M%S")
     prefix = f"_BACKUP_{stamp}_"
-    used = {title.casefold() for title in reviewed.batch.names.values()}
-    used.update(name.casefold() for name in plan.tabs)
-    used.update(name.casefold() for name in source.tabs)
-    used.update(name.casefold() for name, _ in ticket_allocations)
+    used = {tab_key(title) for title in reviewed.batch.names.values()}
+    used.update(tab_key(name) for name in plan.tabs)
+    used.update(tab_key(name) for name in source.tabs)
+    used.update(tab_key(name) for name, _ in ticket_allocations)
     for item in source.changes:
         if isinstance(item.get("sheet"), str):
-            used.add(item["sheet"].casefold())
+            used.add(tab_key(item["sheet"]))
         if isinstance(item.get("title"), str):
-            used.add(item["title"].casefold())
+            used.add(tab_key(item["title"]))
     copies = [
         dict(
             op="duplicate",
@@ -157,8 +158,8 @@ def _prepare_backup(plan, source, reviewed, ticket_allocations, previous_ticket)
         backup_plan, reviewed.meta, allocations=dict(previous_ticket.backups) if previous_ticket else None
     )
     backups = tuple((r["duplicateSheet"]["newSheetName"], r["duplicateSheet"]["newSheetId"]) for r in batch.requests)
-    if {gid for _, gid in backups} & {gid for _, gid in ticket_allocations} or {n.casefold() for n, _ in backups} & {
-        n.casefold() for n, _ in ticket_allocations
+    if {gid for _, gid in backups} & {gid for _, gid in ticket_allocations} or {tab_key(n) for n, _ in backups} & {
+        tab_key(n) for n, _ in ticket_allocations
     }:
         raise ReviewError("バックアップと新規タブが重複します．", reason="request_invalid")
     combined_allocations = dict(ticket_allocations)

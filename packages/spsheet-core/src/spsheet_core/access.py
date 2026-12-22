@@ -155,6 +155,12 @@ UNDO_RETENTION_SECONDS = 7 * 24 * 60 * 60
 UNDO_MAX_BYTES = 1024 * 1024
 UNDO_MAX_CELLS = 5000
 UNDO_TOTAL_MAX_BYTES = 20 * 1024 * 1024
+
+# Priors of undo attempts whose outcome is not known yet. Only their snapshot can settle those attempts.
+UNRESOLVED_UNDO_PRIORS = (
+    "SELECT l.prior_attempt_id FROM write_undo_links l JOIN attempts u ON u.attempt_id=l.undo_attempt_id "
+    "WHERE u.state IN ('DISPATCHING','UNKNOWN')"
+)
 UNDO_VALUE_KEYS = ("stringValue", "numberValue", "boolValue", "formulaValue")
 
 
@@ -386,6 +392,9 @@ class Store:
             attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id), book TEXT NOT NULL,
             captured INTEGER NOT NULL, payload TEXT NOT NULL, size INTEGER NOT NULL,
             cell_count INTEGER NOT NULL)""",
+        """CREATE TABLE write_undo_links (
+            prior_attempt_id TEXT NOT NULL, undo_attempt_id TEXT PRIMARY KEY,
+            created INTEGER NOT NULL)""",
     )
 
     def _ensure_auxiliary_tables(self):
@@ -500,7 +509,10 @@ class Store:
 
     def _purge_undo_snapshots(self, now):
         # A row captured exactly one retention period ago has expired.
-        self.db.execute("DELETE FROM write_attempt_undo_snapshots WHERE captured<=?", (now - UNDO_RETENTION_SECONDS,))
+        self.db.execute(
+            f"DELETE FROM write_attempt_undo_snapshots WHERE captured<=? AND attempt_id NOT IN ({UNRESOLVED_UNDO_PRIORS})",
+            (now - UNDO_RETENTION_SECONDS,),
+        )
 
     def record_undo_snapshot(self, attempt_id, book, payload, *, captured=None):
         """Store one attempt's pre-change cells for undo; caller-transaction safe.
@@ -547,7 +559,8 @@ class Store:
                 evict = []
                 cursor = self.db.execute(
                     "SELECT attempt_id,size FROM write_attempt_undo_snapshots "
-                    "WHERE attempt_id<>? ORDER BY captured ASC,attempt_id ASC",
+                    f"WHERE attempt_id<>? AND attempt_id NOT IN ({UNRESOLVED_UNDO_PRIORS}) "
+                    "ORDER BY captured ASC,attempt_id ASC",
                     (attempt_id,),
                 )
                 try:
@@ -576,16 +589,11 @@ class Store:
         row = self.db.execute(
             "SELECT s.book,s.payload,s.captured,a.book FROM write_attempt_undo_snapshots s "
             "JOIN attempts a ON a.attempt_id=s.attempt_id "
-            "WHERE s.attempt_id=? AND a.state='APPLIED' AND s.captured>?",
+            "WHERE s.attempt_id=? AND a.state='APPLIED' "
+            f"AND (s.captured>? OR s.attempt_id IN ({UNRESOLVED_UNDO_PRIORS}))",
             (attempt_id, cutoff),
         ).fetchone()
-        if (
-            not row
-            or row[0] != row[3]
-            or type(row[2]) is not int
-            or row[2] <= cutoff
-            or _undo_cell_count(row[1]) is None
-        ):
+        if not row or row[0] != row[3] or type(row[2]) is not int or _undo_cell_count(row[1]) is None:
             return None
         return json.loads(row[1])
 
@@ -593,10 +601,15 @@ class Store:
         """Whether an unexpired record exists, usable for undo or not. Read-only."""
         return bool(
             self.db.execute(
-                "SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=? AND captured>?",
+                "SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=? "
+                f"AND (captured>? OR attempt_id IN ({UNRESOLVED_UNDO_PRIORS}))",
                 (attempt_id, int(time.time()) - UNDO_RETENTION_SECONDS),
             ).fetchone()
         )
+
+    def undo_unresolved(self, attempt_id):
+        """Whether an undo of this attempt was sent and its outcome is not known. Read-only."""
+        return bool(self.db.execute(f"SELECT 1 WHERE ? IN ({UNRESOLVED_UNDO_PRIORS})", (attempt_id,)).fetchone())
 
     def delete_undo_snapshot(self, attempt_id):
         """Drop one undo snapshot (not-applied confirmed, undo done, or manual).

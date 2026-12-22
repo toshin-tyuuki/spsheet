@@ -225,6 +225,25 @@ class FolderTest(OfflineProject):
         self.assertEqual({row[1] for row in store.history()}, {BOOK, "独立型スクリプト"})
         self.assertEqual(list((self.home / "inventory").glob("review-*")), [])
 
+    def test_a_forbidden_book_outside_the_folder_takes_its_script_and_shortcut_with_it(self):
+        class Bound(Drive):
+            def get_json(self, url, params):
+                found = super().get_json(url, params)
+                return found | {"parentId": EXTERNAL} if url.endswith(f"/projects/{STANDALONE}") else found
+
+        self.scan(Bound(), "--script-id", STANDALONE)
+        for number, (action, hidden) in enumerate(
+            (("gas", (STANDALONE,)), ("structure", (STANDALONE, EXTERNAL, "別の場所"))), 1
+        ):
+            with self.subTest(action):
+                self.history().update(EXTERNAL, {action: ("禁止", 0)})
+                self.assertEqual(self.share("y", "n"), 0)
+                folder = max(self.shared(), key=lambda path: path.stat().st_mtime_ns)
+                self.assertEqual(len(self.shared()), number)
+                text = "".join(path.read_text(encoding="utf-8") for path in folder.rglob("*") if path.is_file())
+                self.assertEqual([word for word in hidden if word in text], [])
+                self.assertIn(BOUND, text)
+
     def test_nothing_is_shared_without_a_yes(self):
         self.scan()
         for answers in (("n",), ("",), (), ("y",)):

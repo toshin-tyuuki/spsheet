@@ -11,13 +11,16 @@ from . import formula, gas_redact
 OMITTED = "〈除いた対象のID〉"
 WORD = re.compile(r"[A-Za-z0-9_-]+")
 MARK = re.compile("\ue000([0-9]+)\ue001")
+KEPT = re.compile("\ue000|" + WORD.pattern)  # the first is what a mark starts with
 
 
 class Cleaner:
     """Hide credentials and the omitted IDs. The known IDs stay, although they look random."""
 
     def __init__(self, names, known, omitted=()):
-        self._omitted = re.compile("|".join(map(re.escape, sorted(omitted))) or r"(?!)")
+        self._omitted = re.compile(
+            "|".join(map(re.escape, sorted(filter(None, omitted), key=len, reverse=True))) or r"(?!)"
+        )
         context = gas_redact.Context(names, "full", None, full_books=gas_redact.EveryBook())
         self._redactor = gas_redact.Redactor(gas_redact.Scripts(context), "")
         self._known = frozenset(known)
@@ -34,15 +37,16 @@ class Cleaner:
             kept.append(text)
             return f"\ue000{len(kept) - 1}\ue001"
 
-        marked = WORD.sub(lambda found: mark(found[0]) if found[0] in self._known else found[0], value)
+        marked = KEPT.sub(
+            lambda found: mark(found[0]) if found[0] == "\ue000" or found[0] in self._known else found[0], value
+        )
         if value.startswith("="):
             marked = self._mark_code(marked, mark)
         before = self.counts.total()
         hidden = self._redactor.free_text(marked)
         if self.counts.total() == before:
             return value  # rebuilding a URL may change how it is written
-        # A mark that the value itself contained has no text of its own.
-        return MARK.sub(lambda found: kept[int(found[1])] if int(found[1]) < len(kept) else found[0], hidden)
+        return MARK.sub(lambda found: kept[int(found[1])], hidden)
 
     @staticmethod
     def _mark_code(value, mark):

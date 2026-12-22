@@ -6,7 +6,14 @@ import unittest
 from unittest.mock import Mock
 
 from spsheet_write import cli
-from spsheet_write.changes import ChangePlan, approval_groups, default_choices, merge_loss_indices, selected_plan
+from spsheet_write.changes import (
+    ChangePlan,
+    approval_groups,
+    default_choices,
+    merge_loss_indices,
+    observed_rows,
+    selected_plan,
+)
 from test_changes import ADD, op, plan
 from test_write import SID, metadata
 
@@ -115,7 +122,7 @@ class MergeLossDefaultChoicesTest(unittest.TestCase):
         # MERGE_ROWS keeps one anchor per row and MERGE_COLUMNS one per
         # column: an effective-value-only cell on a kept anchor is not a
         # loss, but the same cell on a discarded position is.
-        effective = {"effectiveValue": {"stringValue": "保持"}}
+        effective = {"effectiveValue": {"stringValue": "保持"}, "pivotTable": {"source": {}}}
         for mode, kept, lost in (("MERGE_ROWS", (1, 0), (0, 1)), ("MERGE_COLUMNS", (0, 1), (1, 0))):
             proposal = plan(op("merge", range="A1:B2", mode=mode))
             for (row, col), expected in ((kept, False), (lost, True)):
@@ -125,7 +132,13 @@ class MergeLossDefaultChoicesTest(unittest.TestCase):
                 data["sheets"][0]["data"][0]["rowData"] = rows
                 http = Mock()
                 http.fetch_sheet_metadata.side_effect = [metadata(), data]
-                self.assertEqual(bool(cli.target(http, proposal).batch.merge_losses), expected)
+                reviewed = cli.target(http, proposal)
+                self.assertEqual(bool(reviewed.batch.merge_losses), expected)
+                self.assertIn("pivotTable", http.fetch_sheet_metadata.call_args.kwargs["params"]["fields"])
+                (shown,) = [
+                    line for _, line in observed_rows(proposal, reviewed.batch, reviewed.previous) if "保持" in line
+                ]
+                self.assertIn("失われます" if expected else "残ります", shown)
 
     def test_merge_loss_on_a_tab_created_by_the_plan_is_ignored(self):
         proposal = plan(op("add", "入力", rows=10, cols=3), op("merge", "入力", range="A1:B1", mode="MERGE_ROWS"))

@@ -201,7 +201,7 @@ class EveryBook:
     """Detailed disclosure of every spreadsheet except the omitted ones."""
 
     def __init__(self, omitted=()):
-        self.omitted = omitted
+        self.omitted = frozenset(omitted)
 
     def allows(self, book):
         return book not in self.omitted

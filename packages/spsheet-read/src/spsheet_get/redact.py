@@ -170,8 +170,13 @@ class Pseudonyms:
 
 
 HIDDEN = "=〈数式を非開示〉"
-# What stands for a value that cannot be put back; a sheet proposal must not write these.
-HIDDEN_MARKS = ("〈秘密〉", "〈除いた対象のID〉", "〈伏せ字〉", HIDDEN)
+# What stands for a hidden name or value in shared files; a sheet proposal must not write these. The marks
+# a person may well type (〈不明〉, 〈コメント〉, シート1, 表1) are left out: they cannot be told apart.
+HIDDEN_MARK = re.compile(
+    r"〈(?:秘密|除いた対象のID|伏せ字|数式を非開示|パス|クエリ|仮名\d+|[A-Z2-7]{20}"
+    r"|未解決(?:シート|名前付き範囲)_[^〉]*|(?:文字列|テキスト|正規表現|ファイルID|スクリプトID)_[^〉]*)〉"
+    r"|<spreadsheet-(?:\d+|[0-9a-f]{6,})>|(?:シート|名前付き範囲)_[0-9a-f]{12,}|(?<!\w)(?:sheet|range)_ref(?!\w)"
+)
 _PUNCTUATION = re.compile(r"[\s=():,;\\{}\[\].&^%]*")
 _PREFIX = {"table": "表", "column": "項目", "attribute": "属性", "function": "関数", "name": "識別子"}
 

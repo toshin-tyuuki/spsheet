@@ -38,14 +38,17 @@ def _omitted(store, data):
     books = {entry["id"] for entry in data["spreadsheets"]}
     for edge in data["relations"]:
         books |= {edge[f"{end}Id"] for end in ("from", "to") if edge[f"{end}Kind"] == "spreadsheet"}
-    books.discard(None)
-    banned = {book for book in books if _banned(store, book, "structure")}
     parents = {entry["id"]: None for entry in data["scriptFiles"]}
     parents |= {project["scriptId"]: project["parentId"] for project in data["scriptProjects"]}
+    # 走査の外にある親とショートカットの先は，種類が分からない．ブックとして禁止されていれば除く．
+    outside = {*parents.values(), *(entry["targetId"] for entry in data["folder"]["shortcuts"])}
+    banned = {book for book in (books | outside) - {None} if _banned(store, book, "structure")}
     scripts = {
         ident
         for ident, parent in parents.items()
-        if parent in banned or _banned(store, parent if parent in books else STANDALONE, "gas")
+        if parent in banned
+        or (parent and _banned(store, parent, "gas"))
+        or (parent not in books and _banned(store, STANDALONE, "gas"))
     }
     return banned, scripts
 
@@ -184,7 +187,8 @@ def build_bundle(data, omitted_books, omitted_scripts, pseudonyms):
         "format": "spsheet-folder-scan",
         "version": INDEX_VERSION,
         "scannedAt": data["generated_at"],
-        "folder": data["folder"],
+        "folder": data["folder"]
+        | {"shortcuts": [entry for entry in data["folder"]["shortcuts"] if entry["targetId"] not in omitted]},
         "items": items,
         "relations": relations,
         "diagram": "diagram.md",
@@ -336,7 +340,8 @@ def _confirm_and_share(store, project, data, ask):
         # 版を先に控える．後から設定が変わった対象には，許可を保存しない．
         global_rev = store.global_revision()
         revisions = {book: store.policy_revision(book) for book in books}
-        grant = [book for book in books if store.mode(book, "structure") == "確認"]
+        # 一時停止中は，既存の「許可」も「確認」に見える．上書きしないよう，許可を尋ねない．
+        grant = [] if store.paused() else [book for book in books if store.mode(book, "structure") == "確認"]
         if grant and not inventory._ask_yes_no(
             f"スプレッドシート {len(grant)}件の構造を，AIが{GRANT_DAYS}日間，確認なしで取得し直せるようにしますか？ [y/N]: ",
             ask,

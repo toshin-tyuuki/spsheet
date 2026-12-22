@@ -388,7 +388,7 @@ def _describe_gradient(spec):
             and set(point) <= {"type", "value", "color"}
             and point.get("type") in _GRADIENT_POINT_LABELS
             and isinstance(point.get("color"), str)
-            and (point["type"] == "MIN" or "value" in point)
+            and (point["type"] in ("MIN", "MAX") or "value" in point)
             for point in spec.values()
         )
     ):
@@ -508,6 +508,8 @@ def _lost_by_merge(data):
         data.get("userEnteredValue")
         or "note" in data
         or "dataValidation" in data
+        or "pivotTable" in data
+        or "dataSourceTable" in data
         or (isinstance(effective, dict) and effective and effective != {"stringValue": ""})
     )
 
@@ -618,6 +620,13 @@ def analyzed_expressions(item, cache):
         yield expression, analysis
 
 
+def tab_key(name):
+    """Tab names that Sheets may treat as the same share a key."""
+    from spsheet_get.formula import normalized_name
+
+    return normalized_name(name)
+
+
 class _CompileState:
     """Ordered book state for one compile: tabs, sizes, allocations and visibility."""
 
@@ -629,7 +638,7 @@ class _CompileState:
         self.tabs, self.changes, self.allocations = tabs, changes, allocations
         live = {s["properties"]["title"]: s["properties"] for s in meta["sheets"]} if meta else {}
         self.live = live
-        names = {k.casefold() for k in live} | {k.casefold() for k in tabs}
+        names = {tab_key(k) for k in live} | {tab_key(k) for k in tabs}
         self.names = names
         sizes, ids = {}, dict(tabs)
         self.sizes, self.ids = sizes, ids
@@ -713,8 +722,8 @@ class _CompileState:
         check(self.book_cells <= LOCAL_TAB_CELLS, "ブック全体のセル数が上限（1,000万セル）を超えます．")
 
     def add_new_tab(self, name, item):
-        check(name.casefold() not in self.names, "同名のタブがあります．")
-        self.names.add(name.casefold())
+        check(tab_key(name) not in self.names, "同名のタブがあります．")
+        self.names.add(tab_key(name))
         gid = self.allocations[name] if name in self.allocations else secrets.randbelow(2**31 - 1) + 1
         check(gid not in self.allocated, "新規タブのIDが重複しました．")
         self.allocated.add(gid)
@@ -769,8 +778,8 @@ class _CompileState:
 
     def rename_tab(self, new_title):
         title(new_title)
-        check(new_title.casefold() not in self.names)
-        self.names.add(new_title.casefold())
+        check(tab_key(new_title) not in self.names)
+        self.names.add(tab_key(new_title))
 
 
 def check_ordered_cell_budget(plan, meta, changes, *, allocations=None):
@@ -2248,6 +2257,27 @@ def load_plan(path):
     return parse_plan(raw)
 
 
+def _written_texts(changes):
+    """The texts a proposal would put in the book, without the names it only uses to point at what exists."""
+    for item in changes if isinstance(changes, list) else ():
+        if not isinstance(item, dict):
+            continue
+        op, skipped = item.get("op"), {"op", "group"}
+        if op not in ("add", "duplicate"):
+            skipped.add("sheet")
+        if op != "validation":
+            skipped.add("source")
+        if op in ("redefine", "unname"):
+            skipped.add("name")
+        pending = [value for key, value in item.items() if key not in skipped]
+        while pending:
+            value = pending.pop()
+            if isinstance(value, str):
+                yield value
+            elif isinstance(value, (list, dict)):
+                pending.extend(value.values() if isinstance(value, dict) else value)
+
+
 def plan_from_obj(obj):
     check(isinstance(obj, dict))
     try:
@@ -2255,12 +2285,11 @@ def plan_from_obj(obj):
             from .gas import GasPlan
 
             return GasPlan(**obj)
-        from spsheet_get.redact import HIDDEN_MARKS
+        from spsheet_get.redact import HIDDEN_MARK
 
-        written = json.dumps(obj.get("changes"), ensure_ascii=False)
         check(
-            not any(mark in written for mark in HIDDEN_MARKS),
-            "伏せた値の目印（〈秘密〉，〈伏せ字〉など）は元の値に戻せません．その箇所を変更案から除き，人が直接編集してください．",
+            not any(HIDDEN_MARK.search(text) for text in _written_texts(obj.get("changes"))),
+            "伏せた値の目印や仮名（〈秘密〉，〈仮名1〉など）は元の値に戻せません．その箇所を変更案から除き，人が直接編集してください．",
         )
         return ChangePlan(**obj)
     except TypeError, RecursionError:
@@ -3114,7 +3143,7 @@ def observed_rows(plan, batch, previous):
             "validation": "変更前の入力規則",
             "sort": "並べ替え前",
             "note": "メモの変更（変更前 → 変更後）",
-            "merge": "結合前の値（各結合の左上以外の値とメモは失われます）",
+            "merge": "結合前の値（結合後に残るのは，各結合の左上のセルだけです）",
             "textFormatRuns": "部分書式の変更（変更前 → 変更後）",
             "pivotUpdate": "変更前のピボットテーブル",
             "pivotDelete": "変更前のピボットテーブル",
@@ -3202,7 +3231,7 @@ def observed_rows(plan, batch, previous):
                     text = display_observation(data)
                     if "note" in data:
                         text += "　メモ " + _note_display(data["note"])
-                    if (y, x) == (top, left):
+                    if not _merge_discards(grid, item["mode"], y, x):
                         text += "　（左上：残ります）"
                     elif _lost_by_merge(data):
                         text += "　（失われます）"
@@ -3682,7 +3711,7 @@ def snapshot(http, plan, *, allocations=None):
             if name_field not in fields:
                 fields.append(name_field)
     if "merge" in kinds:
-        for name_field in ("userEnteredValue", "effectiveValue", "note", "dataValidation"):
+        for name_field in _CELL_FIELDS.split(","):
             if name_field not in fields:
                 fields.append(name_field)
     block_digests = []
@@ -3773,6 +3802,11 @@ def snapshot(http, plan, *, allocations=None):
                         if not value:
                             continue
                         found_pivot |= "pivotTable" in value
+                        check(
+                            "sort" not in cell_kinds or not {"pivotTable", "dataSourceTable"} & value.keys(),
+                            "ピボットテーブルやデータソース表を含む範囲は並べ替えできません．",
+                            "manual_review_required",
+                        )
                         digest.update(canonical([y, x, value]) + b"\n")
                         if number is not None and "dataSourceTable" in value:
                             raise ReviewError("データソース表の影響を確認できません．", reason="manual_review_required")

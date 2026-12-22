@@ -2,7 +2,7 @@
 
 An undo proposal exists only in memory, so the management screen must
 rebuild it from the prior trial's saved undo record instead of asking for
-a proposal file that was never written. Expired, missing or mismatching
+a proposal file that was never written. Missing or mismatching
 records must stay unconfirmed, with a reason that carries no values.
 """
 
@@ -149,13 +149,49 @@ class UnknownUndoCompareTest(unittest.TestCase):
         self.assertEqual(store.attempt(undo_id)[6], "UNKNOWN")
         return message
 
-    def test_expired_missing_or_mismatched_record_never_confirms(self):
+    def test_the_record_an_unknown_undo_needs_outlives_expiry_and_the_total_cap(self):
+        store = self.fresh_store()
+        old = int(time.time()) - access.UNDO_RETENTION_SECONDS - 1
+        prior_id, undo_id = make_unknown_undo(store, captured=old)
+        self.assertTrue(store.undo_unresolved(prior_id))
+        other = store.create_attempt(BOOK, "sheets_write", state="APPLIED", selected_count=1)
+        with patch.object(access, "UNDO_TOTAL_MAX_BYTES", 1):
+            self.assertTrue(store.record_undo_snapshot(other, BOOK, undo_payload_text()))
+        self.assertTrue(store.has_undo_snapshot(prior_id))
+        dashboard_data.prepare_unresolved_undo(store, undo_id)
+        # Once the outcome is known the usual retention applies again.
+        with store.db:
+            store.db.execute("UPDATE attempts SET state='REJECTED_NOT_APPLIED' WHERE attempt_id=?", (undo_id,))
+        self.assertFalse(store.undo_unresolved(prior_id))
+        self.assertIsNone(store.undo_snapshot(prior_id))
+
+    def test_an_unknown_undo_can_be_settled_by_hand_after_its_record_is_deleted(self):
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(access, "home", return_value=Path(folder)))
+        for applied, state in ((True, "APPLIED"), (False, "REJECTED_NOT_APPLIED")):
+            with self.subTest(applied=applied):
+                store = self.fresh_store()
+                prior_id, undo_id = make_unknown_undo(store)
+                self.assertTrue(store.delete_undo_snapshot(prior_id))
+                with self.assertRaises(dashboard_data.UndoRecordMissing):
+                    dashboard_data.prepare_unresolved_undo(store, undo_id)
+                self.assertTrue(dashboard_data.record_resolution(store, undo_id, "UNKNOWN", applied=applied))
+                self.assertEqual(store.attempt(undo_id)[6], state)
+
+    def test_clearing_an_empty_string_is_not_confirmed_by_an_empty_cell(self):
+        plan = ChangePlan(
+            BOOK, "合成目的", {"明細": 0}, [{"op": "write", "sheet": "明細", "range": "B2", "values": [[None]]}]
+        )
+        empty = cell_response("")
+        empty["sheets"][0]["data"][0]["rowData"] = [{"values": [{}]}]
+        with patch("spsheet_write.changes.observe", side_effect=[metadata(), empty]):
+            result = dashboard_data.compare_prepared_write(
+                plan, (0,), object(), pre_values={"v": 1, "cells": [[0, 1, 1, {"stringValue": ""}]]}
+            )
+        self.assertIsNone(dashboard_data.resolution_verdict(result))
+
+    def test_missing_or_mismatched_record_never_confirms(self):
         cases = []
-
-        def expired(store, _undo_id):
-            pass  # Snapshot was captured before the retention window in setup.
-
-        cases.append(("expired", {"captured": int(time.time()) - access.UNDO_RETENTION_SECONDS - 1}, expired))
 
         def missing(_store, _undo_id):
             pass

@@ -353,10 +353,16 @@ def build_history_tab(root, hist_tab, store, *, footer_status, manage_vetoes, op
         attempt_id, _ = selected_history()
         if not attempt_id or not undo_record_exists(attempt_id):
             return
+        warning = (
+            "\n\nこの変更の取り消しは結果が確定していません．"
+            "削除すると現在値と照合できなくなり，シートを人が確かめて結果を記録することになります．"
+            if store.undo_unresolved(attempt_id)
+            else ""
+        )
         if not messagebox.askyesno(
             "取り消し記録を削除",
             "選択した依頼の取り消し記録を削除しますか？\n"
-            "削除後はこの変更を取り消せなくなります．シートの内容は変わりません．",
+            "削除後はこの変更を取り消せなくなります．シートの内容は変わりません．" + warning,
             parent=root,
             default="no",
         ):
@@ -374,7 +380,7 @@ def build_history_tab(root, hist_tab, store, *, footer_status, manage_vetoes, op
         on_hist_select()
 
     def review_selected_proposal():
-        if state["finding_proposal"]:
+        if state["undoing"] or state["finding_proposal"] or state["comparing"]:
             return
         attempt_id, _ = selected_history()
         row = store.attempt(attempt_id) if attempt_id else None
@@ -463,6 +469,15 @@ def build_history_tab(root, hist_tab, store, *, footer_status, manage_vetoes, op
             load_history_page(reset=True)
             return recorded
 
+        def record_by_hand(current):
+            manual_record(
+                current,
+                "スプレッドシートの変更履歴で確かめた結果を記録します．送信や再送はしません．\n"
+                "「いいえ」の前に，送信から十分な時間がたっているか確認してください．\n\n"
+                "はい　　　：適用されていた\nいいえ　　：適用されていなかった（人が再確認できるようになります）\n"
+                "キャンセル：記録しない",
+            )
+
         def begin_compare(plan, selected):
             try:
                 pre_values = store.pre_send_values(attempt_id)
@@ -516,13 +531,7 @@ def build_history_tab(root, hist_tab, store, *, footer_status, manage_vetoes, op
                             footer_status.set("照合結果を記録しました．反映されていたことを確認しました．")
                         load_history_page(reset=True)
                         return
-                    manual_record(
-                        row[6],
-                        "スプレッドシートの変更履歴で確かめた結果を記録します．送信や再送はしません．\n"
-                        "「いいえ」の前に，送信から十分な時間がたっているか確認してください．\n\n"
-                        "はい　　　：適用されていた\nいいえ　　：適用されていなかった（人が再確認できるようになります）\n"
-                        "キャンセル：記録しない",
-                    )
+                    record_by_hand(row[6])
                 finally:
                     on_hist_select()
 
@@ -571,6 +580,10 @@ def build_history_tab(root, hist_tab, store, *, footer_status, manage_vetoes, op
                     else (f"変更案を照合できませんでした（{type(error).__name__}）．")
                 )
                 messagebox.showerror("照合できません", reason, parent=root)
+                row = store.attempt(attempt_id)
+                if isinstance(error, dashboard_data.UndoRecordMissing) and row:
+                    record_by_hand(row[6])
+                    on_hist_select()
                 return
             plan, selected = prepared
             begin_compare(plan, selected)

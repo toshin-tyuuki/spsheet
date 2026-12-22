@@ -638,6 +638,10 @@ def prepare_unresolved_write(store, attempt_id, plan):
     return selected
 
 
+class UndoRecordMissing(ValueError):
+    """Nothing to compare with is left, so only a person can say what an unknown undo did."""
+
+
 def prepare_unresolved_undo(store, attempt_id):
     """``(plan, selected)`` for an unknown undo attempt, rebuilt in memory.
 
@@ -671,7 +675,7 @@ def prepare_unresolved_undo(store, attempt_id):
     except sqlite3.Error:
         raise ValueError("取り消しの記録を確認できないため，比較しません．") from None
     if not isinstance(payload, dict) or payload.get("v") != 1:
-        raise ValueError("取り消しに使う記録が見つからないか，期限が切れたため，比較しません．")
+        raise UndoRecordMissing("取り消しに使う記録が残っていないため，比較しません．")
     cells = payload.get("cells")
     gids = set()
     if not isinstance(cells, list) or not cells:
@@ -855,7 +859,10 @@ def compare_prepared_write(plan, selected, http, *, pre_values=None):
                         missing = True
                         break
                     current = current_by_position.get((origin_row + r + 1, origin_col + c + 1)) or {}
-                    if before == expected:
+                    if before == {"stringValue": ""} and expected == {}:
+                        # Sheets may read "" back as an empty cell, so an empty cell is no evidence that it was cleared.
+                        ambiguous |= current not in (before, expected)
+                    elif before == expected:
                         # Unchanged by this send either way; a third value is
                         # somebody else's edit and proves nothing.
                         ambiguous |= current != expected

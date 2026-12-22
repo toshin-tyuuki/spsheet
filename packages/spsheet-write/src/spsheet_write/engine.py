@@ -643,7 +643,6 @@ class Store(access.Store):
         """
         if not isinstance(prior_attempt_id, str) or not prior_attempt_id:
             return True
-        self._ensure_undo_links()
         rows = self.db.execute(
             "SELECT a.state,a.effect FROM write_undo_links l "
             "JOIN attempts a ON a.attempt_id=l.undo_attempt_id "
@@ -892,13 +891,6 @@ class Store(access.Store):
             access.record_error(exc)
             return False
 
-    def _ensure_undo_links(self):
-        self.db.execute(
-            "CREATE TABLE IF NOT EXISTS write_undo_links ("
-            "prior_attempt_id TEXT NOT NULL, undo_attempt_id TEXT PRIMARY KEY, "
-            "created INTEGER NOT NULL)"
-        )
-
     def record_undo_link(self, prior_attempt_id, undo_attempt_id):
         """Link one undo attempt to the applied trial it restores."""
         if (
@@ -909,7 +901,6 @@ class Store(access.Store):
         ):
             return False
         with self.db:
-            self._ensure_undo_links()
             self.db.execute(
                 "INSERT OR REPLACE INTO write_undo_links VALUES(?,?,?)",
                 (prior_attempt_id, undo_attempt_id, int(time.time())),
@@ -918,12 +909,7 @@ class Store(access.Store):
 
     def undo_prior_for(self, attempt_id):
         """The applied trial an undo attempt restores, or None. Read-only: a screen asks on every row selection."""
-        if (
-            not attempt_id
-            or not self.db.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='write_undo_links'"
-            ).fetchone()
-        ):
+        if not attempt_id:
             return None
         row = self.db.execute(
             "SELECT prior_attempt_id FROM write_undo_links WHERE undo_attempt_id=?", (attempt_id,)
@@ -939,7 +925,6 @@ class Store(access.Store):
         applied normal trial keeps its snapshot for a later undo. A
         declined or still-unknown attempt deletes nothing.
         """
-        self._ensure_undo_links()
         row = self.db.execute(
             "SELECT prior_attempt_id FROM write_undo_links WHERE undo_attempt_id=?", (attempt_id,)
         ).fetchone()

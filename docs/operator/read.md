@@ -77,7 +77,7 @@ uv run --locked --no-sync spsheet-read show projects/案件名/data/structure-�
 
 シート名や文字を伏せる場合の `シート_…`（古い出力では `シート1` など），`名前付き範囲_…`，`<spreadsheet-…>` は仮名で，`sheet_id`（タブID）と `namedRangeId` は実際のIDである．同じ案件なら取得し直しても同じ仮名になり，[共有されたGASソース](gas.md)やシート名や文字を伏せる場合の共有セルとも共通である．
 
-後続の `request header`・`request cells`・`--format-range` と変更案では，タブを `sheet_id:<ID>` で指定する（例 `sheet_id:42!A1:D5`）．仮名や伏せ字は依頼や変更案に使わない．シートの変更案の `changes` に `〈秘密〉`・`〈伏せ字〉` などの目印があれば，値を壊さないよう `request_invalid` で拒否される．その箇所は人に直接編集してもらう．実名や参照先のIDが必要なときだけ人に確認する．
+後続の `request header`・`request cells`・`--format-range` と変更案では，タブを `sheet_id:<ID>` で指定する（例 `sheet_id:42!A1:D5`）．仮名や伏せ字は依頼や変更案に使わない．シートの変更案で書き込む値，数式，メモ，名前などに `〈秘密〉`・`〈仮名1〉`・`シート_…` などの目印や仮名があれば，値を壊さないよう `request_invalid` で拒否される．その箇所は人に直接編集してもらう．実名や参照先のIDが必要なときだけ人に確認する．
 
 ## 内容の解釈
 

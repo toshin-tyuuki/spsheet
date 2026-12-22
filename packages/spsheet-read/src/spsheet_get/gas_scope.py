@@ -992,10 +992,18 @@ class Project:
         self.flows[source].setdefault((target, joined is None, self.is_formula(joined)), (target, joined))
 
     def is_formula(self, joined):
-        """A joined text with a piece that starts a formula."""
+        """A joined text with a piece that starts a formula, or that may hold such a text."""
         if joined is not None and joined not in self._formulas:
-            self._formulas[joined] = any(isinstance(part, str) and part.startswith("=") for part in parts(joined))
+            self._formulas[joined] = True in self._collect(Project._starts_formula, [Entry(joined)])
         return joined is not None and self._formulas[joined]
+
+    def _starts_formula(self, node, path, opaque):
+        if opaque or path:
+            return False
+        found = parts(node)
+        if any(isinstance(part, str) and part.startswith("=") for part in found):
+            return True
+        return [Entry(part) for part in found if not isinstance(part, str) and part != node]
 
     def _flow(self, node, path, target, joined=None):
         pending = [(node, path, target, joined)]
