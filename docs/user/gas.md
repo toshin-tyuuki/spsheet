@@ -32,23 +32,6 @@ AIから配置フォルダは読めない（実行前フックが拒否する）
 
 読むのは `.gs`，`.js`，`.html`，`.htm`，`appsscript.json` だけである．読めないファイルや大きすぎるファイルは共有されず，理由が画面に表示される．
 
-## claspで取得する
-
-[clasp](https://github.com/google/clasp) は，Apps Scriptのプロジェクトを手元に取得・反映するGoogleのコマンドラインツールである．使うかどうかは任意で，spsheetはclaspを呼び出さない．claspの操作とログインは人が自分のターミナルで行う（AIからの実行はフックが拒否する）．以下はclasp 3.xに基づく．
-
-1. **導入とログイン**　Node.js 22以降で `npm install -g @google/clasp` を実行する．[Apps Scriptの設定](https://script.google.com/home/usersettings)で「Google Apps Script API」をオンにし，`clasp login` でログインする．ログイン情報が入るホームの `.clasprc.json` は，共有もコミットもしない．`clasp login --creds` は作業フォルダに `.clasprc.json` を作るので，配置フォルダでは使わない．
-2. **スクリプトIDの確認**　Apps Scriptエディタの「プロジェクトの設定」から「スクリプトID」をコピーする．
-3. **初回の取得**　「パスをコピー」で配置フォルダを確かめ，その `gas` フォルダで取得する．
-
-   ```text
-   cd "<配置フォルダ>\gas"
-   clasp clone-script <スクリプトID>
-   ```
-
-4. **更新**　同じ `gas` フォルダで `clasp pull` を実行する．Apps Script側で消したファイルは手元に残るので，要らなければ人が消す．確認画面が開いていれば「再読み込み」を押す．
-
-[claspのREADME](https://github.com/google/clasp)によると，既定のOAuthクライアントは2027年3月1日に使えなくなる予定である．それ以降はREADMEの手順で独自のクライアントを使う．
-
 ## 何が伏せられるか
 
 認証情報は，AIに渡す範囲にかかわらず `〈秘密〉` に置き換える．
@@ -93,3 +76,20 @@ AIに渡す範囲による違い：
 - タブの名前を変えた後に数式や設定を取得し直したら，GASも共有し直して対応を更新する．
 
 共有し直しても，以前に共有した版は残る．すでにAIが読んだ複製は回収できない．
+
+## claspで取得する
+
+[clasp](https://github.com/google/clasp) は，Apps Scriptのプロジェクトを手元に取得・反映するGoogleのコマンドラインツールである．使うかどうかは任意で，spsheetはclaspを呼び出さない．claspの操作とログインは人が自分のターミナルで行う（AIからの実行はフックが拒否する）．以下はclasp 3.xに基づく．
+
+1. **導入とログイン**　Node.js 22以降で `npm install -g @google/clasp` を実行する．[Apps Scriptの設定](https://script.google.com/home/usersettings)で「Google Apps Script API」をオンにし，`clasp login` でログインする．ログイン情報が入るホームの `.clasprc.json` は，共有もコミットもしない．`clasp login --creds` は作業フォルダに `.clasprc.json` を作るので，配置フォルダでは使わない．
+2. **スクリプトIDの確認**　Apps Scriptエディタの「プロジェクトの設定」から「スクリプトID」をコピーする．
+3. **初回の取得**　「パスをコピー」で配置フォルダを確かめ，その `gas` フォルダで取得する．
+
+   ```text
+   cd "<配置フォルダ>\gas"
+   clasp clone-script <スクリプトID>
+   ```
+
+4. **更新**　同じ `gas` フォルダで `clasp pull` を実行する．Apps Script側で消したファイルは手元に残るので，要らなければ人が消す．確認画面が開いていれば「再読み込み」を押す．
+
+[claspのREADME](https://github.com/google/clasp)によると，既定のOAuthクライアントは2027年3月1日に使えなくなる予定である．それ以降はREADMEの手順で独自のクライアントを使う．
