@@ -73,7 +73,7 @@ Linuxでは，配置前の作業領域と保全した共有した版を，所有
 
 認証情報の判定は次のいずれかによる．
 
-- 値の形式：Slackのトークン・Webhook，Google・AWS・GitHub・OpenAI・StripeのキーやJWT，Googleのアクセス・リフレッシュトークン，PEM秘密鍵，`Bearer`・`Basic` の値，`password=` などの代入，URLのユーザー情報，20文字以上で数字と英字を含みエントロピーの高い文字列．`SECRET_HOSTS`（Slack・DiscordのWebhook等）は末尾ドットを除いて末尾一致で判定し，シート名や文字も共有する場合の `docs.google.com/spreadsheets/d/...` URLでもID以外の部分に `contains_secret` を適用する
+- 値の形式：Slackのトークン・Webhook，Google・AWS・GitHub・OpenAI・StripeのキーやJWT，Googleのアクセス・リフレッシュトークン，PEM秘密鍵，`Bearer`・`Basic`・`token` に続く値（`Basic Vocabulary` や `Token Economy2026` のように，`Basic`・`token` の後が普通の単語，日付，番号だけなら対象外），`password=` などの代入，URLのユーザー情報，20文字以上で数字と英字を含みエントロピーの高い文字列．`SECRET_HOSTS`（Slack・DiscordのWebhook等）は末尾ドットを除いて末尾一致で判定し，シート名や文字も共有する場合の `docs.google.com/spreadsheets/d/...` URLでもID以外の部分に `contains_secret` を適用する
 - 文脈：変数名・プロパティ名・オブジェクトのキーが `token`・`secret`・`passw`・`apiKey`・`auth`・`webhook`・`cookie`・`signature` などを含むか，`pass`・`pw`・`cred` で終わる値
 - 用途：`setProperty`・`setProperties` で保存する値，署名やBase64に渡す値（`SECRET_ARGUMENT_METHODS`）．変数を経由する場合も，`uses` で宣言の文字列までたどって伏せる
 - 連結：`+` やテンプレートでつないだ文字列全体，定数を展開した値．分けて宣言した変数をつなぐと認証情報になる場合は，それぞれの宣言の文字列も伏せる（`find_split`）

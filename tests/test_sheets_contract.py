@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
 import requests
+from spsheet_auto import inventory_fetch, inventory_headings
 from spsheet_core import access_scopes, google
 from spsheet_get import structure
 from spsheet_get.cell_fetch import FIELDS, SHEET_FIELDS
@@ -894,6 +895,8 @@ class SheetsContract(unittest.TestCase):
             SHEET_FIELDS,
             access_scopes.BOOK_FIELDS,
             access_scopes.TAB_FIELDS,
+            inventory_fetch._HEADING_SIGNALS,
+            inventory_headings.FIELDS,
         ):
             with self.subTest(fields=fields):
                 self.assertIn("sheets.properties.sheetId", projection(fields))

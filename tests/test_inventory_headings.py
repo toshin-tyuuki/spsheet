@@ -35,6 +35,7 @@ class HeadingTest(unittest.TestCase):
             (False, "日本語だけの見出し", rows(("氏名", "教科", "校舎"), *text)),
             (False, "長さの違う備考", rows(*memo)),
             (False, "データが1行", rows(("氏名", "日付", "時限"), people[0])),
+            (False, "太字の1行だけ", rows(("山田太郎", "数学", "渋谷"), ("", None), bold=(1,))),
             (False, "値が1つ", rows(("山田太郎",), (1,), (2,), bold=(1,))),
             (False, "1行おきの太字", rows(*text, *text, bold=(1, 3))),
             (False, "太字のデータ", rows(*people, bold=(1,))),

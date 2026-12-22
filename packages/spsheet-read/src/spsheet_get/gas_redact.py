@@ -36,6 +36,9 @@ from .gas_scope import ITEM, Entry, call_parts, is_sum, literal, parser, parts, 
 
 SECRET = "〈秘密〉"
 UNKNOWN = "〈不明〉"
+# Ordinary words, dates and numbers, as in "Basic Vocabulary" and "Token Economy2026".
+_WORD = r"(?:(?:[A-Z]?[a-z]{1,20}(?:[A-Z][a-z]{2,20})*|[A-Z]{1,20})\d{0,8}|\d{1,8})"
+_WORDS = rf"{_WORD}(?:[._~+/=-]+{_WORD})*[._~+/=-]*(?![A-Za-z0-9._~+/=-])"
 SECRET_PATTERNS = re.compile(
     "|".join(
         [
@@ -48,16 +51,17 @@ SECRET_PATTERNS = re.compile(
             r"gh[pousr]_[A-Za-z0-9]{30,}",
             r"github_pat_\w{20,}",
             r"glpat-[\w-]{20,}",
-            r"sk-[A-Za-z0-9_-]{20,}",
-            r"[rs]k_(?:live|test)_[0-9A-Za-z]{10,}",
+            r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}",  # not the end of a word: task-, desk-
+            r"(?<![A-Za-z0-9])[rs]k_(?:live|test)_[0-9A-Za-z]{10,}",
             r"eyJ[\w-]{8,}\.eyJ[\w-]{8,}\.[\w-]{8,}",
             r"ya29\.[\w-]{20,}",
-            r"1//[\w-]{20,}",
+            r"(?<!\w)1//[A-Za-z0-9_-]{20,}",
             r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)",
-            r"(?i:\b(?:bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{8,})",
+            r"(?i:\bbearer\s+[A-Za-z0-9._~+/=-]{8,})",
+            rf"(?i:\b(?:basic|token)\s+)(?!{_WORDS})[A-Za-z0-9._~+/=-]{{8,}}",
             r"(?i:\b(?:password|passwd|pwd|secret|token|api[-_]?key|access[-_]?token|client[-_]?secret)"
             r"\s*[:=]\s*[\"']?[^\s\"',;&]{4,})",
-            r"(?i:[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@\S*)",
+            r"(?i:[a-z][a-z0-9+.-]{0,30}://[^/\s:@]+:[^/\s@]+@\S*)",  # unbounded, a long word takes quadratic time
         ]
     )
 )

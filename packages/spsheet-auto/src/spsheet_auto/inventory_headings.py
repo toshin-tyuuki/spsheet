@@ -55,6 +55,9 @@ def looks_like_heading(cells):
     # 値が1つだけの行は，題名や氏名と区別できない．
     if len(first) < 2 or any(not isinstance(value, str) or is_data(value) for value in first.values()):
         return False
+    # 比べる値がなければ，色や太字の付いた1行だけのデータと区別できない．
+    if all(row == 1 or _value(cell) in (None, "") for (row, _), cell in cells.items()):
+        return False
     below = range(2, COMPARED_ROWS + 1)
     styled = 0
     for col in first:

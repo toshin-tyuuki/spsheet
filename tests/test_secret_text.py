@@ -59,6 +59,37 @@ class SecretTextTest(unittest.TestCase):
         self.assertEqual(clean.name("Math/Shift2026/ReturnForms"), "Math/Shift2026/ReturnForms")
         self.assertEqual(clean.name(f"台帳 {SECRET}"), "台帳 〈秘密〉")
 
+    def test_ordinary_words_that_resemble_a_credential_stay(self):
+        names = (
+            "Basic Vocabulary",
+            "Basic English2026",
+            "Basic EnglishGrammar_2026-12",
+            "BASIC OPERATIONS",
+            "Token Economy2026",
+            "task-management_schedule_2026",
+            "desk-reservation-2026-form-a",
+            "task_test_assignments",
+            "部門1//EnglishMaterialsForSpring",
+        )
+        clean = Cleaner(Pseudonyms(b"k" * 32), (), titles=names)
+        for kept in names:
+            with self.subTest(kept):
+                self.assertEqual((clean.name(kept), clean(kept)), (kept, kept))
+        for name, hidden in (
+            ("Basic ", "dXNlcjpwYXNz"),
+            ("basic ", "YWxhZGRpbjpvcGVuc2VzYW1l"),
+            ("Token ", "9944b09199c62bcf9418ad846dd0e4bbdfc6ee4b"),
+            ("token ", "550e8400-e29b-41d4-a716-446655440000"),
+            ("token ", "Economy-x9Y8z7W6"),
+            ("Bearer ", "syntheticvalue"),
+            ("鍵 ", "sk-proj-" + "AbCdEfGhIjKlMnOpQrStUv"),
+            ("鍵 ", "1//0g" + "AbCdEfGhIjKlMnOpQrStUv"),
+        ):
+            with self.subTest(hidden):
+                for shown in (clean.name(name + hidden), clean(name + hidden)):
+                    self.assertNotIn(hidden, shown)
+                    self.assertIn("〈秘密〉", shown)
+
     def test_the_detailed_structure_hides_credentials_and_stays_readable(self):
         class Client(SyntheticClient):
             def fetch_sheet_metadata(self, spreadsheet_id, params):
