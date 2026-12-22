@@ -219,6 +219,19 @@ def _flow_note(relation):
     return ""
 
 
+_CHECK_REASONS = {
+    "time_limit": "時間の上限を超えた",
+    "interrupted": "着手前に中断",
+    "interrupted_in_flight": "取得の途中で中断",
+    "max_targets": "件数の上限で未着手",
+}
+
+
+def _check_text(check):
+    status, reason = check["status"] or "状態不明", check["reason"]
+    return f"{status}，{_CHECK_REASONS.get(reason, reason)}" if reason else status
+
+
 def _relation_summary_lines(data):
     """フォーム・関係・確認記録の件数と未解決・未処理を要約行にする．旧形式では未収録と明示する．"""
     if not (has_list(data, "forms") or has_list(data, "relations") or has_list(data, "relationChecks")):
@@ -241,7 +254,7 @@ def _relation_summary_lines(data):
         if not_ok:
             lines.append("未処理・失敗の確認:")
             for check in not_ok:
-                lines.append(f"- {_node_text((check['kind'], check['id']), names)}（{check['status'] or '状態不明'}）")
+                lines.append(f"- {_node_text((check['kind'], check['id']), names)}（{_check_text(check)}）")
         checked = {(check["kind"], check["id"]) for check in checks if check["id"]}
         missing = sorted(
             {

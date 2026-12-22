@@ -88,7 +88,7 @@ def _is_same_book_tab_reference(entry):
 
 
 def relation_checks(data):
-    """確認記録を {kind, id, status} に正規化する．未知の形式は落とさず保持する．"""
+    """確認記録を {kind, id, status, reason} に正規化する．未知の形式は落とさず保持する．"""
     checks = []
     for entry in entries(data, "relationChecks"):
         kind = entry.get("kind") or entry.get("toKind") or entry.get("targetKind")
@@ -99,6 +99,7 @@ def relation_checks(data):
                 "kind": _kind(kind),
                 "id": ident if isinstance(ident, str) and ident else None,
                 "status": status if isinstance(status, str) and status else None,
+                "reason": entry.get("reason") if isinstance(entry.get("reason"), str) else None,
             }
         )
     return checks

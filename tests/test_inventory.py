@@ -1808,6 +1808,91 @@ class AuthorizedTransportTest(unittest.TestCase):
             transport.get_json("https://example.invalid/x", {})
         self.assertEqual(len(session.calls), 2)
 
+    def test_a_slow_sheet_failure_is_left_to_the_caller_to_split(self):
+        def requests_made(seconds, url):
+            clock = iter(range(0, 10_000, seconds))
+            session = FakeSession([FakeResponse(504)] * 20)
+            transport = inventory.AuthorizedTransport(
+                object(), session=session, sleep=lambda _: None, clock=lambda: next(clock)
+            )
+            with self.assertRaises(inventory.InventoryError) as caught:
+                transport.get_json(url, {})
+            self.assertEqual(caught.exception.code, 504)
+            return len(session.calls)
+
+        sheet = "https://sheets.googleapis.com/v4/spreadsheets/x"
+        self.assertEqual(requests_made(180, sheet), 1)
+        self.assertEqual(requests_made(1, sheet), 4)
+        self.assertEqual(requests_made(180, "https://www.googleapis.com/drive/v3/files"), 4)
+
+    def test_a_target_over_the_time_limit_fails_and_the_rest_continue(self):
+        clock = iter(range(0, 1_000_000, 200))
+        ok, slow = FakeResponse(200, {"ok": True}), FakeResponse(504)
+        # sheet-aは応答がないまま上限に達する．sheet-bは遅くても応答が返るので，最後まで読む．
+        session = FakeSession([slow] * 5 + [slow, slow, slow, ok] * 5 + [ok] * 20)
+        transport = inventory.AuthorizedTransport(object(), session=session, clock=lambda: next(clock))
+        listing = FakeTransport()
+
+        class Combined:
+            begin_target = staticmethod(transport.begin_target)
+            get_json = staticmethod(listing.get_json)
+
+        def fetch(_transport, kind, ident, **_options):
+            fetched.append(ident)
+            for _ in range(20):
+                try:
+                    transport.get_json("https://sheets.googleapis.com/v4/x", {})
+                except inventory.InventoryError as exc:
+                    if exc.status != 504:
+                        raise
+            return []
+
+        def collect(previous=None):
+            fetched.clear()
+            with patch.object(inventory, "_fetch_links", fetch):
+                result = inventory.collect_inventory(
+                    Combined(), [], executions=False, now=NOW, sheet_ids=["sheet-a", "sheet-b"], previous=previous
+                )
+            return result, {check["id"]: check for check in result["relationChecks"] if check["kind"] == "spreadsheet"}
+
+        fetched = []
+        first, checks = collect()
+        self.assertEqual((checks["sheet-a"]["status"], checks["sheet-a"]["reason"]), ("failed", "time_limit"))
+        self.assertEqual(checks["sheet-b"]["status"], "ok")
+        _, checks = collect(first)
+        self.assertEqual(checks["sheet-a"]["status"], "ok")
+        self.assertIn("sheet-a", fetched)
+
+    def test_waiting_names_the_unfinished_target_while_others_finish(self):
+        reported, calls = threading.Event(), []
+        self.addCleanup(reported.set)
+
+        def progress(kind, page, count):
+            calls.append((kind, page if kind == "running" else (page, count)))
+            if kind == "running":
+                reported.set()
+
+        def fetch(_transport, kind, ident, **_options):
+            if ident == "sheet-a":
+                self.assertTrue(reported.wait(10))
+            return []
+
+        with patch.object(inventory, "_fetch_links", fetch), patch.object(inventory, "RUNNING_SECONDS", 0):
+            inventory.collect_inventory(
+                FakeTransport(),
+                [],
+                executions=False,
+                now=NOW,
+                sheet_ids=["sheet-a", "sheet-b"],
+                workers=2,
+                progress=progress,
+            )
+        details = [call for call in calls if call[0] in ("relation", "running")]
+        self.assertIn(("relation", (1, 2)), details[: details.index(("relation", (2, 2)))])
+        running = next(page for kind, page in details if kind == "running")
+        self.assertEqual(len(running), 1)
+        self.assertGreater(running[0][1], 0)
+
     def test_permanent_status_keeps_only_status(self):
         session = FakeSession([FakeResponse(403, {"error": "synthetic-secret"})])
         transport = inventory.AuthorizedTransport(object(), session=session, sleep=lambda _: None)

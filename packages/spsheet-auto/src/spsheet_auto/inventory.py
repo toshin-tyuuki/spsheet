@@ -60,6 +60,13 @@ RELATION_VERSION = 5
 MAX_PAGES = 10000
 # 同時に送る要求の数．Sheets APIの1人あたり毎分60回の枠を，少数の並列で使い切れる．
 WORKERS = 4
+# Sheetsの時間切れとみなす秒数．大きすぎる範囲は，再送せず分けて読み直す．
+SLOW_SECONDS = 60
+# 1件の対象で応答を得られない通信が続く時間の上限（回数制限の待ち時間は含めない）．超えたら失敗と記録して先へ進む．
+# 応答が返れば数え直す．大きいだけのファイルを打ち切ると，再実行でも最初からになり終わらない．
+TARGET_SECONDS = 15 * 60
+# 完了がないときに，処理中の対象を知らせる間隔．
+RUNNING_SECONDS = 30
 
 
 class InventoryError(RuntimeError):
@@ -123,8 +130,8 @@ def _texts(value):
     return [item for item in value if isinstance(item, str) and item]
 
 
-def _in_order(function, items, workers):
-    """functionを並列に呼び，結果をitemsの順に返す．workersが1なら順番に呼ぶ．"""
+def _in_order(function, items, workers, tick=None):
+    """functionを並列に呼び，結果をitemsの順に返す．workersが1なら順番に呼ぶ．tickは待つ間に繰り返し呼ぶ．"""
     items = list(items)
     if workers <= 1 or len(items) <= 1:
         yield from map(function, items)
@@ -153,6 +160,8 @@ def _in_order(function, items, workers):
             # Windowsでは時間制限のない待機をCtrl+Cで中断できない．
             while not future.done():
                 wait([future], timeout=0.5)
+                if tick:
+                    tick()
             yield future.result()
     finally:
         pending.clear()
@@ -867,6 +876,7 @@ def collect_inventory(
             "incompleteSearch": incomplete_search,
             "contentFetched": False,
             "contentParsed": False,
+            "executions": bool(executions),
             "note": "ID，名前，親，共有ドライブと更新時刻だけを記録します．セル値とソースは取得しません．",
         },
         "spreadsheets": spreadsheets,
@@ -992,6 +1002,9 @@ def collect_inventory(
                     parent_kind = "unknown"
         recording = _RecordingTransport(transport)
         recording_by_target[kind, ident] = recording
+        if begin := getattr(transport, "begin_target", None):
+            begin()
+        active[kind, ident] = time.monotonic()
         fetch_returned = False
         saved = []
 
@@ -1011,9 +1024,12 @@ def collect_inventory(
             # 通信エラーと，受信後の解析失敗を区別する．例外の本文は記録しない．
             received = bool(getattr(exc, "response_received", False) or recording.received or fetch_returned)
             fetched_result = None, received, getattr(exc, "status", None), None
+            if getattr(exc, "time_limit", False):
+                over_limit.add((kind, ident))
         else:
             fetched_result = raw_edges, True, None, saved[0] if saved else None
         finished[kind, ident] = fetched_result
+        active.pop((kind, ident), None)
         return fetched_result
 
     def record(target, fetched_result):
@@ -1024,6 +1040,8 @@ def collect_inventory(
             relation_failed += 1
             relation_parse_failed += received
             check = {"status": "failed", "error": {"httpStatus": status}, "received": received, "parsed": False}
+            if (target["kind"], target["id"]) in over_limit:
+                check["reason"] = "time_limit"
         else:
             relation_fetched += 1
             added = sum(1 for raw in raw_edges if add_edge(raw))
@@ -1032,16 +1050,38 @@ def collect_inventory(
                 check["content"] = content
         relation_checks.append({**target, **check})
 
-    finished, recording_by_target = {}, {}
+    finished, recording_by_target, active, over_limit = {}, {}, {}, set()
     interrupted = False
+    shown, shown_at = 0, time.monotonic()
+
+    def show_progress():
+        """完了した件数を示す．しばらく完了がなければ，処理中の対象と経過時間を示す．"""
+        nonlocal shown, shown_at
+        now = time.monotonic()
+        if len(finished) > shown:
+            shown, shown_at = len(finished), now
+            progress("relation", shown, len(to_fetch))
+        elif now - shown_at >= RUNNING_SECONDS and (running := list(active.items())):
+            shown_at = now
+            names = {**forms_by_id, **sheets_by_id, **files_by_id}
+            titles = {ident: project.get("title") for ident, project in projects_by_id.items()}
+            progress(
+                "running",
+                [
+                    (titles.get(ident) or names.get(ident, {}).get("name") or ident, now - start)
+                    for (_, ident), start in running
+                ],
+                None,
+            )
+
     if any(target["kind"] == "script" for target in to_fetch) and not source_allowed:
         raise AssertionError("GASのソースは明示した対象だけを取得する．")  # 対象の組み立てと二重に守る．
-    fetched_targets = _in_order(fetch_target, to_fetch, workers)
+    fetched_targets = _in_order(fetch_target, to_fetch, workers, tick=show_progress if progress else None)
     try:
         for target, fetched_result in zip(to_fetch, fetched_targets):
             record(target, fetched_result)
             if progress:
-                progress("relation", len(relation_checks) - len(reused), len(to_fetch))
+                show_progress()
     except KeyboardInterrupt:
         # 時間のかかる詳査だけは，中断までに取得した分を残す．
         interrupted = True
@@ -1193,12 +1233,17 @@ class AuthorizedTransport:
     requestsのSessionはスレッド間で共有できないため，スレッドごとに作る．
     """
 
-    def __init__(self, credentials, *, session=None, sleep=time.sleep):
+    def __init__(self, credentials, *, session=None, sleep=time.sleep, clock=time.monotonic):
         self._credentials = credentials
         self._shared = session
         self._local = threading.local()
         self._sessions = [] if session is None else [session]
         self._sleep = sleep
+        self._clock = clock
+
+    def begin_target(self):
+        """このスレッドで次に調べる対象の，応答を得られない時間を数え始める．"""
+        self._local.left = TARGET_SECONDS
 
     def _session(self):
         if self._shared is not None:
@@ -1216,6 +1261,11 @@ class AuthorizedTransport:
         attempt = 0
         while True:
             status, retries, timeout = None, 0, None
+            if getattr(self._local, "left", 1) <= 0:
+                error = InventoryError("時間がかかりすぎるため，取得をやめました．")
+                error.time_limit = True
+                raise error
+            started = self._clock()
             try:
                 response = self._session().get(url, params=params or {}, timeout=TIMEOUT, allow_redirects=False)
             except ReadTimeout as exc:
@@ -1229,12 +1279,19 @@ class AuthorizedTransport:
             else:
                 status = response.status_code
                 if 200 <= status < 300:
+                    if hasattr(self._local, "left"):
+                        self.begin_target()
                     try:
                         return response.json()
                     except ValueError:
                         raise InventoryError("Google APIの応答を確認できません．") from None
                 # 429は毎分の割り当てが戻るまで（合計で1分以上）待つ．
                 retries = 6 if status == 429 else 3 if status in RETRIABLE else 0
+            elapsed = self._clock() - started
+            if hasattr(self._local, "left"):
+                self._local.left -= elapsed
+            if elapsed >= SLOW_SECONDS and status != 429 and url.startswith("https://sheets.googleapis.com/"):
+                retries = 0
             if attempt >= retries:
                 # 構造の取得は，原因が時間切れなら範囲を分けて取り直す．
                 raise InventoryError("Google APIへの接続に失敗しました．", status) from timeout
@@ -1491,7 +1548,7 @@ def add_arguments(parser):
     parser.add_argument(
         "--reuse",
         action="store_true",
-        help="最新の結果と比べ，更新されていないスプレッドシートとGASの関係を引き継ぎます．中断した調査の再開にも使えます．",
+        help="最新の結果と比べ，更新されていないスプレッドシートとGASの関係を引き継ぎます．範囲を指定しなければ，前回と同じ範囲を残りから調べます．",
     )
     parser.add_argument(
         "--candidate-pages",
@@ -1639,7 +1696,16 @@ def _prepare_interactive(args, ask):
     return True
 
 
+def _shown_name(name, stream):
+    """名前の制御文字と，表示先の文字コードで書けない文字を「?」に置き換える．"""
+    encoding = getattr(stream, "encoding", None) or "utf-8"
+    text = "".join(char if char.isprintable() else "?" for char in name)
+    return text.encode(encoding, "replace").decode(encoding)
+
+
 def _progress_printer(stream):
+    from spsheet_get.progress import format_seconds
+
     labels = {
         "spreadsheet": "スプレッドシート",
         "script": "スクリプトファイル",
@@ -1648,18 +1714,23 @@ def _progress_printer(stream):
     }
 
     def show(kind, page, count):
-        if kind in labels:
+        if kind == "running":
+            line = "処理中　" + "，".join(f"{_shown_name(name, stream)}（{format_seconds(sec)}）" for name, sec in page)
+        elif kind in labels:
             line = f"{labels[kind]}を列挙しています: {page}ページ，{count}件"
         else:
-            line = f"{'関係の調査' if kind == 'relation' else 'scriptIdの照合'} {page}/{count}件目が終わりました．"
+            line = f"{'関係の調査' if kind == 'relation' else 'scriptIdの照合'} {page}/{count}件が終わりました．"
         # printは改行を別に書くため，並列の表示が混ざる．
         stream.write(line + "\n")
 
     return show
 
 
+_ANY = object()
+
+
 def _latest_relations(folder=None):
-    """同じ範囲を調べ，関係を記録した最新の結果を返す．なければNoneを返す．"""
+    """同じ範囲（_ANYなら範囲を問わない）を調べ，関係を記録した最新の結果を返す．なければNoneを返す．"""
     from .inventory_results import load_result, result_candidates
 
     for path in result_candidates():
@@ -1667,9 +1738,43 @@ def _latest_relations(folder=None):
             data = load_result(path)
         except InventoryError:
             continue
-        if isinstance(data.get("relationChecks"), list) and data["source"].get("folderId") == folder:
+        if isinstance(data.get("relationChecks"), list) and folder in (_ANY, data["source"].get("folderId")):
             return data
     return None
+
+
+def _names_scope(args):
+    """調べる範囲を指定するオプションがあるかを返す．"""
+    names = "folder script_id script_ids_file form_id sheet_id gas_id structure_json candidate_pages relations"
+    names += " all_forms all_sheets all_gas"
+    return any(getattr(args, name, None) for name in names.split()) or getattr(args, "max_targets", None) is not None
+
+
+def _resume(args, previous):
+    """範囲を指定しない--reuseのために，前回の範囲をargsへ移す．特定できなければFalseを返す．"""
+    folder = previous["source"].get("folderId")
+    if not folder:
+        checked = {
+            (check["kind"], check["id"]) for check in previous["relationChecks"] if check["status"] != "candidate"
+        }
+        listed = {("form", entry["id"]) for entry in previous["forms"]}
+        listed |= {("spreadsheet", entry["id"]) for entry in previous["spreadsheets"]}
+        listed |= {("script", entry["id"]) for entry in previous["scriptFiles"]}
+        # 一部だけを調べた結果から，指定していない対象まで広げない．
+        if not listed <= checked or previous["summary"].get("structure_files"):
+            return False
+    args.folder = folder
+    args.script_id = [project["scriptId"] for project in previous["scriptProjects"]]
+    args.all_forms = args.all_sheets = args.all_gas = True
+    return True
+
+
+def _had_executions(previous):
+    recorded = previous["source"].get("executions")
+    if isinstance(recorded, bool):
+        return recorded
+    # 1.1.0までの結果には選択の記録がない．
+    return any(any(project["executions"].values()) for project in previous["scriptProjects"])
 
 
 def run(args, *, credentials_loader=None, transport_factory=None, now=None, input_fn=None, interactive=False):
@@ -1697,6 +1802,29 @@ def run(args, *, credentials_loader=None, transport_factory=None, now=None, inpu
     except ValueError as exc:
         print(f"{exc}ファイルは保存されていません．", file=sys.stderr)
         return 1
+    previous = None
+    if getattr(args, "reuse", False):
+        resuming = not interactive and not _names_scope(args)
+        previous = _latest_relations(_ANY if resuming else args.folder)
+        if resuming and (previous is None or not _resume(args, previous)):
+            print(
+                "前回の範囲を特定できません．フォルダや対象を前回と同じように指定し，--reuse を付けて実行してください．"
+                "ファイルは保存されていません．",
+                file=sys.stderr,
+            )
+            return 1
+        if resuming:
+            print("前回と同じ範囲" + ("（フォルダ）" if args.folder else "（Drive全体）") + "を，残りから調べます．")
+        # 前回の同意に含まれない権限を，指定なしに要求しない．
+        if (
+            previous
+            and not interactive
+            and not args.without_executions
+            and not getattr(args, "candidate_pages", None)
+            and not _had_executions(previous)
+        ):
+            args.without_executions = True
+            print("前回と同じく，実行状況は照合しません．照合する場合は --reuse を付けずに実行してください．")
     try:
         script_ids = parse_script_ids(args.script_id, args.script_ids_file)
         form_ids = parse_target_ids(getattr(args, "form_id", []))
@@ -1793,7 +1921,7 @@ def run(args, *, credentials_loader=None, transport_factory=None, now=None, inpu
             structure_jsons=structure_jsons,
             max_targets=max_targets,
             candidate_pages=candidate_pages,
-            previous=_latest_relations(args.folder) if relations_enabled and getattr(args, "reuse", False) else None,
+            previous=previous if relations_enabled else None,
             workers=1 if transport_factory else WORKERS,
             folder=args.folder,
         )
@@ -1873,6 +2001,8 @@ def run(args, *, credentials_loader=None, transport_factory=None, now=None, inpu
     if summary.get("relation_interrupted"):
         print("関係の調査を中断しました．--reuse を付けて再実行すると，残りから続けられます．", file=sys.stderr)
         return 130
+    if summary.get("relation_failed"):
+        print("--reuse を付けて再実行すると，調べられなかった対象を取得し直します．", file=sys.stderr)
     return (
         1
         if (

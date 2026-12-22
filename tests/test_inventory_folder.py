@@ -170,6 +170,41 @@ class FolderTest(OfflineProject):
         )
         self.assertFalse(any("/spreadsheets/" in url for url, _ in transport.calls))
 
+    def test_reuse_alone_resumes_the_last_scan_without_new_permissions(self):
+        def resume(*options):
+            scopes = []
+            self.now += timedelta(seconds=1)
+            with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+                code = inventory.main(
+                    ["--reuse", *options],
+                    credentials_loader=lambda *_a, **kwargs: scopes.extend(kwargs["scopes"]),
+                    transport_factory=lambda _credentials: Drive(),
+                    now=self.now,
+                )
+            latest = max((self.home / "inventory").glob("inventory-*.json"))
+            return code, scopes, json.loads(latest.read_text(encoding="utf-8")), latest
+
+        first, _ = self.scan()
+        saved = max((self.home / "inventory").glob("inventory-*.json"))
+        del first["source"]["executions"]  # 1.1.0の結果には記録がない．
+        saved.write_text(json.dumps(first), encoding="utf-8")
+        for options in ((), ("--folder", ROOT)):
+            code, scopes, result, _ = resume(*options)
+            self.assertEqual((code, result["source"]["folderId"]), (0, ROOT))
+            self.assertTrue(scopes)
+            self.assertFalse(set(scopes) & set(inventory.EXECUTION_SCOPES))
+            self.assertGreater(result["summary"]["relation_reused"], 0)
+            if not options:
+                self.assertEqual({p["scriptId"] for p in result["scriptProjects"]}, {BOUND, BANNED_GAS})
+
+        # 一部だけを調べた結果からは，範囲を広げずに止まる．
+        *_, result, latest = resume()
+        del result["source"]["folderId"]
+        result["relationChecks"] = result["relationChecks"][:1]
+        latest.write_text(json.dumps(result), encoding="utf-8")
+        code, scopes, _, after = resume()
+        self.assertEqual((code, scopes, after), (1, [], latest))
+
     def test_a_damaged_saved_content_is_read_again_and_repaired(self):
         first, _ = self.scan()
         content = {(c["kind"], c["id"]): c["content"] for c in first["relationChecks"]}
