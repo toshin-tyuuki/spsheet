@@ -2233,6 +2233,49 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
                     self.assertNotIn("顧客台帳", result.text)
                     self.assertNotIn(MASTER, result.text)
 
+    def test_full_hides_names_compared_with_each_sheet_of_a_book_not_selected(self):
+        loops = {
+            "for-of": "for (const s of o.getSheets()) { if (s.getName() === '顧客台帳') s.hideSheet(); }",
+            "forEach": "o.getSheets().forEach(s => { if (s.getName() === '顧客台帳') s.hideSheet(); });",
+            "find": "const t = o.getSheets().find((s) => s.getName() === '顧客台帳');",
+            "chain": "o.getSheets().filter(function (s, i) { return s.getName() != '顧客台帳'; }).forEach(s => {});",
+            "filtered": "o.getSheets().slice(1).forEach(s => { switch (s.getName()) { case '顧客台帳': break; } });",
+            "index": "var a = o.getSheets(); for (var i = 0; i < a.length; i++) if (a[i].getName() == '顧客台帳') a[i].hideSheet();",
+            "list": "o.getSheets().forEach(s => { if (['顧客台帳'].includes(s.getName())) s.hideSheet(); });",
+            "named list": "const skip = ['顧客台帳']; for (const s of o.getSheets()) if (skip.indexOf(s.getName()) < 0) s.hideSheet();",
+        }
+        # The other function gives the same names to the bound spreadsheet, and to things that are not sheets.
+        own = (
+            "function own() { const o = SpreadsheetApp.getActive(); const a = o.getSheets();"
+            " for (const s of a) if (s.getName() === '自分の表') s.hideSheet();"
+            " DriveApp.getFiles().forEach(s => { if (s.getName() === '普通のファイル') s.setTrashed(true); }); }\n"
+        )
+        for name, body in loops.items():
+            source = f'function f() {{ const o = SpreadsheetApp.openById("{MASTER}"); {body} }}\n{own}'
+            for allowed in ({BOUND}, {BOUND, MASTER}):
+                with self.subTest(name, allowed=len(allowed)):
+                    context = gas_redact.Context(Pseudonyms(b"k" * 32), "full", BOUND, allowed)
+                    result = gas_redact.process({"Code.gs": source}, context)[0]
+                    self.assertIsNotNone(result.text, result.reason)
+                    self.assertEqual("顧客台帳" in result.text, MASTER in allowed)
+                    self.assertIn("自分の表", result.text)
+                    self.assertIn("普通のファイル", result.text)
+
+    def test_a_sheet_variable_that_cannot_be_followed_is_not_shown_as_the_bound_book(self):
+        sources = (
+            "const o = SpreadsheetApp.getActive();\n"
+            f'function f(x) {{ if (x) {{ var o = SpreadsheetApp.openById("{MASTER}"); }} BODY }}\n',
+            f'function f() {{ let o = SpreadsheetApp.getActive(); o = SpreadsheetApp.openById("{MASTER}"); BODY }}\n',
+            f'function f() {{ for (const o of [SpreadsheetApp.openById("{MASTER}")]) {{ BODY }} }}\n',
+        )
+        body = "for (const s of o.getSheets()) if (s.getName() === '顧客台帳') s.hideSheet();"
+        for source in sources:
+            with self.subTest(source):
+                context = gas_redact.Context(Pseudonyms(b"k" * 32), "full", BOUND, {BOUND})
+                result = gas_redact.process({"Code.gs": source.replace("BODY", body)}, context)[0]
+                self.assertIsNotNone(result.text, result.reason)
+                self.assertNotIn("顧客台帳", result.text)
+
     def test_a_folder_id_is_not_offered_as_a_spreadsheet(self):
         context = gas_redact.Context(Pseudonyms(b"k" * 32), "full", BOUND, {BOUND})
         result = gas_redact.process({"Code.gs": f'DriveApp.getFolderById("{MASTER}");\n'}, context)[0]

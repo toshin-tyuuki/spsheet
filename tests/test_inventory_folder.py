@@ -298,6 +298,28 @@ class FolderTest(OfflineProject):
         self.assertIn("共有済み", self.err.getvalue())
         self.assertEqual(self.history().mode(BOOK, "structure"), "確認")
 
+    def test_a_file_error_before_publication_is_reported_as_not_shared(self):
+        self.scan()
+        rename = Path.rename
+
+        def refuse(source, target):
+            if target.parent == self.project / "data":
+                raise PermissionError
+            return rename(source, target)
+
+        with patch.object(Path, "rename", refuse):
+            self.assertEqual(self.share("y", "y"), 1)
+        self.assertEqual(self.shared(), [])
+        self.assertEqual(list((self.home / "inventory").glob("publish-*")), [])
+        self.assertEqual(self.history().mode(BOOK, "structure"), "確認")
+
+    def test_a_file_error_after_publication_names_the_shared_folder(self):
+        self.scan()
+        with patch.object(access.Store, "log", side_effect=OSError):
+            self.assertEqual(self.share("y", "y"), 3)
+        (folder,) = self.shared()
+        self.assertIn(str(folder), self.err.getvalue())
+
     def test_interrupt_during_history_does_not_deny_publication(self):
         self.scan()
         with patch.object(access.Store, "log", side_effect=KeyboardInterrupt):

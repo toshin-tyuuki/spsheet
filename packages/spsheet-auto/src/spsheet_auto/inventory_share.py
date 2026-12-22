@@ -13,8 +13,6 @@ import sqlite3
 import sys
 import time
 from collections import Counter
-from pathlib import Path
-from tempfile import TemporaryDirectory
 
 from spsheet_core import access, json_bytes, outcome, projects, require_person
 from spsheet_core.google import require_local
@@ -260,6 +258,26 @@ def _write_files(folder, files):
         projects.write_new(path, content, mode=0o600)
 
 
+def _remove_private(folder):
+    shutil.rmtree(folder, ignore_errors=True)
+    if folder.exists():
+        print(f"非公開の作業フォルダを削除できませんでした．手動で削除してください: {folder}", file=sys.stderr)
+
+
+def _not_shared(exc):
+    """案件に何も置いていないと分かっている失敗を伝え，終了コードを返す．"""
+    if isinstance(exc, KeyboardInterrupt):
+        print("中止しました．共有していません．", file=sys.stderr)
+        return 130
+    access.record_error(exc, stage="execute")
+    print(
+        "ファイルか許可設定を扱えなかったため，共有していません．"
+        "空き容量とフォルダの権限を確認し，管理画面を閉じて，もう一度実行してください．",
+        file=sys.stderr,
+    )
+    return 1
+
+
 def _confirm_and_share(store, project, data, ask):
     from spsheet_get.cell_exports import project_pseudonyms
     from spsheet_get.gas import STANDALONE
@@ -270,7 +288,15 @@ def _confirm_and_share(store, project, data, ask):
     except inventory.InventoryError as exc:
         print(str(exc), file=sys.stderr)
         return 1
-    review = inventory._ensure_private_dir(inventory.default_inventory_dir()) / f"review-{projects.timestamp()}"
+    try:
+        private = inventory._ensure_private_dir(inventory.default_inventory_dir())
+        parent = projects.direct(projects.project(project.name) / "data")
+        if private.stat().st_dev != parent.stat().st_dev:
+            print("非公開の準備場所と案件は同じボリュームに置いてください．共有していません．", file=sys.stderr)
+            return 1
+    except (OSError, ValueError) as exc:
+        return _not_shared(exc)
+    review = private / f"review-{projects.timestamp()}"
     try:
         _write_files(review, files)
         print(f"次の内容を案件「{project.name}」に共有します．共有後はAIが読めます．")
@@ -303,39 +329,31 @@ def _confirm_and_share(store, project, data, ask):
     except EOFError:
         print("入力が終了したため，共有しませんでした．", file=sys.stderr)
         return 1
-    except KeyboardInterrupt:
-        print("中止しました．共有していません．", file=sys.stderr)
-        return 130
+    except (KeyboardInterrupt, OSError, sqlite3.Error) as exc:
+        return _not_shared(exc)
     finally:
-        shutil.rmtree(review, ignore_errors=True)
-        if review.exists():
-            print(f"確認用のフォルダを削除できませんでした．手動で削除してください: {review}", file=sys.stderr)
+        _remove_private(review)
+    staged = private / f"publish-{projects.timestamp()}"
     folder = None
     try:
-        parent = projects.direct(projects.project(project.name) / "data")
-        if review.parent.stat().st_dev != parent.stat().st_dev:
-            print("非公開の準備場所と案件は同じボリュームに置いてください．共有していません．", file=sys.stderr)
-            return 1
         # 確認用のコピーは編集できるため，承認した内容から非公開領域に作り直す．
-        with TemporaryDirectory(dir=review.parent, prefix="publish-") as private:
-            staged = Path(private) / "bundle"
-            _write_files(staged, files)
-            identity = staged.stat()
-            with store.policy_write():
-                if _omitted(store, data) != omitted:
-                    print(
-                        "確認中に許可設定が変わりました．共有せずに終了します．もう一度実行してください．",
-                        file=sys.stderr,
-                    )
-                    return 1
-                folder = projects.fresh_path(parent / f"scan-{projects.timestamp()}")
-                staged.rename(folder)
+        _write_files(staged, files)
+        identity = staged.stat()
+        with store.policy_write():
+            if _omitted(store, data) != omitted:
+                print(
+                    "確認中に許可設定が変わりました．共有せずに終了します．もう一度実行してください．",
+                    file=sys.stderr,
+                )
+                return 1
+            folder = projects.fresh_path(parent / f"scan-{projects.timestamp()}")
+            staged.rename(folder)
         print(f"共有しました　{folder}")
         print(f"AIには「{folder.as_posix()}/index.json から読んで分析して」のように依頼してください．")
         for book in books:
             store.log(book, "取得", f"{access.READS['structure']}（フォルダ走査の一括共有）")
-        for parent in script_parents:
-            store.log(parent or STANDALONE, "取得", f"{access.READS['gas']}（フォルダ走査の一括共有）")
+        for container in script_parents:
+            store.log(container or STANDALONE, "取得", f"{access.READS['gas']}（フォルダ走査の一括共有）")
         names = {entry["id"]: entry["name"] for entry in data["spreadsheets"]}
         for book in grant:
             try:
@@ -350,23 +368,25 @@ def _confirm_and_share(store, project, data, ask):
                     f"許可設定が変わったため，{GRANT_DAYS}日間の許可を保存しませんでした　{names.get(book, book)}",
                     file=sys.stderr,
                 )
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, OSError, sqlite3.Error) as exc:
+        interrupted = isinstance(exc, KeyboardInterrupt)
         if folder is None:
-            print("中止しました．共有していません．", file=sys.stderr)
-        else:
-            try:
-                placed = os.path.samestat(identity, folder.stat())
-            except OSError:
-                placed = False
-            status = "共有済みです．" if placed else "共有結果は不明です．"
-            print(f"{status}再送せず，共有先と履歴を確認してください．　{folder}", file=sys.stderr)
-        return 130
-    except sqlite3.Error as exc:
-        if folder is None:
-            raise
-        access.record_error(exc, stage="history")
-        print("共有は終わりましたが，履歴または許可の一部を記録できませんでした．", file=sys.stderr)
-        return 3
+            return _not_shared(exc)
+        try:
+            placed = os.path.samestat(identity, folder.stat())
+        except FileNotFoundError:
+            if not interrupted:  # 移動が失敗し，共有先もない．
+                return _not_shared(exc)
+            placed = False
+        except OSError:
+            placed = False
+        if not interrupted:
+            access.record_error(exc, stage="history" if placed else "execute")
+        status = "共有済みです．" if placed else "共有結果は不明です．"
+        print(f"{status}再実行せず，共有先と，履歴・許可の記録を確認してください．　{folder}", file=sys.stderr)
+        return 130 if interrupted else 3
+    finally:
+        _remove_private(staged)
     return 0
 
 

@@ -75,6 +75,8 @@ $env:SPSHEET_GAS_READER = "EXAMPLE\ai-reader"
 uv run --locked --no-sync spsheet-auto start
 ```
 
+**棚卸しの共有結果をAIに読ませる**　`projects/<案件>/data/scan-<日時>/` は，共有した人と管理者だけが読める権限で作られ，`SPSHEET_GAS_READER` は効かない．共有のたびに，そのフォルダと中身の読み取り権限を送信ユーザーに付ける．
+
 **読み取る人を変える・やめる**　受信プロセスを止め，対象の案件の `sources/` に付けた旧利用者の読み取り権限を外し，読めなくなったことを確かめてから設定を変えて起動する．旧利用者の権限が残っていると，新しい共有は止まる．
 
 仕組みは[受信プロセスの設計](../developer/on-demand.md#受信プロセスを使う場合)にある．

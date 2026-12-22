@@ -137,6 +137,18 @@ CHAIN_METHODS = SHEET_PRODUCERS | {
     "getCell",
     "offset",
 }
+# Array methods that return some of the same items, and those that pass each item to a callback first.
+SAME_ITEMS = {"filter", "slice", "sort", "reverse"}
+EACH_ITEM = {"forEach", "map", "flatMap", "filter", "find", "findIndex", "some", "every"}
+FUNCTIONS = {
+    "function_declaration",
+    "function_expression",
+    "generator_function",
+    "generator_function_declaration",
+    "arrow_function",
+    "method_definition",
+}
+BLOCKS = FUNCTIONS | {"statement_block", "switch_body", "for_statement", "for_in_statement"}
 ESCAPE = re.compile(r"\\(u\{[0-9a-fA-F]+\}|u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|\r\n|[\s\S])")
 SCRIPTLET = re.compile(r"<\?(=|!=)?([\s\S]*?)\?>")
 LIMIT = 1_000_000
@@ -363,6 +375,7 @@ class Scripts:
                     node.child_by_field_name("left"),
                     node.child_by_field_name("right"),
                     node.child_by_field_name("value"),
+                    call_parts(node)[1],
                 ):
                     name = key_of(side)
                     if name is not None:
@@ -416,7 +429,7 @@ class Scripts:
                     value = self.string(args[0], depth + 1)
                     return file_id(value, method == "openByUrl") if value is not None else None
                 return None
-            if method in CHAIN_METHODS and receiver is not None:
+            if method in CHAIN_METHODS | SAME_ITEMS and receiver is not None:
                 return self.book(receiver, depth + 1)
             return None
         if node.type == "member_expression":
@@ -424,6 +437,8 @@ class Scripts:
             obj, prop = node.child_by_field_name("object"), node.child_by_field_name("property")
             if text(prop) in ("source", "range") and text(obj) in ("e", "event"):
                 return self.context.bound
+        if node.type == "identifier" and (found := binding(node, self.local_declarations)):
+            return self.book(found[0], depth + 1)
         values = self.values(node)
         return self._single(self.book(v, depth + 1) for v in values) if values else None
 
@@ -453,7 +468,7 @@ def pair_key(pair):
 
 
 def sheet_name_subject(node, local_declarations):
-    """X when the node compares X.getName() (X a sheet) with something: ===, !==, == or a switch."""
+    """X when the node compares X.getName() (X a sheet) with something: ===, a switch, NAMES.includes(...)."""
     if node.type == "binary_expression" and text(node.child_by_field_name("operator")) in ("===", "==", "!==", "!="):
         candidates = node.child_by_field_name("left"), node.child_by_field_name("right")
     elif (
@@ -466,6 +481,8 @@ def sheet_name_subject(node, local_declarations):
         if value is not None and value.type == "parenthesized_expression" and value.named_child_count == 1:
             value = value.named_children[0]
         candidates = (value,)
+    elif node.type == "call_expression" and call_parts(node)[0] in ("includes", "indexOf"):
+        candidates = call_parts(node)[2][:1]
     else:
         return None
     for side in candidates:
@@ -478,30 +495,98 @@ def sheet_name_subject(node, local_declarations):
 def is_sheet(node, local_declarations):
     """A sheet rather than another getName() producer. Index each source tree at most once.
 
-    A variable counts when every value given to it, in any scope of the file, is a sheet."""
-    if node is None:
-        return False
-    root = node
-    while root.parent is not None:
-        root = root.parent
-    pending, names = [node], set()
+    A variable without a binding() counts when every value given to it, in any scope of the file, is a sheet."""
+    pending, seen = [(node, False)], set()  # True: the expression must be an array of sheets
     while pending:
-        node = pending.pop()
-        if node.type == "subscript_expression":
-            if call_parts(node.child_by_field_name("object"))[0] != "getSheets":
-                return False
+        node, many = pending.pop()
+        if node is None:
+            return False
+        if node.type == "subscript_expression" and not many:
+            pending.append((node.child_by_field_name("object"), True))
         elif node.type != "identifier":
-            if call_parts(node)[0] not in SHEET_PRODUCERS:
+            method, receiver, _ = call_parts(node)
+            if many and method in SAME_ITEMS:
+                pending.append((receiver, True))
+            elif method not in ({"getSheets"} if many else SHEET_PRODUCERS):
                 return False
-        elif text(node) not in names:
-            names.add(text(node))
-            if root not in local_declarations:
-                local_declarations[root] = assigned_values(root)
-            values = local_declarations[root].get(text(node))
+        else:
+            found = binding(node, local_declarations)
+            key = (found[0] if found else text(node)), many
+            if key in seen:
+                continue
+            seen.add(key)
+            if found:
+                value, item = found
+                if many and item:
+                    return False
+                pending.append((value, many or item))
+                continue
+            values = declarations(node, local_declarations)[0].get(text(node))
             if not values:
                 return False
-            pending.extend(values)
+            pending.extend((value, many) for value in values)
     return True
+
+
+def declarations(node, cache):
+    """(assigned_values, bindings) of the source tree the node is in."""
+    while node.parent is not None:
+        node = node.parent
+    if node not in cache:
+        cache[node] = assigned_values(node), bindings(node)
+    return cache[node]
+
+
+def binding(node, cache):
+    """(expression, whether the variable is one item of it) for the declaration in scope at an identifier.
+
+    None when it cannot be followed: a reassigned variable, an ordinary parameter, a global that other files may set."""
+    scopes, scope = declarations(node, cache)[1].get(text(node), {}), node.parent
+    while scope is not None and scope not in scopes:
+        scope = scope.parent
+    found = scopes[scope] if scope is not None else ()
+    return found[0] if len(found) == 1 and found[0][0] is not None else None
+
+
+def bindings(root):
+    """{variable name: {scope: [(value or None when it is not followed, item)]}} in one source tree."""
+    names = {}
+    reassigned = {
+        text(part)
+        for node in walk(root)
+        if node.type in ("assignment_expression", "augmented_assignment_expression")
+        for part in walk(node.child_by_field_name("left"))
+        if "identifier" in part.type
+    }
+
+    def add(pattern, scope, value=None, item=False):
+        for part in walk(pattern):
+            if part.type in ("identifier", "shorthand_property_identifier_pattern"):
+                entries = names.setdefault(text(part), {}).setdefault(scope, [])
+                entries.append((value if part == pattern and text(part) not in reassigned else None, item))
+
+    def enclosing(node, types):
+        while node.parent is not None and node.type not in types:
+            node = node.parent
+        return node
+
+    for node in walk(root):
+        if node.type == "variable_declarator":
+            kind = text(node.parent.child_by_field_name("kind")) or "var"
+            scope = enclosing(node.parent, FUNCTIONS if kind == "var" else BLOCKS)
+            followed = kind == "const" or scope.parent is not None
+            add(node.child_by_field_name("name"), scope, node.child_by_field_name("value") if followed else None)
+        elif node.type == "for_in_statement":
+            of = text(node.child_by_field_name("operator")) == "of"
+            right = node.child_by_field_name("right")
+            add(node.child_by_field_name("left"), node.child_by_field_name("body"), right if of else None, True)
+        elif node.type in FUNCTIONS:
+            single, several = node.child_by_field_name("parameter"), node.child_by_field_name("parameters")
+            method, receiver, args = call_parts(node.parent.parent)
+            each = method in EACH_ITEM and args[:1] == [node]
+            for index, parameter in enumerate([single] if single else several.named_children if several else ()):
+                add(parameter, node, receiver if each and index == 0 else None, True)
+    return names
 
 
 def assigned_values(root):
@@ -753,7 +838,11 @@ class Redactor:
                     return [(method, receiver, 0)]
                 if method in ("setFormulas", "setFormulasR1C1", "setValues"):
                     return [(method, receiver, 0)]
-            return []
+            if outer.parent is not None and outer.parent.type == "member_expression":  # ['name'].includes(...)
+                subject = sheet_name_subject(outer.parent.parent, self.scripts.local_declarations)
+                return [("getName", subject, 0)] if subject is not None else []
+            uses = self.scripts.usages.get(self._constant_name(outer), ())
+            return [use for use in uses if use[0] == "getName"]
         subject = sheet_name_subject(parent, self.scripts.local_declarations)
         if subject is not None:
             return [("getName", subject, 0)]
