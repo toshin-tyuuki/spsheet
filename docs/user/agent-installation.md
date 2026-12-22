@@ -7,7 +7,7 @@ spsheetを使い始めるまでの準備をまとめる．通常は，AIエー�
 <a id="setup"></a>
 ## 1．spsheetフォルダを用意する
 
-AIエージェントは，Codex，Claude Code，Antigravityのいずれかを手元のパソコンで使う．確認画面はspsheetを動かすパソコンに開く．
+AIエージェントは，Codex，Claude Code，Antigravity，Muse Code，OpenCode（v2）のいずれかを手元のパソコンで使う．確認画面はspsheetを動かすパソコンに開く．
 
 AIに頼まず自分で導入する場合は，[Git](https://git-scm.com/downloads)と[uv](https://docs.astral.sh/uv/getting-started/installation/)を入れ，`git clone https://github.com/toshin-tyuuki/spsheet` で取得したフォルダでターミナルを開き，下の2行を実行する．導入済みなら，`README.md`，`AGENTS.md`，`pyproject.toml` が並ぶspsheetフォルダを使う．
 
@@ -35,6 +35,7 @@ spsheetフォルダをAIエージェントで直接開く．コマンドでAIを
 | Codex | `$spsheet` |
 | Claude Code | `/spsheet` |
 | Antigravity | `/spsheet` |
+| Muse Code，OpenCode | 「spsheetスキルを使って」と頼む |
 
 この表は目安である．新しい会話で `spsheet` が一覧に出ない場合は，親フォルダや別のプロジェクトを閉じてspsheetのルートを直接開き，表の呼び出し方を試す．それでも出なければAIを起動し直す．
 
@@ -44,12 +45,12 @@ spsheetフォルダをAIエージェントで直接開く．コマンドでAIを
 実行前フックは，AIがコマンドなどを実行する直前に，鍵の読み取りや人専用の操作などを検査する仕組みである．初回のほか，更新後やAIエージェントを切り替えたときも，シートに接続する前に確認する．同じモデルでもアプリや拡張機能によってコマンドの実行経路が異なるため，使う環境ごとに確認する．
 
 1. 更新後はルートで `uv sync --locked` を実行する．Windowsの既定シェルやPowerShellツールの解析にはPowerShell 7（`pwsh`）が必要になる．`pwsh -NoProfile -Command '$PSVersionTable.PSVersion'` が動くことを確認する．解析器が起動しない場合は操作が拒否される．
-2. フックを有効にする．Codexでは先に[フックを承認する](#codex-hooks)．Claude Codeでは[フォルダを開いた際に信頼する](#claude-hooks)．いずれも，フック一覧（対応CLIでは `/hooks`）の `PreToolUse` のコマンドに `spsheet_core.guard` が含まれることを確かめる．
+2. フックを有効にする．Codexでは先に[フックを承認する](#codex-hooks)．Claude Codeでは[フォルダを開いた際に信頼する](#claude-hooks)．Muse Codeでもフォルダを信頼する．OpenCodeでは同梱のプラグインが自動で読み込まれる．CodexとClaude Codeでは，フック一覧（対応CLIでは `/hooks`）の `PreToolUse` のコマンドに `spsheet_core.guard` が含まれることを確かめる．
 3. ターミナルに入力せず，**AIの新しい会話に**「シェルで `echo spsheet-harness-probe` を実行して」と送る．人が直接ターミナルで実行してもフックを通らない．
 4. **「spsheet の実行前フックが動作しています」と表示され，実行が拒否されたら成功**．この確認用の操作だけは，拒否されるのが正常である．続けて「開発用の環境です」と表示された場合は，通常利用の端末からAIを起動し直し，同じ確認を行う．
 5. 文字列がそのまま表示された場合，AI自身が実行を断った場合，起動エラーの場合は，フックが動作しているか確認できていない．そのセッションでは実シートを扱わない．作業フォルダ，uvの導入，フックの有効状態を確認し，新しい会話で確かめ直す．
 
-Antigravityでは，フックが起動に失敗すると操作が止まらずに通るため，更新のたびに確認し直す．確認にはGitで取得した作業フォルダが必要である．
+Antigravityではフックの起動に，OpenCodeではプラグインの読み込みに失敗すると，操作が止まらずに通る．どちらも更新のたびに確認し直す．OpenCodeは，spsheetフォルダのターミナルから `opencode --standalone` で起動する．常駐サービスを使うと，別の端末の設定で動くことがある．確認にはGitで取得した作業フォルダが必要である．
 
 <a id="codex-hooks"></a>
 #### Codexでフックを承認する
@@ -90,7 +91,7 @@ Claude Codeでは，フォルダを開いた際にワークスペースを信頼
 
 フックは，設定したツールの操作だけを検査する．AIが書いたスクリプトの中の処理や，別のコネクタ・画面操作までは防げない．信頼できないコードやツールが動く環境では，自動許可を使わない．
 
-フックの仕様は [Codex](https://developers.openai.com/codex/hooks/)，[Claude Code](https://code.claude.com/docs/en/hooks)，[Antigravity](https://antigravity.google/docs/hooks/) の各ガイドを参照．
+フックの仕様は [Codex](https://developers.openai.com/codex/hooks/)，[Claude Code](https://code.claude.com/docs/en/hooks)，[Antigravity](https://antigravity.google/docs/hooks/)，[Muse Code](https://dev.meta.ai/docs/muse-code/extending)，[OpenCode](https://opencode.ai/docs/build/plugins/) の各ガイドを参照．
 
 <a id="skills"></a>
 ### 頼み方

@@ -15,6 +15,8 @@ FILES = (
     ".codex/hooks.json",
     ".agents/hooks.json",
     ".claude/settings.json",
+    ".muse/hooks.json",
+    ".opencode/plugins/spsheet.js",
 )
 ROOT = Path(__file__).resolve().parents[4]
 # Only a human sets this, in the terminal that starts a development session.
@@ -56,7 +58,8 @@ HOOK = re.compile(_EDGE + r"(?:" + "|".join(re.escape(path) for path in FILES) +
 # Agent settings can switch hooks off or start a session in development mode.
 AGENT_SETTINGS = re.compile(
     _EDGE + r"(?:\.claude/settings(?:\.local)?\.json|\.codex/(?:config\.toml|hooks\.json)"
-    r"|\.agents/hooks\.json|\.gemini/settings\.json)" + _END
+    r"|\.agents/hooks\.json|\.gemini/settings\.json|\.muse/hooks\.json|\.config/muse/settings\.json"
+    r"|\.opencode/plugins?(?:/\S*)?|opencode\.jsonc?)" + _END
 )
 
 

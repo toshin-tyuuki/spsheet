@@ -1,4 +1,4 @@
-"""PreToolUse checks shared by Codex, Claude Code and Antigravity.
+"""PreToolUse checks shared by the supported agents (docs/developer/hooks.md).
 
 read_event turns each agent's event into one Operation, decide applies the
 policy for the current mode, and main answers in the agent's format. What is
@@ -92,7 +92,21 @@ UNDETERMINED = {
 SHELL = {"bash", "powershell", "run_command", "exec_command", "shell", "local_shell"}
 WRITE_HINTS = ("write", "edit", "patch", "create", "delete", "move", "replace", "rename", "update", "copy", "append", "save", "remove")
 PATH_HINTS = ("path", "file", "dir", "target", "cwd", "glob", "include")
-HOME = Path.home().as_posix().casefold()
+
+
+def _home():
+    try:
+        return Path.home()
+    except RuntimeError:
+        # Muse Code clears the hook's environment, so ask Windows for the profile folder.
+        import ctypes
+        folder = ctypes.create_unicode_buffer(260)
+        if ctypes.windll.shell32.SHGetFolderPathW(None, 0x28, None, 0, folder):  # CSIDL_PROFILE
+            raise
+        return Path(folder.value)
+
+
+HOME = _home().as_posix().casefold()
 REPO_HOOKS = {p.ROOT.as_posix().casefold() + "/" + path for path in p.FILES}
 
 
@@ -106,21 +120,22 @@ class ToolSchema:
     require_path: bool = False                # whether a valid call must name at least one path
 
 
-# Actual argument schemas of built-in tools in Claude Code, Codex and Antigravity.
+# Actual argument schemas of built-in tools in the supported agents.
 # Unknown tools (and unexpected arguments on known tools) still fall back conservatively.
 TOOL_SCHEMAS: dict[str, ToolSchema] = {
-    # Claude Code & Codex
+    # Claude Code, Codex and OpenCode
     "read": ToolSchema(
-        "read", frozenset({"file_path"}),
+        "read", frozenset({"file_path", "path"}),
         body_keys=frozenset({"offset", "limit", "pages"}), require_path=True,
     ),
     "write": ToolSchema(
-        "write", frozenset({"file_path"}),
+        "write", frozenset({"file_path", "path"}),
         body_keys=frozenset({"content"}), require_path=True,
     ),
     "edit": ToolSchema(
-        "write", frozenset({"file_path"}),
-        body_keys=frozenset({"old_string", "new_string", "replace_all"}), require_path=True,
+        "write", frozenset({"file_path", "path"}),
+        body_keys=frozenset({"old_string", "new_string", "replace_all", "oldstring", "newstring", "replaceall"}),
+        require_path=True,
     ),
     "multiedit": ToolSchema(
         "write", frozenset({"file_path"}),
@@ -135,12 +150,14 @@ TOOL_SCHEMAS: dict[str, ToolSchema] = {
     ),
     "glob": ToolSchema(
         "search", frozenset({"path"}), glob_keys=frozenset({"pattern"}),
+        body_keys=frozenset({"hidden", "limit"}),
     ),
     "grep": ToolSchema(
-        "search", frozenset({"path"}), glob_keys=frozenset({"glob"}),
+        "search", frozenset({"path"}), glob_keys=frozenset({"glob", "include"}),
         body_keys=frozenset({
             "pattern", "type", "output_mode", "head_limit", "offset",
             "multiline", "context", "-a", "-b", "-c", "-n", "-i",
+            "literal", "casesensitive", "limit",
         }),
     ),
     "ls": ToolSchema(
@@ -149,10 +166,18 @@ TOOL_SCHEMAS: dict[str, ToolSchema] = {
     "view_image": ToolSchema(
         "read", frozenset({"path"}), require_path=True,
     ),
+    # Muse Code. It shares read_file, write_file and edit_file with Antigravity below.
+    "search": ToolSchema(
+        "search", frozenset(), glob_keys=frozenset({"paths", "glob"}),
+        body_keys=frozenset({
+            "pattern", "mode", "case_sensitive", "smart_case", "word", "whole_line", "context_before",
+            "context_after", "max_matches", "hidden", "no_ignore", "follow_symlinks", "binary", "output_mode",
+        }),
+    ),
     # Antigravity (ACP/CLI & IDE)
     "read_file": ToolSchema(
         "read", frozenset({"path", "absolutepath"}),
-        body_keys=frozenset({"startline", "endline", "byteoffset"}), require_path=True,
+        body_keys=frozenset({"startline", "endline", "byteoffset", "offset", "limit"}), require_path=True,
     ),
     "view_file": ToolSchema(
         "read", frozenset({"absolutepath", "path"}),
@@ -170,7 +195,7 @@ TOOL_SCHEMAS: dict[str, ToolSchema] = {
     ),
     "edit_file": ToolSchema(
         "write", frozenset({"path"}),
-        body_keys=frozenset({"target", "replacement", "edits", "artifactmetadata"}),
+        body_keys=frozenset({"target", "replacement", "edits", "artifactmetadata", "find", "replace"}),
         require_path=True,
     ),
     "replace_file_content": ToolSchema(
@@ -227,7 +252,8 @@ def normalize(text):
 
 
 def absolute(path, base):
-    path = normalize(path)
+    # Muse Code writes C:\x as \\?\C:\x.
+    path = re.sub(r"^//\?/(unc/)?", lambda match: "//" if match[1] else "", normalize(path))
     if ntpath.splitdrive(base)[0] or ntpath.splitdrive(path)[0]:
         joined = ntpath.join(base, path)
         if not ntpath.isabs(joined):
@@ -298,7 +324,7 @@ T3_TEXT = {
 
 
 def read_event(event):
-    """One Operation for a Codex, Claude Code or Antigravity PreToolUse event. ValueError if unreadable."""
+    """One Operation for a supported agent's PreToolUse event. ValueError if unreadable."""
     call = event.get("toolCall") if isinstance(event, dict) else None
     name, args = (call.get("name"), call.get("args")) if isinstance(call, dict) else (event.get("tool_name"), event.get("tool_input"))
     if not isinstance(name, str) or not isinstance(args, dict):
@@ -316,15 +342,16 @@ def read_event(event):
     cwd = absolute(raw_event_cwd or here, here)
     if raw_workdir:
         cwd = absolute(raw_workdir, cwd)
-    if name in SHELL:
-        command = next((v for k, v in args.items() if k.casefold() in ("commandline", "command", "cmd")), None)
+    muse_monitor = name == "monitor" and "model_provider" in event
+    if name in SHELL or muse_monitor:
+        command =next((v for k, v in args.items() if k.casefold() in ("commandline", "command", "cmd")), None)
         if isinstance(command, list) and command and all(isinstance(part, str) for part in command):
             return Operation("shell", (cwd,), argv=tuple(command))
         if not isinstance(command, str) or not command.strip():
             raise ValueError("no command")
         # Claude names the interpreter. Codex uses Bash for a native shell too.
-        native = name in {"exec_command", "run_command", "shell", "local_shell"} or (
-            name == "bash" and "turn_id" in event)
+        native = muse_monitor or bool(args.get("shell")) or name in {
+            "exec_command", "run_command", "shell", "local_shell"} or (name == "bash" and "turn_id" in event)
         shell = name
         if native:
             default_shell = ("powershell" if name == "run_command" else "pwsh") if os.name == "nt" else "bash"
@@ -335,8 +362,8 @@ def read_event(event):
         if not native and shell == "powershell":
             shell = "pwsh"
         return Operation("shell", (cwd,), command, shell)
-    if name == "apply_patch":
-        patch = next((args[k] for k in ("command", "patch", "input") if isinstance(args.get(k), str)), None)
+    if name in {"apply_patch", "patch"}:
+        patch = next((args[k] for k in ("command", "patch", "input", "patchText") if isinstance(args.get(k), str)), None)
         if patch is None:
             raise ValueError("no patch")
         edits = tuple((absolute(path, cwd), body) for path, body in syntax.patch_files(patch))

@@ -16,7 +16,7 @@ Google スプレッドシートをAIに調べてもらうとき，具体的な�
 
 使うには次の3つが必要．
 
-- ローカルのファイルを操作できるAIエージェント（Codex，Claude Code，Antigravity）．ブラウザで使うだけのAIでは動かない．
+- ローカルのファイルを操作できるAIエージェント（Codex，Claude Code，Antigravity，Muse Code，OpenCode v2）．ブラウザで使うだけのAIでは動かない．
 - 画面を表示できるWindows，macOS，Linuxのいずれかのパソコン．
 - Googleのサービスアカウント．利用者がAIの案内に沿って設定する．
 

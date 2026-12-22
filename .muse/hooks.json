@@ -1,0 +1,20 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^(bash|powershell|shell|exec_command|monitor|read_file|write_file|edit_file|apply_patch|search|mcp__.*)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --locked --no-sync python -I -m spsheet_core.guard",
+            "timeout": 60,
+            "onFailure": {
+              "type": "command",
+              "command": "echo The spsheet pre-tool hook failed to run. Stop and tell the user. 1>&2 && exit 2"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

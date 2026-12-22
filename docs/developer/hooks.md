@@ -1,6 +1,6 @@
 # 実行前フックの設計
 
-実行前フックは，AIのツール呼び出しを実行前に検査し，**誤操作を止める**．意図的な回避や悪意のあるコードを防ぐ仕組みではない．判定は [guard.py](../../packages/spsheet-core/src/spsheet_core/guard.py)，保護対象は [protection.py](../../packages/spsheet-core/src/spsheet_core/protection.py) に置き，Codex，Claude Code，Antigravityで共用する．
+実行前フックは，AIのツール呼び出しを実行前に検査し，**誤操作を止める**．意図的な回避や悪意のあるコードを防ぐ仕組みではない．判定は [guard.py](../../packages/spsheet-core/src/spsheet_core/guard.py)，保護対象は [protection.py](../../packages/spsheet-core/src/spsheet_core/protection.py) に置き，Codex，Claude Code，Antigravity，Muse Code，OpenCodeで共用する．
 
 ## 保護の分担
 
@@ -89,10 +89,16 @@ PowerShellの操作では毎回 `pwsh` を起動するため，フック全体�
 | [Codex](https://developers.openai.com/codex/hooks/) | `.codex/hooks.json` | `onFailure: block` で拒否 | プロジェクトとフック定義の両方の信頼が必要．定義を変えると再承認になる．`write_stdin` は検査されない |
 | [Claude Code](https://code.claude.com/docs/en/hooks) | `.claude/settings.json` | `onFailure: block` で拒否 | ワークスペースの信頼が必要．Windowsでは `uv.exe` を直接起動する．書き込みの[権限規則](https://code.claude.com/docs/en/permissions)は `Write` でなく `Edit` で書く |
 | [Antigravity](https://antigravity.google/docs/hooks/) | `.agents/hooks.json` | **操作が続く** | 入力は `toolCall`，応答は `decision`．`run_workflow` と `manage_task` は検査対象外 |
+| [Muse Code](https://dev.meta.ai/docs/muse-code/extending) | `.muse/hooks.json` | `onFailure` の代替コマンド（終了コード2）で拒否 | ワークスペースの信頼が必要．フックに渡る環境変数が限られ，**常に通常モードになる**ため，本体の開発には使えない．`powershell_input` と `workflow` は検査対象外 |
+| [OpenCode v2](https://opencode.ai/docs/build/plugins/) | `.opencode/plugins/spsheet.js` | `guard.py` の失敗は拒否．**プラグインの読み込み失敗では操作が続く** | 拒否は例外で返す．`execute` の中から呼ぶMCPツールも個別に検査される |
+
+Museのフック設定では，コマンドを引用符で始めない．Windowsでは起動に失敗し，警告も出なかった．
+
+OpenCodeのモードは，プラグインを動かすプロセスの環境変数で決まる．常駐サービスを使う場合は，サービスを起動した端末の設定が使われる．`SPSHEET_GUARD_DEV` や `SPSHEET_RECEIVER` を端末ごとに変えるときは `opencode --standalone` で起動する．
 
 未登録，未信頼，無効のフックは，どの製品でも呼ばれない．
 
-シェルの種類は，CodexとAntigravityでは明示された `shell`，なければOSの既定（Windowsではそれぞれ PowerShell 7，Windows PowerShell 5.1．ほかはBash）とみなす．Claude Codeではツール名に従う．既定が異なる環境では誤判定し得る．
+シェルの種類は，明示された `shell` を優先する．なければ，CodexとOpenCodeはWindowsでPowerShell 7，AntigravityはWindowsでWindows PowerShell 5.1，ほかのOSではいずれもBashとみなす．Claude CodeとMuse Codeではツール名に従う．既定が異なる環境では誤判定し得る．
 
 MCPツールは，T3の `T3_TEXT` に登録した本文を除き，既知の引数の区別がない．本文が誤って拒否された場合も[拒否時の手順](../../AGENTS.md#実行前フックが操作を拒否したとき)に従う．
 
@@ -128,8 +134,10 @@ MCPツールは，T3の `T3_TEXT` に登録した本文を除き，既知の引�
 | Codex（Windows） | 2026-12-15 | 開発 | プローブ，フック設定を含む閲覧，一時フォルダでのファイル操作と検索 |
 | Claude Code（Windows） | 2026-12-16 | 開発 | プローブ，`git grep`，各CLIのヘルプ，Read・Grep・Glob |
 | Antigravity（Windows） | 2026-12-16 | 開発 | プローブ，各CLIのヘルプ，合成JSONに対する `show`・`check`，オフラインの `plan` |
+| Muse Code 1.5.1（Windows，`muse exec`） | 2026-12-22 | 通常 | 手順1〜5，`read_file`・`edit_file`・`write_file`・`search`，サブエージェントのシェル．MCPツールの呼び出しと，起動失敗・異常終了・時間切れの拒否は記録用のフックで確認 |
+| OpenCode 2.6.6（Windows，`opencode run --standalone`） | 2026-12-22 | 通常 | 手順1〜5，`read`・`edit`・`write`・`grep`，サブエージェントのシェル．MCPツールの呼び出しは記録用のフックで確認 |
 
-通常モードはどの製品でも未確認である．
+Muse CodeとOpenCodeは一時フォルダに複製したリポジトリで試したため，プローブには未コミットの変更の注意が表示された．対話画面と常駐サービスでの動作，OpenCodeの開発モード，Codex・Claude Code・Antigravityの通常モードは未確認である．
 
 ### AIのセッションを見分ける変数を加えるとき
 
@@ -147,5 +155,10 @@ env | cut -d= -f1
 
 | 製品 | 確認した名前 |
 | --- | --- |
-| Claude Code（Windows，2026-12-22） | `CLAUDECODE`，`AI_AGENT` |
-| Codex，Antigravity | 未確認．`AGENT_VARIABLES` の変数が設定されなければ，フックだけで止める |
+| Claude Code | `CLAUDECODE`，`AI_AGENT` |
+| Codex | `CODEX_THREAD_ID` |
+| Muse Code | `MUSE_THREAD_ID` |
+| OpenCode | `AI_AGENT` |
+| Antigravity | 未確認．`AGENT_VARIABLES` の変数が設定されなければ，フックだけで止める |
+
+確認日はいずれも2026-12-22，OSはWindowsである．

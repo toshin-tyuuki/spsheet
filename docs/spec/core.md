@@ -108,7 +108,7 @@ BR-029の復元用データは，記録時刻から7日を経過した時点で�
 ## 5. AI操作の実行前保護
 <!-- section: core-guard -->
 
-`guard.main` は標準入力のツールイベントを `read_event` で共通操作へ変換し，`decide` が保護方針を判定する．Codex・Claude Code形式とAntigravity形式を扱い，BashはTree-sitter，PowerShellは `pwsh` の構文解析器でコマンド列を取り出す．拒否時は各ハーネス形式の応答を返し，Antigravity形式では許可も明示する．対象コマンドを実行したり，指定ファイルの内容を開いたりはしない．〔コード: core/guard.py，core/guard_syntax.py:47–183〕
+`guard.main` は標準入力のツールイベントを `read_event` で共通操作へ変換し，`decide` が保護方針を判定する．Codex・Claude Code形式（Muse CodeとOpenCodeのプラグインも使う）とAntigravity形式を扱い，BashはTree-sitter，PowerShellは `pwsh` の構文解析器でコマンド列を取り出す．拒否時は各ハーネス形式の応答を返し，Antigravity形式では許可も明示する．対象コマンドを実行したり，指定ファイルの内容を開いたりはしない．〔コード: core/guard.py，core/guard_syntax.py:47–183〕
 
 認証情報，許可・履歴・個人保存領域，受け取った共有値の書き込み，Google APIへの直接通信，人が行う管理・適用操作を拒否する．`restricted()` は `spsheet_core.access_scopes` も制限対象とし，`ENV_PATH_COMMANDS`（`copy-item`・`move-item`・`new-item`・`add-content`・`out-file`・`rename-item`・`rni`・`test-path`・`select-string`・`sls` 等を含む）はいずれかの引数に `env:` を含む場合に全展開引数を検査する．通常モードではソース・フック本体の変更も拒否する．`SPSHEET_GUARD_DEV=1` の開発モードでは一部の開発操作を許可するが，人専用操作や認証情報の保護は残る．モードの切替は人が行う．人専用コマンドには棚卸し（`spsheet-auto inventory`）と結果の確認（`spsheet-auto inventory-results`）も含む．棚卸し結果は既定名のファイルを両モードで拒否し，非公開領域にあるファイルは名前によらず拒否する．通常モードの書き込み時には，`.py`・`.pyw` と，Pythonとして解析できる拡張子なしファイルのimportも検査する．判定の一覧は[実行前フックの設計](../developer/hooks.md#モードごとの判定)にある．〔コード: core/guard.py，core/protection.py〕
 

@@ -1,6 +1,6 @@
 # spsheetの導入と更新（AI向け）
 
-利用者が `https://github.com/toshin-tyuuki/spsheet` を示して「これを使えるようにして」と依頼したら，この手順に沿って導入する．AIはspsheetを起動する前に，現在の環境からOSとAI製品を判断し，それに合った手順を案内する．対象はWindows，Linux，macOS上のCodex，Claude Code，Antigravityである．
+利用者が `https://github.com/toshin-tyuuki/spsheet` を示して「これを使えるようにして」と依頼したら，この手順に沿って導入する．AIはspsheetを起動する前に，現在の環境からOSとAI製品を判断し，それに合った手順を案内する．対象はWindows，Linux，macOS上のCodex，Claude Code，Antigravity，Muse Code，OpenCode（v2）である．
 
 対象外の環境では，そのことを利用者に伝える．同梱の実行前フックと互換性があり，ローカル操作に問題がなければ続けてよい．互換性がなければフック設定を自作せずに止め，対応するAIを案内する．製品固有の設定は公式資料で確認する．
 

@@ -155,7 +155,8 @@ def inserted(value):
             yield from inserted(item)
     elif isinstance(value, dict):
         for key, item in value.items():
-            if key.casefold() in {"content", "codecontent", "new_string", "replacement", "replacementcontent"}:
+            if key.casefold() in {"content", "codecontent", "new_string", "newstring", "replace", "replacement",
+                                  "replacementcontent"}:
                 if isinstance(item, str):
                     yield item
             elif key.casefold() in {"edits", "replacementchunks"}:

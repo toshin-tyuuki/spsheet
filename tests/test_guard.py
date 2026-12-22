@@ -1290,8 +1290,58 @@ class EventTest(HookCase):
             (claude("custom_write", body="line1\nline2"), "判定できなかった", "判定できなかった"),
         ])
 
+    def test_muse_and_opencode_events(self):
+        # Argument names as recorded from Muse Code 1.5.1 and OpenCode 2.6.6 on Windows.
+        folder = "\\\\?\\" + str(ROOT)
+        muse = {"cwd": str(ROOT), "model_provider": "meta"}
+        self.check([
+            (claude("powershell", command="spsheet-auto manage", workdir=folder) | muse, "人だけが実行", "人だけが実行"),
+            (claude("powershell", command="spsheet-auto manage", shell="bash") | muse, "人だけが実行", "人だけが実行"),
+            (claude("monitor", command="spsheet-auto start", description="x") | muse, "人だけが実行", "人だけが実行"),
+            (claude("search", pattern="x", paths=["docs", "~/.spsheet-auto"]) | muse, "許可・承認", "許可・承認"),
+            (claude("edit_file", path="tests/probe.py", find="a", replace="import gspread") | muse, "モジュール", ALLOW),
+            (claude("write_file", path="\\\\?\\" + str(ROOT / "projects/a/shared/x.json"), content="{}") | muse,
+             "共有済み", "共有済み"),
+            (claude("shell", command="spsheet-write apply"), "人だけが実行", "人だけが実行"),
+            (claude("read", path="service_account.json"), "認証情報", "認証情報"),
+            (claude("edit", path="tests/probe.py", oldString="a", newString="import gspread"), "モジュール", ALLOW),
+            (claude("patch", patchText="*** Begin Patch\n*** Update File: projects/a/shared/x.json\n@@\n+x\n*** End Patch"),
+             "共有済み", "共有済み"),
+            (claude("mcp_demo_lookup", path="~/.spsheet-auto/history.sqlite"), "許可・承認", "許可・承認"),
+            (claude("write", path="opencode.json", content="{}"), "エージェントの設定", "エージェントの設定"),
+            (claude("write", path=".opencode/plugins/other.js", content="x"), "エージェントの設定", "エージェントの設定"),
+        ])
+        self.check([(event, ALLOW, ALLOW) for event in [
+            claude("powershell", command="git status", description="Status", workdir=folder) | muse,
+            claude("read_file", path="README.md", offset=1, limit=5) | muse,
+            claude("search", pattern="~/.spsheet-auto", glob=["*.md"], output_mode="files_with_matches") | muse,
+            claude("edit_file", path="docs/demo.md", find="~/.spsheet-auto", replace="保存先") | muse,
+            claude("shell", command="git status"), claude("read", path="README.md", offset=1, limit=5),
+            claude("grep", pattern="~/.spsheet-auto", include="*.md", literal=True),
+            claude("glob", pattern="*.md", hidden=False, limit=5),
+            claude("edit", path="docs/demo.md", oldString="~/.spsheet-auto", newString="保存先", replaceAll=False),
+        ]])
+
+    def test_muse_command_runs_without_the_user_environment_and_fails_closed(self):
+        config = json.loads((ROOT / ".muse/hooks.json").read_text(encoding="utf-8"))
+        rule, = config["hooks"]["PreToolUse"]
+        for name in ("powershell", "bash", "read_file", "write_file", "edit_file", "search", "mcp__demo__lookup"):
+            self.assertTrue(re.fullmatch(rule["matcher"], name), name)
+        hook, = rule["hooks"]
+        # The names Muse Code 1.5.1 passes to a hook.
+        names = {"COMSPEC", "PATH", "PATHEXT", "PROMPT", "SYSTEMROOT", "TEMP", "TMP", "WINDIR"}
+        env = {k: v for k, v in os.environ.items() if k.upper() in names | (set() if os.name == "nt" else {"HOME"})}
+        for command, denied in [("spsheet-auto manage", True), ("git status", False)]:
+            event = claude("powershell", command=command)
+            proc = subprocess.run(hook["command"], shell=True, cwd=ROOT, env=env, input=json.dumps(event),
+                                  capture_output=True, text=True, encoding="utf-8", timeout=30)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual("人だけ" in str(json.loads(proc.stdout or "{}")), denied, proc.stdout)
+        fallback = subprocess.run(hook["onFailure"]["command"], shell=True, env=env, capture_output=True, timeout=30)
+        self.assertEqual(fallback.returncode, 2)  # exit code 2 denies the call
+
     def test_every_configured_builtin_tool_has_an_explicit_schema(self):
-        known = guard.SHELL | set(guard.TOOL_SCHEMAS) | {"apply_patch", "call_mcp_tool", "read_resource"}
+        known =guard.SHELL | set(guard.TOOL_SCHEMAS) | {"apply_patch", "call_mcp_tool", "read_resource"}
         for folder, filename in [(".agents", "hooks.json"), (".claude", "settings.json"), (".codex", "hooks.json")]:
             config = json.loads((ROOT / folder / filename).read_text(encoding="utf-8"))
             rule, = config["spsheet" if folder == ".agents" else "hooks"]["PreToolUse"]
