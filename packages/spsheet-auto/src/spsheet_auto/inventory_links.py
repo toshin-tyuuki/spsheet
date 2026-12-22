@@ -26,6 +26,8 @@ from spsheet_core import ID
 from spsheet_get import gas_redact
 from spsheet_get.dependencies import load_structure
 
+from .inventory_fetch import _link
+
 _APPS = ("SpreadsheetApp", "FormApp")
 _ACTIVE_SPREADSHEET = {
     "getActiveSpreadsheet", "getActive", "getActiveSheet", "getActiveRange",
@@ -46,19 +48,6 @@ _FUNCTION_TYPES = {
     "arrow_function", "method_definition",
 }
 _BAD = object()
-
-
-def _link(from_kind, from_id, relation, to_kind, to_id, resolved, **extra):
-    link = {
-        "fromKind": from_kind,
-        "fromId": from_id,
-        "relation": relation,
-        "toKind": to_kind,
-        "toId": to_id,
-        "resolved": bool(resolved),
-    }
-    link.update(extra)
-    return link
 
 
 def _is_book_id(value):
@@ -136,7 +125,7 @@ def structure_links(path):
     return links
 
 
-def _parent_kind(parent_id, parent_kind):
+def _parent_kind(parent_kind):
     if isinstance(parent_kind, str):
         kind = parent_kind.strip().lower()
         if kind == "unknown":
@@ -647,7 +636,7 @@ def gas_links_project(script_id, sources, *, parent_id=None, parent_kind=None):
     if not isinstance(script_id, str) or not script_id:
         raise ValueError("scriptIdを確認してください．")
     parent = parent_id if isinstance(parent_id, str) and parent_id else None
-    effective_kind = _parent_kind(parent, parent_kind)
+    effective_kind = _parent_kind(parent_kind)
     parsed = []
     for source in sources:
         tree = gas_redact.parser().parse(_source_text(source).encode("utf-8"))

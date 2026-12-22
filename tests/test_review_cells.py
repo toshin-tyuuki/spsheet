@@ -14,7 +14,7 @@ from unittest import mock
 
 from spsheet_core import projects
 from spsheet_get import cell_exports, review_cells, review_cells_logic as rcl
-from spsheet_get.cell_args import (MAX_REASON, MAX_SUGGESTIONS, SearchSuggestion, Suggestion,
+from spsheet_get.cell_args import (MAX_REASON, MAX_SUGGESTIONS, Suggestion,
                                    build_parser, extract_spreadsheet_id, suggestion_from_args)
 from spsheet_get.cell_fetch import candidates_from_response, fetch_book_sheets, fetch_candidates, typed_value
 from spsheet_get.cell_grid import GridView

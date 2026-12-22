@@ -643,16 +643,24 @@ class Redactor:
         subject = sheet_name_subject(parent, self.scripts.local_declarations)
         if subject is not None:
             return [("getName", subject, 0)]
-        name = None
+        name = self._constant_name(node)
+        return list(self.scripts.usages.get(name, [])) if name else []
+
+    @staticmethod
+    def _constant_name(node):
+        """NAME or OBJECT.KEY that this literal is directly assigned to, or None."""
+        parent = node.parent
+        if parent is None:
+            return None
         if parent.type in ("variable_declarator", "assignment_expression"):
-            name = key_of(parent.child_by_field_name("name") or parent.child_by_field_name("left"))
-        elif parent.type == "pair" and parent.child_by_field_name("value") == node:
+            return key_of(parent.child_by_field_name("name") or parent.child_by_field_name("left"))
+        if parent.type == "pair" and parent.child_by_field_name("value") == node:
             holder = parent.parent.parent if parent.parent is not None else None
             if holder is not None and holder.type == "variable_declarator":
                 owner, member = key_of(holder.child_by_field_name("name")), pair_key(parent)
                 if owner is not None and member is not None:
-                    name = f"{owner}.{member}"
-        return list(self.scripts.usages.get(name, [])) if name else []
+                    return f"{owner}.{member}"
+        return None
 
     def _constant_is_unique(self, node) -> bool:
         """Whether this literal's named constant has one value everywhere.
@@ -661,17 +669,7 @@ class Redactor:
         every declaration/assignment collected for it gives the same string.
         A literal reached directly (not through such a name) is unique.
         """
-        parent = node.parent
-        name = None
-        if parent is not None and parent.type in ("variable_declarator", "assignment_expression"):
-            name = key_of(parent.child_by_field_name("name") or parent.child_by_field_name("left"))
-        elif parent is not None and parent.type == "pair" \
-                and parent.child_by_field_name("value") == node:
-            holder = parent.parent.parent if parent.parent is not None else None
-            if holder is not None and holder.type == "variable_declarator":
-                owner, member = key_of(holder.child_by_field_name("name")), pair_key(parent)
-                if owner is not None and member is not None:
-                    name = f"{owner}.{member}"
+        name = self._constant_name(node)
         if name is None:
             return True
         if "." in name and len(self.scripts.decls.get(name.split(".", 1)[0], [])) != 1:

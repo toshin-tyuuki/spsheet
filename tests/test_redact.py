@@ -31,7 +31,6 @@ class PseudonymShapeTest(unittest.TestCase):
         self.assertNotEqual(label, other_project.spreadsheet("book-1"))
         self.assertTrue(redact.is_keyed_book_pseudonym(label))
         self.assertTrue(redact.is_book_pseudonym(label))
-        self.assertFalse(redact.is_numbered_book_pseudonym(label))
         one.remember("book-1", {"sheets": [{"name": "明細", "sheet_id": 0}],
                                 "named_ranges": [{"name": "Tax", "namedRangeId": "nr1"}]})
         self.assertTrue(redact.is_keyed_sheet_pseudonym(one.sheet("book-1", "明細")))
@@ -41,22 +40,18 @@ class PseudonymShapeTest(unittest.TestCase):
         label = "<spreadsheet-0123456789>"
         self.assertTrue(redact.is_keyed_book_pseudonym(label))
         self.assertTrue(redact.is_book_pseudonym(label))
-        self.assertFalse(redact.is_numbered_book_pseudonym(label))
 
     def test_numbered_labels_are_document_local_not_keyed(self):
         # Numbering restarts in each document: the same numbered label from
         # two documents is document-local in both, never project-stable.
         for index in (1, 12, 123456789):
             book = redact.numbered_book_pseudonym(index)
-            self.assertTrue(redact.is_numbered_book_pseudonym(book))
             self.assertTrue(redact.is_book_pseudonym(book))
             self.assertFalse(redact.is_keyed_book_pseudonym(book))
         sheet = redact.numbered_sheet_pseudonym(2)
-        self.assertTrue(redact.is_numbered_sheet_pseudonym(sheet))
         self.assertFalse(redact.is_keyed_sheet_pseudonym(sheet))
         self.assertFalse(redact.is_sheet_pseudonym(sheet))
         named = redact.numbered_named_range_pseudonym(3)
-        self.assertTrue(redact.is_numbered_named_range_pseudonym(named))
         self.assertFalse(redact.is_keyed_named_range_pseudonym(named))
 
     def test_folder_name_drops_only_the_brackets(self):

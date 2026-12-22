@@ -4,7 +4,6 @@ from enum import Enum
 from functools import lru_cache
 import hashlib
 from importlib.resources import files
-import json
 import re
 import unicodedata
 from collections.abc import Mapping
@@ -234,9 +233,10 @@ def _normalize_token(token, row, col, bound, *, _match=None, _preserved=frozense
     return None
 
 
-def _normalize_analysis(formula, analysis, row, col):
+def normalize_formula(formula, row, col, decimal_comma=False):
     if row < 1 or col < 1:
         raise ValueError("row and col must be positive 1-based coordinates")
+    analysis = analyze(formula, decimal_comma)
     if analysis.warnings:
         return f"UNPARSED@R{row}C{col}:"
     bound = {pos for pos, _ in analysis.bindings}
@@ -249,12 +249,6 @@ def _normalize_analysis(formula, analysis, row, col):
         out.extend((formula[cursor:token.start_pos], replacement))
         cursor = token.end_pos
     return "".join(out) + formula[cursor:]
-
-
-def normalize_formula(formula, row, col, decimal_comma=False, *, _analysis=None):
-    if row < 1 or col < 1:
-        raise ValueError("row and col must be positive 1-based coordinates")
-    return _normalize_analysis(formula, _analysis if _analysis is not None else analyze(formula, decimal_comma), row, col)
 
 
 def uses_decimal_comma(locale):

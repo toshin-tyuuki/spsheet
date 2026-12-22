@@ -952,12 +952,9 @@ def _find_chart(meta, gid, chart_id):
 
 
 def _color_style_text(style):
-    if isinstance(style, dict) and set(style) == {"rgbColor"} and isinstance(style["rgbColor"], dict):
-        return "#" + "".join(f"{round(float(style['rgbColor'].get(k, 0)) * 255):02x}"
-                             for k in ("red", "green", "blue"))
     if isinstance(style, dict) and set(style) == {"themeColor"} and isinstance(style["themeColor"], str):
         return style["themeColor"]
-    return show(style)
+    return _format_value(style)
 
 
 def _find_banding(meta, gid, banding_id):
@@ -995,6 +992,28 @@ def _find_group(meta, gid, axis, start, count):
     check(len(groups) <= 1, "対象の行・列グループを特定できません．手動で確認してください．",
           "manual_review_required")
     return groups[0] if groups else None
+
+
+def _source_pivot(state, item):
+    """The pivot of *item*, after claiming and bounds-checking its source tab."""
+    source = item["source"]
+    state.touched.add(source)
+    check(not state.append_only.setdefault(source, False), "追記は同じタブを参照する操作と分けてください．")
+    check(isinstance(item["groups"], list) and isinstance(item["metrics"], list)
+          and all(isinstance(m, list) for m in item["metrics"]))
+    pivot = Pivot(state.ids[source], item["area"], item["groups"], item["metrics"])
+    _, top, right, bottom = pivot.bounds
+    check((bottom or top + 1) <= state.sizes[source][0] and right <= state.sizes[source][1])
+    return pivot
+
+
+def _keep_pivot_settings(request, old):
+    """Merge the unexpressed settings of the existing pivot into *request*; returns the notes to show."""
+    new = request["updateCells"]["rows"][0]["values"][0]["pivotTable"]
+    merged, notes = _merged_pivot_table(old, new)
+    new.clear()
+    new.update(merged)
+    return notes
 
 
 def _compile_request(state, index, op, name, item, gid, grid, ctx):
@@ -1127,13 +1146,7 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
         source = item["source"]
         check(name not in tabs and source in tabs and source not in state.structural,
               "ピボットの出力先には新規タブ，元データには既存のタブを指定してください．")
-        state.touched.add(source)
-        check(not state.append_only.setdefault(source, False), "追記は同じタブを参照する操作と分けてください．")
-        check(isinstance(item["groups"], list) and isinstance(item["metrics"], list)
-              and all(isinstance(m, list) for m in item["metrics"]))
-        pivot = Pivot(ids[source], item["area"], item["groups"], item["metrics"])
-        _, top, right, bottom = pivot.bounds
-        check((bottom or top + 1) <= sizes[source][0] and right <= sizes[source][1])
+        pivot = _source_pivot(state, item)
         check((gid, 0, 0) not in state.written)
         check(not any(sheet == gid and row >= 0 and col >= 0
                       for sheet, row, col in state.written if (sheet, row, col) != (gid, 0, 0)),
@@ -1424,22 +1437,13 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
         source = item["source"]
         check(source in tabs and source != name and source not in state.structural,
               "ピボットの元データには既存のタブを指定してください．")
-        state.touched.add(source)
-        check(not state.append_only.setdefault(source, False), "追記は同じタブを参照する操作と分けてください．")
-        check(isinstance(item["groups"], list) and isinstance(item["metrics"], list)
-              and all(isinstance(m, list) for m in item["metrics"]))
-        pivot = Pivot(ids[source], item["area"], item["groups"], item["metrics"])
-        _, top, right, bottom = pivot.bounds
-        check((bottom or top + 1) <= sizes[source][0] and right <= sizes[source][1])
+        pivot = _source_pivot(state, item)
         request = pivot.request(gid)
         request["updateCells"]["start"] = start
         if meta:
             old_pivot = _existing_pivot(meta, gid, y, x)
             if old_pivot is not None:
-                new_pivot = request["updateCells"]["rows"][0]["values"][0]["pivotTable"]
-                merged, notes = _merged_pivot_table(old_pivot, new_pivot)
-                new_pivot.clear()
-                new_pivot.update(merged)
+                notes = _keep_pivot_settings(request, old_pivot)
                 if notes:
                     batch.lines[-1] += "\n    " + "　".join(notes)
         return request
@@ -2530,7 +2534,7 @@ def _existing_pivot(meta, gid, y, x):
     return None
 
 
-def _protect_pivot_updates(plan, batch, previous):
+def _protect_pivot_updates(batch, previous):
     """Carry unexpressed existing pivot settings into the compiled requests.
 
     compile_changes runs before the ranged snapshot read, so the existing
@@ -2549,10 +2553,7 @@ def _protect_pivot_updates(plan, batch, previous):
         request = batch.compiled.get(number)
         if request is None:
             continue
-        new_pivot = request["updateCells"]["rows"][0]["values"][0]["pivotTable"]
-        merged, notes = _merged_pivot_table(old, new_pivot)
-        new_pivot.clear()
-        new_pivot.update(merged)
+        notes = _keep_pivot_settings(request, old)
         if notes and 0 < number <= len(batch.lines):
             fresh = [note for note in notes if note not in batch.lines[number - 1]]
             if fresh:
@@ -3420,7 +3421,7 @@ def changed_runs(update, previous, name, batch):
 def omit_unchanged(plan, batch, previous):
     # A recompiled batch (approval validation) must carry the same preserved
     # pivot settings as the reviewed one, or its payload would diverge.
-    _protect_pivot_updates(plan, batch, previous or {})
+    _protect_pivot_updates(batch, previous or {})
     requests = []
     batch.formulas = False
     batch.unchanged = set()
@@ -3483,6 +3484,37 @@ def destructive(item, existing_tabs=None):
                 and (existing_tabs is None or item["sheet"] in existing_tabs)))
 
 
+def definition_links(changes, members, analyses=None):
+    """Yield (operation, definitions it names, definitions it may refer to) for each formula in *members*.
+
+    A string literal is not a dependency. Unknown calls can construct a reference, so an
+    uncertain formula may refer to every tab or named range that *members* define.
+    """
+    definitions = [i for i in members if changes[i]["op"] in ("add", "duplicate", "rename", "name", "redefine")]
+    if not definitions:
+        return
+    from spsheet_get.formula import normalized_name, roles
+
+    refs = {}
+    analyses = {} if analyses is None else analyses
+    for index in definitions:
+        item = changes[index]
+        kind = "sheet" if item["op"] in ("add", "duplicate", "rename") else "name"
+        name = item.get("title", item["sheet"]) if kind == "sheet" else item["name"]
+        refs.setdefault((kind, normalized_name(name)), set()).add(index)
+    for i in members:
+        for _expression, analysis in analyzed_expressions(changes[i], analyses):
+            named, uncertain = set(), bool(analysis.warnings)
+            for token, role, key in roles(analysis):
+                if role in ("function", "unknown") or token.upper() in ("INDIRECT", "OFFSET"):
+                    uncertain = True
+                if token.type in ("COL", "COL_START") and role != "variable":
+                    role, key = "name", str(token)
+                if role in ("name", "sheet"):
+                    named |= refs.get((role, normalized_name(key)), set())
+            yield i, named, definitions if uncertain else ()
+
+
 def approval_groups(plan, *, _analysis_cache=None):
     """Keep a tab, explicit groups and direct dependencies together, in proposal order."""
     changes = plan.changes
@@ -3508,33 +3540,9 @@ def approval_groups(plan, *, _analysis_cache=None):
         for key in keys:
             roots[root(i)] = root(owners.setdefault(key, i))
 
-    # A string literal is not a dependency. Unknown calls can construct a reference.
-    definitions = [(i, item) for i, item in enumerate(changes)
-                   if item["op"] in ("add", "duplicate", "rename", "name", "redefine")]
-    if definitions:
-        from spsheet_get.formula import normalized_name, roles
-
-        refs = {}
-        analyses = {} if _analysis_cache is None else _analysis_cache
-        for index, item in definitions:
-            kind = "sheet" if item["op"] in ("add", "duplicate", "rename") else "name"
-            name = item.get("title", item["sheet"]) if kind == "sheet" else item["name"]
-            refs.setdefault((kind, normalized_name(name)), []).append(index)
-        for i, item in enumerate(changes):
-            for expression, analysis in analyzed_expressions(item, analyses):
-                uncertain = bool(analysis.warnings)
-                for token, role, key in roles(analysis):
-                    if role in ("function", "unknown") or token.upper() in ("INDIRECT", "OFFSET"):
-                        uncertain = True
-                    if token.type in ("COL", "COL_START") and role != "variable":
-                        role, key = "name", str(token)
-                    if role in ("name", "sheet"):
-                        for index in refs.get((role, normalized_name(key)), ()):
-                            roots[root(i)] = root(index)
-                if uncertain:
-                    for index, _ in definitions:
-                        roots[root(i)] = root(index)
-                    break
+    for i, named, possible in definition_links(changes, range(len(changes)), _analysis_cache):
+        for index in (*named, *possible):
+            roots[root(i)] = root(index)
 
     groups = {}
     for i in range(len(changes)):

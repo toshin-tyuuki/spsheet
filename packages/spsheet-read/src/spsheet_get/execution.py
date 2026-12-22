@@ -327,13 +327,6 @@ def _review_cells(suggestion, *, on_title=None, mask_sheet_names=False, pseudony
         shell.destroy()
 
 
-def publish_gas(store, project, bundle, pseudonyms, *, publisher):
-    """Share a confirmed bundle. The preview's choices are one-time, so no stored limit is
-    rechecked here; the publisher's fence rechecks the bound book's policy and the revisions
-    of the references actually shown in detail before anything becomes visible."""
-    return gas.publish(project, bundle, pseudonyms, publisher=publisher)
-
-
 def _perform(store, kind, args, mode, before_publish, policy):
     sid = args.spreadsheet_id
     real_header_names = False
@@ -473,7 +466,7 @@ def _perform(store, kind, args, mode, before_publish, policy):
             if book in references.versions})
         check()
         try:
-            folder = publish_gas(store, args.project, bundle, pseudonyms, publisher=before_publish)
+            folder = gas.publish(args.project, bundle, pseudonyms, publisher=before_publish)
         except gas.PublicationRejected as exc:
             raise Rejected("GASの共有前に停止しました．旧版と共有先を確認してください．",
                            exc.reason, "publish") from None

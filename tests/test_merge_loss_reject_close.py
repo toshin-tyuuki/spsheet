@@ -290,9 +290,9 @@ class RejectCloseDiscardTest(unittest.TestCase):
             cli.close_unsaved_items("", ("申し送り",), feedback_sent=True,
                                     backup_changed=True),
             ("バックアップの選択",))
-        self.assertTrue(cli.has_unsaved_close_input(
+        self.assertTrue(cli.close_unsaved_items(
             "", ("申し送り",), feedback_sent=True, backup_changed=True))
-        self.assertFalse(cli.has_unsaved_close_input(
+        self.assertFalse(cli.close_unsaved_items(
             "", ("申し送り",), feedback_sent=True, backup_changed=False))
         self.assertEqual(cli.close_unsaved_items("", feedback_sent=True), ())
 
@@ -303,7 +303,7 @@ class RejectCloseDiscardTest(unittest.TestCase):
         self.assertEqual(
             cli.close_unsaved_items("", feedback_sent=True, permit_changed=True),
             ("同じ内容の追記の許可",))
-        self.assertTrue(cli.has_unsaved_close_input(
+        self.assertTrue(cli.close_unsaved_items(
             "詳細設定 1 件", feedback_sent=True))
 
     def test_closing_reject_text_states_loss_and_recorded_message(self):

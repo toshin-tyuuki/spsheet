@@ -2192,11 +2192,6 @@ class HookTest(unittest.TestCase):
         self.assertEqual((folder / "gas" / "Existing.gs").read_text(encoding="utf-8"), CODE)
         dialog.destroy()
 
-    def test_paste_text_pending(self):
-        self.assertTrue(gas.paste_text_pending("コード"))
-        self.assertFalse(gas.paste_text_pending("  \n "))
-        self.assertFalse(gas.paste_text_pending(""))
-
     def test_gas_share_unsaved_items(self):
         self.assertEqual(gas.gas_share_unsaved_items(
             bundle_present=True, choice="limited", excluded=(), shared_names=("a.gs",)), ())

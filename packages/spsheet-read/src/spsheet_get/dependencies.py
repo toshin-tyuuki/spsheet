@@ -83,18 +83,6 @@ def _is_real_id(value) -> bool:
     return isinstance(value, str) and bool(ID.fullmatch(value))
 
 
-def _is_pseudonym_book(value) -> bool:
-    return redact.is_book_pseudonym(value)
-
-
-def _is_pseudonym_sheet(value) -> bool:
-    return redact.is_sheet_pseudonym(value)
-
-
-def _is_pseudonym_named(value) -> bool:
-    return redact.is_named_range_pseudonym(value)
-
-
 def _is_unconfirmed_sheet(value) -> bool:
     return isinstance(value, str) and (
         value in _UNCONFIRMED_SHEETS or value.startswith("〈未解決"))
@@ -105,7 +93,7 @@ def _id_resolved(value, claimed) -> bool:
 
     Short or otherwise malformed IDs stay unresolved.
     """
-    return bool(claimed) and (_is_real_id(value) or _is_pseudonym_book(value))
+    return bool(claimed) and (_is_real_id(value) or redact.is_book_pseudonym(value))
 
 
 def _strings(value):
@@ -351,7 +339,7 @@ def read_python_repo(given, source_id=None):
                 if ref.get("created_sheet") is True:
                     detail["created_sheet"] = True
                 book = ref["book"]
-                invalid_id = bool(book) and not _is_real_id(book) and not _is_pseudonym_book(book)
+                invalid_id = bool(book) and not _is_real_id(book) and not redact.is_book_pseudonym(book)
                 if invalid_id:
                     detail["invalid_id"] = True
                 resolved = bool(ref["resolved"]) and (not invalid_id)
@@ -857,7 +845,7 @@ def load_gas_manifest(given, source_id=None):
             raise ValueError("共有ファイルとmanifestが一致しません．")
     entries = []
     for ref in refs:
-        if not isinstance(ref, dict) or ref.get("file") not in digests:
+        if not isinstance(ref, dict) or not isinstance(ref.get("file"), str) or ref["file"] not in digests:
             raise ValueError("GAS manifestのreferencesを確認してください．")
         line = ref.get("line") if isinstance(ref.get("line"), int) and not isinstance(ref.get("line"), bool) else None
         api = ref.get("api") if isinstance(ref.get("api"), str) else ""
@@ -869,7 +857,7 @@ def load_gas_manifest(given, source_id=None):
         # the pseudonym index at sharing time. The ledger's ``resolved``
         # means only that book and target are statically identified in the
         # manifest fields, so the claim is kept as separate evidence.
-        book_known = _is_real_id(spreadsheet) or _is_pseudonym_book(spreadsheet)
+        book_known = _is_real_id(spreadsheet) or redact.is_book_pseudonym(spreadsheet)
         target_known = bool(target) and not _is_unconfirmed_sheet(target)
         identified = book_known and (
             target_known if target_kind in ("sheet", "range", "named") else True)
@@ -919,7 +907,7 @@ def _inventory_real_names(info):
                                    info.get("named_ranges") or set())
 
 
-def _sheet_missing(inventory, spreadsheet, sheet, source_id=None):
+def _sheet_missing(inventory, spreadsheet, sheet):
     """Whether a referenced tab is absent from the inventoried book.
 
     Real-name inventories (full disclosure and direct results without a
@@ -936,12 +924,12 @@ def _sheet_missing(inventory, spreadsheet, sheet, source_id=None):
         return False
     if _inventory_real_names(info):
         return sheet not in info["sheets"]
-    if _is_pseudonym_sheet(sheet):
+    if redact.is_sheet_pseudonym(sheet):
         return sheet not in info["sheets"]
     return False
 
 
-def _named_missing(inventory, spreadsheet, name, source_id=None):
+def _named_missing(inventory, spreadsheet, name):
     if not spreadsheet or not name or _is_unconfirmed_sheet(name):
         return False
     info = inventory.get(spreadsheet)
@@ -950,7 +938,7 @@ def _named_missing(inventory, spreadsheet, name, source_id=None):
     known = info.get("named_ranges") or set()
     if _inventory_real_names(info):
         return name not in known
-    if _is_pseudonym_named(name):
+    if redact.is_named_range_pseudonym(name):
         return name not in known
     return False
 
@@ -986,7 +974,7 @@ class _Proposer:
         # duplicate acquisition for it: report insufficient input instead.
         self.limited_inputs = any(
             info.get("disclosure") == "limited"
-            or _is_pseudonym_book(key)
+            or redact.is_book_pseudonym(key)
             for key, info in inventory.items())
 
     def command_for(self, target, detail_reason=None):
@@ -1069,14 +1057,14 @@ class _Proposer:
                 self.propose_book_not_included(entry, spreadsheet,
                                           "Pythonから参照するブックの構造が入力にありません．"
                                           "必要なら既存の依頼で構造を取得してから依存関係の一覧を作り直してください．")
-            elif _is_pseudonym_book(spreadsheet):
+            elif redact.is_book_pseudonym(spreadsheet):
                 if self.pseudonym_info(entry) is None:
                     self.propose_pseudonym_book(entry, spreadsheet)
                 elif check_sheet and _sheet_missing(
-                        self.inventory, spreadsheet, entry["sheet"], entry.get("source_id")):
+                        self.inventory, spreadsheet, entry["sheet"]):
                     self.propose_missing_sheet(entry)
             elif check_sheet and _sheet_missing(
-                    self.inventory, spreadsheet, entry["sheet"], entry.get("source_id")):
+                    self.inventory, spreadsheet, entry["sheet"]):
                 self.propose_missing_sheet(entry)
         if spreadsheet is None:
             if entry["api"] == "open" and detail.get("book_title"):
@@ -1125,16 +1113,14 @@ class _Proposer:
             # input is identified: the generic unresolved reason and the
             # pseudonym proposal do not apply. A matched book whose tab
             # is absent gets the missing-tab proposal instead.
-            pseudonym_matched = _is_pseudonym_book(spreadsheet) \
+            pseudonym_matched = redact.is_book_pseudonym(spreadsheet) \
                 and self.pseudonym_info(entry) is not None \
-                and not _sheet_missing(self.inventory, spreadsheet, entry["sheet"],
-                                       entry.get("source_id")) \
+                and not _sheet_missing(self.inventory, spreadsheet, entry["sheet"]) \
                 and (entry["sheet"] is not None
                      or entry["api"] in ("open_by_key", "open_by_id", "open_by_url",
                                          "openById", "openByUrl", "open", "create"))
-            pseudonym_sheet_missing = _is_pseudonym_book(spreadsheet) \
-                and _sheet_missing(self.inventory, spreadsheet, entry["sheet"],
-                                   entry.get("source_id"))
+            pseudonym_sheet_missing = redact.is_book_pseudonym(spreadsheet) \
+                and _sheet_missing(self.inventory, spreadsheet, entry["sheet"])
             if not entry["resolved"] and not pseudonym_matched \
                     and not pseudonym_sheet_missing:
                 if entry["api"] == "get_worksheet":
@@ -1172,12 +1158,12 @@ class _Proposer:
                     "作成するタブを人と確認してください．",
                     None, entry)
         elif target_kind == "named" and _named_missing(
-                self.inventory, spreadsheet, entry.get("target"), entry.get("source_id")):
+                self.inventory, spreadsheet, entry.get("target")):
             self.propose("manual-check", spreadsheet,
                     "参照する名前付き範囲が構造の入力にありません．削除された名前か別のブックかを人と確認してください．",
                     None, entry)
         elif target_kind in ("sheet", "range") \
-                and _sheet_missing(self.inventory, spreadsheet, entry["sheet"], entry.get("source_id")):
+                and _sheet_missing(self.inventory, spreadsheet, entry["sheet"]):
             self.propose_missing_sheet(entry)
         elif not entry["resolved"]:
             if target_kind == "file" and entry["api"] in ("getFileById", "getFolderById"):
@@ -1209,7 +1195,7 @@ class _Proposer:
             self.propose_book_not_included(entry, spreadsheet,
                                       "GASから参照するブックの構造が入力にありません．"
                                       "必要なら既存の依頼で構造を取得してから依存関係の一覧を作り直してください．")
-        elif _is_pseudonym_book(spreadsheet) and self.pseudonym_info(entry) is None:
+        elif redact.is_book_pseudonym(spreadsheet) and self.pseudonym_info(entry) is None:
             self.propose_pseudonym_book(entry, spreadsheet)
 
     def structure_entry(self, entry):
@@ -1243,13 +1229,13 @@ class _Proposer:
             if _is_unconfirmed_sheet(entry["sheet"]):
                 self.propose_unconfirmed_sheet(entry,
                                           "参照先のタブを特定できません（sheet_refなど）．元の資料と対象タブを人と確認してください．")
-            elif _sheet_missing(self.inventory, spreadsheet, entry["sheet"], entry.get("source_id")):
+            elif _sheet_missing(self.inventory, spreadsheet, entry["sheet"]):
                 self.propose_missing_sheet(entry)
         elif category == "named-range":
             if entry["sheet"] is None or _is_unconfirmed_sheet(entry["sheet"]):
                 self.propose_unconfirmed_sheet(entry,
                                           "名前付き範囲の参照先タブを特定できません．元の構造を確認してください．")
-            elif _sheet_missing(self.inventory, spreadsheet, entry["sheet"], entry.get("source_id")):
+            elif _sheet_missing(self.inventory, spreadsheet, entry["sheet"]):
                 self.propose_missing_sheet(entry)
         elif category == "pivot":
             if detail.get("unsupported") or entry["sheet"] is None:
@@ -1259,12 +1245,12 @@ class _Proposer:
             elif _is_unconfirmed_sheet(entry["sheet"]):
                 self.propose_unconfirmed_sheet(entry,
                                           "ピボットの元範囲のタブを特定できません．元の構造を確認してください．")
-            elif _sheet_missing(self.inventory, spreadsheet, entry["sheet"], entry.get("source_id")):
+            elif _sheet_missing(self.inventory, spreadsheet, entry["sheet"]):
                 self.propose_missing_sheet(entry)
         elif category in {"import", "setting-import", "unfollowed", "failed"}:
             # An IMPORTRANGE entry's ranges are the origin cells holding the
             # formula, not the target tab, so only the book can be matched.
-            if _is_pseudonym_book(spreadsheet):
+            if redact.is_book_pseudonym(spreadsheet):
                 if self.pseudonym_info(entry) is None:
                     self.propose_pseudonym_book(entry, spreadsheet)
             elif _is_real_id(spreadsheet) and spreadsheet not in self.structure_keys:

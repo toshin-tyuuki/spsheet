@@ -644,12 +644,12 @@ else:
         bundle = gas.Bundle(spreadsheet_id=None, title=gas.STANDALONE, folder=self.folder,
                             disclosure="limited", label=gas.STANDALONE, results=[], skipped=[])
 
-        def uncertain(_store, _project, _bundle, _pseudonyms, *, publisher=None):
+        def uncertain(_project, _bundle, _pseudonyms, *, publisher=None):
             publisher(releases / ("rel-" + "a" * 32), "b" * 64, lambda: None)
             raise gas.PublicationUncertain("uncertain")
 
         with patch.object(gas, "review", return_value=bundle), \
-                patch.object(execution, "publish_gas", side_effect=uncertain):
+                patch.object(gas, "publish", side_effect=uncertain):
             code = cli.main(["request", "gas", "--project", "demo", "--standalone", "--result-format=json"])
         self.assertEqual(code, 3)
         data = self.result("publication_unknown")

@@ -648,12 +648,10 @@ def compare_prepared_write(plan, selected, http, *, pre_values=None):
     values (before the send, approved, current); without them the historical
     two-value comparison is reported and nothing is inferred.
     """
-    import re
-
-    from spsheet_core import column_number
     from spsheet_get.grid_read import GridReadSpec, grid_cells, validate_grid_response
     from spsheet_write.changes import entered, observe
     from spsheet_write.plan import ReviewError
+    from spsheet_write.undo import rect_bounds
 
     if callable(http):
         http = http()
@@ -669,16 +667,12 @@ def compare_prepared_write(plan, selected, http, *, pre_values=None):
             results.append((number, "対象外の操作", "判定不能"))
             continue
         rows = item.get("values")
-        match = re.fullmatch(
-            r"([A-Z]{1,3})([1-9][0-9]*)(?::([A-Z]{1,3})([1-9][0-9]*))?",
-            item.get("range", ""),
-        )
-        if not match or not isinstance(rows, list) or not rows or any(not isinstance(r, list) for r in rows):
+        bounds = rect_bounds(item.get("range"))
+        if bounds is None or not isinstance(rows, list) or not rows or any(not isinstance(r, list) for r in rows):
             results.append((number, "値の範囲を解釈できない", "判定不能"))
             continue
-        left, top, right, bottom = match.groups()
-        width = column_number(right or left) - column_number(left) + 1
-        height = int(bottom or top) - int(top) + 1
+        origin_row, origin_col, bottom, right = bounds
+        height, width = bottom - origin_row + 1, right - origin_col + 1
         if (len(rows) != height or any(len(r) != width for r in rows)
                 or height * width > 5000
                 or any(v is not None and type(v) not in (str, int, float, bool)
@@ -719,7 +713,6 @@ def compare_prepared_write(plan, selected, http, *, pre_values=None):
             results.append((number, item["range"], "判定不能（範囲を確認できない）"))
             continue
         block = blocks[0]
-        origin_row, origin_col = int(top) - 1, column_number(left) - 1
         try:
             validate_grid_response(
                 GridReadSpec(plan.spreadsheet_id, plan.tabs[tab], title,
@@ -797,17 +790,6 @@ def compare_prepared_write(plan, selected, http, *, pre_values=None):
     return results
 
 
-def compare_unresolved_write(store, attempt_id, plan, http):
-    """Compare selected cells three-ways when pre-send values were recorded.
-
-    Without recorded values this is the historical two-value comparison and
-    ``resolution_verdict`` stays None, leaving the decision to the person.
-    """
-    selected = prepare_unresolved_write(store, attempt_id, plan)
-    return compare_prepared_write(plan, selected, http,
-                                  pre_values=store.pre_send_values(attempt_id))
-
-
 def _short_id(book):
     return book if len(book) <= 14 else f"{book[:6]}…{book[-4:]}"
 
@@ -828,10 +810,6 @@ def _summary_from_snapshot(book, title, policy):
     return {"book": book, "title": title, "display": display,
             "structure": _structure_summary(policy),
             "grants": f"許可 {allowed}・禁止 {denied}" if allowed or denied else "なし"}
-
-
-def _book_summary(store, book, titles):
-    return _summary_from_snapshot(book, titles.get(book, ""), store.snapshot_policy(book))
 
 
 def book_matches(item, query):
@@ -1023,12 +1001,6 @@ def attempt_detail_sections(store, row):
         + attempt_evidence(store, attempt_id, row[6])
     )
     return "\n".join(summary_lines), developer
-
-
-def attempt_detail_text(store, row):
-    """Format the full attempt detail text (human summary followed by developer details)."""
-    summary, developer = attempt_detail_sections(store, row)
-    return f"{summary}\n\n開発者向けの詳細\n{developer}"
 
 
 def pause_banner_text(paused):

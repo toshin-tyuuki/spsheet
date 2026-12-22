@@ -886,9 +886,6 @@ class Store:
 
     def attempt_history_page(self, *, status_class=None, book=None, ref=None, cursor=None, limit=100,
                              search_clause=None):
-        return self._history_page(status_class, book, ref, cursor, limit, search_clause=search_clause)
-
-    def _history_page(self, status_class, book, ref, cursor, limit, *, search_clause=None):
         clauses, params = [], []
         sql = ("SELECT attempts.attempt_id,attempts.request_ref,attempts.proposal_ref,attempts.book,"
                "attempts.created,attempts.action,attempts.state,attempts.selected_count,"

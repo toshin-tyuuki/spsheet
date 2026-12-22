@@ -13,7 +13,7 @@ from spsheet_core import access, google, outcome as results, projects
 from . import gas, undo_flow
 from .approval import backup_sources
 from .gas import GasPlan
-from .changes import (ChangePlan, ReviewError, ReviewRow, approval_groups, default_choices,
+from .changes import (ChangePlan, ReviewError, ReviewRow, approval_groups, default_choices, definition_links,
                       destructive, load_plan, merge_loss_indices)
 from .sheet_review import ReviewSelection, apply_once, settle_review, target
 
@@ -102,37 +102,14 @@ def group_reason(plan, current, group, analyses=None):
     if any(len(members) >= 2 for members in range_owners.values()):
         reasons.append("同じ名前付き範囲の操作のため")
 
-    definitions = [(i, changes[i]) for i in group
-                   if changes[i]["op"] in ("add", "duplicate", "rename", "name", "redefine")]
-    if definitions:
-        from spsheet_get.formula import normalized_name, roles
-        from .changes import analyzed_expressions
-
-        refs = {}
-        cache = {} if analyses is None else analyses
-        for index, item in definitions:
-            kind = "sheet" if item["op"] in ("add", "duplicate", "rename") else "name"
-            target_name = item.get("title", item["sheet"]) if kind == "sheet" else item["name"]
-            refs.setdefault((kind, normalized_name(target_name)), set()).add(index)
-        direct_ref = uncertain_ref = False
-        for i in group:
-            for _expression, analysis in analyzed_expressions(changes[i], cache):
-                uncertain = bool(analysis.warnings)
-                for token, role, key in roles(analysis):
-                    if role in ("function", "unknown") or token.upper() in ("INDIRECT", "OFFSET"):
-                        uncertain = True
-                    if token.type in ("COL", "COL_START") and role != "variable":
-                        role, key = "name", str(token)
-                    if role in ("name", "sheet"):
-                        targets = refs.get((role, normalized_name(key)), ())
-                        if any(index != i for index in targets):
-                            direct_ref = True
-                if uncertain and any(index != i for index, _ in definitions):
-                    uncertain_ref = True
-        if direct_ref:
-            reasons.append("数式が変更対象のタブ・名前付き範囲を参照するため")
-        if uncertain_ref:
-            reasons.append("参照先を確定できない数式と定義変更を含むため")
+    direct_ref = uncertain_ref = False
+    for i, named, possible in definition_links(changes, group, analyses):
+        direct_ref |= any(index != i for index in named)
+        uncertain_ref |= any(index != i for index in possible)
+    if direct_ref:
+        reasons.append("数式が変更対象のタブ・名前付き範囲を参照するため")
+    if uncertain_ref:
+        reasons.append("参照先を確定できない数式と定義変更を含むため")
 
     if not reasons:
         reasons.append("依存関係があるため")
@@ -218,15 +195,6 @@ def reject_confirmation_text(captions, *, discards_input=False):
     return text
 
 
-def perm_discard_text(*, veto_recorded=False):
-    """Discard confirmation for a future-permission choice that was never saved."""
-    if veto_recorded:
-        return ("却下は記録されます．選択した次回以降の設定は保存されずに失われます．破棄して閉じますか？\n"
-                "キャンセルすると画面に戻り，却下は記録されません．")
-    return ("選択した次回以降の設定は保存されずに閉じます．破棄して閉じますか？\n"
-            "キャンセルすると画面に戻ります．")
-
-
 def page_label_text(*, filtering, total, selected_count, first, last, current_page, pages):
     """Pager caption: the apply-target count first while filtered, never clipped away."""
     if filtering:
@@ -262,20 +230,6 @@ def close_unsaved_items(permission_summary="", feedback_texts=(), *, feedback_se
         extras=tuple(item for item, on in (("バックアップの選択", backup_changed),
                                           ("同じ内容の追記の許可", permit_changed)) if on),
     )
-
-
-def has_unsaved_close_input(permission_summary, feedback_texts=(), *, feedback_sent=False,
-                            selection_changed=False, backup_changed=False, permit_changed=False):
-    """Whether closing by this path would discard entered input or selections.
-
-    The decline button sends the AI message instead of discarding it
-    (``feedback_sent``), so the message is excluded there; Esc/× discards
-    both entered choices and messages.
-    """
-    return bool(close_unsaved_items(
-        permission_summary, feedback_texts, feedback_sent=feedback_sent,
-        selection_changed=selection_changed, backup_changed=backup_changed,
-        permit_changed=permit_changed))
 
 
 def detail_line(row):

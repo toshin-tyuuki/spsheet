@@ -2,18 +2,17 @@
 import hashlib
 import json
 import math
-import re
 import secrets
 import sqlite3
 import time
 from decimal import Decimal, InvalidOperation
 
-from spsheet_core import access, column_number, json_bytes
+from spsheet_core import access, json_bytes
 from spsheet_core import outcome
 from . import sheet_review
 from .changes import (ChangePlan, OPERATIONS, ReviewError, SendRejected, approval_groups,
                       destructive, entered)
-from .undo import build_undo_payload, check_undo_conflicts
+from .undo import build_undo_payload, check_undo_conflicts, rect_bounds
 from .plan import proposal_fields
 
 
@@ -159,15 +158,12 @@ def _pre_send_payload(plan, reviewed):
                 return None
             gid = plan.tabs[item["sheet"]]
             rows = item.get("values")
-            match = re.fullmatch(
-                r"([A-Z]{1,3})([1-9][0-9]*)(?::([A-Z]{1,3})([1-9][0-9]*))?",
-                item.get("range", ""))
-            if type(gid) is not int or not match or not isinstance(rows, list) or not rows \
+            bounds = rect_bounds(item.get("range"))
+            if type(gid) is not int or bounds is None or not isinstance(rows, list) or not rows \
                     or any(not isinstance(r, list) for r in rows):
                 return None
-            left, top, right, bottom = match.groups()
-            width = column_number(right or left) - column_number(left) + 1
-            height = int(bottom or top) - int(top) + 1
+            top, left, bottom, right = bounds
+            height, width = bottom - top + 1, right - left + 1
             total += height * width
             if len(rows) != height or any(len(r) != width for r in rows) or total > PRE_SEND_MAX_CELLS:
                 return None
@@ -178,7 +174,7 @@ def _pre_send_payload(plan, reviewed):
                             and not (isinstance(value, dict) and set(value) == {"formula"}):
                         return None
                     entered(value)  # certifies the approved value shape
-                    key = (gid, int(top) - 1 + r, column_number(left) - 1 + c)
+                    key = (gid, top + r, left + c)
                     if key in seen:
                         return None
                     seen.add(key)

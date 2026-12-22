@@ -239,13 +239,11 @@ def _protected_range(item, titles: dict):
         out["range"] = grid_range_a1(item["range"], titles) or item["range"]
     if "namedRangeId" in item:
         out["namedRangeId"] = item["namedRangeId"]
-    if "warningOnly" in item or "warning_only" in item:
-        val = item.get("warningOnly", item.get("warning_only"))
-        if val:
-            out["warning_only"] = True
-    if "requestingUserCanEdit" in item or "requesting_user_can_edit" in item:
-        out["requesting_user_can_edit"] = bool(item.get("requestingUserCanEdit", item.get("requesting_user_can_edit")))
-    unprotected = item.get("unprotectedRanges", item.get("unprotected_ranges"))
+    if item.get("warningOnly"):
+        out["warning_only"] = True
+    if "requestingUserCanEdit" in item:
+        out["requesting_user_can_edit"] = bool(item["requestingUserCanEdit"])
+    unprotected = item.get("unprotectedRanges")
     if isinstance(unprotected, list) and unprotected:
         out["unprotected_ranges"] = [grid_range_a1(r, titles) or r for r in unprotected]
     if isinstance(item.get("description"), str) and item["description"]:
@@ -259,12 +257,12 @@ def _filter_specs(specs):
         if not isinstance(spec, dict):
             continue
         entry = {}
-        col = spec.get("columnIndex", spec.get("column_index"))
+        col = spec.get("columnIndex")
         if type(col) is int and col >= 0:
             entry["column_index"] = col
         crit = spec.get("filterCriteria")
-        cond_type = (crit.get("condition", {}).get("type") if isinstance(crit, dict)
-                     and isinstance(crit.get("condition"), dict) else spec.get("condition_type"))
+        cond_type = (crit["condition"].get("type") if isinstance(crit, dict)
+                     and isinstance(crit.get("condition"), dict) else None)
         if isinstance(cond_type, str) and cond_type:
             entry["condition_type"] = cond_type
         if entry:
@@ -278,10 +276,10 @@ def _sort_specs(specs):
         if not isinstance(spec, dict):
             continue
         entry = {}
-        dim = spec.get("dimensionIndex", spec.get("dimension_index"))
+        dim = spec.get("dimensionIndex")
         if type(dim) is int and dim >= 0:
             entry["dimension_index"] = dim
-        order = spec.get("sortOrder", spec.get("sort_order"))
+        order = spec.get("sortOrder")
         if isinstance(order, str) and order:
             entry["sort_order"] = order
         if entry:
@@ -294,18 +292,18 @@ def _filter_obj(item, titles: dict, *, is_view: bool = False):
         return item
     out = {}
     if is_view:
-        if "filterViewId" in item or "filter_view_id" in item:
-            out["filter_view_id"] = item.get("filterViewId", item.get("filter_view_id"))
+        if "filterViewId" in item:
+            out["filter_view_id"] = item["filterViewId"]
         if isinstance(item.get("title"), str) and item["title"]:
             out["title"] = item["title"]
         if "namedRangeId" in item:
             out["namedRangeId"] = item["namedRangeId"]
     if "range" in item:
         out["range"] = grid_range_a1(item["range"], titles) or item["range"]
-    sorts = _sort_specs(item.get("sortSpecs", item.get("sort_specs")))
+    sorts = _sort_specs(item.get("sortSpecs"))
     if sorts:
         out["sort_specs"] = sorts
-    filters = _filter_specs(item.get("filterSpecs", item.get("filter_specs")))
+    filters = _filter_specs(item.get("filterSpecs"))
     if filters:
         out["filter_specs"] = filters
     return out
@@ -315,29 +313,29 @@ def _table(item, titles: dict):
     if not isinstance(item, dict):
         return item
     out = {}
-    if "tableId" in item or "table_id" in item:
-        out["table_id"] = item.get("tableId", item.get("table_id"))
+    if "tableId" in item:
+        out["table_id"] = item["tableId"]
     if isinstance(item.get("name"), str) and item["name"]:
         out["name"] = item["name"]
     if "range" in item:
         out["range"] = grid_range_a1(item["range"], titles) or item["range"]
-    rows_props = item.get("rowsProperties", item.get("rows_properties"))
+    rows_props = item.get("rowsProperties")
     if isinstance(rows_props, dict) and rows_props:
         out["rows_properties"] = rows_props
-    cols_props = item.get("columnProperties", item.get("column_properties"))
+    cols_props = item.get("columnProperties")
     if isinstance(cols_props, list) and cols_props:
         cleaned = []
         for col in cols_props:
             if not isinstance(col, dict):
                 continue
             entry = {}
-            idx = col.get("columnIndex", col.get("column_index"))
+            idx = col.get("columnIndex")
             if type(idx) is int and idx >= 0:
                 entry["column_index"] = idx
-            cname = col.get("columnName", col.get("column_name"))
+            cname = col.get("columnName")
             if isinstance(cname, str) and cname:
                 entry["column_name"] = cname
-            ctype = col.get("columnType", col.get("column_type"))
+            ctype = col.get("columnType")
             if isinstance(ctype, str) and ctype:
                 entry["column_type"] = ctype
             if entry:
@@ -358,9 +356,6 @@ def _dim_group(item):
         if type(start) is int and type(end) is int and 0 <= start < end:
             out["start_index"] = start
             out["end_index"] = end
-    elif "start_index" in item and "end_index" in item:
-        out["start_index"] = item["start_index"]
-        out["end_index"] = item["end_index"]
     if "depth" in item:
         out["depth"] = item["depth"]
     if item.get("collapsed"):
@@ -391,8 +386,6 @@ _CHART_KINDS = {
 
 def _chart(item, titles: dict):
     if not isinstance(item, dict):
-        return item
-    if "chart_id" in item and "spec" not in item:
         return item
     out = {}
     chart_id = item.get("chartId")
@@ -450,8 +443,6 @@ def _chart(item, titles: dict):
 
 def _banded_range(item, titles: dict):
     if not isinstance(item, dict):
-        return item
-    if "banded_range_id" in item and "bandedRangeId" not in item:
         return item
     out = {}
     banding_id = item.get("bandedRangeId")

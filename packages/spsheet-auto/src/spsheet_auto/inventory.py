@@ -9,7 +9,6 @@
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
-import json
 import os
 import re
 import secrets
@@ -36,7 +35,6 @@ SCOPES = BASE_SCOPES + EXECUTION_SCOPES
 # 関連の詳査で実際にフォーム／スプレッドシートの内容（リンク）を読む場合だけ足す．
 FORM_READONLY_SCOPE = "https://www.googleapis.com/auth/forms.body.readonly"
 SPREADSHEET_READONLY_SCOPE = "https://www.googleapis.com/auth/spreadsheets.readonly"
-RELATION_SCOPES = (FORM_READONLY_SCOPE, SPREADSHEET_READONLY_SCOPE)
 
 
 def required_scopes(executions=True, relation_scopes=()):

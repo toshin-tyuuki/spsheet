@@ -179,7 +179,8 @@ class ChartsAndBandingTest(unittest.TestCase):
         }]}]}
 
     def test_charts_and_banded_ranges_are_compacted(self):
-        sheet = compact.to_v2(copy.deepcopy(self.raw()))["spreadsheets"][0]["sheets"][0]
+        converted = compact.to_v2(copy.deepcopy(self.raw()))
+        sheet = converted["spreadsheets"][0]["sheets"][0]
         self.assertEqual(sheet["charts"], [{
             "chart_id": 7, "title": "売上推移", "subtitle": "月次", "kind": "COLUMN",
             "domain_axis_titles": ["月"],
@@ -189,9 +190,7 @@ class ChartsAndBandingTest(unittest.TestCase):
         self.assertEqual(sheet["banded_ranges"][0]["row_properties"]
                          ["secondBandColorStyle"], {"themeColor": "ACCENT1"})
         # Conversion stays idempotent once the compact shape is in place.
-        self.assertEqual(compact._chart(sheet["charts"][0], {}), sheet["charts"][0])
-        self.assertEqual(compact._banded_range(sheet["banded_ranges"][0], {}),
-                         sheet["banded_ranges"][0])
+        self.assertEqual(compact.to_v2(copy.deepcopy(converted)), converted)
 
     def test_pie_histogram_and_scatter_kinds_read_legend_and_sources(self):
         def source(column):

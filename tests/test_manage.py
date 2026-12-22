@@ -21,6 +21,13 @@ from tk_support import (find_button, find_named, run_with_driver, select_tab, tk
                         tree_row, wait_until, widgets)
 
 
+def compare_unresolved_write(store, attempt_id, plan, http):
+    """The two steps the management screen runs: verify the selection, then compare."""
+    selected = dashboard_data.prepare_unresolved_write(store, attempt_id, plan)
+    return dashboard_data.compare_prepared_write(plan, selected, http,
+                                                 pre_values=store.pre_send_values(attempt_id))
+
+
 class ManageTest(unittest.TestCase):
     def setUp(self):
         self.store = WriteStore(":memory:")
@@ -503,7 +510,7 @@ class ManageTest(unittest.TestCase):
                 ]}],
             }]}]}
         with patch("spsheet_write.changes.observe", side_effect=[metadata, response, second_response]) as observe:
-            result = dashboard_data.compare_unresolved_write(self.store, attempt_id, plan, object())
+            result = compare_unresolved_write(self.store, attempt_id, plan, object())
         self.assertEqual(result, [(1, "B2:C2", "現在値と提案値が一致"), (2, "D2", "現在値と提案値が一致")])
         self.assertEqual(observe.call_count, 3)
         self.assertEqual(observe.call_args_list[1].kwargs["ranges"], ["'明細'!B2:C2"])
@@ -517,19 +524,19 @@ class ManageTest(unittest.TestCase):
                 ]}],
             }]}]}
         with patch("spsheet_write.changes.observe", side_effect=[metadata, different, second_response]):
-            self.assertEqual(dashboard_data.compare_unresolved_write(self.store, attempt_id, plan, object())[0][2],
+            self.assertEqual(compare_unresolved_write(self.store, attempt_id, plan, object())[0][2],
                              "現在値と提案値が異なる")
         with patch("spsheet_write.changes.observe", side_effect=[metadata, OSError, second_response]):
-            result = dashboard_data.compare_unresolved_write(self.store, attempt_id, plan, object())
+            result = compare_unresolved_write(self.store, attempt_id, plan, object())
             self.assertEqual([row[2] for row in result], ["判定不能（取得失敗）", "現在値と提案値が一致"])
         with patch("spsheet_write.changes.observe", side_effect=OSError) as observe:
-            result = dashboard_data.compare_unresolved_write(self.store, attempt_id, plan, object())
+            result = compare_unresolved_write(self.store, attempt_id, plan, object())
             self.assertEqual([row[2] for row in result], ["判定不能（取得失敗）"] * 2)
             observe.assert_called_once()
         bad = ChangePlan(SID, "変更済み", plan.tabs, [plan.changes[0] | {"values": [["別", {"formula": "=1+1"}]]}, plan.changes[1]])
         reader = Mock()
         with self.assertRaises(ValueError):
-            dashboard_data.compare_unresolved_write(self.store, attempt_id, bad, reader)
+            compare_unresolved_write(self.store, attempt_id, bad, reader)
         reader.assert_not_called()
 
     def test_three_way_comparison_decides_only_on_strong_evidence(self):
@@ -557,7 +564,7 @@ class ManageTest(unittest.TestCase):
                     attempt_id, SID, json.dumps({"v": 1, "cells": pre_cells}))
             with patch("spsheet_write.changes.observe",
                        side_effect=[metadata, response(first, 1), response(second, 3)]):
-                return dashboard_data.compare_unresolved_write(self.store, attempt_id, plan, object())
+                return compare_unresolved_write(self.store, attempt_id, plan, object())
 
         old = [[4, 1, 1, {"stringValue": "旧"}], [4, 1, 3, {"stringValue": "前の別"}]]
         applied = compare(old, "新", "別")
@@ -638,13 +645,13 @@ class ManageTest(unittest.TestCase):
         self.store.db.executemany("INSERT INTO reservation_owners VALUES(?,?,?,?)",
                                   [("whole", attempt_id, ref, '["0","1"]'), ("chosen", attempt_id, ref, '["1"]')])
         http = Mock()
-        self.assertEqual(dashboard_data.compare_unresolved_write(self.store, attempt_id, plan, http),
+        self.assertEqual(compare_unresolved_write(self.store, attempt_id, plan, http),
                          [(2, "対象外の操作", "判定不能")])
         self.store.db.execute("INSERT INTO reservation_owners VALUES(?,?,?,?)",
                               ("ambiguous", attempt_id, ref, '["0"]'))
         http.reset_mock()
         with self.assertRaises(ValueError):
-            dashboard_data.compare_unresolved_write(self.store, attempt_id, plan, http)
+            compare_unresolved_write(self.store, attempt_id, plan, http)
         http.assert_not_called()
 
     def test_store_lists_books_from_history_and_rules(self):
@@ -681,7 +688,7 @@ class ManageTest(unittest.TestCase):
             self.assertEqual((got.auto, got.rule_map()),
                              (expected.auto, expected.rule_map()))
             self.assertEqual(dashboard_data._summary_from_snapshot(book, snapshot.titles.get(book, ""), got),
-                             dashboard_data._book_summary(self.store, book, snapshot.titles))
+                             dashboard_data._summary_from_snapshot(book, snapshot.titles.get(book, ""), expected))
 
     def test_structure_summary_uses_effective_mode_and_auto(self):
         now = int(time.time())

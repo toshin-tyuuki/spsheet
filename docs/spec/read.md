@@ -48,7 +48,7 @@ spsheet は数式を実行せずに構文を解析し，参照先と依存関係
 
 `structure.inspect_one` は `catalog_index(catalog)` を1回作り，設定内数式の束縛と全タブの `formula_groups` に同じ索引を渡す．`formula_groups` は引き継いだ索引を各セルの `bind` に渡し，索引を渡さない場合はキャッシュ済みの索引を使う．索引を共有しても共有しなくても，正規形・参照・依存情報は同じになる．〔コード: read/structure.py，read/formula.py〕
 
-`bind` は参照解決と同じ走査の中で正規形を組み立てる．セルはソースセルからの相対位置へ，束縛されていない列・行トークンは行列軸の相対表記へ置き換える．解析状態が `parsed` でない場合，途中で未解決の参照が出た場合，またはセル表記を解釈できない場合は正規形を作らない．単独で呼ぶ `normalize_formula` は `_normalize_analysis` を使う．〔コード: read/formula.py〕
+`bind` は参照解決と同じ走査の中で正規形を組み立てる．セルはソースセルからの相対位置へ，束縛されていない列・行トークンは行列軸の相対表記へ置き換える．解析状態が `parsed` でない場合，途中で未解決の参照が出た場合，またはセル表記を解釈できない場合は正規形を作らない．単独で呼ぶ `normalize_formula` は，参照を解決せずに同じ置き換えを行う．〔コード: read/formula.py〕
 
 ## 3. 公開ファイルの生成と照合
 <!-- section: read-publication -->

@@ -13,7 +13,7 @@ from collections import defaultdict, deque
 from datetime import datetime, timezone
 from pathlib import Path
 
-from spsheet_core import MAX_COLUMN, google, projects, ID, cell, column, column_number, parse_cell, quote_sheet, utf8_stdio
+from spsheet_core import MAX_COLUMN, google, projects, ID, cell, column, parse_cell, quote_sheet, utf8_stdio
 from spsheet_core.google import grid_error_status, is_grid_timeout, is_splittable_grid_error
 
 from . import compact

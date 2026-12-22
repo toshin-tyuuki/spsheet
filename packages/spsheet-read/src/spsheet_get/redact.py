@@ -31,13 +31,10 @@ SHEET_LABEL_SIZE = 24
 NAMED_RANGE_LABEL_SIZE = 24
 
 KEYED_BOOK_PSEUDONYM = re.compile(r"<spreadsheet-[0-9a-f]{10}>")
-NUMBERED_BOOK_PSEUDONYM = re.compile(r"<spreadsheet-(\d+)>")
 BOOK_PSEUDONYM = re.compile(r"<spreadsheet-[0-9a-f]+>")
 KEYED_SHEET_PSEUDONYM = re.compile(r"シート_[0-9a-f]{24}")
-NUMBERED_SHEET_PSEUDONYM = re.compile(r"シート\d+")
 SHEET_PSEUDONYM = re.compile(r"シート_.+")
 KEYED_NAMED_RANGE_PSEUDONYM = re.compile(r"名前付き範囲_[0-9a-f]{24}")
-NUMBERED_NAMED_RANGE_PSEUDONYM = re.compile(r"名前付き範囲\d+")
 NAMED_RANGE_PSEUDONYM = re.compile(r"名前付き範囲_.+")
 BOOK_FOLDER_NAME = re.compile(r"spreadsheet-[0-9a-f]{10}")
 
@@ -52,17 +49,6 @@ def is_keyed_book_pseudonym(value) -> bool:
     return isinstance(value, str) and KEYED_BOOK_PSEUDONYM.fullmatch(value) is not None
 
 
-def is_numbered_book_pseudonym(value) -> bool:
-    """Whether *value* is a document-local numbered book label.
-
-    A label of exactly ten digits is a keyed label, not a counter: a
-    per-document counter cannot reach ten digits in a document that fits
-    the size bound, so it stays project-stable.
-    """
-    match = NUMBERED_BOOK_PSEUDONYM.fullmatch(value) if isinstance(value, str) else None
-    return match is not None and len(match.group(1)) != BOOK_LABEL_SIZE
-
-
 def is_sheet_pseudonym(value) -> bool:
     """Whether *value* carries the loose sheet-label shape (``シート_…``)."""
     return isinstance(value, str) and SHEET_PSEUDONYM.fullmatch(value) is not None
@@ -73,11 +59,6 @@ def is_keyed_sheet_pseudonym(value) -> bool:
     return isinstance(value, str) and KEYED_SHEET_PSEUDONYM.fullmatch(value) is not None
 
 
-def is_numbered_sheet_pseudonym(value) -> bool:
-    """Whether *value* is a document-local numbered sheet label (``シート1``)."""
-    return isinstance(value, str) and NUMBERED_SHEET_PSEUDONYM.fullmatch(value) is not None
-
-
 def is_named_range_pseudonym(value) -> bool:
     """Whether *value* carries the loose named-range shape (``名前付き範囲_…``)."""
     return isinstance(value, str) and NAMED_RANGE_PSEUDONYM.fullmatch(value) is not None
@@ -86,11 +67,6 @@ def is_named_range_pseudonym(value) -> bool:
 def is_keyed_named_range_pseudonym(value) -> bool:
     """Whether *value* is a project-stable keyed named-range label (24 hex digits)."""
     return isinstance(value, str) and KEYED_NAMED_RANGE_PSEUDONYM.fullmatch(value) is not None
-
-
-def is_numbered_named_range_pseudonym(value) -> bool:
-    """Whether *value* is a document-local numbered named-range label."""
-    return isinstance(value, str) and NUMBERED_NAMED_RANGE_PSEUDONYM.fullmatch(value) is not None
 
 
 def numbered_book_pseudonym(index: int) -> str:
@@ -476,7 +452,7 @@ def _safe_banded_ranges(values, sheet_names):
         if not isinstance(item, dict):
             continue
         safe = {}
-        banding_id = item.get("banded_range_id", item.get("bandedRangeId"))
+        banding_id = item.get("banded_range_id")
         if type(banding_id) is int:
             safe["banded_range_id"] = banding_id
         if "range" in item:

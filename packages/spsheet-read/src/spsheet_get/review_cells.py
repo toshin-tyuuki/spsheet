@@ -14,8 +14,9 @@ import json
 import re
 import sys
 import tkinter as tk
+from dataclasses import replace
 from pathlib import Path
-from tkinter import filedialog, font as tkfont, messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 
 from spsheet_core import google, outcome, projects, review_style as ui, task_shell
 from spsheet_core.review_style import ThreadWorker
@@ -395,84 +396,119 @@ class CellReview:
     fetch_delay = 120  # ms to wait after the last scroll before reading the cells now in view
     ignore_proposed_masks = False
     ignore_masks_button: ttk.Button | None = None
+    # Initial state. Widgets stay None until built, so layout and close paths can run at any time.
+    # Set by refresh_search_suggestions(), which respects active_suggestion():
+    # proposals for another spreadsheet stay out.
+    _search_views = ()
+    _search_runs: dict[int, SearchRun] | None = None
+    _search_token = None
+    _manual_search_open = False
+    _search_active = 0
+    _search_results_run = None
+    _search_results_generation = None
+    _search_results_truncated = False
+    _resolved_suggestion: Suggestion | None = None
+    _proposal_reason = ""
+    _search_window = None
+    _search_window_body = None
+    _search_launch_button = None
+    _include_sheet_names = False
+    book_title = ""
+    fetching = False
+    view_timer = None
+    submit_timer = None
+    _layout_idle = None
+    client = None
+    current: SheetInfo | None = None
+    request_id = 0
+    read_epoch = ""
+    loading_epoch = None
+    saved_keys: frozenset = frozenset()
+    release: tuple[dict, str | None] | None = None
+    unsaved_at_close = 0
+    _badges: tuple = ()
+    _batch_job: dict | None = None
+    _selection_job: dict | None = None
+    _batch_token = 0
+    _screen_closing = False
+    _committed = False
+    _cancelling = False
+    description_box = None
+    description_wrap = None
+    reason_panel = None
+    _layout_host = None
+    _layout_card = None
+    _header_title = None
+    _steps_bar = None
+    _compact_id_var = None
+    _compact_id_label = None
+    project_label = None
+    book_title_button = None
+    viewport_label = None
+    detail_label = None
+    detail_key = None
+    failed_box = None
+    loading_box = None
+    retry_id = None
+    load_failure_reason = None
+    _short = False
+    root = None
+    project = None
+    proposal = None
+    grid = None
+    detail_button = None
+    notices_frame = None
+    reason_button = None
+    range_choices = None
+    mask_scope = "added"
+    detail_text = None
+    book_title_label = None
+    source = None
+    _single_proposal_var = None
+    store = None
+    search_proposal = None
+    _search_list = None
+    _search_detail = None
+    _search_results = None
+    _search_results_active = True
+    _search_editors = {}
+    _search_status_var = None
+    cancel_load_button = None
+    _preview_labels = None
+    mask_sheet_names = False
+    sheet_name_choice = False
+    pseudonyms = None
+    pseudonyms_factory = None
+    review_feedback = None
+    pending_denials = frozenset()
+    suggestion = None
 
     def __init__(self, root: tk.Tk | tk.Toplevel, client_factory=None, worker=None, suggestion: Suggestion | None = None,
                  share: bool = False, on_title=None, *, mask_sheet_names: bool = False, pseudonyms=None,
                  pseudonyms_factory=None, sheet_name_choice: bool = False):
         self.root = root
         self.suggestion = suggestion or Suggestion()
-        # Populated by refresh_search_suggestions(), which respects
-        # active_suggestion(): proposals for another spreadsheet stay out.
-        self._search_views = ()
-        self._search_runs: dict[int, SearchRun] = {}
-        self._search_token = None
-        self._manual_search_open = False
-        self._search_active = 0
+        self._search_runs = {}
         self._search_result_selection: dict[int, set] = {}
-        self._search_results_run = None
-        self._search_results_generation = None
-        self._search_results_truncated = False
-        self._resolved_suggestion: Suggestion | None = None
-        self._proposal_reason = ""
-        self._search_window = None
-        self._search_window_body = None
-        self._search_launch_button = None
-        self.ignore_proposed_masks = False
-        self.ignore_masks_button: ttk.Button | None = None
         self.on_title = on_title
         self.mask_sheet_names = mask_sheet_names
         self.sheet_name_choice = sheet_name_choice
-        self._include_sheet_names = False
         self.pseudonyms = pseudonyms
         self.pseudonyms_factory = pseudonyms_factory
-        self.book_title = ""
-        self.fetching = False
-        self.view_timer = None
-        self.submit_timer = None
-        self._layout_idle = None
         self.client_factory = client_factory or google.reader
-        self.client = None
         self.worker = worker or ThreadWorker(root)
         self.store = SelectionStore()
         self.sheets: list[SheetInfo] = []
-        self.current: SheetInfo | None = None
-        self.request_id = 0
-        self.read_epoch = ""
-        self.loading_epoch = None
-        self.saved_keys: frozenset = frozenset()
         self.saves: list[tuple[str, frozenset]] = []
         self.share = share
         self.target_label = "共有対象" if share else "保存対象"
-        self.release: tuple[dict, str | None] | None = None
-        self.unsaved_at_close = 0
-        self._badges: tuple = ()
         self._undo_stack: list = []
         self._redo_stack: list = []
-        self._batch_job: dict | None = None
-        self._selection_job: dict | None = None
-        self._batch_token = 0
-        self._screen_closing = False
-        self._committed = False
-        self._cancelling = False
         self._prefetch_queue: list[CellRange] = []
 
         self.id_text = tk.StringVar(root)
         self.range_text = tk.StringVar(root)
         self.mask_scope = tk.StringVar(root, value="added")
-        self._compact = self._short = False
-        self.description_box = None
-        self.description_wrap = None
-        self.reason_panel = None
-        self._layout_host = None
-        self._layout_card = None
-        self._header_title = None
-        self._steps_bar = None
-        self._compact_id_var = None
-        self._compact_id_label = None
-        self.project_label = None
-        self.book_title_button = None
-        self.viewport_label = None
-        self.detail_label = None
         self.viewport_text = tk.StringVar(root, value="表示範囲 —")
         self.status = tk.StringVar(
             root,
@@ -480,11 +516,6 @@ class CellReview:
                    else "選んだセルを保存します．確定するまで保存されません．"),
         )
         self.count_text = tk.StringVar(root, value="共有対象 0 件" if share else "保存対象 0 件")
-        self.detail_key = None
-        self.failed_box = None
-        self.loading_box = None
-        self.retry_id = None
-        self.load_failure_reason = None
         self.detail_text = tk.StringVar(root, value="")
         self._build()
 
@@ -755,12 +786,12 @@ class CellReview:
             self.id_entry.focus_set()
 
     def _on_layout_configure(self, event) -> None:
-        if event.widget is getattr(self, "_layout_host", None):
+        if event.widget is self._layout_host:
             self._sync_layout_mode()
 
     def _sync_layout_mode(self) -> None:
         self._layout_idle = None
-        root = getattr(self, "root", None)
+        root = self.root
         if root is None:
             return
         try:
@@ -770,22 +801,22 @@ class CellReview:
         except tk.TclError:
             return
         short = height < 700 or width < 760
-        if short == getattr(self, "_short", False):
+        if short == self._short:
             return
-        self._short = self._compact = short
+        self._short = short
         self._apply_compact_layout(short)
 
     def _sync_compact_id(self) -> None:
-        var = getattr(self, "_compact_id_var", None)
+        var = self._compact_id_var
         if var is None:
             return
         try:
             sid = (getattr(self.store, "spreadsheet_id", None) or self.id_text.get() or "").strip()
         except Exception:
             sid = ""
-        title = (getattr(self, "book_title", "") or "").strip()
+        title = (self.book_title or "").strip()
         parts = []
-        project = getattr(self, "project", None)
+        project = self.project
         if project is not None:
             name = getattr(project, "name", None) or str(project)
             parts.append(f"案件 {review_cells_logic.one_line(name, 12)}")
@@ -809,34 +840,34 @@ class CellReview:
             except tk.TclError:
                 pass
 
-        proposal = getattr(self, "proposal", None)
+        proposal = self.proposal
         steps_kw = {"fill": "x", "pady": (0, 10)}
         if proposal is not None and proposal.winfo_exists() and proposal.winfo_manager():
             steps_kw["before"] = proposal
-        toggle(getattr(self, "_steps_bar", None), not short, **steps_kw)
-        wrap = getattr(self, "description_wrap", None)
+        toggle(self._steps_bar, not short, **steps_kw)
+        wrap = self.description_wrap
         toggle(wrap, not short, fill="x", pady=(5, 0))
         if not short and wrap is not None and wrap.winfo_manager():
             self._fit_description()
-        if short and getattr(self, "_proposal_reason", ""):
+        if short and self._proposal_reason:
             self._show_reason_button(True)
         self._sync_reason_panel(short=short)
-        grid = getattr(self, "grid", None)
+        grid = self.grid
         grid_kw = {}
         if grid is not None and grid.winfo_exists():
             grid_kw["before"] = grid
-        toggle(getattr(self, "viewport_label", None), not short,
+        toggle(self.viewport_label, not short,
                **{**grid_kw, "side": "top", "anchor": "e", "pady": (2, 6)})
-        toggle(getattr(self, "detail_label", None), not short,
+        toggle(self.detail_label, not short,
                **{**grid_kw, "side": "bottom", "fill": "x", "pady": (5, 0)})
-        toggle(getattr(self, "detail_button", None), short, side="left", padx=1)
-        notices = getattr(self, "notices_frame", None)
+        toggle(self.detail_button, short, side="left", padx=1)
+        notices = self.notices_frame
         if notices is not None and notices.winfo_exists():
             notices.pack_propagate(not short)
             notices.configure(height=60 if short else 0)
-        card = getattr(self, "_layout_card", None)
-        compact_id = getattr(self, "_compact_id_label", None)
-        title = getattr(self, "_header_title", None)
+        card = self._layout_card
+        compact_id = self._compact_id_label
+        title = self._header_title
         if self.share and card is not None and card.winfo_exists():
             if short:
                 self._sync_compact_id()
@@ -850,12 +881,12 @@ class CellReview:
                 toggle(card, True, fill="x", pady=(10, 12))
 
     def _show_reason_button(self, show: bool) -> None:
-        button = getattr(self, "reason_button", None)
+        button = self.reason_button
         if button is None:
             return
         if show:
             if not button.winfo_manager():
-                choices = getattr(self, "range_choices", None)
+                choices = self.range_choices
                 if (choices is not None and choices.winfo_exists()
                         and choices.master is button.master and choices.winfo_manager()):
                     button.pack(side="left", before=choices, padx=(0, 6))
@@ -865,14 +896,14 @@ class CellReview:
             button.pack_forget()
 
     def _current_mask_scope(self) -> str:
-        value = getattr(self, "mask_scope", "added")
+        value = self.mask_scope
         if hasattr(value, "get"):
             value = value.get()
         return "whole" if value == "whole" else "added"
 
     def _mask_tooltip(self, *, scope: str | None = None, clear: bool = False) -> str:
         effective = scope if scope in ("added", "whole") else self._current_mask_scope()
-        areas = self._parse_range_entry(quiet=True) if getattr(self, "current", None) is not None else []
+        areas = self._parse_range_entry(quiet=True) if self.current is not None else []
         counts = review_cells_logic.mask_scope_counts(
             self.store, areas, scope=effective,
             sheet_bounds=self._sheet_bounds() if effective == "whole" else None,
@@ -881,7 +912,7 @@ class CellReview:
 
     def _show_cell_detail(self) -> None:
         text = ""
-        var = getattr(self, "detail_text", None)
+        var = self.detail_text
         if var is not None and hasattr(var, "get"):
             text = var.get()
         messagebox.showinfo("選択中のセルの詳細", text or DETAIL_HINT, parent=self.root)
@@ -919,7 +950,7 @@ class CellReview:
 
     def active_suggestion(self) -> Suggestion:
         if self.suggestion.spreadsheet_id in (None, self.store.spreadsheet_id):
-            return getattr(self, "_resolved_suggestion", None) or self.suggestion
+            return self._resolved_suggestion or self.suggestion
         return Suggestion()
 
     def cancel_source(self, _event=None):
@@ -929,10 +960,10 @@ class CellReview:
         return "break"
 
     def _sync_book_title_label(self) -> None:
-        label = getattr(self, "book_title_label", None)
+        label = self.book_title_label
         if label is None or not label.winfo_exists():
             return
-        title = getattr(self, "book_title", "") or ""
+        title = self.book_title or ""
         # A long title must not push the ID entry and its switch button out
         # of narrow windows; the full text stays one click away.
         limit = 12
@@ -944,7 +975,7 @@ class CellReview:
                 label.pack(side="left", before=self.id_entry, padx=(0, 8))
         elif label.winfo_manager():
             label.pack_forget()
-        button = getattr(self, "book_title_button", None)
+        button = self.book_title_button
         if button is not None and button.winfo_exists():
             button.configure(text="全文")
             if truncated:
@@ -954,7 +985,7 @@ class CellReview:
                 button.pack_forget()
 
     def _show_book_title(self, _event=None):
-        title = getattr(self, "book_title", "") or ""
+        title = self.book_title or ""
         if not title:
             return
         try:
@@ -962,7 +993,7 @@ class CellReview:
         except Exception:
             sid = ""
         lines = []
-        project = getattr(self, "project", None)
+        project = self.project
         if project is not None:
             lines.append(f"案件　{getattr(project, 'name', None) or project}")
         lines.append(title)
@@ -984,7 +1015,7 @@ class CellReview:
     def edit_source(self):
         if self.book_title_label.winfo_manager():
             self.book_title_label.pack_forget()
-        button = getattr(self, "book_title_button", None)
+        button = self.book_title_button
         if button is not None and button.winfo_exists() and button.winfo_manager():
             button.pack_forget()
         self.id_entry.configure(state="normal", style="TEntry")
@@ -1004,11 +1035,11 @@ class CellReview:
         box = self.description_box
         if box is None or not box.winfo_exists():
             return
-        wrap = getattr(self, "description_wrap", None)
-        if getattr(self, "_short", False):
+        wrap = self.description_wrap
+        if self._short:
             if wrap is not None and wrap.winfo_manager():
                 wrap.pack_forget()
-            if self.reason_button is not None and getattr(self, "_proposal_reason", ""):
+            if self.reason_button is not None and self._proposal_reason:
                 self._show_reason_button(True)
             return
         if box.winfo_width() <= 1:
@@ -1025,49 +1056,47 @@ class CellReview:
             self._show_reason_button(lines > height)
 
     def _sync_reason_panel(self, *, short=None) -> None:
-        panel = getattr(self, "reason_panel", None)
+        panel = self.reason_panel
         if panel is None or not panel.winfo_exists():
             return
         if short is None:
-            short = getattr(self, "_short", False)
-        if short or not getattr(self, "_proposal_reason", ""):
+            short = self._short
+        if short or not self._proposal_reason:
             if panel.winfo_manager():
                 panel.pack_forget()
             return
         if panel.winfo_manager():
             return
         if self.share:
-            steps_bar = getattr(self, "_steps_bar", None)
+            steps_bar = self._steps_bar
             if steps_bar is not None and steps_bar.winfo_exists() and steps_bar.winfo_manager():
                 panel.pack(fill="x", pady=(0, 6), before=steps_bar)
                 return
         else:
-            source = getattr(self, "source", None)
+            source = self.source
             if source is not None and source.winfo_exists() and source.winfo_manager():
                 panel.pack(fill="x", pady=(0, 6), after=source)
                 return
-        proposal = getattr(self, "proposal", None)
+        proposal = self.proposal
         if proposal is not None and proposal.winfo_exists() and proposal.winfo_manager():
             panel.pack(fill="x", pady=(0, 6), before=proposal)
         else:
             panel.pack(fill="x", pady=(0, 6))
 
-    def _proposal_details(self, s: Suggestion) -> str:
-        """Proposal description without duplicating the independent reason panel."""
-        lines = []
-        if s.purpose:
-            lines.append(f"目的　{s.purpose}")
-        for area, note in s.notes:
-            lines.append(f"{area.a1}　{note}")
-        for group in dict.fromkeys(name for _, name in s.groups):
-            areas = " ↔ ".join(area.a1 for area, name in s.groups if name == group)
-            lines.append(f"仮名化の提案　{group}　{areas}")
-        for area, group, mode, query in s.mask_rules:
-            lines.append(f"仮名化の提案　{group}　{area.a1}　{mode}「{query}」")
-        for search in s.search_suggestions:
-            columns = ",".join(column_label(index) for index in search.result_columns)
-            lines.append(f"検索の提案　{search.area.a1}　{search.mode}「{search.query}」　列 {columns}")
-        return "\n".join(lines)
+    def _add_ignore_masks_button(self, row, s: Suggestion) -> None:
+        if not (s.groups or s.mask_rules):
+            return
+        label = "AIの仮名化を使う" if self.ignore_proposed_masks else "AIの仮名化を無視"
+        self.ignore_masks_button = ttk.Button(
+            row, text=label, style="Soft.TButton", command=self.toggle_ignore_proposed_masks,
+        )
+        self.ignore_masks_button.pack(side="right", padx=(0, 4))
+        ui.tooltip(
+            self.ignore_masks_button,
+            lambda: ("次に提案を追加するときから，AIの仮名化提案を適用します．"
+                     if self.ignore_proposed_masks
+                     else "AI提案の仮名化だけを解除し，提案を追加しても仮名化しません．手動設定と選択は残ります．"),
+        )
 
     def refresh_suggestions(self) -> None:
         self.description_box = None
@@ -1078,7 +1107,7 @@ class CellReview:
         self.ignore_masks_button = None
         for child in self.proposal.winfo_children():
             child.destroy()
-        panel = getattr(self, "reason_panel", None)
+        panel = self.reason_panel
         if panel is not None and panel.winfo_exists():
             for child in panel.winfo_children():
                 child.destroy()
@@ -1094,7 +1123,8 @@ class CellReview:
         if self.suggestion.spreadsheet_id not in (None, self.store.spreadsheet_id) and self.store.spreadsheet_id:
             ttk.Label(self.proposal, text="対象を切り替えたため，元の提案は使いません．",
                       style="Hint.TLabel").pack(anchor="w", pady=(0, 4))
-        details = self._proposal_details(s) if panel is not None else s.description()
+        # The reason panel already shows the reason on its own.
+        details = (s if panel is None else replace(s, reason="")).description()
         if not s.ranges and not details and not s.reason:
             return
 
@@ -1121,18 +1151,7 @@ class CellReview:
                                               command=self.approve_suggestion)
                     add_prop_btn.pack(side="right")
                     ui.tooltip(add_prop_btn, "提案範囲を追加します．AIの仮名化提案が有効なら同時に適用します．")
-                    if s.groups or s.mask_rules:
-                        label = "AIの仮名化を使う" if self.ignore_proposed_masks else "AIの仮名化を無視"
-                        self.ignore_masks_button = ttk.Button(
-                            row, text=label, style="Soft.TButton", command=self.toggle_ignore_proposed_masks,
-                        )
-                        self.ignore_masks_button.pack(side="right", padx=(0, 4))
-                        ui.tooltip(
-                            self.ignore_masks_button,
-                            lambda: ("次に提案を追加するときから，AIの仮名化提案を適用します．"
-                                     if self.ignore_proposed_masks
-                                     else "AI提案の仮名化だけを解除し，提案を追加しても仮名化しません．手動設定と選択は残ります．"),
-                        )
+                    self._add_ignore_masks_button(row, s)
                     go_btn = ttk.Button(row, text="移動", width=5, command=go)
                     go_btn.pack(side="right", padx=(0, 4))
                     ui.tooltip(go_btn, "提案範囲へ移動します．対象は変わりません．")
@@ -1154,18 +1173,7 @@ class CellReview:
                                              command=self.approve_suggestion)
                     add_all_btn.pack(side="right")
                     ui.tooltip(add_all_btn, "すべての提案範囲を追加します（Ctrl+Shift+A / Alt+A）．有効なら仮名化提案も適用します．")
-                    if s.groups or s.mask_rules:
-                        label = "AIの仮名化を使う" if self.ignore_proposed_masks else "AIの仮名化を無視"
-                        self.ignore_masks_button = ttk.Button(
-                            row, text=label, style="Soft.TButton", command=self.toggle_ignore_proposed_masks,
-                        )
-                        self.ignore_masks_button.pack(side="right", padx=(0, 4))
-                        ui.tooltip(
-                            self.ignore_masks_button,
-                            lambda: ("次に提案を追加するときから，AIの仮名化提案を適用します．"
-                                     if self.ignore_proposed_masks
-                                     else "AI提案の仮名化だけを解除し，提案を追加しても仮名化しません．手動設定と選択は残ります．"),
-                        )
+                    self._add_ignore_masks_button(row, s)
                     add_one_btn = ttk.Button(row, text="この範囲を追加", style="Soft.TButton",
                                              command=select_one)
                     add_one_btn.pack(side="right", padx=(0, 4))
@@ -1180,7 +1188,7 @@ class CellReview:
                 # where the independent reason panel is hidden.
                 self.reason_button = ttk.Button(row, text="理由の全文", style="Soft.TButton",
                                                 command=lambda: messagebox.showinfo("提案の理由", s.reason, parent=self.root))
-                if getattr(self, "_short", False):
+                if self._short:
                     self._show_reason_button(True)
 
         if details:
@@ -1205,18 +1213,18 @@ class CellReview:
             for i, area in enumerate(ranges, 1)
         ]
         if len(ranges) == 1:
-            single_var = getattr(self, "_single_proposal_var", None)
+            single_var = self._single_proposal_var
             if single_var is not None:
                 single_var.set(labels[0])
             return
-        if getattr(self, "range_choices", None) is None:
+        if self.range_choices is None:
             return
         index = self.range_choices.current()
         self.range_choices.configure(values=labels)
         self.range_choices.current(max(0, index))
 
     def _sync_proposal_choice(self, area):
-        if area not in self.grid.proposals or getattr(self, "range_choices", None) is None:
+        if area not in self.grid.proposals or self.range_choices is None:
             return
         ranges = self.grid.proposals
         index = self.range_choices.current()
@@ -1245,7 +1253,7 @@ class CellReview:
             self.open_search_window()
 
     def _search_book_mismatch(self) -> bool:
-        store_id = getattr(getattr(self, "store", None), "spreadsheet_id", None)
+        store_id = getattr(self.store, "spreadsheet_id", None)
         return bool(store_id) and self.suggestion.spreadsheet_id not in (None, store_id)
 
     def _invalidate_search_suggestions(self) -> None:
@@ -1254,17 +1262,17 @@ class CellReview:
         self._search_token = None
         self._search_result_selection = {}
         self._search_result_keys = []
-        grid = getattr(self, "grid", None)
+        grid = self.grid
         if grid is not None:
             try:
                 grid.set_matches(())
             except Exception:
                 pass
-        if getattr(self, "_search_window", None) is not None:
+        if self._search_window is not None:
             self._close_search_window()
 
     def refresh_search_suggestions(self) -> None:
-        if not hasattr(self, "search_proposal"):
+        if self.search_proposal is None:
             return
         # Search proposals belong to active_suggestion() like ranges do: after
         # switching to another spreadsheet they must not resolve against its
@@ -1297,16 +1305,16 @@ class CellReview:
             self._invalidate_search_suggestions()
             self._refresh_search_launcher()
             return
-        self._search_active = min(getattr(self, "_search_active", 0), len(self._search_views) - 1)
+        self._search_active = min(self._search_active, len(self._search_views) - 1)
         self._refresh_search_launcher()
-        window = getattr(self, "_search_window", None)
+        window = self._search_window
         if window is not None and window.winfo_exists():
             self._build_search_window_contents()
-        elif not getattr(self, "_screen_closing", False):
+        elif not self._screen_closing:
             self.open_search_window()
 
     def _refresh_search_launcher(self, *, show_notice: bool = False) -> None:
-        host = getattr(self, "search_proposal", None)
+        host = self.search_proposal
         self._search_launch_button = None
         if host is None:
             return
@@ -1317,7 +1325,7 @@ class CellReview:
             return
         for child in host.winfo_children():
             child.destroy()
-        if not getattr(self, "_search_views", None):
+        if not self._search_views:
             if show_notice:
                 ttk.Label(host, text="対象を切り替えたため，元の検索提案は使いません．",
                           style="Hint.TLabel").pack(anchor="w")
@@ -1329,9 +1337,9 @@ class CellReview:
 
     def open_search_window(self):
         """Show the search panel in its own window, beside (not instead of) the grid."""
-        if not getattr(self, "_search_views", None) or getattr(self, "_screen_closing", False):
+        if not self._search_views or self._screen_closing:
             return None
-        window = getattr(self, "_search_window", None)
+        window = self._search_window
         if window is not None and window.winfo_exists():
             window.lift()
             window.focus_set()
@@ -1355,7 +1363,7 @@ class CellReview:
 
     def _close_search_window(self) -> None:
         """Hide the panel only: edits, runs and result selections survive a re-open."""
-        window = getattr(self, "_search_window", None)
+        window = self._search_window
         self._search_window = None
         self._search_window_body = None
         self._search_list = None
@@ -1374,7 +1382,7 @@ class CellReview:
         self._refresh_search_launcher()
 
     def _build_search_window_contents(self) -> None:
-        body = getattr(self, "_search_window_body", None)
+        body = self._search_window_body
         if body is None or not body.winfo_exists() or not self._search_views:
             return
         for child in body.winfo_children():
@@ -1411,7 +1419,7 @@ class CellReview:
         self._sync_search_panel()
 
     def _search_list_selected(self) -> None:
-        if getattr(self, "_search_list", None) is None:
+        if self._search_list is None:
             return
         selection = self._search_list.curselection()
         if selection and selection[0] != self._search_active:
@@ -1421,7 +1429,7 @@ class CellReview:
         if not 0 <= index < len(self._search_views):
             return
         self._search_active = index
-        listing = getattr(self, "_search_list", None)
+        listing = self._search_list
         if listing is not None:
             try:
                 if listing.winfo_exists():
@@ -1434,7 +1442,7 @@ class CellReview:
         self._sync_search_panel()
 
     def _rebuild_search_detail(self) -> None:
-        detail = getattr(self, "_search_detail", None)
+        detail = self._search_detail
         if detail is None:
             return
         try:
@@ -1523,9 +1531,9 @@ class CellReview:
         self.grid.set_matches(found)
 
     def _refresh_search_results(self, added_keys=None) -> None:
-        index = getattr(self, "_search_active", 0)
+        index = self._search_active
         run = self._search_runs.get(index)
-        results = getattr(self, "_search_results", None)
+        results = self._search_results
         if run is None:
             self._search_result_keys = []
             self._search_results_run = None
@@ -1541,8 +1549,8 @@ class CellReview:
 
         limit = MAX_DISPLAY_MATCHES
         same_run = (
-            getattr(self, "_search_results_run", None) is run
-            and getattr(self, "_search_results_generation", None) == run.generation
+            self._search_results_run is run
+            and self._search_results_generation == run.generation
         )
         total = len(run.matches)
         if added_keys is not None and same_run:
@@ -1570,13 +1578,13 @@ class CellReview:
                 if total > shown and results is not None:
                     try:
                         if results.winfo_exists():
-                            if getattr(self, "_search_results_truncated", False):
+                            if self._search_results_truncated:
                                 results.delete("end")
                             results.insert("end", self._search_overflow_line(total, shown))
                             self._search_results_truncated = True
                     except tk.TclError:
                         pass
-                elif getattr(self, "_search_results_truncated", False) and total <= shown and results is not None:
+                elif self._search_results_truncated and total <= shown and results is not None:
                     try:
                         if results.winfo_exists():
                             results.delete("end")
@@ -1613,7 +1621,7 @@ class CellReview:
             self._search_results_active = True
 
     def _search_results_selected(self) -> None:
-        if getattr(self, "_search_results_active", True) is False:
+        if self._search_results_active is False:
             return
         chosen = {
             self._search_result_keys[i]
@@ -1644,7 +1652,7 @@ class CellReview:
     def _edited_search_view(self, index: int):
         """Re-validate the panel's current range/conditions; edits never touch the selection."""
         base = self._search_views[index]
-        editors = getattr(self, "_search_editors", {}).get(index)
+        editors = self._search_editors.get(index)
         if editors is None:
             return base
         return review_cells_logic.edited_search_view(
@@ -1656,9 +1664,9 @@ class CellReview:
         return review_cells_logic.search_status_text(view, self._search_runs.get(index))
 
     def _sync_search_panel(self) -> None:
-        if getattr(self, "_screen_closing", False) or not getattr(self, "_search_views", None):
+        if self._screen_closing or not self._search_views:
             return
-        window = getattr(self, "_search_window", None)
+        window = self._search_window
         if window is None:
             return
         try:
@@ -1672,12 +1680,12 @@ class CellReview:
             run = self._search_runs.get(index)
             effective = self._edited_search_view(index)
             changed = run is not None and effective != view
-            if getattr(self, "_search_status_var", None) is not None:
+            if self._search_status_var is not None:
                 status = self._search_status_text(index, effective)
                 if changed and effective.valid and not run.is_running:
                     status = "検索提案を編集しました．変更後の条件で検索してください．"
                 self._search_status_var.set(status)
-            if getattr(self, "_search_list", None) is not None:
+            if self._search_list is not None:
                 for position, item in enumerate(self._search_views):
                     text = item.summary() + (f"（{item.error}）" if item.error else "")
                     if self._search_list.get(position) != text:
@@ -1707,7 +1715,7 @@ class CellReview:
             return
 
     def _active_search_run(self):
-        for index, run in (getattr(self, "_search_runs", None) or {}).items():
+        for index, run in (self._search_runs or {}).items():
             if run.is_running:
                 return index, run
         return None, None
@@ -1746,7 +1754,7 @@ class CellReview:
         view = self._edited_search_view(index)
         if view.error:
             self.status.set(view.error)
-            if index == self._search_active and getattr(self, "_search_status_var", None) is not None:
+            if index == self._search_active and self._search_status_var is not None:
                 self._search_status_var.set(view.error)
             return
         if self._batch_job or self._selection_job or self._search_pending() or self._manual_search_open:
@@ -1766,7 +1774,7 @@ class CellReview:
         self._search_runs[index] = run
         self._search_result_selection[index] = set()
         self._rebuild_search_matches()
-        button = getattr(self, "cancel_load_button", None)
+        button = self.cancel_load_button
         if button is not None:
             button.configure(text="検索中止")
         self._show_cancel_load(True)
@@ -1784,7 +1792,7 @@ class CellReview:
 
     def _advance_search(self) -> bool:
         index, run = self._active_search_run()
-        if run is None or self.fetching or getattr(self, "_screen_closing", False):
+        if run is None or self.fetching or self._screen_closing:
             return False
         if not self.root.winfo_exists():
             return False
@@ -1796,7 +1804,7 @@ class CellReview:
             run.cancel()
             self._finish_search(index)
             return False
-        epoch = getattr(self, "read_epoch", "") or self.store.epoch or str(self.request_id)
+        epoch = self.read_epoch or self.store.epoch or str(self.request_id)
         sheet = self._sheet_by_title(batch.sheet)
         expected_gid = sheet.id if sheet and sheet.id >= 0 else None
         token = object()
@@ -1814,15 +1822,15 @@ class CellReview:
         return True
 
     def _search_batch_loaded(self, token, index, expected_run, generation, spreadsheet_id, batch, epoch, matched, exc) -> None:
-        if getattr(self, "_search_token", None) is token:
+        if self._search_token is token:
             self._search_token = None
             self.fetching = False
             self.loading_box = None
             self.loading_epoch = None
         run = self._search_runs.get(index)
-        current_epoch = getattr(self, "read_epoch", "")
+        current_epoch = self.read_epoch
         if (run is not expected_run or run.generation != generation or not run.is_running
-                or getattr(self, "_screen_closing", False)
+                or self._screen_closing
                 or (epoch and current_epoch and epoch != current_epoch)
                 or spreadsheet_id != self.store.spreadsheet_id):
             self._fetch_view()       # the fetch slot is free again: resume view or pending search
@@ -1841,7 +1849,7 @@ class CellReview:
         added = run.last_added
         if added:
             self.grid.add_matches(added)
-        if index == getattr(self, "_search_active", 0):
+        if index == self._search_active:
             self._refresh_search_results(added_keys=added)
         self._sync_search_panel()
         if run.is_complete:
@@ -1853,14 +1861,14 @@ class CellReview:
         self._advance_search()
 
     def _finish_search(self, index: int) -> None:
-        button = getattr(self, "cancel_load_button", None)
+        button = self.cancel_load_button
         if button is not None:
             button.configure(text="読み込み中止")
         self._show_cancel_load(False)
         self._refresh_search_results(added_keys=())
         self._sync_search_panel()
         run = self._search_runs.get(index)
-        if run is not None and not getattr(self, "_screen_closing", False):
+        if run is not None and not self._screen_closing:
             self.status.set(self._search_status_text(index))
 
     def cancel_search_suggestion(self, index: int | None = None) -> None:
@@ -1902,7 +1910,7 @@ class CellReview:
                 if key not in kept_set:
                     run.matches.pop(key, None)
             self._rebuild_search_matches()
-            if index == getattr(self, "_search_active", 0):
+            if index == self._search_active:
                 self._refresh_search_results()
             self._sync_search_panel()
         if not kept:
@@ -2014,7 +2022,7 @@ class CellReview:
                                    "rules": mask_proposal.mask_rules if mask_proposal else (),
                                    "rule_index": 0, "rule_chunk": 0, "timer": None,
                                    "search_excluded": search_excluded}
-            button = getattr(self, "cancel_load_button", None)
+            button = self.cancel_load_button
             if button is not None:
                 button.configure(text="追加中止")
             self._show_cancel_load(True)
@@ -2024,8 +2032,8 @@ class CellReview:
         self._load_ranges_then(areas, finish, label=label)
 
     def _add_next_selection_chunk(self) -> None:
-        job = getattr(self, "_selection_job", None)
-        if job is None or getattr(self, "_screen_closing", False):
+        job = self._selection_job
+        if job is None or self._screen_closing:
             return
         if job["index"] >= len(job["chunks"]):
             self._apply_regex_masks(job)
@@ -2069,7 +2077,7 @@ class CellReview:
     def _apply_regex_masks(self, job) -> None:
         from .regex_search import match_indices
 
-        if self._selection_job is not job or getattr(self, "_screen_closing", False):
+        if self._selection_job is not job or self._screen_closing:
             return
         while job["rule_index"] < len(job["rules"]):
             area, group, mode, query = job["rules"][job["rule_index"]]
@@ -2093,7 +2101,7 @@ class CellReview:
 
                 def complete(indices, exc, *, current=job, matched_keys=keys,
                              captured_candidates=captured, name=group):
-                    if self._selection_job is not current or getattr(self, "_screen_closing", False):
+                    if self._selection_job is not current or self._screen_closing:
                         return
                     if exc is not None:
                         self.cancel_batch_load(quiet=True)
@@ -2135,8 +2143,8 @@ class CellReview:
             return
         self._selection_job = None
         self._commit_undo()
-        if not getattr(self, "_screen_closing", False):
-            button = getattr(self, "cancel_load_button", None)
+        if not self._screen_closing:
+            button = self.cancel_load_button
             if button is not None:
                 button.configure(text="読み込み中止")
             self._show_cancel_load(False)
@@ -2164,7 +2172,7 @@ class CellReview:
 
     # --- Undo / Redo (delta-based, O(changed) memory & time) -------------
     def _begin_undo(self) -> None:
-        if getattr(self, "_selection_job", None) is not None:
+        if self._selection_job is not None:
             self.cancel_batch_load(quiet=True)
         self._commit_undo()
         self.store.begin_change()
@@ -2189,7 +2197,7 @@ class CellReview:
             self.redo_button.configure(state="normal" if self._redo_stack else "disabled")
 
     def _travel_history(self, source, destination, message):
-        if self._batch_job or getattr(self, "_selection_job", None):
+        if self._batch_job or self._selection_job:
             self.cancel_batch_load()
             return
         self._commit_undo()
@@ -2228,6 +2236,9 @@ class CellReview:
     def _sheet_bounds(self) -> dict[str, tuple[int, int]]:
         return {s.title: (s.rows, s.cols) for s in self.sheets if s.has_grid}
 
+    def _sheet_extent(self, sheet: SheetInfo) -> tuple[int, int]:
+        return max(1, sheet.rows or self.grid.n_rows), max(1, sheet.cols or self.grid.n_cols)
+
     def _next_request(self) -> int:
         self.request_id += 1
         return self.request_id
@@ -2250,8 +2261,7 @@ class CellReview:
         token = self._next_request()
         self.retry_id = None
         self.cancel_batch_load(quiet=True)
-        if hasattr(self, "_prefetch_queue"):
-            self._prefetch_queue.clear()
+        self._prefetch_queue = []
         self.set_retry(bool(self.failed_box))
         text = self.id_text.get()
         spreadsheet_id = extract_spreadsheet_id(text)
@@ -2347,7 +2357,7 @@ class CellReview:
             # Queue remaining proposed ranges for quiet background prefetch once view settles.
             self._prefetch_queue = list(suggested_list[1:])
             first_sug = suggested_list[0]
-            if getattr(self, "range_choices", None) is not None:
+            if self.range_choices is not None:
                 self.range_choices.current(self.active_suggestion().ranges.index(first_sug))
             self.show_suggested(first_sug)
             return
@@ -2445,9 +2455,7 @@ class CellReview:
             sheet = self._sheet_by_title(area.sheet)
             if sheet is None:
                 continue
-            rows = max(1, sheet.rows or self.grid.n_rows)
-            cols = max(1, sheet.cols or self.grid.n_cols)
-            missing_tiles += self.store.missing_tile_count(area, rows, cols)
+            missing_tiles += self.store.missing_tile_count(area, *self._sheet_extent(sheet))
         if missing_tiles == 0:
             on_complete()
             return
@@ -2476,9 +2484,9 @@ class CellReview:
             self._advance_batch_or_view()
 
     def _show_cancel_load(self, visible: bool) -> None:
-        if getattr(self, "_screen_closing", False):
+        if self._screen_closing:
             return
-        btn = getattr(self, "cancel_load_button", None)
+        btn = self.cancel_load_button
         if btn is None:
             return
         self.save_button.configure(state="normal" if self.store.count and not visible
@@ -2491,9 +2499,9 @@ class CellReview:
                 btn.pack_forget()
 
     def cancel_batch_load(self, *, quiet: bool = False) -> None:
-        had_job = (getattr(self, "_batch_job", None) is not None or getattr(self, "_selection_job", None) is not None
+        had_job = (self._batch_job is not None or self._selection_job is not None
                    or self._search_pending())
-        selection = getattr(self, "_selection_job", None)
+        selection = self._selection_job
         if selection:
             if selection.get("timer"):
                 ui.cancel_after(self.root, selection["timer"])
@@ -2501,20 +2509,19 @@ class CellReview:
             delta = self.store.end_change()
             if delta:
                 self.store.apply_delta(delta)
-            if not getattr(self, "_screen_closing", False) and getattr(self, "cancel_load_button", None) is not None:
+            if not self._screen_closing and self.cancel_load_button is not None:
                 self.cancel_load_button.configure(text="読み込み中止")
         _search_index, search_run = self._active_search_run()
         if search_run is not None:
             search_run.cancel()
-            if not getattr(self, "_screen_closing", False) and getattr(self, "cancel_load_button", None) is not None:
+            if not self._screen_closing and self.cancel_load_button is not None:
                 self.cancel_load_button.configure(text="読み込み中止")
             self._sync_search_panel()
         self._batch_job = None
-        if hasattr(self, "_batch_token"):
-            self._batch_token += 1
+        self._batch_token += 1
         self._show_cancel_load(False)
         if had_job and not quiet:
-            if not getattr(self, "_screen_closing", False):
+            if not self._screen_closing:
                 self.refresh_selection()
                 self._idle("操作を中止しました．開始前の状態に戻しました．読み込み済みのセルは使えます．")
 
@@ -2526,9 +2533,7 @@ class CellReview:
             sheet = self._sheet_by_title(area.sheet)
             if sheet is None:
                 continue
-            rows = max(1, sheet.rows or self.grid.n_rows)
-            cols = max(1, sheet.cols or self.grid.n_cols)
-            box = self.store.plan(area, rows, cols)
+            box = self.store.plan(area, *self._sheet_extent(sheet))
             if box is not None:
                 return box
         return None
@@ -2615,9 +2620,7 @@ class CellReview:
             if sheet is None:
                 self._prefetch_queue.pop(0)
                 continue
-            rows = max(1, sheet.rows or self.grid.n_rows)
-            cols = max(1, sheet.cols or self.grid.n_cols)
-            pbox = self.store.plan(area, rows, cols)
+            pbox = self.store.plan(area, *self._sheet_extent(sheet))
             if pbox is None or pbox == self.failed_box:
                 self._prefetch_queue.pop(0)
                 continue
@@ -2627,7 +2630,7 @@ class CellReview:
     def _read_box(self, spreadsheet_id, box, *, progress: str | None = None) -> None:
         self.fetching = True
         self.loading_box = box
-        epoch = getattr(self, "read_epoch", "") or self.store.epoch or str(self.request_id)
+        epoch = self.read_epoch or self.store.epoch or str(self.request_id)
         self.loading_epoch = epoch
         self.refresh_detail()
         self.set_retry(False)
@@ -2640,9 +2643,9 @@ class CellReview:
         )
 
     def _box_loaded(self, spreadsheet_id: str, box: CellRange, candidates, exc, *, epoch: str | None = None) -> None:
-        current_epoch = getattr(self, "read_epoch", "")
+        current_epoch = self.read_epoch
         if epoch is not None and current_epoch and epoch != current_epoch:
-            if getattr(self, "loading_epoch", None) == epoch:
+            if self.loading_epoch == epoch:
                 self.fetching = False
                 self.loading_box = None
                 self.loading_epoch = None
@@ -2658,7 +2661,7 @@ class CellReview:
         if exc is not None:
             self.load_failure_reason = outcome.reason_for(exc)
             self.failed_box = box
-            cancelled = getattr(self, "_batch_job", None) is not None
+            cancelled = self._batch_job is not None
             self.grid.refresh()
             self.cancel_batch_load(quiet=True)
             self.set_retry(True)
@@ -3118,7 +3121,7 @@ class CellReview:
             self.on_focus_cell(*self.detail_key, self.store.get(*self.detail_key))
 
     def _update_count_text(self) -> None:
-        store = getattr(self, "store", None)
+        store = self.store
         if store is None:
             return
         count = store.count
@@ -3142,7 +3145,7 @@ class CellReview:
         self.refresh_detail()
         self._update_count_text()
         self.save_button.configure(state="normal" if self.store.count and not self._batch_job
-                                   and not getattr(self, "_selection_job", None) else "disabled")
+                                   and not self._selection_job else "disabled")
         self.refresh_sheet_list()
         self.grid.refresh()
 
@@ -3212,10 +3215,10 @@ class CellReview:
             spreadsheet_id=self.store.spreadsheet_id or "",
             book_title=self.book_title,
             destination_hint=dest_hint, comparison=comparison,
-            sheet_labels=getattr(self, "_preview_labels", None),
-            mask_sheet_names=bool(self.share and (getattr(self, "mask_sheet_names", False)
-                                                  or getattr(self, "sheet_name_choice", False))),
-            sheet_name_choice=bool(self.share and getattr(self, "sheet_name_choice", False)),
+            sheet_labels=self._preview_labels,
+            mask_sheet_names=bool(self.share and (self.mask_sheet_names
+                                                  or self.sheet_name_choice)),
+            sheet_name_choice=bool(self.share and self.sheet_name_choice),
         )
         result = dialog.show()
         self._include_sheet_names = bool(result == "share" and getattr(dialog, "include_sheet_names", False))
@@ -3254,7 +3257,7 @@ class CellReview:
         )
 
     def save(self) -> None:
-        if getattr(self, "_batch_job", None) or getattr(self, "_selection_job", None) or self._search_pending():
+        if self._batch_job or self._selection_job or self._search_pending():
             self.status.set("追加が完了するか，読み込みを中止してから確認してください．")
             return
         if extract_spreadsheet_id(self.id_text.get()) != self.store.spreadsheet_id:
@@ -3263,8 +3266,8 @@ class CellReview:
         if self.store.spreadsheet_id is None or not self.store.count:
             self.status.set(f"{self.target_label}にセルを追加してください．")
             return
-        pseudonyms = getattr(self, "pseudonyms", None)
-        if self.store.masked_count and pseudonyms is None and getattr(self, "pseudonyms_factory", None):
+        pseudonyms = self.pseudonyms
+        if self.store.masked_count and pseudonyms is None and self.pseudonyms_factory:
             pseudonyms = self.pseudonyms = self.pseudonyms_factory()
         self.store.pseudonyms = pseudonyms
         spreadsheet_id = self.store.spreadsheet_id
@@ -3272,12 +3275,12 @@ class CellReview:
         candidates = tuple(self.store.selected_candidates())
         confirmed_snapshot = review_cells_logic.selection_snapshot(self.store)
         sheet_labels = None
-        mask_names = bool(getattr(self, "mask_sheet_names", False))
-        name_choice = bool(self.share and getattr(self, "sheet_name_choice", False))
+        mask_names = bool(self.mask_sheet_names)
+        name_choice = bool(self.share and self.sheet_name_choice)
         if self.share and (mask_names or name_choice):
-            if getattr(self, "pseudonyms", None) is None and getattr(self, "pseudonyms_factory", None) is not None:
+            if self.pseudonyms is None and self.pseudonyms_factory is not None:
                 self.pseudonyms = self.pseudonyms_factory()
-            if getattr(self, "pseudonyms", None) is None:
+            if self.pseudonyms is None:
                 self.status.set("シート名や文字を伏せるために必要な仮名設定を読み込めないため，共有を中止しました．")
                 return
             self.pseudonyms.remember(spreadsheet_id, {
@@ -3286,7 +3289,7 @@ class CellReview:
             })
             # Persist the lookup now: later GAS shares and structure reads in
             # another process resolve tab names through the saved index.
-            if getattr(self, "project", None):
+            if self.project:
                 try:
                     cell_exports.save_index(self.project, self.pseudonyms)
                 except Exception:
@@ -3327,7 +3330,7 @@ class CellReview:
             return
         if self.share:
             if action == "share":
-                if getattr(self, "_include_sheet_names", False) and sheet_labels:
+                if self._include_sheet_names and sheet_labels:
                     payload = approved_payload(
                         spreadsheet_id, candidates,
                         sheet_ids=self.store._sheet_ids or None,
@@ -3343,7 +3346,7 @@ class CellReview:
                     messagebox.showerror("保存できません", "個人用フォルダの権限と空き容量を確認してください．", parent=self.root)
                     return
                 self._record_save(spreadsheet_id, selected_keys)
-                feedback = getattr(self, "review_feedback", None)
+                feedback = self.review_feedback
                 if feedback and not feedback.discard():
                     return  # Saved; the person keeps the window to send the typed message another way.
                 messagebox.showinfo("保存のみ", f"AIには共有していません．個人用の保存先\n{saved}", parent=self.root)
@@ -3384,7 +3387,7 @@ class CellReview:
         self.saves.append((spreadsheet_id, frozenset(key for key, _ in selected_keys)))
 
     def choose_denials(self):
-        if self._batch_job or getattr(self, "_selection_job", None) \
+        if self._batch_job or self._selection_job \
                 or self.store.spreadsheet_id != self.suggestion.spreadsheet_id:
             self.status.set("読み込みや処理が終わってから，却下するセルを指定してください．")
             return
@@ -3429,7 +3432,7 @@ class CellReview:
         list_frame.pack(fill="both", expand=True)
         box = ui.listbox(list_frame, selectmode="multiple", height=14, scroll="y")
         box.pack(side="left", fill="both", expand=True)
-        pending = getattr(self, "pending_denials", set())
+        pending = self.pending_denials
         for i, key in enumerate(keys):
             box.insert("end", f"{cell(*key[1:])}  {key[0]}")
             if key in pending:
@@ -3471,7 +3474,7 @@ class CellReview:
             key for key, _ in (selected_keys if selected_keys is not None else self.store.selected_keys())
         }
         denied = {
-            key for key in getattr(self, "pending_denials", set())
+            key for key in self.pending_denials
             if key[0] in bounds and 1 <= key[1] <= bounds[key[0]][0] and 1 <= key[2] <= bounds[key[0]][1]
         } - selected_coords
         if denied and not self.confirm_denials(denied):
@@ -3495,40 +3498,40 @@ class CellReview:
     def _cancel_timers(self) -> None:
         self.cancel_batch_load(quiet=True)
         for name in ("view_timer", "submit_timer", "_layout_idle"):
-            timer = getattr(self, name, None)
+            timer = getattr(self, name)
             if timer is not None:
                 ui.cancel_after(self.root, timer)
                 setattr(self, name, None)
 
     def commit_feedback(self) -> bool:
-        feedback = getattr(self, "review_feedback", None)
+        feedback = self.review_feedback
         return feedback is None or feedback.commit()
 
     def _on_escape(self) -> None:
-        if not task_shell.modal_child_open(getattr(self, "root", None)):
+        if not task_shell.modal_child_open(self.root):
             self.on_close()
 
     def _unsaved_items(self, *, explicit: bool = False) -> tuple[tuple[str, ...], tuple[str, ...]]:
-        feedback = getattr(self, "review_feedback", None)
+        feedback = self.review_feedback
         feedback_texts = feedback.pending_texts() if feedback is not None else ()
-        store = getattr(self, "store", None)
-        saved_keys = getattr(self, "saved_keys", frozenset())
+        store = self.store
+        saved_keys = self.saved_keys
         selection_changed = bool(store is not None and store.count and store.selected_keys() != saved_keys)
         masked_map = getattr(store, "_masked", {}) if store is not None else {}
         selected_map = getattr(store, "_selected", {}) if store is not None else {}
         unadded_masks = any(key not in selected_map and not mask.proposed for key, mask in masked_map.items())
-        suggestion = getattr(self, "suggestion", None)
+        suggestion = self.suggestion
         has_mask_proposal = bool(suggestion and (suggestion.groups or suggestion.mask_rules))
-        ignore_proposed = bool(getattr(self, "ignore_proposed_masks", False) and has_mask_proposal)
-        denials_changed = bool(self.share and getattr(self, "pending_denials", ()))
+        ignore_proposed = bool(self.ignore_proposed_masks and has_mask_proposal)
+        denials_changed = bool(self.share and self.pending_denials)
         editor_values = {}
-        for index, editors in getattr(self, "_search_editors", {}).items():
+        for index, editors in self._search_editors.items():
             try:
                 editor_values[index] = {name: var.get() for name, var in editors.items()}
             except tk.TclError:
                 continue
         search_edited = review_cells_logic.search_editors_changed(
-            getattr(self, "_search_views", ()),
+            self._search_views,
             editor_values,
             lambda cols: ",".join(column_label(col) for col in cols),
         )
@@ -3544,19 +3547,19 @@ class CellReview:
         return items, feedback_texts
 
     def on_close(self, *, explicit=False) -> None:
-        if getattr(self, "_cancelling", False):
+        if self._cancelling:
             return
         self._cancelling = True
         try:
-            if not getattr(self, "_committed", False):
+            if not self._committed:
                 from spsheet_core import task_shell
 
                 items, feedback_texts = self._unsaved_items(explicit=explicit)
                 consequence_parts = []
                 if explicit and self.share:
-                    if getattr(self, "load_failure_reason", None) is None:
+                    if self.load_failure_reason is None:
                         consequence_parts.append("AIには見送りと提案セルの位置が伝わります．許可設定は変わりません．")
-                    if self.suggestion.ranges and getattr(self, "load_failure_reason", None) is None:
+                    if self.suggestion.ranges and self.load_failure_reason is None:
                         consequence_parts.append("一部のセルだけを断る場合は，閉じずに「却下」を使います．")
                     if any(bool(text and str(text).strip()) for text in feedback_texts):
                         consequence_parts.append("入力したAIへのメッセージは送信されます．")
@@ -3564,7 +3567,7 @@ class CellReview:
                     self.root, items, title="入力を破棄", consequence="\n".join(consequence_parts),
                 ):
                     return
-            feedback = getattr(self, "review_feedback", None)
+            feedback = self.review_feedback
             if feedback:
                 if explicit:
                     if not feedback.commit():

@@ -294,6 +294,13 @@ class MaskScopeCounts:
     has_unread: bool | None = None
 
 
+def _mask_counts(store, keys) -> tuple[int, int]:
+    """(cells that can be masked, cells already masked) among *keys*."""
+    maskable = [key for key in keys if (candidate := store.get(*key)) is not None
+                and candidate.value_type in ("string", "number")]
+    return len(maskable), sum(map(store.is_masked, maskable))
+
+
 def mask_scope_counts(store, areas, *, scope: str, sheet_bounds=None) -> MaskScopeCounts:
     """Count current mask targets without touching or fetching unread cells."""
     areas = tuple(areas or ())
@@ -302,25 +309,10 @@ def mask_scope_counts(store, areas, *, scope: str, sheet_bounds=None) -> MaskSco
         return MaskScopeCounts(effective)
     if effective == "added":
         selected = store.selected_keys_in_areas(areas)
-        maskable = 0
-        masked = 0
-        for key in selected:
-            candidate = store.get(*key)
-            if candidate is not None and candidate.value_type in ("string", "number"):
-                maskable += 1
-                if store.is_masked(key):
-                    masked += 1
+        maskable, masked = _mask_counts(store, selected)
         return MaskScopeCounts(effective, added_total=len(selected),
                                added_maskable=maskable, added_masked=masked)
-    known = store.known_keys_in_areas(areas)
-    known_maskable = 0
-    known_masked = 0
-    for key in known:
-        candidate = store.get(*key)
-        if candidate is not None and candidate.value_type in ("string", "number"):
-            known_maskable += 1
-            if store.is_masked(key):
-                known_masked += 1
+    known_maskable, known_masked = _mask_counts(store, store.known_keys_in_areas(areas))
     has_unread: bool | None = None
     if sheet_bounds:
         has_unread = False

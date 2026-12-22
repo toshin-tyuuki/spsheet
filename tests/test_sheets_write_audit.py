@@ -374,14 +374,14 @@ class SheetsWriteAuditTest(unittest.TestCase):
         self.assertEqual(cli.permission_toggle_text(False, ""), "＋ 次回以降の設定")
 
     def test_unsaved_close_input_covers_permission_and_feedback(self):
-        self.assertFalse(cli.has_unsaved_close_input(""))
-        self.assertFalse(cli.has_unsaved_close_input("  ", ("", "  ")))
-        self.assertFalse(cli.has_unsaved_close_input(None, (None, "")))
-        self.assertTrue(cli.has_unsaved_close_input("詳細設定 1 件"))
-        self.assertTrue(cli.has_unsaved_close_input("", ("申し送り",)))
+        self.assertFalse(cli.close_unsaved_items(""))
+        self.assertFalse(cli.close_unsaved_items("  ", ("", "  ")))
+        self.assertFalse(cli.close_unsaved_items(None, (None, "")))
+        self.assertTrue(cli.close_unsaved_items("詳細設定 1 件"))
+        self.assertTrue(cli.close_unsaved_items("", ("申し送り",)))
         # The decline button sends the message, so it is not discarded there.
-        self.assertFalse(cli.has_unsaved_close_input("", ("申し送り",), feedback_sent=True))
-        self.assertTrue(cli.has_unsaved_close_input("保存しない設定", ("申し送り",), feedback_sent=True))
+        self.assertFalse(cli.close_unsaved_items("", ("申し送り",), feedback_sent=True))
+        self.assertTrue(cli.close_unsaved_items("保存しない設定", ("申し送り",), feedback_sent=True))
 
     def test_reject_closes_screen_only_on_last_remaining_groups(self):
         self.assertFalse(cli.reject_closes_screen(0, set(), ()))
@@ -401,20 +401,13 @@ class SheetsWriteAuditTest(unittest.TestCase):
         self.assertIn("失われます", closing)
         self.assertIn("AIへのメッセージ", closing)
         self.assertIn("記録されます", closing)
-        discard = cli.perm_discard_text()
-        self.assertIn("保存されずに閉じます", discard)
-        self.assertIn("キャンセルすると画面に戻ります", discard)
-        veto = cli.perm_discard_text(veto_recorded=True)
-        self.assertIn("却下は記録されます", veto)
-        self.assertIn("保存されずに失われます", veto)
-        self.assertIn("却下は記録されません", veto)
 
     def test_reject_close_judgement_discards_permission_but_sends_message(self):
         # The closing reject sends the AI message like the decline
         # button (feedback_sent), so only the permission choice counts.
-        self.assertTrue(cli.has_unsaved_close_input("詳細設定 1 件", ("申し送り",), feedback_sent=True))
-        self.assertFalse(cli.has_unsaved_close_input("", ("申し送り",), feedback_sent=True))
-        self.assertFalse(cli.has_unsaved_close_input("", (), feedback_sent=True))
+        self.assertTrue(cli.close_unsaved_items("詳細設定 1 件", ("申し送り",), feedback_sent=True))
+        self.assertFalse(cli.close_unsaved_items("", ("申し送り",), feedback_sent=True))
+        self.assertFalse(cli.close_unsaved_items("", (), feedback_sent=True))
 
     def test_task_shell_escape_yields_to_modal_child(self):
         from spsheet_core.task_shell import TaskReviewShell
@@ -732,10 +725,10 @@ class SheetsWriteAuditTest(unittest.TestCase):
         self.assertEqual(ask.call_args.kwargs["default"], "cancel")
         self.assertIn("選択の変更", ask.call_args.args[1])
 
-        # has_unsaved_close_input delegates selection_changed and backup_changed too.
-        self.assertTrue(cli.has_unsaved_close_input("", selection_changed=True))
-        self.assertTrue(cli.has_unsaved_close_input("", backup_changed=True))
-        self.assertFalse(cli.has_unsaved_close_input("", (), feedback_sent=True, selection_changed=False))
+        # close_unsaved_items delegates selection_changed and backup_changed too.
+        self.assertTrue(cli.close_unsaved_items("", selection_changed=True))
+        self.assertTrue(cli.close_unsaved_items("", backup_changed=True))
+        self.assertFalse(cli.close_unsaved_items("", (), feedback_sent=True, selection_changed=False))
 
         # Committed shells skip before_cancel; re-entrant _request_cancel runs once.
         shell = object.__new__(task_shell.TaskReviewShell)

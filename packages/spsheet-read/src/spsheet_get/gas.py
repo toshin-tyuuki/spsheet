@@ -1143,11 +1143,6 @@ def syntax_spans(name, text):
     return spans
 
 
-def paste_text_pending(text):
-    """Whether discarding a paste dialog would lose typed source."""
-    return bool(text and text.strip())
-
-
 def gas_share_unsaved_items(*, bundle_present, choice, initial_choice="limited",
                             excluded=(), shared_names=(),
                             selected_books=(), initial_books=(),
@@ -1813,7 +1808,7 @@ class GasReview:
             self.summary.configure(text="配置先を開けません．「パスをコピー」で場所を確認してください．")
 
     def add_files(self):
-        from tkinter import filedialog, messagebox
+        from tkinter import filedialog
         paths = filedialog.askopenfilenames(parent=self.root, title="GASソースを選択",
                                             filetypes=[("GASソース", "*.gs *.js *.html *.htm appsscript.json"),
                                                        ("すべてのファイル", "*")])

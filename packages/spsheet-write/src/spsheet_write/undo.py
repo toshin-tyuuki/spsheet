@@ -112,7 +112,7 @@ def _previous_of(source):
     return previous if isinstance(previous, dict) else None
 
 
-def _rect_bounds(text):
+def rect_bounds(text):
     """(top, left, bottom, right) 0-based inclusive, or None for any other shape."""
     if not isinstance(text, str):
         return None
@@ -157,7 +157,7 @@ def _build(plan, reviewed, excluded):
         if not isinstance(item, dict) or item.get("sheet") not in tabs:
             return UndoBuild(None, None, 0, tuple(excluded), "unsupported_trial")
         gid = tabs[item["sheet"]]
-        bounds = _rect_bounds(item.get("range"))
+        bounds = rect_bounds(item.get("range"))
         if type(gid) is not int or gid < 0 or bounds is None:
             return UndoBuild(None, None, 0, tuple(excluded), "unsupported_trial")
         top, left, bottom, right = bounds
