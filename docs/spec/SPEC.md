@@ -154,7 +154,7 @@ spsheet のコードを参照する際は，次の表の単位名を実装ディ
 | auto | [spsheet_auto](../../packages/spsheet-auto/src/spsheet_auto/) | 待受け，管理画面，診断，棚卸しと走査結果の共有 |
 | 共通 | [benchmarks](../../benchmarks/)，[tests](../../tests/) | 合成データで数式解析・構造抽出・セル検索を測定し，オフライン数式コーパス比較とモック契約検査を行う |
 
-主なファイルと役割は次のとおり．`core/management_reads.py` は管理画面の一覧・許可・却下理由を一括取得する読取モデル，`core/task_shell.py` は確認画面の終了操作（破棄確認とモーダル子画面の判定）の共通部品，`auto/dashboard_data.py` は管理画面のTk非依存の検索・整形・照合準備，`auto/inventory.py`，`auto/inventory_results.py`，`auto/inventory_share.py` は人専用の棚卸しコマンド，`auto/inventory_graph.py` は棚卸し結果の関係の読み取りと追跡，`auto/inventory_diagram.py` は相関図の生成，`read/gas_records.py` はGASの案件・原本・共有記録，`read/review_cells_logic.py` はセル確認画面のTk非依存の判定と整形，`read/cell_fetch.py` はセル確認のTk非依存の取得処理，`read/structure_disclosure.py` は構造取得の開示確認画面，`read/cell_search.py` と `read/cell_search_panel.py` は検索提案の分割取得・照合と画面状態，`scripts/migrate_history.py` は履歴DBとGAS登録記録の一発移行スクリプトである．回帰テストは `tests/test_cell_review_headless.py` と `tests/test_sheets_write_audit.py` を参照する．〔コード: core/management_reads.py，read/cell_fetch.py，read/structure_disclosure.py，read/cell_search.py，read/cell_search_panel.py，scripts/migrate_history.py，tests/test_cell_review_headless.py，tests/test_sheets_write_audit.py〕
+主なファイルと役割は次のとおり．`core/management_reads.py` は管理画面の一覧・許可・却下理由を一括取得する読取モデル，`core/task_shell.py` は確認画面の終了操作（破棄確認とモーダル子画面の判定）の共通部品，`auto/dashboard_data.py` は管理画面のTk非依存の検索・整形・照合準備，`auto/inventory.py`，`auto/inventory_results.py`，`auto/inventory_share.py` は人専用の棚卸しコマンド，`auto/inventory_graph.py` は棚卸し結果の関係の読み取りと追跡，`auto/inventory_diagram.py` は相関図の生成，`read/gas_records.py` はGASの案件・原本・共有記録，`read/review_cells_logic.py` はセル確認画面のTk非依存の判定と整形，`read/cell_fetch.py` はセル確認のTk非依存の取得処理，`read/structure_disclosure.py` は構造取得の開示確認画面，`read/sign_in_review.py` は人のGoogleログインでの読み取りを承認する画面，`read/cell_search.py` と `read/cell_search_panel.py` は検索提案の分割取得・照合と画面状態，`scripts/migrate_history.py` は履歴DBとGAS登録記録の一発移行スクリプトである．回帰テストは `tests/test_cell_review_headless.py` と `tests/test_sheets_write_audit.py` を参照する．〔コード: core/management_reads.py，read/cell_fetch.py，read/structure_disclosure.py，read/cell_search.py，read/cell_search_panel.py，scripts/migrate_history.py，tests/test_cell_review_headless.py，tests/test_sheets_write_audit.py〕
 
 ## 6. サブシステム間インターフェース
 <!-- section: interfaces -->
@@ -195,7 +195,7 @@ flowchart LR
 
 | 方向・相手 | 接点と用途 | 出所 |
 |---|---|---|
-| 参照・Sheets | メタデータ・グリッドの取得，一括更新 |〔コード: core/google.py，read/structure.py，write/changes.py〕|
+| 参照・Sheets | メタデータ・グリッドの取得，一括更新．サービスアカウントで接続する．読み取りの依頼だけは，人の承認後に，棚卸しで保存した人のOAuthログイン（`spreadsheets.readonly`）を使える（BR-002） |〔コード: core/google.py，read/structure.py，write/changes.py〕|
 | 参照・GAS | 共有と変更候補はファイル連携で行い，Apps Script APIでソースの取得・反映・実行はしない．棚卸しコマンドだけが，人のOAuthログインでプロジェクトのメタデータと実行記録のほか，対象かフォルダを指定した場合に限りソースを読み取る（`script.projects.readonly`，`script.metrics`，`script.processes`）．フォルダを指定した場合は本文を非公開フォルダに保存し，人が確認した内容を案件に共有する |〔資料: [GAS設計](../developer/gas.md)，冒頭，2026-12-17〕〔コード: auto/inventory.py の SCOPES，auto/inventory_share.py〕|
 | 参照・Google Drive | 棚卸しコマンドが，人のOAuthログインでファイルとフォルダのメタデータだけを一覧にする（`drive.metadata.readonly`） |〔コード: auto/inventory.py の DRIVE_BASE・BASE_SCOPES〕|
 | 参照・Google Forms | 棚卸しコマンドが，対象かフォルダを指定した場合に設問と回答先を読み取る（`forms.body.readonly`）．回答は取得しない |〔コード: auto/inventory_fetch.py の _form_links〕|
@@ -277,7 +277,7 @@ spsheet が依頼を受け付けてから結果を返すまでの判定条件を
 | ID | 対象 | 原則 | 条件外・失敗時 | 判定層 | 出所 |
 |---|---|---|---|---|---|
 | BR-001 | 禁止の優先 | 禁止の指定を他の条件・許可より優先する | 処理を拒否 | 実行側・許可DB |〔コード: core/access.py，write/engine.py〕|
-| BR-002 | 常時確認 | 任意セル，GAS共有，既存編集，削除，GAS変更は自動で許可しない．確認画面のAIへのメッセージは承認の根拠にしない．フォルダの走査結果に含むGASソースと見出しは，人が一括で確認できる | 禁止以外は人に確認．走査結果の共有では，禁止・却下されたブックを除く | 実行側・コード |〔コード: core/access.py，core/feedback.py，auto/inventory_share.py〕|
+| BR-002 | 常時確認 | 任意セル，GAS共有，既存編集，削除，GAS変更は自動で許可しない．確認画面のAIへのメッセージは承認の根拠にしない．人のGoogleログインでの読み取りは，サービスアカウントで読めず（403・404・鍵なし），棚卸しで保存したログインに `spreadsheets.readonly` があるときだけ，許可の設定にかかわらず依頼ごとに人が承認する．それ以外の失敗では再試行せずに停止する．承認は依頼の記録に残す．承認前はそのログインを使わない．フォルダの走査結果に含むGASソースと見出しは，人が一括で確認できる | 禁止以外は人に確認．走査結果の共有では，禁止・却下されたブックとフォームを除く | 実行側・コード |〔コード: core/access.py，core/feedback.py，core/google.py の inventory_sign_in，read/execution.py の _sign_in_to_offer・_perform，read/sign_in_review.py，auto/inventory_share.py〕|
 | BR-003 | 許可の有効期間 | 一時停止中・未設定・期限到達時は自動実行せず人に確認へ戻す．許可画面は読み込み時点の表示モードを基準にし，開いている間に期限が切れても未操作の許可を変更扱い・延長しない | 確認へ戻す．期限切れの許可を延長するには画面で「許可」を選び直す | 実行側・許可DB・許可画面 |〔コード: core/access.py，core/permissions.py〕|
 | BR-004 | 構造をシート名や文字も共有する依頼 | AIがシート名や文字も共有するよう求めても，自動許可であっても必ず人が今回のAIに渡す範囲を判断し，今回限りの「シート名や文字も共有する」の選択を継続設定へ持ち越さない．フォルダの走査結果は，人がそのまま渡すと承認した場合だけ共有し，自動承認する内容は変えない | 入力不正は拒否，見送り時は取得しない | 引数検査・画面・実行側 |〔コード: read/execution.py，auto/inventory_share.py〕|
 | BR-005 | 登録した範囲を確認なしで取得 | 登録した範囲を確認なしで取得するのは，人が登録したタブID・行・列区間に収まり，仮名化提案を含まない場合に限る．取得直前にも再確認する．実タブ名を含めるかは構造の自動承認で決める（構造が実効で「許可」かつ自動承認が「渡す」のときだけ含める） | 範囲外が1つでもあれば全体を確認へ戻し，途中の失効は停止 | 実行側・許可DB |〔コード: read/execution.py，core/access.py〕|
@@ -323,7 +323,7 @@ BR-022 のSheets却下は，確認画面で対象と解除方法を確認して�
 | 変更案作成・送信指定 | 条件付き | 条件付き |〔資料: docs/operator/write.md，2026-12-17〕|
 | 取り消しの確認依頼 | 条件付き | ○ | BR-029〔コード: write/cli.py，auto/cli.py〕|
 | 取り消しの承認・取り消し記録の個別削除 | × | ○ | BR-029〔コード: write/engine.py，auto/cli.py〕|
-| 再確認・受信開始・許可管理 | × | ○ |〔資料: AGENTS.md，2026-12-17〕|
+| 再確認・受信開始・許可管理・自分のGoogleログインでの読み取りの承認 | × | ○ |〔資料: AGENTS.md，2026-12-17〕|
 | 棚卸しの実行・案件への共有・結果と認証情報の取扱い | × | ○ |〔コード: core/guard.py，auto/inventory_share.py〕〔資料: docs/user/inventory.md，docs/developer/hooks.md，2026-12-22〕|
 | 本ツールからGAS原本を直接更新 | × | × |〔資料: docs/developer/gas.md，2026-12-17〕|
 
@@ -458,3 +458,5 @@ spsheet 本体の変更履歴は [CHANGELOG](../../CHANGELOG.md) を参照する
 | 2026-12-23 | なし | GASの追えない値を伏せる側に倒す解決規則，変更案の差分の作業量の予算，構造の取得と棚卸しで共通の認証情報の伏せ処理（`secret_text`），グラフの確認提案，取り消しの表示条件を本編と分冊へ反映 | Claude |
 | 2026-12-23 | なし | 棚卸し結果の相関図（`inventory-results --diagram`，共有フォルダの `diagram.md`）と，関係の追跡の分離（`inventory_graph`）を本編と分冊へ反映 | Claude |
 | 2026-12-23 | なし | 変更案で拒否する仮名の範囲，結果が未確定の取り消しが使う復元データの保護，フォルダの外にある禁止ブックの除外を分冊へ反映 | Claude |
+| 2026-12-23 | なし | サービスアカウントで読めない依頼を，人が依頼ごとに承認し，棚卸しで保存したGoogleログインで読む経路（BR-002）と，履歴DBの停止理由の区別を本編と分冊へ反映 | Claude |
+| 2026-12-23 | なし | 禁止したフォームを走査結果の共有から除くこと（BR-002），管理対象タブへのピボットの追加が確認を省ける操作に含まれること，検索結果を追加する前の再照合を本編と分冊へ反映 | Claude |

@@ -86,7 +86,7 @@ unit: core
 ## 4. 接続と回帰テスト
 <!-- section: core-tests -->
 
-[Google接続](../../packages/spsheet-core/src/spsheet_core/google.py)では，読み取り用の `RetryingReader` は，`exc.response.status_code`（取得できない場合のみ `exc.code`）で429・500・502のAPIエラーを判定し，初回の後に最大5回再試行する．待機は指数増加に乱数を加え，上限64秒．`_matches_batch_reply` は `duplicateSheet` のID・名前一致も検証し，条件付き書式の更新では `body.get("index")` を使う．書き込み側で未適用と断定する `APIError` は HTTP 400・401・403・404・429 のみとする．グリッドの分割は [read](read.md) 側で別に行う．書き込み側は予約前に認証更新を済ませ，自動更新による再送とリダイレクトを抑止する．BR-018 を参照．gspread は読み込みに時間がかかるため，接続するときだけ `google_client.py` から読み込む．〔コード: core/google.py，core/google_client.py〕
+[Google接続](../../packages/spsheet-core/src/spsheet_core/google.py)では，`reader()` と `writer()` は常にサービスアカウントを使う．`signed_in_reader()` は，人が棚卸しで保存したログイン（`inventory_sign_in()`．`spreadsheets.readonly` がなければ使わない）を読み取り権限だけで使い，[read](read.md) の依頼処理が人の承認後にだけ呼ぶ．読み取り用の `RetryingReader` は，`exc.response.status_code`（取得できない場合のみ `exc.code`）で429・500・502のAPIエラーを判定し，初回の後に最大5回再試行する．待機は指数増加に乱数を加え，上限64秒．`_matches_batch_reply` は `duplicateSheet` のID・名前一致も検証し，条件付き書式の更新では `body.get("index")` を使う．書き込み側で未適用と断定する `APIError` は HTTP 400・401・403・404・429 のみとする．グリッドの分割は [read](read.md) 側で別に行う．書き込み側は予約前に認証更新を済ませ，自動更新による再送とリダイレクトを抑止する．BR-018 を参照．gspread は読み込みに時間がかかるため，接続するときだけ `google_client.py` から読み込む．〔コード: core/google.py，core/google_client.py〕
 
 | テスト | 変更後に確認する事象 |
 |---|---|
