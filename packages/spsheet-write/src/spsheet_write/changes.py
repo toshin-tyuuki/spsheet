@@ -3304,6 +3304,11 @@ def review_rows(plan, batch, previous=None, removed=()):
         yield ReviewRow("部分書式やリンク，スマートチップが失われる可能性があります．", "warn")
         for ref in batch.rich:
             yield ReviewRow("    " + ref, "warn")
+    if previous is not None:
+        from .undo import build_undo_payload
+
+        if build_undo_payload(plan, previous).reason in ("excluded", "unrestorable"):
+            yield ReviewRow("元に戻せないセルを含むため，適用後に「変更を取り消す」を使えません．", "warn")
     if any(item["op"] == "spreadsheetProperties" for item in plan.changes):
         yield ReviewRow(
             "スプレッドシート全体の地域・時刻の設定が変わります．ブック全体の日付・数値の解釈に影響します．", "warn"

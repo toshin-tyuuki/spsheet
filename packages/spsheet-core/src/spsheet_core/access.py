@@ -155,50 +155,58 @@ UNDO_RETENTION_SECONDS = 7 * 24 * 60 * 60
 UNDO_MAX_BYTES = 1024 * 1024
 UNDO_MAX_CELLS = 5000
 UNDO_TOTAL_MAX_BYTES = 20 * 1024 * 1024
-_UNDO_OBSERVED_KEYS = {"stringValue", "numberValue", "boolValue", "formulaValue", "note"}
+UNDO_VALUE_KEYS = ("stringValue", "numberValue", "boolValue", "formulaValue")
+
+
+def undo_value_ok(value):
+    """One entered value in the shape Sheets returns, or {} for a blank cell."""
+    if not isinstance(value, dict) or len(value) > 1 or not set(value) <= set(UNDO_VALUE_KEYS):
+        return False
+    if not value:
+        return True
+    key, item = next(iter(value.items()))
+    if key in ("stringValue", "formulaValue"):
+        return isinstance(item, str)
+    if key == "boolValue":
+        return type(item) is bool
+    return type(item) in (int, float) and math.isfinite(item)
+
+
+def undo_cells(data):
+    """The [gid, row, col, observed] list of a parsed undo payload; ValueError for any other shape."""
+    if (
+        not isinstance(data, dict)
+        or set(data) != {"v", "cells", "applied_digest"}
+        or type(data["v"]) is not int
+        or data["v"] != 1
+        or not isinstance(data["applied_digest"], str)
+        or not re.fullmatch(r"[0-9a-f]{64}", data["applied_digest"])
+    ):
+        raise ValueError
+    cells = data["cells"]
+    if not isinstance(cells, list) or not cells or len(cells) > UNDO_MAX_CELLS:
+        raise ValueError
+    seen = set()
+    for item in cells:
+        if not isinstance(item, list) or len(item) != 4:
+            raise ValueError
+        *position, observed = item
+        if any(type(part) is not int or part < 0 for part in position) or tuple(position) in seen:
+            raise ValueError
+        seen.add(tuple(position))
+        if (
+            not isinstance(observed, dict)
+            or not isinstance(observed.get("note", ""), str)
+            or not undo_value_ok({key: value for key, value in observed.items() if key != "note"})
+        ):
+            raise ValueError
+    return cells
 
 
 def _undo_cell_count(payload):
     """Cell count of a valid undo payload, or None for any malformed shape."""
     try:
-        data = json.loads(payload)
-        if (
-            not isinstance(data, dict)
-            or set(data) != {"v", "cells", "applied_digest"}
-            or type(data["v"]) is not int
-            or data["v"] != 1
-            or not isinstance(data["applied_digest"], str)
-            or not re.fullmatch(r"[0-9a-f]{64}", data["applied_digest"])
-        ):
-            return None
-        cells = data["cells"]
-        if not isinstance(cells, list) or not cells or len(cells) > UNDO_MAX_CELLS:
-            return None
-        seen = set()
-        for cell in cells:
-            if not isinstance(cell, list) or len(cell) != 4:
-                return None
-            gid, row, col, observed = cell
-            if (
-                any(type(part) is not int or part < 0 for part in (gid, row, col))
-                or not isinstance(observed, dict)
-                or not set(observed) <= _UNDO_OBSERVED_KEYS
-                or (gid, row, col) in seen
-            ):
-                return None
-            seen.add((gid, row, col))
-            if sum(key in observed for key in ("stringValue", "numberValue", "boolValue", "formulaValue")) > 1:
-                return None
-            for key in ("stringValue", "formulaValue", "note"):
-                if key in observed and not isinstance(observed[key], str):
-                    return None
-            if "boolValue" in observed and type(observed["boolValue"]) is not bool:
-                return None
-            if "numberValue" in observed:
-                number = observed["numberValue"]
-                if type(number) not in (int, float) or not math.isfinite(number):
-                    return None
-        return len(cells)
+        return len(undo_cells(json.loads(payload)))
     except TypeError, ValueError, OverflowError:
         return None
 

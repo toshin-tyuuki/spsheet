@@ -17,12 +17,11 @@ partial payload is returned.
 
 import hashlib
 import json
-import math
 import re
 from dataclasses import dataclass
 
 from spsheet_core import cell, column_number
-from spsheet_core.access import UNDO_MAX_BYTES, UNDO_MAX_CELLS
+from spsheet_core.access import UNDO_MAX_BYTES, UNDO_MAX_CELLS, UNDO_VALUE_KEYS, undo_cells, undo_value_ok
 
 from .changes import ChangePlan, ReviewError, canonical, entered
 
@@ -37,9 +36,7 @@ __all__ = [
     "matches_applied_state",
 ]
 
-_VALUE_KEYS = ("stringValue", "numberValue", "boolValue", "formulaValue")
 _RANGE = re.compile(r"([A-Z]{1,3})([1-9][0-9]*)(?::([A-Z]{1,3})([1-9][0-9]*))?")
-_DIGEST = re.compile(r"[0-9a-f]{64}")
 _MAX_PLAN_CHANGES = 500
 
 
@@ -69,20 +66,6 @@ class ParsedUndo:
     applied_digest: str
 
 
-def _value_ok(value):
-    """One entered value in the shape Sheets returns and the undo store allows."""
-    if not isinstance(value, dict) or len(value) > 1 or not set(value) <= set(_VALUE_KEYS):
-        return False
-    if not value:
-        return True
-    key, item = next(iter(value.items()))
-    if key in ("stringValue", "formulaValue"):
-        return isinstance(item, str)
-    if key == "boolValue":
-        return type(item) is bool
-    return type(item) in (int, float) and math.isfinite(item)
-
-
 def _normalized(value):
     """Copy with integral floats as ints and empty strings as blank, so equal states digest alike."""
     result = dict(value)
@@ -105,7 +88,7 @@ def _digest(applied):
 def _fields_of(observed):
     """(value targeted, note targeted) inferred from one recorded observed."""
     note = "note" in observed
-    value = not observed or any(key in observed for key in _VALUE_KEYS)
+    value = not observed or any(key in observed for key in UNDO_VALUE_KEYS)
     return value, note
 
 
@@ -215,7 +198,7 @@ def _build(plan, reviewed, excluded):
         note_before = entry.get("note", "")
         include_value = include_note = False
         if "value" in target:
-            if not _value_ok(value_before):
+            if not undo_value_ok(value_before):
                 excluded.append(ExcludedCell(gid, row, col, "value", "malformed_value"))
             elif entry.get("chipRuns"):
                 excluded.append(ExcludedCell(gid, row, col, "value", "chip"))
@@ -259,7 +242,12 @@ def _build(plan, reviewed, excluded):
     )
     if len(payload.encode("utf-8")) > UNDO_MAX_BYTES:
         return UndoBuild(None, None, 0, tuple(excluded), "too_large")
-    parse_undo_payload(payload)
+    try:
+        # Sheets can hold values this tool cannot write back, such as numbers past 2**53 or formulas with
+        # line breaks. Offering an undo that cannot be compiled would only fail after the change was sent.
+        build_undo_plan(payload, spreadsheet_id=plan.spreadsheet_id, tabs=tabs)
+    except ReviewError:
+        return UndoBuild(None, None, 0, tuple(excluded), "unrestorable")
     return UndoBuild(payload, digest, len(cells), tuple(excluded), None)
 
 
@@ -271,38 +259,8 @@ def parse_undo_payload(payload):
     """
     try:
         data = json.loads(payload) if isinstance(payload, (str, bytes)) else payload
-        if (
-            not isinstance(data, dict)
-            or set(data) != {"v", "cells", "applied_digest"}
-            or type(data["v"]) is not int
-            or data["v"] != 1
-            or not isinstance(data["applied_digest"], str)
-            or not _DIGEST.fullmatch(data["applied_digest"])
-        ):
-            raise ValueError
-        cells = data["cells"]
-        if not isinstance(cells, list) or not cells or len(cells) > UNDO_MAX_CELLS:
-            raise ValueError
-        seen, parsed = set(), []
-        for item in cells:
-            if not isinstance(item, list) or len(item) != 4:
-                raise ValueError
-            gid, row, col, observed = item
-            if (
-                any(type(part) is not int or part < 0 for part in (gid, row, col))
-                or (gid, row, col) in seen
-                or not isinstance(observed, dict)
-                or not set(observed) <= set(_VALUE_KEYS) | {"note"}
-            ):
-                raise ValueError
-            seen.add((gid, row, col))
-            value = {key: observed[key] for key in _VALUE_KEYS if key in observed}
-            if len(value) > 1 or not _value_ok(value) or ("note" in observed and not isinstance(observed["note"], str)):
-                raise ValueError
-            parsed.append((gid, row, col, dict(observed)))
-        return ParsedUndo(tuple(parsed), data["applied_digest"])
-    except ReviewError:
-        raise
+        cells = tuple((gid, row, col, dict(observed)) for gid, row, col, observed in undo_cells(data))
+        return ParsedUndo(cells, data["applied_digest"])
     except Exception:
         raise ReviewError("戻すための記録を確認できません．", reason="request_invalid") from None
 
@@ -374,7 +332,7 @@ def build_undo_plan(payload, *, spreadsheet_id, tabs, purpose="適用した変�
                 raise KeyError
             value, note = _fields_of(observed)
             if value:
-                keep = {key: observed[key] for key in _VALUE_KEYS if key in observed}
+                keep = {key: observed[key] for key in UNDO_VALUE_KEYS if key in observed}
                 values[(gid, row, col)] = _restored_value(keep)
             if note:
                 notes[(gid, row, col)] = observed["note"] or None
@@ -439,7 +397,7 @@ def _current_digest(parsed, previous):
         current = {}
         if value:
             entered_now = entry.get("userEnteredValue", {})
-            if not _value_ok(entered_now):
+            if not undo_value_ok(entered_now):
                 return None
             # Restoring the entered value would overwrite partial formatting,
             # smart chips or a generated table added after the apply, and an

@@ -6,7 +6,16 @@ from types import SimpleNamespace
 
 from spsheet_core import access
 from spsheet_write import undo
-from spsheet_write.changes import ChangePlan, Reviewed, ReviewError, _kept_cell, approval_groups, selected_plan
+from spsheet_write.changes import (
+    ChangePlan,
+    Reviewed,
+    ReviewError,
+    _kept_cell,
+    approval_groups,
+    compile_changes,
+    review_rows,
+    selected_plan,
+)
 
 SID = "abcdefghijklmnopqrstuv"
 TABS = {"明細": 0, "別": 1}
@@ -62,6 +71,31 @@ class BuildUndoPayloadTest(unittest.TestCase):
                 plan = make_plan([write("明細", "A1", after)])
                 result = undo.build_undo_payload(plan, reviewed({(0, 0, 0): entered_cell(before)}))
                 self.assertEqual(payload_cells(result), [[0, 0, 0, before]])
+
+    def test_only_values_that_can_be_written_back_are_recorded(self):
+        limit = 2**53 - 1
+        for before, restorable in (
+            ({"userEnteredValue": {"numberValue": limit}}, True),
+            ({"userEnteredValue": {"numberValue": -limit}}, True),
+            ({"userEnteredValue": {"numberValue": limit + 1}}, False),
+            ({"userEnteredValue": {"numberValue": -1e16}}, False),
+            ({"userEnteredValue": {"formulaValue": "=A1+\nB1"}}, False),
+            ({"note": "a\u200bb"}, False),
+        ):
+            with self.subTest(before=before):
+                change = note("明細", "A1:A2", "new") if "note" in before else write("明細", "A1:A2", [[1], [1]])
+                previous = reviewed({(0, 0, 0): before, (0, 1, 0): entered_cell({"stringValue": "old"})})
+                result = undo.build_undo_payload(make_plan([change]), previous)
+                self.assertEqual(result.reason, None if restorable else "unrestorable")
+                if restorable:
+                    undo.build_undo_plan(result.payload, spreadsheet_id=SID, tabs=TABS)
+                else:
+                    self.assertIsNone(result.payload)
+                plan = make_plan([change])
+                batch = compile_changes(plan)
+                batch.names[0] = "明細"
+                rows = review_rows(plan, batch, previous.previous)
+                self.assertEqual(any("変更を取り消す" in row.text for row in rows), not restorable)
 
     def test_number_digest_treats_int_and_float_alike(self):
         plan = make_plan([write("明細", "A1", [[3]])])
@@ -290,7 +324,7 @@ class BuildUndoPayloadTest(unittest.TestCase):
             write("明細", f"A1:A{access.UNDO_MAX_CELLS}", rows),
             note("明細", f"A1:A{access.UNDO_MAX_CELLS}", None),
         ]
-        fake = SimpleNamespace(tabs=TABS, changes=changes)
+        fake = SimpleNamespace(spreadsheet_id=SID, tabs=TABS, changes=changes)
         result = undo.build_undo_payload(fake, reviewed({}))
         self.assertIsNone(result.reason)
         self.assertEqual(result.cell_count, access.UNDO_MAX_CELLS)
@@ -549,6 +583,7 @@ class RestoreAndConflictTest(unittest.TestCase):
                 self.assertEqual(stopped.exception.reason, "request_invalid")
                 self.assertNotIn(secret, str(stopped.exception))
                 self.assertFalse(undo.matches_applied_state(bad, reviewed({})))
+                self.assertIsNone(access._undo_cell_count(json.dumps(bad)))
 
     def test_restore_with_unknown_tab_is_rejected_generically(self):
         result = self.build([write("別", "A1", [["new"]])], {(1, 0, 0): entered_cell({"stringValue": "old"})})
