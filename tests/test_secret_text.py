@@ -47,6 +47,18 @@ class SecretTextTest(unittest.TestCase):
                     self.assertIn("〈秘密〉", shown)
         self.assertTrue(self.clean(f'{LONG}&"{RANDOM}"').startswith(LONG))
 
+    def test_a_long_name_stays_unless_it_has_the_form_of_a_known_credential(self):
+        tab = "backup_20261223_master"
+        clean = Cleaner(Pseudonyms(b"k" * 32), (), titles=(tab, SECRET, None))
+        for kept in (tab, f"'{tab}'!A1", f"=SUM({tab}!A1:A9)", f"{LONG}+{tab}!A1", f'=INDIRECT("{tab}!A1")'):
+            with self.subTest(kept):
+                self.assertEqual(clean(kept), kept)
+        for hidden in (SECRET, f"{tab}x9Q", f"{RANDOM}{tab}"):  # a name inside a longer text does not excuse it
+            with self.subTest(hidden):
+                self.assertEqual(clean(hidden), "〈秘密〉")
+        self.assertEqual(clean.name("Math/Shift2026/ReturnForms"), "Math/Shift2026/ReturnForms")
+        self.assertEqual(clean.name(f"台帳 {SECRET}"), "台帳 〈秘密〉")
+
     def test_the_detailed_structure_hides_credentials_and_stays_readable(self):
         class Client(SyntheticClient):
             def fetch_sheet_metadata(self, spreadsheet_id, params):

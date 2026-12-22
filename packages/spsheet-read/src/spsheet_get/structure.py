@@ -911,9 +911,10 @@ def extract(client, args, reviewed_cells=None, titles=None, *, reviewed_meta=Non
     if disclosure == "limited":
         document = redact.limited(document, dialects, pseudonyms)
     else:
-        from .secret_text import Cleaner
+        from .secret_text import Cleaner, names_in
 
-        clean = Cleaner(pseudonyms or redact.Pseudonyms(token_bytes(32)), _book_ids(result))
+        names = pseudonyms or redact.Pseudonyms(token_bytes(32))
+        clean = Cleaner(names, _book_ids(result), titles=names_in(document))
         # A person has approved the reviewed cells one by one.
         document = {key: item if key == "reviewed_cells" else clean(item) for key, item in document.items()}
     if hasattr(args, "disclosure"):

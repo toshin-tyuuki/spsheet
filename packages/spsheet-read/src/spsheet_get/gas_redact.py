@@ -632,7 +632,10 @@ class Redactor:
             return self.secret()
         if WHOLE_URL.fullmatch(value) and not is_file_id:
             return self.url(value)  # keeps the host; hides user info, webhook paths and secret parameters
-        if kinds != {"formula"} and contains_secret(value) and not is_file_id:
+        # The name of a tab or a named range may look random; only the known forms of a credential count in it.
+        named = bool(kinds) and kinds <= {"sheet", "named", "range"}
+        suspicious = SECRET_PATTERNS.search(value) if named else contains_secret(value)
+        if kinds != {"formula"} and suspicious and not is_file_id:
             return self.secret()
         if len(kinds) == 1:
             book = self.scripts.single({self.scripts.book(use.receiver) for use, _, _ in uses})

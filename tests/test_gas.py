@@ -806,6 +806,15 @@ class AnalysisTest(unittest.TestCase):
         for value in ("受注", "'月次集計'", "=SUMIFS('受注'!F:F", "受注管理"):
             self.assertIn(value, output)
 
+    def test_a_long_tab_name_is_a_name_and_not_a_credential(self):
+        tab, token = "backup_20261223_master", "xoxb-" + "123456789012-synthetic"
+        source = f"function f() {{ SpreadsheetApp.getActive().getSheetByName('{tab}'); }}"
+        self.assertIn(tab, self.full(source))
+        limited = self.full(source, disclosure="limited")
+        self.assertNotIn(tab, limited)
+        self.assertNotIn("〈秘密〉", limited)
+        self.assertNotIn(token, self.full(source.replace(tab, token)))
+
     def test_tab_labels_ignore_case_and_unicode_form(self):
         names = Pseudonyms(b"k" * 32)
         names.remember(BOUND, {"sheets": [{"name": "Orders", "sheet_id": 0}, {"name": "ガ", "sheet_id": 1}]})

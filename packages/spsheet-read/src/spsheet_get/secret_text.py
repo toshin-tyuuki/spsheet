@@ -14,20 +14,43 @@ MARK = re.compile("\ue000([0-9]+)\ue001")
 KEPT = re.compile("\ue000|" + WORD.pattern)  # the first is what a mark starts with
 
 
-class Cleaner:
-    """Hide credentials and the omitted IDs. The known IDs stay, although they look random."""
+def names_in(document):
+    """The names of the files, tabs, tables and named ranges a structure lists."""
+    for book in document.get("spreadsheets") or ():
+        yield book.get("title")
+        yield from (item.get("name") for item in book.get("named_ranges") or ())
+        for sheet in book.get("sheets") or ():
+            yield sheet.get("name")
+            yield from (item.get("name") for item in sheet.get("tables") or ())
 
-    def __init__(self, names, known, omitted=()):
+
+class Cleaner:
+    """Hide credentials and the omitted IDs. The known IDs and titles stay, although they look random."""
+
+    def __init__(self, names, known, omitted=(), titles=()):
         self._omitted = re.compile(
             "|".join(map(re.escape, sorted(filter(None, omitted), key=len, reverse=True))) or r"(?!)"
         )
         context = gas_redact.Context(names, "full", None, full_books=gas_redact.EveryBook())
         self._redactor = gas_redact.Redactor(gas_redact.Scripts(context), "")
         self._known = frozenset(known)
+        self._titles = {
+            token
+            for title in filter(None, titles)
+            if not gas_redact.SECRET_PATTERNS.search(title)
+            for token in gas_redact.TOKEN.findall(title)
+            if gas_redact.high_entropy(token)
+        }
+        found = "|".join(map(re.escape, sorted(self._titles, key=len, reverse=True))) or r"(?!)"
+        self._title = re.compile(rf"(?<![A-Za-z0-9_-])(?:{found})(?![A-Za-z0-9_-])")
         self.counts = self._redactor.counts
 
     def omit(self, value):
         return self._omitted.sub(OMITTED, value)
+
+    def name(self, value):
+        """A name or a path, or None: only what has the form of a known credential is hidden."""
+        return value and gas_redact.SECRET_PATTERNS.sub(lambda _: self._redactor.secret(), self.omit(value))
 
     def text(self, value):
         value = self.omit(value)
@@ -42,20 +65,23 @@ class Cleaner:
         )
         if value.startswith("="):
             marked = self._mark_code(marked, mark)
+        marked = self._title.sub(lambda found: mark(found[0]), marked)
         before = self.counts.total()
         hidden = self._redactor.free_text(marked)
         if self.counts.total() == before:
             return value  # rebuilding a URL may change how it is written
         return MARK.sub(lambda found: kept[int(found[1])], hidden)
 
-    @staticmethod
-    def _mark_code(value, mark):
+    def _mark_code(self, value, mark):
         """Keep the parts of a formula that only look random, such as =A1+B2+C3+...: no text in them does."""
         look_random = [found for found in gas_redact.TOKEN.findall(value) if gas_redact.high_entropy(found)]
         if not look_random or (authored := formula.authored_text(value)) is None:
             return value
         texts = [
-            found for _, text in authored for found in gas_redact.TOKEN.findall(text) if gas_redact.high_entropy(found)
+            found
+            for _, text in authored
+            for found in gas_redact.TOKEN.findall(text)
+            if gas_redact.high_entropy(found) and found not in self._titles
         ]
         code = {
             found
