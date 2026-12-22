@@ -93,6 +93,7 @@ unit: core
 | [test_access.py](../../tests/test_access.py) | 旧DBの保全と初期化失敗時のロールバック，補助表が欠落した既存v7 DBへの追加と行の保持，`restore_veto` による却下解除，処理開始後の例外分類，保存先のリンク・ハードリンク拒否，旧形式DBの拒否（旧上限表と登録行タブ名行を含む），明示していない自動値が保存で変わらないこと |
 | [test_guard.py](../../tests/test_guard.py) | 合成イベントの構文解析，通常・開発モードの保護判定，拒否時に入力本文を出さないこと |
 | [test_inventory.py](../../tests/test_inventory.py) | Drive列挙がメタデータに限ること，親IDと実行状況の照合，内容を取得しないこと，並列取得の結果が順次取得と一致すること，更新された対象だけの再取得，中断時の保存と再開，既存ファイルへの保存拒否 |
+| [test_inventory_folder.py](../../tests/test_inventory_folder.py) | フォルダの階層を記録し配下だけを読むこと，親を確認できないGASを読まないこと，本文がある場合だけ再利用すること，共有時に認証情報を伏せ，禁止されたファイルを除くこと，承認がない場合と確認中に許可が変わった場合に共有しないこと，フォルダIDの検査 |
 | [test_inventory_results.py](../../tests/test_inventory_results.py) | 結果の一覧・要約・検索が対象範囲だけを表示すること，非公開フォルダ外と旧形式の結果を拒否すること，名前に含まれる制御文字の置き換え |
 | [test_migrate_history.py](../../tests/test_migrate_history.py) | v5・v6・移行前のv7からの移行での設定・履歴・却下記録の保持とバックアップ，補助表がないv6 DBの移行後に `Store` で開いて欠落表を追加すること，旧実効値の固定と再実行の安全性 |
 | [test_policy_snapshot.py](../../tests/test_policy_snapshot.py) | 版と設定の同時取得，未編集の期限切れ設定の保持，明示的な自動「シート名や文字も共有する」がスナップショットと一覧要約で有効なこと，競合・期限切れでも次の実効値が保たれること，禁止では自動値があっても取得しないこと |
@@ -101,7 +102,7 @@ unit: core
 | [test_policy_ui.py](../../tests/test_policy_ui.py) | 保存先なしの表示で期限切れを「確認」とし，開いている間に期限が来ても基準を固定して未変更の許可を延長しないこと，自動承認する内容は構造取得が「許可」のときだけ編集できること，登録行のタブ名は専用設定を持たず構造の自動承認に従うこと（範囲画面は現在の実効値を1行で示す），範囲の数値入力・A1入力の解釈と境界検査，確認前の追加抑止と条件変更時の確認解除，`scope_dialog` と `permissions_dialog` の未保存判定（数値入力欄を含む）および `Esc`・子画面・下書き反映・保存後の破棄確認抑止 |
 | [test_manage.py](../../tests/test_manage.py) | `management_reads.overview` の4クエリの一括取得と表示要約の一致，履歴検索での却下理由の一括取得 |
 
-〔コード: tests/test_access.py，tests/test_guard.py，tests/test_inventory.py，tests/test_inventory_results.py，tests/test_migrate_history.py，tests/test_policy_snapshot.py，tests/test_policy_ui.py，tests/test_sheets_contract.py，tests/test_typed_results.py，tests/test_manage.py〕
+〔コード: tests/test_access.py，tests/test_guard.py，tests/test_inventory.py，tests/test_inventory_folder.py，tests/test_inventory_results.py，tests/test_migrate_history.py，tests/test_policy_snapshot.py，tests/test_policy_ui.py，tests/test_sheets_contract.py，tests/test_typed_results.py，tests/test_manage.py〕
 
 BR-029の復元用データは，記録時刻から7日を経過した時点で失効する．期限切れの行を削除できなければ，参照を中止する．合成DBで期限の直前・期限ちょうど・直後，削除失敗，UTF-8での容量上限，呼び出し側のロールバックを検証する．〔コード: core/access.py の undo_snapshot，tests/test_access.py〕
 
@@ -110,9 +111,9 @@ BR-029の復元用データは，記録時刻から7日を経過した時点で�
 
 `guard.main` は標準入力のツールイベントを `read_event` で共通操作へ変換し，`decide` が保護方針を判定する．Codex・Claude Code形式（Muse CodeとOpenCodeのプラグインも使う）とAntigravity形式を扱い，BashはTree-sitter，PowerShellは `pwsh` の構文解析器でコマンド列を取り出す．拒否時は各ハーネス形式の応答を返し，Antigravity形式では許可も明示する．対象コマンドを実行したり，指定ファイルの内容を開いたりはしない．〔コード: core/guard.py，core/guard_syntax.py〕
 
-認証情報，許可・履歴・個人保存領域，受け取った共有値の書き込み，Google APIへの直接通信，人が行う管理・適用操作を拒否する．`restricted()` は `spsheet_core.access_scopes` も制限対象とし，`ENV_PATH_COMMANDS`（`copy-item`・`move-item`・`new-item`・`add-content`・`out-file`・`rename-item`・`rni`・`test-path`・`select-string`・`sls` 等を含む）はいずれかの引数に `env:` を含む場合に全展開引数を検査する．通常モードではソース・フック本体の変更も拒否する．`SPSHEET_GUARD_DEV=1` の開発モードでは一部の開発操作を許可するが，人専用操作や認証情報の保護は残る．モードの切替は人が行う．人専用コマンドには棚卸し（`spsheet-auto inventory`）と結果の確認（`spsheet-auto inventory-results`）も含む．棚卸し結果は既定名のファイルを両モードで拒否し，非公開領域にあるファイルは名前によらず拒否する．通常モードの書き込み時には，`.py`・`.pyw` と，Pythonとして解析できる拡張子なしファイルのimportも検査する．判定の一覧は[実行前フックの設計](../developer/hooks.md#モードごとの判定)にある．〔コード: core/guard.py，core/protection.py〕
+認証情報，許可・履歴・個人保存領域，受け取った共有値の書き込み，Google APIへの直接通信，人が行う管理・適用操作を拒否する．`restricted()` は `spsheet_core.access_scopes` も制限対象とし，`ENV_PATH_COMMANDS`（`copy-item`・`move-item`・`new-item`・`add-content`・`out-file`・`rename-item`・`rni`・`test-path`・`select-string`・`sls` 等を含む）はいずれかの引数に `env:` を含む場合に全展開引数を検査する．通常モードではソース・フック本体の変更も拒否する．`SPSHEET_GUARD_DEV=1` の開発モードでは一部の開発操作を許可するが，人専用操作や認証情報の保護は残る．モードの切替は人が行う．人専用コマンドには棚卸し（`spsheet-auto inventory`），結果の確認（`spsheet-auto inventory-results`），走査結果の共有（`spsheet-auto inventory-share`）も含む．棚卸し結果は既定名のファイルを両モードで拒否し，非公開領域にあるファイルは名前によらず拒否する．通常モードの書き込み時には，`.py`・`.pyw` と，Pythonとして解析できる拡張子なしファイルのimportも検査する．判定の一覧は[実行前フックの設計](../developer/hooks.md#モードごとの判定)にある．〔コード: core/guard.py，core/protection.py〕
 
-人専用コマンドの本体も，AI製品が設定する環境変数（`AGENT_VARIABLES`）があれば `require_person` で停止する．`--help` は止めない．棚卸しのログインと保存結果の読み込みにも同じ停止を入れる．対象は，直接取得，手動のセル共有，変更案の確認・適用・再確認，管理画面，受信プロセス，棚卸し，履歴の移行である．変数を設定しない製品では働かない．〔コード: core/__init__.py の require_person，tests/test_person_only.py〕
+人専用コマンドの本体も，AI製品が設定する環境変数（`AGENT_VARIABLES`）があれば `require_person` で停止する．`--help` は止めない．棚卸しのログインと保存結果の読み込みにも同じ停止を入れる．対象は，直接取得，手動のセル共有，変更案の確認・適用・再確認，管理画面，受信プロセス，棚卸しと走査結果の共有，履歴の移行である．変数を設定しない製品では働かない．〔コード: core/__init__.py の require_person，tests/test_person_only.py〕
 
 イベント形式や構文を解釈できない場合と解析器が利用できない場合は拒否する．このフックは届いた操作イベントを検査する誤操作防止策であり，サンドボックスではない．設定が無効・未登録の環境や，ファイルへ保存後に実行する任意コードまでは検査できない．実ハーネスでの有効性は導入環境ごとに確認する．〔コード: core/guard.py，core/guard_syntax.py〕〔資料: docs/developer/hooks.md，判定の仕組み〕
 

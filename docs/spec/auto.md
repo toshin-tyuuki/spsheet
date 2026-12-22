@@ -26,14 +26,19 @@ spsheet の `spsheet-auto` は人が用途別に起動する．管理画面と�
 | `start` | `listen` で接続を待ち受け，接続ごとに `serve_one` を呼ぶ | 一度に1接続を処理．処理中に停止した場合は照合が必要 |
 | `check` | 作業場所，Python，パッケージ，Tk，保護状態を検査 | ローカル環境の検査．Googleの接続成功は判定しない |
 | `check-receiver` | 受信側への疎通を検査 | 業務依頼の適用結果は判定しない |
-| `inventory` | 人のGoogleログインでDriveを列挙し，非公開フォルダへ保存する．オプション省略時は対話的に案内する | 既定はメタデータと実行状況のみ．人の明示指定でフォーム回答先，数式，GASソース，構造JSONを解析し，本文を保存せず関係と処理状況を記録する |
+| `inventory` | 人のGoogleログインでDriveを列挙し，非公開フォルダへ保存する．オプション省略時は対話的に案内する | 既定はメタデータと実行状況のみ．人の明示指定でフォーム回答先，数式，GASソース，構造JSONを解析し，本文を保存せず関係と処理状況を記録する．`--folder` では配下だけを調べ，本文も非公開フォルダに保存する |
 | `inventory-results` | 保存した棚卸し結果の一覧・要約・検索を表示する | 関係をたどり，人の指定で匿名化した分析用要約を表示する．外部へ送信しない．非公開フォルダ内の結果だけを対象とする |
+| `inventory-share` | フォルダの走査結果を人が一括で確認し，案件の `data/scan-<日時>/` に共有する | 認証情報を伏せ，禁止・却下されたブックを除く．人が承認しなければ何も共有しない |
 
 [棚卸し](../user/inventory.md)では，フォームの回答先（`forms.body.readonly`）とスプレッドシートの数式（`spreadsheets.readonly`）を対象指定時だけ読み取る（`--max-targets 0` ではどちらの権限も要求しない）．GASの親は `parentId` で照合する．実行履歴の候補名から親やIDを推定しない．`--script-id` だけではソースを取得しない．
 
-Driveの一覧，scriptIdの照合，詳細の取得は最大4件を並列に行い，結果は並列数によらず同じ順序で記録する．構文解析は1件ずつ行う．応答は200秒まで待つ．再試行は，429では最大6回（合計で1分以上待つ），接続失敗と500・502・503・504では最大3回，応答待ちの時間切れでは1回とする．詳細の取得中にCtrl+Cを受けると，残りを未処理（`reason` は `interrupted`）として保存し，終了コード130を返す．〔コード: auto/inventory.py の _in_order・AuthorizedTransport〕
+`--folder` は，フォルダを幅優先で列挙し，階層（`folder.folders` の `id`・`name`・`parentId`・`path`）と，各ファイルの `path` を記録する．検索条件に入れるIDは英数字と `_`・`-` だけに限る．ショートカットの先は調べない．scriptIdは，自身か親が配下にあるものと `--gas-id` で指定したものを残し，配下にないと確認できたものを除く．照合に失敗したものは一覧に残すが，配下にあるとは限らないため，ソースを取得しない．スプレッドシートの本文は `spsheet_get.structure.inspect_one` の結果に見出しを加えた構造JSON（v2），フォームとGASはAPIの応答である．見出しは，各タブの固定行（最大5行．なければ1行目）にある文字列で，1行目からデータがあるタブではその値を含む．関係は同じ本文から求め，二重に取得しない．本文は `contents/<SHA-256>.json` に保存し，`relationChecks[].content` で参照する．〔コード: auto/inventory.py の enumerate_folder・save_content，auto/inventory_fetch.py の _saved_spreadsheet_links・_headers〕
 
-`--reuse` は，関係を記録した最新の結果から，確認が `ok` で状態が変わっていない対象の関係を引き継ぐ．状態は，スプレッドシートでは `modifiedTime`，GASでは `updateTime`（照合していない独立型は `modifiedTime`）と親で比べる．フォームは引き継がない．関係の抽出規則の版（`source.relationVersion`）が異なる結果と，構造JSONを使った結果からも引き継がない．抽出規則を変えたら `RELATION_VERSION` を上げる．〔コード: auto/inventory.py の _reusable_relations〕
+`inventory-share` は，共有する内容をすべて組み立ててから確認用フォルダに書き，人の承認後に案件内の一時フォルダへ書き終えてから名前を変えて公開する．途中の状態をAIに見せない．本文は名前のハッシュと照合する．禁止・却下の判定は承認の前後で行い，変わっていれば共有しない．GASは `gas_redact.process` の詳細表示，ほかの文字列は同じ検出規則で認証情報だけを伏せ，走査で確認したIDは残す．除いたブックのIDは，ほかのファイルに現れる場合も伏せる．履歴にはブックごとに記録する．承認しなければ終了コード1，中断は130，共有後に履歴か許可を記録できなければ3を返す．「30日間の自動許可」は，構造の取得が「確認」のブックだけを「許可」に変え，自動承認する内容は変えない．〔コード: auto/inventory_share.py，tests/test_inventory_folder.py〕
+
+Driveの一覧，scriptIdの照合，詳細の取得は最大4件を並列に行い，結果は並列数によらず同じ順序で記録する．構文解析は1件ずつ行う．応答は200秒まで待つ．再試行は，429では最大6回（合計で1分以上待つ），接続失敗と500・502・503・504では最大3回，応答待ちの時間切れでは1回とする．フォルダ走査の構造取得は，時間切れの後に範囲を分けて取り直す．詳細の取得中にCtrl+Cを受けると，残りを未処理（`reason` は `interrupted`）として保存し，終了コード130を返す．〔コード: auto/inventory.py の _in_order・AuthorizedTransport〕
+
+`--reuse` は，同じ範囲（`source.folderId`）を調べて関係を記録した最新の結果から，確認が `ok` で状態が変わっていない対象の関係を引き継ぐ．状態は，スプレッドシートでは `modifiedTime`，GASでは `updateTime`（照合していない独立型は `modifiedTime`）と親で比べる．フォームは引き継がない．関係の抽出規則の版（`source.relationVersion`）が異なる結果と，構造JSONを使った結果，保存した本文が失われた対象からも引き継がない．抽出規則か本文の形式を変えたら `RELATION_VERSION` を上げる．〔コード: auto/inventory.py の _reusable_relations〕
 
 `relations` に参照元と参照先の種別・ID，関係の種類，解決状態を記録する．`relationChecks` は対象ごとの受信（`received`），解析（`parsed`），未処理の理由を示す．`source.contentFetched` はGoogleから詳細応答を1件以上受信したこと，`source.contentParsed` はそのうち1件以上の解析に成功したことを示す．ローカルの構造JSONはこの集計に含めない．`--trace` は両方向に関係をたどる．確定した関係がない既知の起点も残し，同方向の複数の参照や経路の合流だけでは循環と判定しない．参照元のIDがない未解決の関係は，参照先が追跡範囲にある場合だけ未確定として示し，経路や循環の判定には使わない．GASは全ファイルの最上位スコープを共有して解析し（`gas_links_project`），値が一意に決まらない名前は未解決とする．表名は参照先のタブIDを決めるためだけに取得し，保存しない．`--ai-brief` の出力ではIDをその出力内だけの連番に置き換え，名前，保存先，生の数式やソース，エラー詳細を含めない．人が確認した範囲だけを別途共有する．人向けの表示では名前を併記し，結果を読み込むときに制御文字と双方向制御文字を「?」に置き換える．〔コード: auto/inventory.py，auto/inventory_fetch.py，auto/inventory_links.py，auto/inventory_candidates.py，auto/inventory_results.py〕
 
