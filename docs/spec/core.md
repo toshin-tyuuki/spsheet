@@ -95,6 +95,7 @@ unit: core
 | [test_inventory.py](../../tests/test_inventory.py) | Drive列挙がメタデータに限ること，親IDと実行状況の照合，内容を取得しないこと，並列取得の結果が順次取得と一致すること，更新された対象だけの再取得，中断時の保存と再開，既存ファイルへの保存拒否 |
 | [test_inventory_folder.py](../../tests/test_inventory_folder.py) | フォルダの階層を記録し配下だけを読むこと，親を確認できないGASを読まないこと，本文がある場合だけ再利用すること，共有時に認証情報を伏せ，禁止されたファイルを除くこと，承認がない場合と確認中に許可が変わった場合に共有しないこと，フォルダIDの検査 |
 | [test_inventory_results.py](../../tests/test_inventory_results.py) | 結果の一覧・要約・検索が対象範囲だけを表示すること，非公開フォルダ外と旧形式の結果を拒否すること，名前に含まれる制御文字の置き換え |
+| [test_inventory_headings.py](../../tests/test_inventory_headings.py) | 見出しと判断できないタブの値を保存しないこと，見出しの行からデータらしい値を除くこと |
 | [test_inventory_diagram.py](../../tests/test_inventory_diagram.py) | 相関図の矢印がデータの流れに従うこと，未解決の関係を残すこと，名前で図や文書の構造を変えられないこと，追跡した範囲だけを描くこと，指定に応じて名前とIDを残さず伏せること，既存ファイルを上書きしないこと |
 | [test_migrate_history.py](../../tests/test_migrate_history.py) | v5・v6・移行前のv7からの移行での設定・履歴・却下記録の保持とバックアップ，補助表がないv6 DBの移行後に `Store` で開いて欠落表を追加すること，旧実効値の固定と再実行の安全性 |
 | [test_policy_snapshot.py](../../tests/test_policy_snapshot.py) | 版と設定の同時取得，未編集の期限切れ設定の保持，明示的な自動「シート名や文字も共有する」がスナップショットと一覧要約で有効なこと，競合・期限切れでも次の実効値が保たれること，禁止では自動値があっても取得しないこと |
@@ -103,7 +104,7 @@ unit: core
 | [test_policy_ui.py](../../tests/test_policy_ui.py) | 保存先なしの表示で期限切れを「確認」とし，開いている間に期限が来ても基準を固定して未変更の許可を延長しないこと，自動承認する内容は構造取得が「許可」のときだけ編集できること，登録行のタブ名は専用設定を持たず構造の自動承認に従うこと（範囲画面は現在の実効値を1行で示す），範囲の数値入力・A1入力の解釈と境界検査，確認前の追加抑止と条件変更時の確認解除，`scope_dialog` と `permissions_dialog` の未保存判定（数値入力欄を含む）および `Esc`・子画面・下書き反映・保存後の破棄確認抑止 |
 | [test_manage.py](../../tests/test_manage.py) | `management_reads.overview` の4クエリの一括取得と表示要約の一致，履歴検索での却下理由の一括取得 |
 
-〔コード: tests/test_access.py，tests/test_guard.py，tests/test_inventory.py，tests/test_inventory_diagram.py，tests/test_inventory_folder.py，tests/test_inventory_results.py，tests/test_migrate_history.py，tests/test_policy_snapshot.py，tests/test_policy_ui.py，tests/test_sheets_contract.py，tests/test_typed_results.py，tests/test_manage.py〕
+〔コード: tests/test_access.py，tests/test_guard.py，tests/test_inventory.py，tests/test_inventory_diagram.py，tests/test_inventory_folder.py，tests/test_inventory_headings.py，tests/test_inventory_results.py，tests/test_migrate_history.py，tests/test_policy_snapshot.py，tests/test_policy_ui.py，tests/test_sheets_contract.py，tests/test_typed_results.py，tests/test_manage.py〕
 
 BR-029の復元用データは，記録時刻から7日を経過した時点で失効する（結果が未確定の取り消しが使うものを除く）．参照時は失効した行を無視するだけで，削除しない．履歴を表示する画面が，ほかの書き込みの終了を待たずに済む．合成DBで期限の直前・期限ちょうど・直後，UTF-8での容量上限，呼び出し側のロールバックを検証する．〔コード: core/access.py の undo_snapshot，tests/test_access.py〕
 
