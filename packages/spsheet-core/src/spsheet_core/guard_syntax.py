@@ -1,6 +1,7 @@
 """Syntax adapters for PreToolUse. Never run user code or open named targets."""
 
 import json
+import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,8 +32,6 @@ def _env_assignment_values(source):
     value a later command would see (for example PYTHONPATH) is read from the
     literal assignment text here. Nothing is evaluated.
     """
-    import re
-
     values = {}
     quoted = r"(?:'([^']*)'|\"([^\"]*)\"|([^\s;|&]+))"
     for name, single, double, bare in re.findall(r"\$env:([A-Za-z_]\w*)\s*=\s*" + quoted, source, re.IGNORECASE):
@@ -206,8 +205,28 @@ def patch_files(source):
     yield target, "\n".join(additions)
 
 
+IMPORT = re.compile(r"^[ \t]*((?:from[ \t]+[\w.]+[ \t]+)?import\b(?:[ \t]*\([^)]*\)|[^\n]*))", re.M)
+
+
+def import_statements(source):
+    """The imports of a fragment that does not parse as a whole, such as an edit starting inside a block."""
+    import ast
+
+    found = []
+    for match in IMPORT.finditer(source):
+        try:
+            ast.parse(match[1])
+        except SyntaxError:
+            continue
+        found.append(match[1])
+    return "\n".join(found)
+
+
 def python_facts(source):
-    """Return imported/used names, literal file operands and network call arguments."""
+    """Return imported/used names, literal file operands and network call arguments.
+
+    A file operand is (path, writes). writes is None for a path whose contents are enumerated.
+    """
     import ast
     import textwrap
 
@@ -221,11 +240,11 @@ def python_facts(source):
             return node.value
 
     def literal_path(node):
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Div, ast.Add)):
             left, right = literal_path(node.left), literal_path(node.right)
-            if left is not None and right is not None:
-                return str(Path(left) / right)
-            return None
+            if left is None or right is None:
+                return None
+            return left + right if isinstance(node.op, ast.Add) else str(Path(left) / right)
         if isinstance(node, ast.Call):
             name = resolve(dotted(node.func))
             if name in {"Path.home", "pathlib.Path.home"} and not node.args:
@@ -234,7 +253,7 @@ def python_facts(source):
                 parts = [literal_path(arg) for arg in node.args]
                 if None not in parts:
                     return str(Path(*parts))
-            if name == "os.path.expanduser" and len(node.args) == 1:
+            if name in {"os.path.expanduser", "os.fspath", "str"} and len(node.args) == 1:
                 return literal_path(node.args[0])
             if isinstance(node.func, ast.Attribute):
                 base = literal_path(node.func.value)
@@ -318,29 +337,49 @@ def python_facts(source):
                 mode = node.args[1] if len(node.args) > 1 else keywords.get("mode")
                 if path:
                     files.append((path, bool(set(string(mode) or "") & set("wax+"))))
-            elif isinstance(owner, (ast.Call, ast.BinOp)) and (path := literal_path(owner)):
+            elif name in {"os.listdir", "os.scandir", "os.walk", "os.fwalk"}:
+                if path := literal_path(first or keywords.get("path") or keywords.get("top")):
+                    files.append((path, None))
+            elif name in {"glob.glob", "glob.iglob"}:
+                if path := literal_path(first or keywords.get("pathname")):
+                    root = literal_path(keywords.get("root_dir"))
+                    files.append((str(Path(root, path)) if root else path, None))
+            # Path(...) and a / b are path objects. a + b is a str, whose methods touch no file.
+            elif (isinstance(owner, ast.Call) or isinstance(owner, ast.BinOp) and isinstance(owner.op, ast.Div)) and (
+                path := literal_path(owner)
+            ):
+                # str.replace takes two arguments, Path.replace one.
+                moving = method in {"rename", "replace"} and len(node.args) + len(node.keywords) == 1
                 if method == "open":
                     mode = string(first or keywords.get("mode")) or "r"
                     files.append((path, bool(set(mode) & set("wax+"))))
-                elif method in {"read_text", "read_bytes", "stat", "exists", "iterdir", "is_file", "is_dir"}:
+                elif method in {"read_text", "read_bytes", "stat", "exists", "is_file", "is_dir"}:
                     files.append((path, False))
-                elif method in {"write_text", "write_bytes", "unlink", "touch", "mkdir", "rename", "replace"}:
+                elif method in {"iterdir", "walk"}:
+                    files.append((path, None))
+                elif method in {"glob", "rglob"}:
+                    if pattern := literal_path(first or keywords.get("pattern")):
+                        path = str(Path(path, "**" if method == "rglob" else "", pattern))
+                    files.append((path, None))
+                elif method in {"write_text", "write_bytes", "unlink", "touch", "mkdir"} or moving:
                     files.append((path, True))
-                    if method in {"rename", "replace"} and (dest := literal_path(first or keywords.get("target"))):
+                    if moving and (dest := literal_path(first or keywords.get("target"))):
                         files.append((dest, True))
+            # requests.Session().get reaches the same library as requests.get.
+            client = resolve(dotted(owner.func if isinstance(owner, ast.Call) else owner))
             if name in {"urlopen", "urllib.request.urlopen", "urllib.request.Request"} or (
-                resolve(dotted(owner)) in {"requests", "httpx", "session", "client"}
+                (client.partition(".")[0] in {"requests", "httpx"} or client in {"session", "client"})
                 and method in {"get", "post", "put", "patch", "delete", "request"}
             ):
                 url = node.args[1] if method == "request" and len(node.args) > 1 else first
                 if value := string(url or keywords.get("url")):
                     urls.append(value)
-            if name in LAUNCHERS and (words := argv(first or keywords.get("args"))):
+            if name in LAUNCHERS and (words := argv(first or keywords.get("args") or keywords.get("cmd"))):
                 launched.append(words)
     return modules, files, urls, launched
 
 
-LAUNCHERS = {f"subprocess.{name}" for name in ("run", "call", "check_call", "check_output", "Popen")} | {
-    "os.system",
-    "os.popen",
-}
+LAUNCHERS = {
+    f"subprocess.{name}"
+    for name in ("run", "call", "check_call", "check_output", "Popen", "getoutput", "getstatusoutput")
+} | {"os.system", "os.popen"}

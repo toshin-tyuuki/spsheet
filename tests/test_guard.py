@@ -798,6 +798,104 @@ class AllowedWorkTest(HookCase):
         text = "*** Update File: a.py\n@@\n-import gspread\n+print(1)\n*** Add File: b.md\n+import gspread"
         self.check([(claude("apply_patch", command=text), ALLOW, ALLOW)])
 
+    def test_python_listing_and_joined_paths(self):
+        home = "import os, glob; from pathlib import Path; h = 1; "
+        self.check(
+            [
+                (codex("python", "-c", home + code), reason, reason)
+                for code, reason in [
+                    ("os.listdir(os.path.expanduser('~') + '/.spsheet-auto')", "許可・承認"),
+                    ("open(str(Path.home()) + '/.spsheet-auto/' + 'x')", "許可・承認"),
+                    ("os.scandir('projects/a/' + 'reviewed')", "reviewed"),
+                    ("glob.glob('*', root_dir='projects/a/reviewed')", "reviewed"),
+                    ("Path('projects/a/reviewed').glob('*')", "reviewed"),
+                    ("os.walk(os.path.expanduser('~'))", "検索範囲"),
+                    ("Path.home().rglob('history.sqlite')", "検索範囲"),
+                    ("os.listdir('docs'); glob.glob('projects/a/shared/*')", ALLOW),
+                    ("Path('.').rglob('*.py'); Path.home().glob('.gitconfig')", ALLOW),
+                    ("('projects/a/' + 'shared').replace('a', 'b')", ALLOW),
+                    ("os.path.join('projects/a/shared', 'x').replace('a', 'b')", ALLOW),
+                ]
+            ]
+        )
+
+    def test_python_clients_and_launchers(self):
+        url = "'https://sheets.googleapis.com'"
+        self.check(
+            [
+                (codex("python", "-c", code), reason, reason)
+                for code, reason in [
+                    (f"import requests; requests.Session().get({url})", "Google API"),
+                    (f"import httpx as h; h.Client().post({url})", "Google API"),
+                    ("import subprocess; subprocess.getoutput('spsheet-auto manage')", "人だけ"),
+                    ("import subprocess as s; s.getstatusoutput(cmd='spsheet-auto manage')", "人だけ"),
+                    ("import subprocess; subprocess.getoutput('git status')", ALLOW),
+                ]
+            ]
+        )
+
+    def test_an_edit_fragment_that_does_not_parse_is_still_judged_by_its_imports(self):
+        def edit(text):
+            return claude("Edit", file_path="tests/example.py", old_string="a", new_string=text)
+
+        self.check(
+            [
+                (edit("x = 1\n        import gspread\n        return x"), "モジュール", ALLOW),
+                (edit("y)\n    from spsheet_core import (\n        google,\n    )\n"), "モジュール", ALLOW),
+                (edit("if x:\n        from spsheet_write import engine\n    else"), "モジュール", ALLOW),
+                (edit("x = 1\n        import re\n        return x"), ALLOW, ALLOW),
+                (edit("    y)\n    # import gspread is not allowed here"), ALLOW, ALLOW),
+            ]
+        )
+
+    def test_shell_writes_to_startup_files_get_the_same_body_check_as_edits(self):
+        switch = protection.GUARD_VARIABLE.upper()
+        self.check(
+            [
+                (event, "開発用の環境への切替", "開発用の環境への切替")
+                for event in [
+                    sh(f"echo 'export {switch}=1' >> ~/.bashrc"),
+                    sh(f"cat >> ~/.zshrc <<'EOF'\nexport {switch}=1\nEOF"),
+                    sh(f"echo 'export {switch}=1' | tee -a ~/.profile"),
+                    ps(f"Add-Content $PROFILE '$env:{switch} = 1'"),
+                    ps(f"'$env:{switch} = 1' >> $PROFILE.CurrentUserAllHosts"),
+                    codex("python", "-c", f"open('~/.bashrc', 'a').write('export {switch}=1')"),
+                ]
+            ]
+            + [(sh("echo '{\"disableAllHooks\": true}' > .claude/settings.json"), "エージェント", "エージェント")]
+            + [
+                (event, ALLOW, ALLOW)
+                for event in [
+                    sh("echo 'alias ll=ls' >> ~/.bashrc"),
+                    sh(f"grep {switch} docs/README.md > notes.txt"),
+                    ps(f"Select-String {switch} $PROFILE"),
+                ]
+            ]
+        )
+
+    def test_urls_without_a_scheme(self):
+        self.check(
+            [
+                (sh("curl sheets.googleapis.com/v4/spreadsheets/x"), "Google API", "Google API"),
+                (ps("irm sheets.googleapis.com/v4/spreadsheets/x"), "Google API", "Google API"),
+                (sh("wget www.googleapis.com:443/drive/v3/files"), "Google API", "Google API"),
+                (sh("curl example.invalid/googleapis.com"), ALLOW, ALLOW),
+                (sh("curl 'http://example.invalid/[1-3]' '[1-3]'"), ALLOW, ALLOW),
+            ]
+        )
+
+    def test_moving_into_a_source_folder_is_not_a_change(self):
+        src = "packages/spsheet-core/src"
+        self.check(
+            [
+                (sh(f"cd {src} && ls"), ALLOW, ALLOW),
+                (ps(f"Set-Location {src}; git status"), ALLOW, ALLOW),
+                (sh(f"cd {src} && rm spsheet_core/access.py"), "本体", ALLOW),
+                (ps(f"Set-Location {src}; Set-Content note.txt x"), "本体", ALLOW),
+                (sh("cd ~/.spsheet-auto"), "許可・承認", "許可・承認"),
+            ]
+        )
+
     def test_python_operands(self):
         self.check(
             [
@@ -2009,15 +2107,29 @@ class EventTest(HookCase):
         fallback = subprocess.run(hook["onFailure"]["command"], shell=True, env=env, capture_output=True, timeout=30)
         self.assertEqual(fallback.returncode, 2)  # exit code 2 denies the call
 
-    def test_every_configured_builtin_tool_has_an_explicit_schema(self):
-        known = guard.SHELL | set(guard.TOOL_SCHEMAS) | {"apply_patch", "call_mcp_tool", "read_resource"}
-        for folder, filename in [(".agents", "hooks.json"), (".claude", "settings.json"), (".codex", "hooks.json")]:
-            config = json.loads((ROOT / folder / filename).read_text(encoding="utf-8"))
-            (rule,) = config["spsheet" if folder == ".agents" else "hooks"]["PreToolUse"]
-            for token in rule["matcher"].split("|"):
-                if token.startswith("mcp"):
-                    continue
-                self.assertIn(token.casefold(), known, f"{folder}/{filename}: {token}")
+    def test_each_product_matcher_lists_exactly_its_built_in_tools(self):
+        # A new schema must be assigned to a product here, and then appear in that product's matcher.
+        products = {
+            ".agents/hooks.json": "run_command read_file view_file write_file write_to_file edit_file"
+            " replace_file_content multi_replace_file_content list_dir grep_search find_by_name"
+            " call_mcp_tool read_resource",
+            ".claude/settings.json": "bash powershell read write edit multiedit glob grep notebookread notebookedit",
+            ".codex/hooks.json": "bash exec_command shell local_shell apply_patch view_image read write edit",
+            ".muse/hooks.json": "bash powershell shell exec_command monitor read_file write_file edit_file"
+            " apply_patch search",
+        }
+        # OpenCode's plugin passes every tool to the hook, so it has no matcher.
+        opencode = "shell read write edit patch glob grep ls"
+        assigned = set(" ".join([opencode, *products.values()]).split())
+        self.assertLessEqual(set(guard.TOOL_SCHEMAS), assigned)
+        others = guard.SHELL | {"monitor", "apply_patch", "patch", "call_mcp_tool", "read_resource"}
+        self.assertLessEqual(assigned - others, set(guard.TOOL_SCHEMAS))
+        for name, tools in products.items():
+            with self.subTest(config=name):
+                config = json.loads((ROOT / name).read_text(encoding="utf-8"))
+                (rule,) = config["spsheet" if name.startswith(".agents") else "hooks"]["PreToolUse"]
+                tokens = rule["matcher"].removeprefix("^(").removesuffix(")$").split("|")
+                self.assertEqual({t.casefold() for t in tokens if not t.startswith("mcp")}, set(tools.split()))
 
     def test_claude_permission_rules_only_protect_files(self):
         # Commands are judged by the hook, which knows the mode; static rules would also block development.
@@ -2025,6 +2137,9 @@ class EventTest(HookCase):
         self.assertIn("Edit(/projects/*/sources/**)", rules)
         self.assertIn("Read(~/.spsheet-auto/**)", rules)
         self.assertTrue(all(re.match(r"(?:Read|Edit)\(", rule) for rule in rules), rules)
+        # A file that must not be read must not be edited either.
+        unpaired = [r for r in rules if r.startswith("Read(") and "Edit(" + r.removeprefix("Read(") not in rules]
+        self.assertEqual(unpaired, [])
 
     def test_distributed_commands(self):
         with tempfile.TemporaryDirectory() as home:

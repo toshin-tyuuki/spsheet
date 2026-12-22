@@ -1628,7 +1628,7 @@ def operands(name, args):
 # --- 3. Policy -------------------------------------------------------------------------------
 
 PURE = {"formula", "syntax", "redact", "compact", "review_output", "check", "show", "progress"}
-PROFILES = re.compile(r"(?:\.bashrc|\.bash_profile|\.zshrc|\.profile|profile\.ps1)$")
+PROFILES = re.compile(r"(?:\.bashrc|\.bash_profile|\.zshrc|\.profile|profile\.ps1|\$profile(?:\.\w+)?)$")
 SENSITIVE_DIRS = (HOME + "/.spsheet-auto", HOME + "/appdata/roaming/gspread", HOME + "/.config/gspread")
 CHDIR = {"cd", "chdir", "pushd", "set-location", "sl", "push-location"}
 SHELL_SEARCH = {"rg", "grep", "findstr", "select-string", "sls", "find", "tree", "get-childitem", "gci", "ls", "dir"}
@@ -1707,35 +1707,56 @@ def restricted(name):
 
 
 def google_url(value):
-    host = urlsplit(value).hostname
+    # curl and wget also accept a URL without a scheme.
+    try:
+        host = urlsplit(value if "://" in value or value.startswith("//") else "//" + value).hostname
+    except ValueError:  # brackets that are not an IPv6 address: no Google host
+        return False
     return host == "googleapis.com" or bool(host and host.endswith(".googleapis.com"))
 
 
-def check_python(source, cwd, developing, executing):
+def check_python(source, cwd, developing, executing, body=""):
     try:
-        modules, files, urls, launched = syntax.python_facts(source)
+        facts = syntax.python_facts(source)
     except syntax.ParseError:
-        # An edit may contain only part of a statement.
         if executing:
             raise
-        return None
+        # An edit may contain only part of a statement: still judge its imports.
+        facts = syntax.python_facts(syntax.import_statements(source))
+    modules, files, urls, launched = facts
     if executing:
         if any(map(google_url, urls)):
             return deny("network")
         for path, writes in files:
-            if reason := check_paths((absolute(path, cwd),), writes, developing):
+            target = absolute(path, cwd)
+            if reason := check_paths((target,), bool(writes), developing, body):
+                return reason
+            if writes is None and (reason := check_search_roots((target,))):
                 return reason
         for words in launched:
-            reason, _ = check_line(syntax.Command(tuple(words)), cwd, developing)
+            reason, _ = check_line(syntax.Command(tuple(words)), cwd, developing, body=body)
             if reason:
                 return reason
     if not developing and any(restricted(name) for name in modules):
         return deny("direct")
 
 
-def check_paths(paths, writes, developing):
+def check_body(path, body):
+    """A settings or profile file must not receive the development switch or a setting that turns hooks off."""
+    if p.AGENT_SETTINGS.search(path) or PROFILES.search(path):
+        body = body.casefold()
+        if p.GUARD_VARIABLE in body:
+            return deny("dev_switch")
+        if "disableallhooks" in body:
+            return deny("agent_settings")
+
+
+def check_paths(paths, writes, developing, body=""):
+    """body: the text a write may put into the file (new content, or the whole command line)."""
     key_name = normalize(os.environ.get("SPSHEET_WRITE_KEY", "")).rsplit("/", 1)[-1]
     for path in paths:
+        if writes and (reason := check_body(path, body)):
+            return reason
         if p.CREDENTIALS.search(path) or p.KEY_FILE.search(path) or key_name and path.rsplit("/", 1)[-1] == key_name:
             return deny("credentials")
         if p.APP_STATE.search(path):
@@ -1754,13 +1775,13 @@ def check_paths(paths, writes, developing):
             return deny("source")
 
 
-def check_command(name, args, cwd, developing):
+def check_command(name, args, cwd, developing, body):
     if name in {":input", ":output"}:
-        return check_paths(tuple(absolute(a, cwd) for a in args), name == ":output", developing)
+        return check_paths(tuple(absolute(a, cwd) for a in args), name == ":output", developing, body)
     if name == ":encoded":
         return deny("encoded")
     if name == ":python":
-        return check_python(args[0], cwd, developing, True)
+        return check_python(args[0], cwd, developing, True, body)
     if name.startswith("python -m ") and not developing and restricted(name.split()[-1]):
         return deny("direct")
     if command := human_command(name, args):
@@ -1787,16 +1808,20 @@ def check_command(name, args, cwd, developing):
         elif value:
             resolved = absolute(value, cwd)
             file_targets.append(resolved)
-            if reason := check_paths((resolved,), writes, developing):
-                # Moving into shared/ would hide later relative writes, so it stays denied.
-                return deny("shared_cwd") if name in CHDIR and reason == deny("shared") else reason
+            # A cd changes nothing: later relative writes are judged from the new folder.
+            moving = name in CHDIR
+            if reason := check_paths((resolved,), writes and not moving, developing, body):
+                return reason
+            # Moving into shared/ would hide later relative writes, so it stays denied.
+            if moving and p.SHARED.search(resolved):
+                return deny("shared_cwd")
     if name in SHELL_SEARCH:
         search_paths = file_targets or (() if name in {"select-string", "sls"} else (cwd,))
         if search_paths and (reason := check_search_roots(search_paths)):
             return reason
 
 
-def check_line(command, cwd, developing, *, windows_ps=False):
+def check_line(command, cwd, developing, *, body, windows_ps=False):
     """Check each program a command line starts, following its working-directory changes.
 
     Returns (reason, cwd) for the next command in the same shell sequence.
@@ -1810,7 +1835,7 @@ def check_line(command, cwd, developing, *, windows_ps=False):
             if reason := check_paths((effective_cwd,), False, developing):
                 return reason, persistent_cwd
             continue
-        if reason := check_command(name, args, effective_cwd, developing):
+        if reason := check_command(name, args, effective_cwd, developing, body):
             return reason, persistent_cwd
         if name in CHDIR:
             effective_cwd = persistent_cwd = _moved(effective_cwd, args)
@@ -1824,20 +1849,18 @@ def decide(op, developing):
         parser = syntax.powershell if op.shell in {"pwsh", "powershell"} else syntax.bash
         parsed = [syntax.Command(op.argv)] if op.argv else parser(op.text)
         cwd = op.paths[0]
+        source = op.text or " ".join(op.argv)
         for command in parsed:
             if command.words in {("echo", "spsheet-harness-probe"), ("spsheet-harness-probe",)}:
                 return probe()
-            reason, cwd = check_line(command, cwd, developing, windows_ps=op.shell == "powershell")
+            reason, cwd = check_line(command, cwd, developing, body=source, windows_ps=op.shell == "powershell")
             if reason:
                 return reason
         return None
 
     for path, body in op.additions:
-        if p.AGENT_SETTINGS.search(path) or PROFILES.search(path):
-            if p.GUARD_VARIABLE in body.casefold():
-                return deny("dev_switch")
-            if "disableallhooks" in body.casefold():
-                return deny("agent_settings")
+        if reason := check_body(path, body):
+            return reason
     if reason := check_paths(op.paths, op.kind == "write", developing):
         return reason
     if op.kind == "search":
@@ -1846,8 +1869,8 @@ def decide(op, developing):
     if op.kind == "write" and not developing:
         for path, body in op.additions:
             leaf = path.rsplit("/", 1)[-1]
-            # Extensionless targets are only judged when the body in this event
-            # parses as Python; check_python ignores a non-Python fragment.
+            # Extensionless targets are judged by what reads as Python: the whole
+            # body, or else the import statements in it.
             if (leaf.endswith((".py", ".pyw")) or "." not in leaf) and (
                 reason := check_python(body, path.rsplit("/", 1)[0], False, False)
             ):

@@ -13,6 +13,11 @@
       "Read(**/authorized_user*.json)",
       "Read(**/token*.json)",
       "Read(**/client_secret*.json)",
+      "Edit(**/service_account*.json)",
+      "Edit(**/credentials*.json)",
+      "Edit(**/authorized_user*.json)",
+      "Edit(**/token*.json)",
+      "Edit(**/client_secret*.json)",
       "Read(~/.clasprc.json)",
       "Read(**/.clasprc.json)",
       "Edit(~/.clasprc.json)",
@@ -21,6 +26,10 @@
       "Read(**/*.key)",
       "Read(**/*.p12)",
       "Read(**/*.pfx)",
+      "Edit(**/*.pem)",
+      "Edit(**/*.key)",
+      "Edit(**/*.p12)",
+      "Edit(**/*.pfx)",
       "Read(/projects/*/reviewed/**)",
       "Read(/output/reviewed-cells*.json)",
       "Edit(/projects/*/shared/**)",
@@ -35,7 +44,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash|PowerShell|Edit|Read|Write|MultiEdit|Glob|Grep|NotebookEdit|mcp__.*",
+        "matcher": "Bash|PowerShell|Edit|Read|Write|MultiEdit|Glob|Grep|NotebookRead|NotebookEdit|mcp__.*",
         "hooks": [
           {
             "type": "command",

@@ -20,7 +20,7 @@ AIエージェントは，Codex，Claude Code，Antigravity，Muse Code，OpenCo
 AIに頼まず自分で導入する場合は，[Git](https://git-scm.com/downloads)と[uv](https://docs.astral.sh/uv/getting-started/installation/)を入れ，`git clone https://github.com/toshin-tyuuki/spsheet` で取得したフォルダでターミナルを開き，下の2行を実行する．導入済みなら，`README.md`，`AGENTS.md`，`pyproject.toml` が並ぶspsheetフォルダを使う．
 
 <a id="terminal"></a>
-**Windowsでターミナルを開くには**，エクスプローラーでspsheetフォルダを開き，アドレス欄に `pwsh` と入力してEnterを押す．表示された場所がspsheetフォルダであることを確かめ，コマンドを1行ずつ貼り付けてEnterを押す．
+**Windowsでターミナルを開くには**，エクスプローラーでspsheetフォルダを開き，アドレス欄に `pwsh` と入力してEnterを押す．開かない場合は，[PowerShell 7](https://learn.microsoft.com/ja-jp/powershell/scripting/install/installing-powershell-on-windows)を入れてからやり直す．PowerShell 7は実行前フックでも使う．表示された場所がspsheetフォルダであることを確かめ，コマンドを1行ずつ貼り付けてEnterを押す．
 
 ```text
 uv sync --locked
