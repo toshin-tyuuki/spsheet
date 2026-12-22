@@ -3,13 +3,7 @@
 import json
 import os
 import random
-import time
 from pathlib import Path
-
-import gspread
-from google.auth.transport.requests import AuthorizedSession, Request
-from gspread.exceptions import APIError
-from gspread.http_client import SPREADSHEET_BATCH_UPDATE_URL, HTTPClient
 
 READONLY = "https://www.googleapis.com/auth/spreadsheets.readonly"
 EDIT = "https://www.googleapis.com/auth/spreadsheets"
@@ -112,21 +106,12 @@ def retry_delay(attempt, cap, *, jitter=False):
     return min(2**attempt + (random.random() if jitter else 0), cap)
 
 
-class RetryingReader(HTTPClient):
-    """Retry rate limits and transient server errors with capped exponential backoff."""
+def __getattr__(name):
+    if name in ("gspread", "APIError", "HTTPClient", "RetryingReader"):
+        from . import google_client
 
-    sleep = staticmethod(time.sleep)
-
-    def request(self, *args, **kwargs):
-        for attempt in range(RETRIES + 1):
-            try:
-                return super().request(*args, **kwargs)
-            except APIError as exc:
-                status = getattr(getattr(exc, "response", None), "status_code", None)
-                code = status if type(status) is int else exc.code
-                if code not in TRANSIENT or attempt == RETRIES:
-                    raise
-            self.sleep(retry_delay(attempt + 1, MAX_WAIT, jitter=True))
+        return getattr(google_client, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 # Answers given before anything runs: a request that fails validation (400), authentication (401),
@@ -138,6 +123,8 @@ NOT_APPLIED = frozenset({400, 401, 403, 404, 429})
 
 def rejected_status(exc):
     """The HTTP status of a write that Sheets refused before applying anything, else None."""
+    from .google_client import APIError
+
     # Use the HTTP status line, not the code inside the body, which may be missing or unparsable.
     response = getattr(exc, "response", None) if isinstance(exc, APIError) else None
     code = getattr(response, "status_code", None)
@@ -146,6 +133,10 @@ def rejected_status(exc):
 
 def batch_update_bytes(http, spreadsheet_id, body):
     """Send the reviewed UTF-8 JSON body once and accept only a complete matching ACK."""
+    from gspread.http_client import SPREADSHEET_BATCH_UPDATE_URL
+
+    from .google_client import APIError
+
     expected = json.loads(body)
     response = http.session.request(
         method="post",
@@ -359,6 +350,11 @@ def _matches_batch_reply(request, reply):
 
 def prepare_write(http, spreadsheet_id):
     """Complete any necessary credential refresh before reserving dispatch."""
+    from google.auth.transport.requests import Request
+    from gspread.http_client import SPREADSHEET_BATCH_UPDATE_URL
+
+    from .google_client import HTTPClient
+
     if isinstance(http, HTTPClient):
         http.auth.before_request(Request(), "POST", SPREADSHEET_BATCH_UPDATE_URL % spreadsheet_id, {})
 
@@ -370,6 +366,8 @@ def require_local():
 
 def reader():
     require_local()
+    from .google_client import RetryingReader, gspread
+
     client = gspread.service_account(scopes=[READONLY], http_client=RetryingReader)
     client.http_client.set_timeout(TIMEOUT)
     return client
@@ -381,6 +379,10 @@ def writer():
     filename = os.environ.get("SPSHEET_WRITE_KEY")
     if filename is not None and not Path(filename).is_absolute():
         raise ValueError("書き込み用の鍵には絶対パスを指定してください．")
+    from google.auth.transport.requests import AuthorizedSession
+
+    from .google_client import gspread
+
     options = {} if filename is None else {"filename": filename}
     http = gspread.service_account(scopes=[EDIT], **options).http_client
     http.session.close()
