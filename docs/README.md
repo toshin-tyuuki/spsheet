@@ -15,7 +15,7 @@
 | 5 | 困ったとき（結果が分からない，適用前に止まった） | [依頼の記録で結果を確かめる](user/auto.md#書き込みと結果確認) · [適用前に止まったとき](user/write.md) |
 | 随時 | AIに何が渡るかを確かめる | [AIに渡る範囲の比較](user/reference.md#disclosure) |
 | 随時 | 自分で取得して確かめる | [数式や設定の取得](user/reference.md#structure) · [共有前の確認](user/reference.md#review-output) · [保存先](user/reference.md#保存先) |
-| 随時 | スプレッドシートや独立型GASを探す（人専用） | [棚卸し](user/inventory.md) |
+| 随時 | スプレッドシートや独立型GASを探す．フォルダを丸ごと調べてAIに渡す（人専用） | [棚卸し](user/inventory.md) |
 | 随時 | 言葉の意味を調べる（確認画面の共通の決まりも） | [用語集](user/glossary.md) |
 
 ## AIが参照する手順

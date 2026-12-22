@@ -60,7 +60,7 @@ Windowsで合成画面を撮影する場合は，`SPSHEET_CAPTURE_TK=1` を設�
 
 ## 依存関係の保守
 
-Python 3.14以降を使う．直接使うライブラリは該当パッケージで宣言する．棚卸しコマンド（`spsheet-auto inventory` と結果確認の `spsheet-auto inventory-results`）のOAuth依存 `google-auth-oauthlib` は `spsheet-auto` の任意依存 `inventory` で管理する．棚卸しを使う環境では `uv sync --locked --package spsheet-auto --extra inventory` で同期する（現行の gspread が推移的に要求するため，通常の同期でもインストールされる）．更新時は `uv lock --upgrade-package パッケージ名` で対象を絞り，`uv sync --locked`，全テスト，必要な性能測定を行う．`uv.lock` を更新し，利用者に影響する変更と更新手順を[変更履歴](../../CHANGELOG.md)に記す．
+Python 3.14以降を使う．直接使うライブラリは該当パッケージで宣言する．棚卸しコマンド（`spsheet-auto inventory`，結果確認の `inventory-results`，共有の `inventory-share`）のOAuth依存 `google-auth-oauthlib` は `spsheet-auto` の任意依存 `inventory` で管理する．棚卸しを使う環境では `uv sync --locked --package spsheet-auto --extra inventory` で同期する（現行の gspread が推移的に要求するため，通常の同期でもインストールされる）．更新時は `uv lock --upgrade-package パッケージ名` で対象を絞り，`uv sync --locked`，全テスト，必要な性能測定を行う．`uv.lock` を更新し，利用者に影響する変更と更新手順を[変更履歴](../../CHANGELOG.md)に記す．
 
 ## パッケージ
 

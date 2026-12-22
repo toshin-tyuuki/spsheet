@@ -41,7 +41,7 @@
 | `curl` やPythonによる `googleapis.com` への通信 | 拒否 | 拒否 |
 | エンコードしたコマンド，判定できないイベント | 拒否 | 拒否 |
 
-棚卸し結果は，コマンドが生成する名前（`inventory.json`，`inventory-<日時>.json` と連番付き）だけを名前で判定する．非公開の保存先にあるファイルは名前によらず拒否する．
+棚卸し結果は，コマンドが生成する名前（`inventory.json`，`inventory-<日時>.json` と連番付き）だけを名前で判定する．非公開の保存先にあるファイルは名前によらず拒否する．人が確認して案件の `data/scan-<日時>/` に共有した走査結果は，構造JSONと同じ扱いで読める．
 
 ### 人専用コマンド
 
@@ -49,7 +49,7 @@
 | --- | --- | --- |
 | `spsheet-read structure`・`review-cells` | ○ | ○ |
 | `spsheet-write review`・`apply`・`retry` | ○ | ○ |
-| `spsheet-auto manage`・`start`・`inventory`・`inventory-results` | ○ | ○ |
+| `spsheet-auto manage`・`start`・`inventory`・`inventory-results`・`inventory-share` | ○ | ○ |
 | `scripts/migrate_history.py` | − | ○ |
 | `clasp` の全サブコマンド（`npx` などの経由を含む） | ○ | − |
 

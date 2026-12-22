@@ -11,6 +11,8 @@ description: Google Apps Script（GAS）のソースを共有記録と照合し�
 
 [アクセス手順](../spsheet-access/SKILL.md)と[GASの操作手順](../../../docs/operator/gas.md)に従う．シートの調査だけでGASの取得を始めない．原本の準備と共有の判断は人が行う．原本，配置フォルダ，認証情報，非公開の候補は探さない．
 
+調査だけなら，人が共有した[フォルダの走査結果](../../../docs/operator/read.md#フォルダの走査結果を読む)のソースも使える．共有記録（manifest）はないため，下記の照合と変更案の対象にはならない．
+
 スプレッドシートに付属するGAS（コンテナバインド型）は対象のスプレッドシートIDを使う．独立型は `--id SPREADSHEET_ID` を `--standalone` または `--standalone "名前"` に替える．共有済みなら照合から始める．
 
 ```text

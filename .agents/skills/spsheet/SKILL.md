@@ -14,6 +14,7 @@ description: Google スプレッドシートの案件を開始・再開する．
 | 依頼 | 手順 |
 | --- | --- |
 | ファイルから情報を取得する，共有記録を照合する，変更案を保存・送信する | [spsheet-access](../spsheet-access/SKILL.md) |
+| 人が共有したフォルダの走査結果（`data/scan-<日時>/index.json`）を分析する | [走査結果の読み方](../../../docs/operator/read.md#フォルダの走査結果を読む) |
 | どのタブ・列・数式・設定がつながるかを調べる | [spsheet-structure](../spsheet-structure/SKILL.md) |
 | Python・構造・GASに散らばった参照を依存関係として洗い出す | [spsheet-structure](../spsheet-structure/SKILL.md)（依存関係の一覧を含む） |
 | 合計のずれ，漏れ，重複の原因を調べる．記録を集計する | [spsheet-analysis](../spsheet-analysis/SKILL.md) |
