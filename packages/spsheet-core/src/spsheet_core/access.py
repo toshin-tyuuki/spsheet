@@ -686,13 +686,14 @@ class Store:
         return bool(self.db.execute("SELECT 1 FROM settings WHERE name='paused' AND value=1").fetchone())
 
     @contextmanager
-    def _policy_write(self):
+    def policy_write(self):
+        """Exclude every other writer of this database until the block ends."""
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             yield
 
     def set_paused(self, paused):
-        with self._policy_write():
+        with self.policy_write():
             value = int(bool(paused))
             old = self.db.execute("SELECT value FROM settings WHERE name='paused'").fetchone()
             if not old or old[0] != value:
@@ -727,7 +728,7 @@ class Store:
         expected_global_rev=None,
         _return_snapshot=False,
     ):
-        with self._policy_write():
+        with self.policy_write():
             if expected_rev is not None:
                 current_rev = self.policy_revision(book)
                 global_rev = self.global_revision()

@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
@@ -634,6 +635,35 @@ class RelationsTest(unittest.TestCase):
             collect(mixed)
             self.assertEqual(len(calls), 5)
 
+    def test_interrupt_keeps_results_that_finished_out_of_order(self):
+        import concurrent.futures
+
+        release, waiting = threading.Event(), concurrent.futures.wait
+        self.addCleanup(release.set)
+        done = {}
+
+        def fake_fetch(_transport, kind, ident, *, parent_id=None, parent_kind=None):
+            if ident == "sheet-a":
+                release.wait(10)
+            done[ident] = threading.current_thread()
+            return [_edge(kind, ident, "IMPORTRANGE", "spreadsheet", "sheet-a")]
+
+        def interrupt(futures, timeout=None):
+            if "sheet-b" not in done:
+                return waiting(futures, timeout=0.01)
+            done["sheet-b"].join(10)  # The worker leaves once its result is stored and nothing is queued.
+            raise KeyboardInterrupt
+
+        with patch.object(inventory, "_fetch_links", fake_fetch), patch.object(concurrent.futures, "wait", interrupt):
+            result = inventory.collect_inventory(
+                FakeTransport(), [], executions=False, now=NOW, all_sheets=True, workers=2
+            )
+        checks = {check["id"]: check for check in result["relationChecks"] if check["kind"] == "spreadsheet"}
+        self.assertEqual(checks["sheet-a"]["reason"], "interrupted_in_flight")
+        self.assertEqual((checks["sheet-b"]["status"], checks["sheet-b"]["received"]), ("ok", True))
+        self.assertTrue(result["source"]["contentFetched"])
+        self.assertEqual(result["summary"]["relation_not_processed"], 1)
+
     def test_interrupted_details_are_saved_and_resumed(self):
         calls = []
         stop_at = ["sheet-b"]
@@ -664,7 +694,7 @@ class RelationsTest(unittest.TestCase):
             checks = {check["id"]: check for check in saved["relationChecks"] if check["kind"] == "spreadsheet"}
             self.assertEqual(checks["sheet-a"]["status"], "ok")
             self.assertEqual(
-                (checks["sheet-b"]["status"], checks["sheet-b"]["reason"]), ("not_processed", "interrupted")
+                (checks["sheet-b"]["status"], checks["sheet-b"]["reason"]), ("not_processed", "interrupted_in_flight")
             )
             self.assertEqual(saved["summary"]["relation_not_processed"], 1)
 
@@ -855,6 +885,19 @@ class RelationsTest(unittest.TestCase):
             inventory.enumerate_drive_files(transport, inventory.SPREADSHEET_MIME)
         # 初回と，tok-1で要求した2回目まで．再登場したトークンは再要求しない．
         self.assertEqual(transport.calls, 2)
+
+    def test_drive_listing_with_a_malformed_page_token_is_not_complete(self):
+        for bad in (123, True, ["tok"]):
+            for pages in ([bad], ["tok-1", bad]):
+                with self.subTest(pages=pages), self.assertRaises(inventory.InventoryError):
+                    replies = iter(pages)
+                    transport = SimpleNamespace(
+                        get_json=lambda _url, _params, replies=replies: {"files": [], "nextPageToken": next(replies)}
+                    )
+                    inventory.enumerate_drive_files(transport, inventory.SPREADSHEET_MIME)
+        for last in ({}, {"nextPageToken": ""}, {"nextPageToken": None}):
+            transport = SimpleNamespace(get_json=lambda _url, _params, last=last: {"files": [], **last})
+            self.assertEqual(inventory.enumerate_drive_files(transport, inventory.SPREADSHEET_MIME)[0], [])
 
     def test_unknown_parent_kind_is_passed_to_fetch(self):
         calls = []

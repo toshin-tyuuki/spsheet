@@ -2,6 +2,7 @@
 
 import json
 import re
+import sqlite3
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
@@ -11,6 +12,7 @@ from unittest.mock import patch
 
 from offline import OfflineProject
 from spsheet_auto import inventory, inventory_share
+from spsheet_core import access
 from spsheet_get import gas_redact
 from spsheet_get.cli import read_main
 from spsheet_get.redact import Pseudonyms
@@ -237,6 +239,72 @@ class FolderTest(OfflineProject):
         ):
             self.assertEqual(self.share("y", "n"), 1)
         self.assertEqual(self.shared(), [])
+
+    def manager(self):
+        """管理画面に当たる，共有処理とは別の接続．"""
+        store = self.history()
+        store.db.execute("PRAGMA busy_timeout=0")
+        return store
+
+    def test_a_ban_while_files_are_prepared_stops_the_share(self):
+        self.scan()
+        manager, write = self.manager(), inventory_share._write_files
+
+        def ban(folder, files):
+            write(folder, files)
+            if folder.parent.name == "data":
+                manager.update(BOOK, {"structure": ("禁止", 0)})
+
+        with patch.object(inventory_share, "_write_files", ban):
+            self.assertEqual(self.share("y", "y"), 1)
+        self.assertEqual(self.shared(), [])
+        self.assertEqual(manager.mode(BOOK, "structure"), "禁止")
+
+    def test_a_ban_cannot_come_between_the_final_check_and_the_share(self):
+        self.scan()
+        manager, fresh = self.manager(), inventory_share.projects.fresh_path
+
+        def ban(path, **options):
+            if path.name.startswith("scan-"):
+                with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+                    manager.update(BOOK, {"structure": ("禁止", 0)})
+            return fresh(path, **options)
+
+        with patch.object(inventory_share.projects, "fresh_path", ban):
+            self.assertEqual(self.share("y", "n"), 0)
+        self.assertEqual(len(self.shared()), 1)
+        self.assertEqual(manager.mode(BOOK, "structure"), "確認")
+
+    def test_a_ban_after_the_share_is_not_replaced_by_the_grant(self):
+        self.scan()
+        manager, log = self.manager(), access.Store.log
+
+        def ban(store, *args, **options):
+            if manager.mode(BOOK, "structure") != "禁止":
+                manager.update(BOOK, {"structure": ("禁止", 0)})
+            return log(store, *args, **options)
+
+        with patch.object(access.Store, "log", ban):
+            self.assertEqual(self.share("y", "y"), 0)
+        self.assertEqual(len(self.shared()), 1)
+        self.assertEqual(manager.mode(BOOK, "structure"), "禁止")
+        self.assertEqual(manager.mode(BANNED, "structure"), "許可")
+        self.assertIn("売上台帳", self.err.getvalue())
+
+    def test_a_folder_scan_refuses_targets_that_could_lie_outside(self):
+        for option in ("--form-id", "--sheet-id", "--gas-id"):
+            with self.subTest(option):
+                transport = Drive()
+                with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+                    code = inventory.main(
+                        ["--folder", ROOT, option, OUTSIDE],
+                        credentials_loader=lambda *_a, **_k: object(),
+                        transport_factory=lambda _credentials: transport,
+                        now=NOW,
+                    )
+                self.assertEqual((code, transport.calls), (1, []))
+        with self.assertRaises(ValueError):
+            inventory.collect_inventory(Drive(), [], gas_ids=[OUTSIDE], now=NOW, folder=ROOT)
 
     def test_a_script_with_an_unknown_parent_is_not_read(self):
         class Unverified(Drive):

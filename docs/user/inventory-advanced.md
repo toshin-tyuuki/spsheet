@@ -83,12 +83,12 @@ uv run --locked --no-sync spsheet-auto inventory --all-sheets --all-gas --max-ta
 | `--structure-json <構造JSON>` | 手元の構造ファイルから参照を抽出する．仮名から実IDは推測しない |
 | `--candidate-pages N` | 自分の実行履歴をNページまで調べ，GASの候補名と件数を示す．`--without-executions` とは併用できない |
 
-各IDは繰り返し指定できる．全件の指定は取得量が大きくなるため，少数のIDから始める．フォルダを指定しない場合，本文は保存しない．
+各IDは繰り返し指定できる．`--form-id`，`--sheet-id`，`--gas-id` は `--folder` と併用できない．全件の指定は取得量が大きくなるため，少数のIDから始める．フォルダを指定しない場合，本文は保存しない．
 
 - 上限で処理しなかった対象や取得に失敗した対象は，「参照なし」を意味しない．参照先は自動で追加取得しないので，必要なものは次回の対象に含める．
 - `--candidate-pages` の候補は，同名でも同じGASとは限らず，実行履歴にないGASもある．候補名を手掛かりに，ダッシュボードでIDを確かめる．
 
-対象ごとの成否は，結果ファイルの `relationChecks` に記録される．`received` はGoogleから取得できたか，`parsed` は解析できたか，`reused` は前回から引き継いだかを表す．手元の構造JSONや引き継いだ対象は，今回取得していないため `received` が `false` になる．
+対象ごとの成否は，結果ファイルの `relationChecks` に記録される．`received` はGoogleから取得できたか，`parsed` は解析できたか，`reused` は前回から引き継いだかを表す．中断した対象の `reason` は，未着手なら `interrupted`，取得の途中なら `interrupted_in_flight` で，後者は受信したかを確認できていない．手元の構造JSONや引き継いだ対象は，今回取得していないため `received` が `false` になる．
 
 ## 関係をたどる
 

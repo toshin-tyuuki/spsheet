@@ -107,6 +107,12 @@ def _check_private(path):
     return target
 
 
+FOLDER_TARGETS = (
+    "--folder は --form-id，--sheet-id，--gas-id と併用できません．配下のファイルはすべて調べます．"
+    "ファイルに結び付いたGASは --script-id で指定してください．"
+)
+
+
 def _text(value):
     return value if isinstance(value, str) and value else None
 
@@ -194,8 +200,10 @@ def _drive_pages(transport, query, *, drive_id=None, extra=""):
         page = transport.get_json(f"{DRIVE_BASE}/files", params)
         if not isinstance(page, dict) or not isinstance(page.get("files", []), list):
             raise InventoryError("Driveの応答を確認できません．")
+        token = page.get("nextPageToken")
+        if token is not None and not isinstance(token, str):
+            raise InventoryError("Driveのページトークンを確認できません．")
         yield page
-        token = _text(page.get("nextPageToken"))
         if not token:
             return
         if token in seen_tokens:
@@ -712,7 +720,7 @@ def collect_inventory(
     projectでは件数は照合対象の総数である．
     previousに前回の結果を渡すと，更新されていない対象の関係を引き継ぐ．
     folderにフォルダIDを渡すと，その配下だけを調べ，対象すべての本文も保存する．
-    scriptIdは，親が配下にあるものと --gas-id で明示されたものだけを残す．
+    scriptIdは，自身か親が配下にあるものだけを残す．対象の個別指定とは併用できない．
     詳査の途中で中断された場合は，残りを未処理として記録し，そこまでの結果を返す．
     """
     form_ids = parse_target_ids(form_ids)
@@ -724,6 +732,8 @@ def collect_inventory(
         raise ValueError("候補の取得は実行状況の照合と併用してください．")
     structure_jsons = [Path(path) for path in (structure_jsons or ())]
     if folder:
+        if form_ids or sheet_ids or gas_ids:
+            raise ValueError(FOLDER_TARGETS)
         all_forms = all_sheets = all_gas = True
     relations = bool(
         relations
@@ -791,7 +801,7 @@ def collect_inventory(
 
     def fetch_project(script_id):
         """照合結果を返す．フォルダの外に結び付いたGASならNoneを返す．"""
-        if folder and script_id not in gas_ids:
+        if folder:
             project = fetch_script_project(transport, script_id, executions=False)
             inside = script_id in sheet_stats["ids"] or project["parentId"] in sheet_stats["ids"]
             if project["status"] == "ok" and not inside:
@@ -980,6 +990,7 @@ def collect_inventory(
                     parent_kind = "spreadsheet"
                 elif parent_id:
                     parent_kind = "unknown"
+        started.add((kind, ident))
         recording = _RecordingTransport(transport)
         fetch_returned = False
         saved = []
@@ -998,40 +1009,54 @@ def collect_inventory(
         except (InventoryError, ValueError, OSError) as exc:
             # 通信エラーと，受信後の解析失敗を区別する．例外の本文は記録しない．
             received = bool(getattr(exc, "response_received", False) or recording.received or fetch_returned)
-            return None, received, getattr(exc, "status", None), None
-        return raw_edges, True, None, saved[0] if saved else None
+            fetched_result = None, received, getattr(exc, "status", None), None
+        else:
+            fetched_result = raw_edges, True, None, saved[0] if saved else None
+        finished[kind, ident] = fetched_result
+        return fetched_result
 
-    done = 0
+    def record(target, fetched_result):
+        nonlocal relation_received, relation_failed, relation_parse_failed, relation_fetched
+        raw_edges, received, status, content = fetched_result
+        relation_received += received
+        if raw_edges is None:
+            relation_failed += 1
+            relation_parse_failed += received
+            check = {"status": "failed", "error": {"httpStatus": status}, "received": received, "parsed": False}
+        else:
+            relation_fetched += 1
+            added = sum(1 for raw in raw_edges if add_edge(raw))
+            check = {"status": "ok", "relationCount": added, "received": True, "parsed": True}
+            if content:
+                check["content"] = content
+        relation_checks.append({**target, **check})
+
+    started, finished = set(), {}
     interrupted = False
     if any(target["kind"] == "script" for target in to_fetch) and not source_allowed:
         raise AssertionError("GASのソースは明示した対象だけを取得する．")  # 対象の組み立てと二重に守る．
+    fetched_targets = _in_order(fetch_target, to_fetch, workers)
     try:
-        fetched_targets = _in_order(fetch_target, to_fetch, workers)
-        for target, (raw_edges, received, status, content) in zip(to_fetch, fetched_targets):
-            relation_received += received
-            if raw_edges is None:
-                relation_failed += 1
-                relation_parse_failed += received
-                check = {"status": "failed", "error": {"httpStatus": status}, "received": received, "parsed": False}
-            else:
-                relation_fetched += 1
-                added = sum(1 for raw in raw_edges if add_edge(raw))
-                check = {"status": "ok", "relationCount": added, "received": True, "parsed": True}
-                if content:
-                    check["content"] = content
-            relation_checks.append({**target, **check})
-            done += 1
+        for target, fetched_result in zip(to_fetch, fetched_targets):
+            record(target, fetched_result)
             if progress:
-                progress("relation", done, len(to_fetch))
+                progress("relation", len(relation_checks) - len(reused), len(to_fetch))
     except KeyboardInterrupt:
         # 時間のかかる詳査だけは，中断までに取得した分を残す．
         interrupted = True
-        done = len(relation_checks) - len(reused)
-    for target in to_fetch[done:]:
-        not_processed(target, "interrupted")
+        fetched_targets.close()  # 新しい取得を始めない．通信中の要求は待たない．
+    unprocessed = 0
+    for target in to_fetch[len(relation_checks) - len(reused) :]:
+        key = target["kind"], target["id"]
+        # 並列の取得は，入力順では後の対象が先に終わることがある．
+        if key in finished:
+            record(target, finished[key])
+        else:
+            unprocessed += 1
+            not_processed(target, "interrupted_in_flight" if key in started else "interrupted")
     for target in remaining[len(to_fetch) :]:
         not_processed(target, "max_targets")
-    relation_not_processed = len(remaining) - done
+    relation_not_processed = unprocessed + len(remaining) - len(to_fetch)
     # 単独GAS（Drive上のスクリプトファイルで未指定のもの）は候補として残す．
     relation_candidates = 0
     for entry in script_files:
@@ -1379,7 +1404,8 @@ def add_arguments(parser):
         "--folder",
         default=None,
         metavar="URLまたはID",
-        help="指定したフォルダとサブフォルダだけを調べ，構造，フォームの設問，GASのソースも非公開フォルダに保存します．",
+        help="指定したフォルダとサブフォルダだけを調べ，構造，フォームの設問，GASのソースも非公開フォルダに保存します．"
+        "--form-id，--sheet-id，--gas-idとは併用できません．",
     )
     parser.add_argument(
         "--script-id",
@@ -1679,6 +1705,9 @@ def run(args, *, credentials_loader=None, transport_factory=None, now=None, inpu
             "一覧ファイルのパスが正しいか確認してください．ファイルは保存されていません．",
             file=sys.stderr,
         )
+        return 1
+    if args.folder and (form_ids or sheet_ids or gas_ids):
+        print(f"{FOLDER_TARGETS}ファイルは保存されていません．", file=sys.stderr)
         return 1
     for gas_id in gas_ids:
         if gas_id not in script_ids:

@@ -13,6 +13,7 @@ import sqlite3
 import sys
 import time
 from collections import Counter
+from contextlib import contextmanager
 
 from spsheet_core import access, json_bytes, outcome, projects, require_person
 from spsheet_core.google import require_local
@@ -244,15 +245,31 @@ def _write_files(folder, files):
         projects.write_new(path, content, mode=0o600)
 
 
-def _publish(project, files):
-    """すべて書き終えてから名前を変え，途中のフォルダをAIに見せない．"""
+def _publish(project, files, unchanged):
+    """すべて書き終えてから名前を変え，途中のフォルダをAIに見せない．
+
+    unchangedは，許可設定の変更を止めたまま照合と名前の変更を続けて行うためのコンテキスト．
+    """
     parent = projects.direct(projects.project(project.name) / "data")
     staged = parent / f".scan-{secrets.token_hex(8)}.tmp"
     try:
         _write_files(staged, files)
-        return staged.rename(projects.fresh_path(parent / f"scan-{projects.timestamp()}"))
+        with unchanged:
+            return staged.rename(projects.fresh_path(parent / f"scan-{projects.timestamp()}"))
     finally:
         shutil.rmtree(staged, ignore_errors=True)
+
+
+class _PolicyChanged(Exception):
+    pass
+
+
+@contextmanager
+def _unchanged(store, data, omitted):
+    with store.policy_write():
+        if _omitted(store, data) != omitted:
+            raise _PolicyChanged
+        yield
 
 
 def _confirm_and_share(store, project, data, ask):
@@ -281,6 +298,9 @@ def _confirm_and_share(store, project, data, ask):
         if not inventory._ask_yes_no("この内容をAIに渡しますか？ [y/N]: ", ask, False):
             print("共有しませんでした．")
             return 1
+        # 版を先に控える．後から設定が変わった対象には，許可を保存しない．
+        global_rev = store.global_revision()
+        revisions = {book: store.policy_revision(book) for book in books}
         grant = [book for book in books if store.mode(book, "structure") == "確認"]
         if grant and not inventory._ask_yes_no(
             f"スプレッドシート {len(grant)}件の構造を，AIが{GRANT_DAYS}日間，確認なしで取得し直せるようにしますか？ [y/N]: ",
@@ -288,10 +308,10 @@ def _confirm_and_share(store, project, data, ask):
             False,
         ):
             grant = []
-        if _omitted(store, data) != omitted:
-            print("確認中に許可設定が変わりました．共有せずに終了します．もう一度実行してください．", file=sys.stderr)
-            return 1
-        folder = _publish(project, files)
+        folder = _publish(project, files, _unchanged(store, data, omitted))
+    except _PolicyChanged:
+        print("確認中に許可設定が変わりました．共有せずに終了します．もう一度実行してください．", file=sys.stderr)
+        return 1
     except EOFError:
         print("入力が終了したため，共有しませんでした．", file=sys.stderr)
         return 1
@@ -309,8 +329,20 @@ def _confirm_and_share(store, project, data, ask):
             store.log(book, "取得", f"{access.READS['structure']}（フォルダ走査の一括共有）")
         for parent in script_parents:
             store.log(parent or STANDALONE, "取得", f"{access.READS['gas']}（フォルダ走査の一括共有）")
+        names = {entry["id"]: entry["name"] for entry in data["spreadsheets"]}
         for book in grant:
-            store.update(book, {"structure": ("許可", int(time.time()) + GRANT_DAYS * 86400)})
+            try:
+                store.update(
+                    book,
+                    {"structure": ("許可", int(time.time()) + GRANT_DAYS * 86400)},
+                    expected_rev=revisions[book],
+                    expected_global_rev=global_rev,
+                )
+            except access.PolicyConflictError:
+                print(
+                    f"許可設定が変わったため，{GRANT_DAYS}日間の許可を保存しませんでした　{names.get(book, book)}",
+                    file=sys.stderr,
+                )
     except sqlite3.Error as exc:
         access.record_error(exc, stage="history")
         print("共有は終わりましたが，履歴または許可の一部を記録できませんでした．", file=sys.stderr)
