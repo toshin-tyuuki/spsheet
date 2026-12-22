@@ -5,6 +5,7 @@ import ntpath
 import os
 import re
 import secrets
+import shutil
 from contextlib import suppress
 from datetime import date, datetime
 from pathlib import Path
@@ -40,16 +41,19 @@ def direct(path):
     return path
 
 
-def project(name, *, create=False):
-    parent = direct(Path("projects"))
-    root = direct(parent / (project_name(name) if create else component(name)))
-    if create:
-        parent.mkdir(mode=0o700, exist_ok=True)
-        root.mkdir(mode=0o700)
+def _create(parent, root, name):
+    """Build the project under a hidden name, so an interrupted creation never occupies the real one."""
+    parent.mkdir(mode=0o700, exist_ok=True)
+    if os.path.lexists(root):
+        raise FileExistsError(f"同名の案件があります: {name}")
+    staged = parent / f".spsheet-new-{secrets.token_hex(16)}"
+    staged.mkdir(mode=0o700)
+    try:
         for folder in FOLDERS:
-            (root / folder).mkdir(mode=0o700)
-        with (root / "PROJECT.md").open("x", encoding="utf-8") as out:
-            out.write(f"""# {name}
+            (staged / folder).mkdir(mode=0o700)
+        write_new(
+            staged / "PROJECT.md",
+            f"""# {name}
 
 ## 分析の目的
 
@@ -64,7 +68,18 @@ def project(name, *, create=False):
 ## 未解決事項・次回の作業
 
 最終調査日　未調査
-""")
+""".encode("utf-8"),
+        )
+        staged.rename(root)
+    finally:
+        shutil.rmtree(staged, ignore_errors=True)  # already gone once renamed
+
+
+def project(name, *, create=False):
+    parent = direct(Path("projects"))
+    root = direct(parent / (project_name(name) if create else component(name)))
+    if create:
+        _create(parent, root, name)
     if not direct(root / "PROJECT.md").is_file() or not all(direct(root / folder).is_dir() for folder in FOLDERS):
         raise ValueError(
             "案件名とフォルダ構成を確認してください．新規作成には spsheet-read project init 案件名 を使います．"
@@ -288,10 +303,8 @@ def run(argv, prog):
         path = root / "PROJECT.md"
         if args.action == "note":
             path = root / "notes" / f"{timestamp()}.md"
-            with path.open("x", encoding="utf-8") as out:
-                out.write(
-                    f"# {args.name}　{datetime.now():%Y-%m-%d}\n\n## 調査内容\n\n## 根拠と結果\n\n## 未解決事項\n"
-                )
+            text = f"# {args.name}　{datetime.now():%Y-%m-%d}\n\n## 調査内容\n\n## 根拠と結果\n\n## 未解決事項\n"
+            write_new(path, text.encode("utf-8"))
     except FileExistsError:
         parser.error("同名の案件またはメモがあります．既存の内容は上書きしません．")
     except (ValueError, OSError) as exc:

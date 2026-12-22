@@ -17,6 +17,7 @@ BOUNDARY_NOTICE = (
     "（履歴DBは版と未解決件数のみ読み取り専用で確認）．"
 )
 _UNSET = object()
+UNCHECKED = object()  # hook_issue before any check has run: neither OK nor a problem (ok is None).
 
 
 def _unresolved_count(db):
@@ -138,7 +139,7 @@ def runtime_modes(env=None, *, hook_issue=_UNSET, developing=None):
         if developing is not None:
             is_dev = bool(developing)
         else:
-            is_dev = bool(issue and "開発用" in issue)
+            is_dev = isinstance(issue, str) and "開発用" in issue
 
     if is_dev:
         hook = (
@@ -146,6 +147,8 @@ def runtime_modes(env=None, *, hook_issue=_UNSET, developing=None):
             False,
             "開発用の環境（SPSHEET_GUARD_DEV=1）です．通常利用には開発設定のない端末を開いてください．",
         )
+    elif issue is UNCHECKED:
+        hook = ("未確認", None, "まだ確認していません．「動作環境を確認」で確認します．")
     elif issue is None:
         hook = (
             "保護対象は一致",
@@ -163,7 +166,7 @@ def runtime_modes(env=None, *, hook_issue=_UNSET, developing=None):
 
 
 def runtime_mode_badge(env=None, *, hook_issue=_UNSET, developing=None):
-    """Compact header badge, tooltip text, and OK flag for the management UI."""
+    """Compact header badge, tooltip text, and OK flag (None: not yet checked) for the management UI."""
     modes = runtime_modes(env=env, hook_issue=hook_issue, developing=developing)
     receiver_label, receiver_ok, receiver_detail = modes["receiver"]
     sep_label, sep_ok, sep_detail = modes["separation"]
@@ -171,7 +174,7 @@ def runtime_mode_badge(env=None, *, hook_issue=_UNSET, developing=None):
     parts = [receiver_label]
     if sep_label != "未設定":
         parts.append(f"分離：{sep_label}")
-    if not hook_ok:
+    if hook_ok is not True:
         parts.append(f"フック：{hook_label}")
     badge = "構成：" + "・".join(parts)
     tip = (
@@ -181,11 +184,16 @@ def runtime_mode_badge(env=None, *, hook_issue=_UNSET, developing=None):
         f"実行前フック：{hook_label}（{hook_detail}）\n"
         "詳細：docs/user/auto.md，docs/user/agent-installation.md"
     )
-    return badge, tip, (receiver_ok and sep_ok and hook_ok)
+    oks = (receiver_ok, sep_ok, hook_ok)
+    return badge, tip, False if False in oks else None if None in oks else True
 
 
-def checks(*, root=ROOT, python_version=None, find_spec=None, tk=None, home=None, env=None):
-    """Return local setup checks without reading keys, user settings, or row contents."""
+def checks(*, root=ROOT, python_version=None, find_spec=None, tk=None, gui_ok=None, home=None, env=None):
+    """Return local setup checks without reading keys, user settings, or row contents.
+
+    A caller that already shows a window passes ``gui_ok=True``; Tk is then not
+    touched, so the checks can run off the screen thread.
+    """
     python_version = python_version or sys.version_info
     find_spec = find_spec or importlib.util.find_spec
     rows = [
@@ -194,21 +202,22 @@ def checks(*, root=ROOT, python_version=None, find_spec=None, tk=None, home=None
         ("spsheet共通パッケージ", find_spec("spsheet_core") is not None, "uv sync --locked を実行してください．"),
         ("Google Sheets接続ライブラリ", find_spec("gspread") is not None, "uv sync --locked を実行してください．"),
     ]
-    try:
-        if tk is None:
-            import tkinter as tk
-        window = tk.Tk()
+    if gui_ok is None:
         try:
-            window.withdraw()
-            window.update_idletasks()
-        finally:
+            if tk is None:
+                import tkinter as tk
+            window = tk.Tk()
             try:
-                window.destroy()
-            except Exception:
-                pass
-        gui_ok = True
-    except Exception:
-        gui_ok = False
+                window.withdraw()
+                window.update_idletasks()
+            finally:
+                try:
+                    window.destroy()
+                except Exception:
+                    pass
+            gui_ok = True
+        except Exception:
+            gui_ok = False
     rows.append(("確認画面", gui_ok, "Tkが利用でき，ウィンドウを表示できる環境で再実行してください．"))
 
     issue = protection.warning()

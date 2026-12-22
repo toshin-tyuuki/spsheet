@@ -1,9 +1,11 @@
+import json
 import os
 import sys
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from offline import OfflineProject
 from tk_support import run_with_driver, tk_root
 
 
@@ -27,3 +29,13 @@ class GuiTestOptIn(unittest.TestCase):
             with self.subTest(flag=flag), patch.dict(os.environ, {flag: "1"}):
                 self.assertIs(tk_root(), self.tk.Tk.return_value)
         self.assertEqual(self.tk.Tk.call_count, 2)
+
+
+class ResultLeakCheck(OfflineProject):
+    def test_a_path_escaped_in_json_is_still_found(self):
+        ref = "R-" + "0" * 32
+        answer = {"status": "ok", "request_ref": ref, "phase": "terminal", "retryability": "never_same_attempt"}
+        print(json.dumps(answer | {"files": [str(self.folder / "x")]}))
+        print(ref, file=sys.stderr)
+        with self.assertRaises(AssertionError):
+            self.result("ok")

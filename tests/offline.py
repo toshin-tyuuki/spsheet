@@ -17,6 +17,17 @@ def text_request(payload):
     return {"schema": outcome.SCHEMA, "request_ref": "R-" + "0" * 32, "payload": payload, "text": True}
 
 
+def _strings(value):
+    """Every key and value of parsed JSON, as text."""
+    if isinstance(value, dict):
+        value = [*value, *value.values()]
+    if isinstance(value, list):
+        for item in value:
+            yield from _strings(item)
+    else:
+        yield str(value)
+
+
 class OfflineProject(unittest.TestCase):
     project_name = "demo"
 
@@ -49,8 +60,10 @@ class OfflineProject(unittest.TestCase):
         self.assertRegex(data["request_ref"], r"^R-[0-9a-f]{32}$")
         self.assertIn(data["request_ref"], diagnostics)
         self.assertEqual((data["phase"], data["retryability"]), ("terminal", "never_same_attempt"))
+        # The raw JSON escapes Windows backslashes, so the parsed strings are searched too.
+        seen = "\n".join((text, diagnostics, *_strings(data)))
         for value in (str(self.folder), "private-canary", *private):
-            self.assertNotIn(value, text + diagnostics)
+            self.assertNotIn(value, seen)
         for stream in (self.out, self.err):
             stream.seek(0)
             stream.truncate()

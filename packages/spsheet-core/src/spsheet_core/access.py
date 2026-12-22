@@ -303,6 +303,7 @@ class Store:
         # The review window waits for its sender thread before reusing this connection.
         if os.fspath(path) != ":memory:":
             path = _private_file(path)
+        self.path = path
         self.db = sqlite3.connect(path, check_same_thread=False)
         try:
             self.db.execute("PRAGMA foreign_keys = ON")
@@ -331,6 +332,17 @@ class Store:
         except BaseException:
             self.db.close()
             raise
+
+    @contextmanager
+    def reader(self):
+        """A short-lived read-only Store on the same file, for a worker thread.
+
+        ``self.db`` and its transaction state belong to the screen thread, which may close it at any time.
+        """
+        view = object.__new__(type(self))
+        uri = _private_file(self.path).absolute().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as view.db:
+            yield view
 
     READ_VETOES = {"structure": "数式・設定の取得", "gas": "GASの共有"}
 
@@ -552,33 +564,39 @@ class Store:
     def undo_snapshot(self, attempt_id):
         """Parsed undo payload for an APPLIED attempt of its recorded book, or None.
 
-        Expired rows are deleted on reference; a deletion failure propagates
-        as sqlite3.Error rather than being hidden, and an expired row is
-        never returned (the captured-time check below is independent of the
-        purge). Attempts in any other state, book mismatches and malformed
-        rows read as absent; their rows are left for delete_undo_snapshot,
-        expiry or total-cap eviction.
+        Read-only, so a screen asking about a row never waits for another
+        writer. Expired rows are never returned; they are deleted when the DB
+        is opened or a snapshot is recorded. Attempts in any other state, book
+        mismatches and malformed rows read as absent; their rows are left for
+        delete_undo_snapshot, expiry or total-cap eviction.
         """
         if not isinstance(attempt_id, str) or not attempt_id:
             return None
-        now = int(time.time())
-        with nullcontext() if self.db.in_transaction else self.db:
-            self._purge_undo_snapshots(now)
+        cutoff = int(time.time()) - UNDO_RETENTION_SECONDS
         row = self.db.execute(
             "SELECT s.book,s.payload,s.captured,a.book FROM write_attempt_undo_snapshots s "
             "JOIN attempts a ON a.attempt_id=s.attempt_id "
             "WHERE s.attempt_id=? AND a.state='APPLIED' AND s.captured>?",
-            (attempt_id, now - UNDO_RETENTION_SECONDS),
+            (attempt_id, cutoff),
         ).fetchone()
         if (
             not row
             or row[0] != row[3]
             or type(row[2]) is not int
-            or row[2] <= now - UNDO_RETENTION_SECONDS
+            or row[2] <= cutoff
             or _undo_cell_count(row[1]) is None
         ):
             return None
         return json.loads(row[1])
+
+    def has_undo_snapshot(self, attempt_id):
+        """Whether an unexpired record exists, usable for undo or not. Read-only."""
+        return bool(
+            self.db.execute(
+                "SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=? AND captured>?",
+                (attempt_id, int(time.time()) - UNDO_RETENTION_SECONDS),
+            ).fetchone()
+        )
 
     def delete_undo_snapshot(self, attempt_id):
         """Drop one undo snapshot (not-applied confirmed, undo done, or manual).

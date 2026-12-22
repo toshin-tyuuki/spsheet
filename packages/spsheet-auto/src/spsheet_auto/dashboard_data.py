@@ -7,7 +7,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from spsheet_core import access, management_reads, outcome, projects, quote_sheet
+from spsheet_core import ID, access, management_reads, outcome, projects, quote_sheet
 
 from . import diagnostics
 
@@ -34,7 +34,6 @@ ATTEMPT_STATES = {
     "PREPARED": "準備中",
     "REVIEW": "確認中",
 }
-STANDALONE_GAS = "gas-standalone:"  # History key of a standalone script, not a spreadsheet ID.
 # Unsent outcomes that `spsheet-write retry` may reopen; the engine decides again under the execution lock.
 RETRYABLE_STATES = frozenset({"DECLINED", "ABORTED_PRE_SEND", "REJECTED_NOT_APPLIED", "PREPARED", "REVIEW", "READY"})
 
@@ -81,6 +80,14 @@ HISTORY_FILTERS = {
     "見送り・禁止・停止": "failure",
     "結果不明": "unresolved",
 }
+
+
+def is_spreadsheet(book):
+    """Whether a history book key is a spreadsheet ID that Sheets can open or be asked about.
+
+    Standalone scripts are recorded under a label (独立型スクリプト[-名前]) or ``gas-standalone:…`` instead.
+    """
+    return bool(book and ID.fullmatch(book))
 
 
 def labelled(names, code):
@@ -964,13 +971,13 @@ def history_row_view(store, row, *, vetoed, titles):
 def history_action_states(attempt_id, row, *, has_refs, comparing, undo=False):
     """Which history actions the current selection enables (True means enabled)."""
     book = row[3] if row else None
-    sheet = book if book and not book.startswith(STANDALONE_GAS) else None
+    sheet = is_spreadsheet(book)
     return {
         "open_from_hist": bool(has_refs),
         "attempt_details": bool(attempt_id),
         "copy_reference": bool(has_refs),
-        "copy_book_id": bool(sheet),
-        "open_sheet": bool(sheet),
+        "copy_book_id": sheet,
+        "open_sheet": sheet,
         "review_again": bool(attempt_id and row and retry_offered(row[5], row[6], undo=undo)),
         "compare_result": bool(
             not comparing

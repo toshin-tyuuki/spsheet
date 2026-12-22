@@ -5,8 +5,6 @@ import unittest
 
 
 def _require_gui():
-    if os.environ.get("SPSHEET_SKIP_GUI_TESTS"):
-        raise unittest.SkipTest("GUI disabled")
     if os.environ.get("SPSHEET_RUN_GUI_TESTS") != "1" and os.environ.get("SPSHEET_CAPTURE_TK") != "1":
         raise unittest.SkipTest("GUI tests require SPSHEET_RUN_GUI_TESTS=1")
 

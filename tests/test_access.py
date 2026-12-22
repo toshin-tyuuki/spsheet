@@ -224,11 +224,11 @@ class AccessTest(unittest.TestCase):
             store.record_undo_snapshot(fresh, "book", payload, captured=now - access.UNDO_RETENTION_SECONDS + 3600)
         )
         # Each record purges against its own captured time, so the expired
-        # row is still there; reading it deletes it on sight.
+        # row is still there; a reference never returns it and never writes.
+        changes = store.db.total_changes
         self.assertIsNone(store.undo_snapshot(expired))
-        self.assertIsNone(
-            store.db.execute("SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=?", (expired,)).fetchone()
-        )
+        self.assertFalse(store.has_undo_snapshot(expired))
+        self.assertEqual(store.db.total_changes, changes)
         self.assertIsNotNone(store.undo_snapshot(fresh))
         # A directly inserted expired row is purged by the next record...
         stale = store.create_attempt("book", "sheets_write", state="APPLIED")
@@ -255,6 +255,17 @@ class AccessTest(unittest.TestCase):
             reopened.db.execute("SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=?", (stale,)).fetchone()
         )
         self.assertIsNotNone(reopened.undo_snapshot(another))
+
+    def test_undo_reference_does_not_wait_for_another_writer(self):
+        store = self.store()
+        attempt = store.create_attempt("book", "sheets_write", state="APPLIED")
+        self.assertTrue(store.record_undo_snapshot(attempt, "book", self.undo_payload()))
+        other = self.store()
+        store.db.execute("PRAGMA busy_timeout=0")  # Any write attempt fails at once.
+        with other.policy_write():
+            self.assertIsNotNone(store.undo_snapshot(attempt))
+            self.assertIsNone(store.undo_snapshot("att-missing"))
+            self.assertTrue(store.has_undo_snapshot(attempt))
 
     def test_undo_snapshot_total_cap_evicts_oldest_first(self):
         store = self.store()
@@ -361,16 +372,11 @@ class AccessTest(unittest.TestCase):
         with patch.object(access.time, "time", return_value=captured + retention - 1):
             self.assertIsNotNone(store.undo_snapshot(before))
         self.assertIsNotNone(present(before))
-        # Exactly at seven days: expired, deleted on reference, never returned.
-        with patch.object(access.time, "time", return_value=captured + retention):
-            self.assertIsNone(store.undo_snapshot(before))
-        self.assertIsNone(present(before))
-        # After seven days: same.
-        after = store.create_attempt("book", "sheets_write", state="APPLIED")
-        insert(after, captured)
-        with patch.object(access.time, "time", return_value=captured + retention + 1):
-            self.assertIsNone(store.undo_snapshot(after))
-        self.assertIsNone(present(after))
+        # Exactly at seven days and later: expired and never returned.
+        for offset in (retention, retention + 1):
+            with patch.object(access.time, "time", return_value=captured + offset):
+                self.assertIsNone(store.undo_snapshot(before))
+                self.assertFalse(store.has_undo_snapshot(before))
         # Recording purges with the same boundary: kept one second before,
         # purged at exactly seven days.
         retained = store.create_attempt("book", "sheets_write", state="APPLIED")
@@ -382,7 +388,7 @@ class AccessTest(unittest.TestCase):
         self.assertTrue(store.record_undo_snapshot(at_boundary, "book", payload, captured=captured + retention))
         self.assertIsNone(present(retained))
 
-    def test_undo_snapshot_expiry_delete_failure_propagates_and_never_returns_expired(self):
+    def test_undo_snapshot_reference_never_returns_expired_even_if_undeletable(self):
         store = self.store()
         payload = self.undo_payload()
         retention = access.UNDO_RETENTION_SECONDS
@@ -399,20 +405,7 @@ class AccessTest(unittest.TestCase):
                 "BEGIN SELECT RAISE(ABORT, 'synthetic delete failure'); END"
             )
         with patch.object(access.time, "time", return_value=captured + retention + 1):
-            with self.assertRaises(sqlite3.Error):
-                store.undo_snapshot(attempt)
-        # The failed deletion is not hidden behind a stale return value: the
-        # row is still there, and once deletes work again it expires.
-        self.assertIsNotNone(
-            store.db.execute("SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=?", (attempt,)).fetchone()
-        )
-        with store.db:
-            store.db.execute("DROP TRIGGER fail_undo_delete")
-        with patch.object(access.time, "time", return_value=captured + retention + 1):
             self.assertIsNone(store.undo_snapshot(attempt))
-        self.assertIsNone(
-            store.db.execute("SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=?", (attempt,)).fetchone()
-        )
 
     def test_undo_snapshot_rejects_multiple_value_types_but_allows_note(self):
         store = self.store()

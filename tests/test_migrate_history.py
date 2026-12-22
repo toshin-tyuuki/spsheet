@@ -642,6 +642,23 @@ class ReleasesMigrationTest(unittest.TestCase):
         identity = (self.project / ".spsheet-project-id").read_text(encoding="ascii").strip()
         self.assertEqual(self._releases()["keys"], {identity: b"k" * 32})
 
+    def test_interrupted_marker_write_leaves_nothing_and_rerun_completes(self):
+        marker = self.project / ".spsheet-project-id"
+        marker.unlink()
+
+        def write_half(stream, data):
+            stream.write(data[: len(data) // 2])
+            stream.flush()
+            raise OSError("synthetic write failure")
+
+        with patch.object(migration.projects, "write_synced", write_half), self.assertRaises(OSError):
+            migration.migrate(self.folder)
+        self.assertFalse(marker.exists())
+        self.assertEqual(self._releases()["keys"], {self.legacy: b"k" * 32})
+        migration.migrate(self.folder)
+        identity = marker.read_text(encoding="ascii").strip()
+        self.assertEqual(self._releases()["keys"], {identity: b"k" * 32})
+
     def test_key_conflict_stops_both_databases(self):
         with closing(sqlite3.connect(self.releases)) as db:
             with db:

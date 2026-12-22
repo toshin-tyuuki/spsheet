@@ -66,6 +66,9 @@ class ConfirmDialog(tk.Toplevel):
     """Final check: exact values that will be shared or written, with search/filter and sheet summary."""
 
     PAGE_SIZE = 200
+    FILTER_DELAY_MS = 150
+    _filter_job = None
+    _filter_tails = None
 
     def __init__(
         self,
@@ -266,7 +269,7 @@ class ConfirmDialog(tk.Toplevel):
         self.table.configure(style="Confirm.Treeview")
         self.table.tag_configure("masked", foreground=ui.OK_FG, background=ui.OK_BG)
 
-        self.filter_text.trace_add("write", lambda *_: self._populate())
+        self.filter_text.trace_add("write", lambda *_: self._schedule_filter())
         self.table.bind("<<TreeviewSelect>>", self._show_details)
         self._populate()
         self.protocol("WM_DELETE_WINDOW", self._cancel)
@@ -311,31 +314,24 @@ class ConfirmDialog(tk.Toplevel):
         if int(info.cget("height")) != height:
             info.configure(height=height)
 
+    def _schedule_filter(self) -> None:
+        self._filter_job = ui.schedule_debounced(self, self._filter_job, self.FILTER_DELAY_MS, self._populate)
+
+    def destroy(self) -> None:
+        self._filter_job = ui.cancel_after(self, self._filter_job)
+        super().destroy()
+
     def _populate(self) -> None:
-        query = self.filter_text.get().strip().casefold()
+        query = self.filter_text.get()
         mode = self.filter_mode.get()
-        if not query and mode == "すべて":
+        if not query.strip() and mode == "すべて":
             self.matches = range(len(self.candidates))
         else:
-            self.matches = []
-            seen = set()
-            for index, candidate in enumerate(self.candidates):
-                group = self.groups.get(SelectionStore.key(candidate))
-                if (mode == "元の値のみ" and group) or (mode == "仮名化のみ" and not group):
-                    continue
-                kind = {"元の文字列（重複なし）": "string", "元の数値（重複なし）": "number"}.get(mode)
-                if kind and (group or candidate.value_type != kind or candidate.value in seen):
-                    continue
-                if query:
-                    label = self.sheet_labels.get(candidate.sheet, candidate.sheet)
-                    haystack = (
-                        f"{label} {candidate.cell} {review_cells_logic.stored_text(candidate)} {group or ''}".casefold()
-                    )
-                    if query not in haystack:
-                        continue
-                if kind:
-                    seen.add(candidate.value)
-                self.matches.append(index)
+            if self._filter_tails is None:
+                self._filter_tails = review_cells_logic.filter_tails(self.candidates, self.groups)
+            self.matches = review_cells_logic.filtered_rows(
+                self.candidates, self.groups, self._filter_tails, self.sheet_labels, query, mode
+            )
         self.offset = 0
         self._page(0)
 
@@ -1739,45 +1735,23 @@ class CellReview:
         same_run = self._search_results_run is run and self._search_results_generation == run.generation
         total = len(run.matches)
         if added_keys is not None and same_run:
-            shown = len(self._search_result_keys)
-            appended = False
-            needs_rebuild = False
-            if added_keys:
-                tail = self._search_result_keys[-1] if self._search_result_keys else None
-                if tail is None or min(added_keys) > tail:
-                    if shown < limit:
-                        new_keys = sorted(added_keys)[: limit - shown]
-                        if results is not None:
-                            try:
-                                if results.winfo_exists():
-                                    for key in new_keys:
-                                        results.insert("end", self._format_search_result_line(key, run.matches[key]))
-                            except tk.TclError:
-                                pass
-                        self._search_result_keys.extend(new_keys)
-                        appended = True
-                elif shown < limit or min(added_keys) < tail:
-                    needs_rebuild = True
-            if not needs_rebuild:
+            new_keys = review_cells_logic.rows_to_append(self._search_result_keys, added_keys, limit)
+            if new_keys is not None:
+                self._search_result_keys.extend(new_keys)
                 shown = len(self._search_result_keys)
-                if total > shown and results is not None:
+                had_overflow, self._search_results_truncated = self._search_results_truncated, total > shown
+                if results is not None:
                     try:
                         if results.winfo_exists():
-                            if self._search_results_truncated:
+                            if had_overflow:
                                 results.delete("end")
-                            results.insert("end", self._search_overflow_line(total, shown))
-                            self._search_results_truncated = True
+                            for key in new_keys:
+                                results.insert("end", self._format_search_result_line(key, run.matches[key]))
+                            if self._search_results_truncated:
+                                results.insert("end", self._search_overflow_line(total, shown))
                     except tk.TclError:
                         pass
-                elif self._search_results_truncated and total <= shown and results is not None:
-                    try:
-                        if results.winfo_exists():
-                            results.delete("end")
-                            self._search_results_truncated = False
-                    except tk.TclError:
-                        pass
-                if appended or not added_keys:
-                    return
+                return
 
         keys = heapq.nsmallest(limit, run.matches) if total > limit else sorted(run.matches)
         self._search_result_keys = keys
@@ -3588,6 +3562,7 @@ class CellReview:
         self.store.pseudonyms = pseudonyms
         spreadsheet_id = self.store.spreadsheet_id
         selected_keys = self.store.selected_keys()
+        tab_ids = dict(self.store._sheet_ids or {})  # as confirmed: the outcome report matches by these
         candidates = tuple(self.store.selected_candidates())
         confirmed_snapshot = review_cells_logic.selection_snapshot(self.store)
         sheet_labels = None
@@ -3670,7 +3645,7 @@ class CellReview:
                         "保存できません", "個人用フォルダの権限と空き容量を確認してください．", parent=self.root
                     )
                     return
-                self._record_save(spreadsheet_id, selected_keys)
+                self._record_save(spreadsheet_id, selected_keys, tab_ids)
                 feedback = self.review_feedback
                 if feedback and not feedback.discard():
                     return  # Saved; the person keeps the window to send the typed message another way.
@@ -3704,7 +3679,7 @@ class CellReview:
             self.status.set("保存できませんでした．選択は残っています．")
             if not messagebox.askokcancel("保存できませんでした", message, parent=self.root, default="cancel"):
                 return
-        self._record_save(spreadsheet_id, selected_keys)
+        self._record_save(spreadsheet_id, selected_keys, tab_ids)
         saved = Path(destination)
         self.status.set(f"{len(candidates)} 件を保存しました　{saved.name}")
         CommandDialog(
@@ -3714,9 +3689,9 @@ class CellReview:
             review_cells_logic.follow_up_command(spreadsheet_id, saved, self.project),
         )
 
-    def _record_save(self, spreadsheet_id, selected_keys):
+    def _record_save(self, spreadsheet_id, selected_keys, tab_ids):
         self.saved_keys = selected_keys
-        self.saves.append((spreadsheet_id, frozenset(key for key, _ in selected_keys)))
+        self.saves.append((spreadsheet_id, frozenset(key for key, _ in selected_keys), tab_ids))
 
     def choose_denials(self):
         if self._batch_job or self._selection_job or self.store.spreadsheet_id != self.suggestion.spreadsheet_id:

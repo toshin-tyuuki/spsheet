@@ -1,8 +1,6 @@
 """Human-readable parsing and metadata lookup for automatic read and append scopes."""
 
-import re
-
-from . import MAX_COLUMN, column, column_number, google
+from . import MAX_COLUMN, column, google, parse_cell
 
 _TABS = "sheets(properties(sheetId,title,sheetType,gridProperties(rowCount,columnCount)))"
 TAB_FIELDS = "spreadsheetId," + _TABS
@@ -11,15 +9,14 @@ BOOK_FIELDS = "spreadsheetId,properties(title)," + _TABS
 
 def parse_header_range(value):
     """Return (row, first_column, last_column) for one A1 header row."""
-    match = re.fullmatch(r"\s*\$?([A-Za-z]+)\$?([1-9][0-9]*)\s*(?::\s*\$?([A-Za-z]+)\$?([1-9][0-9]*))?\s*", value)
-    if not match:
+    first, colon, last = value.partition(":")
+    start = parse_cell(first.strip())
+    end = parse_cell(last.strip()) if colon else start
+    if not start or not end:
         raise ValueError("B1:D1 のように，1行分の範囲をA1形式で指定してください．")
-    first = column_number(match[1].upper())
-    last = column_number((match[3] or match[1]).upper())
-    row = int(match[2])
-    if int(match[4] or match[2]) != row or first > last or last > MAX_COLUMN:
+    if start[0] != end[0] or start[1] > end[1]:
         raise ValueError("開始列から終了列まで，同じ行の範囲を指定してください．")
-    return row, first, last
+    return start[0], start[1], end[1]
 
 
 column_label = column

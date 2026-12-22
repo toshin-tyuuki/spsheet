@@ -53,6 +53,24 @@ class ProjectTest(unittest.TestCase):
         self.assertEqual(target.read_bytes(), b"other writer")
         self.assertEqual(list(folder.iterdir()), [target])
 
+    def test_interrupted_creation_leaves_the_name_free_and_never_replaces(self):
+        for error in (OSError("synthetic write failure"), KeyboardInterrupt()):
+            with self.subTest(error=type(error).__name__):
+                with patch.object(projects.os, "fsync", side_effect=error), self.assertRaises(type(error)):
+                    projects.project("new", create=True)
+                self.assertEqual([p.name for p in Path("projects").iterdir()], [self.name])
+        projects.project("new", create=True)
+        Path("projects/empty").mkdir()
+        for existing in ("new", "empty"):
+            with self.subTest(existing=existing), self.assertRaises(FileExistsError):
+                projects.project(existing, create=True)
+        self.assertEqual(list(Path("projects/empty").iterdir()), [])
+
+    def test_interrupted_note_is_not_left_half_written(self):
+        with patch.object(projects.os, "fsync", side_effect=OSError("synthetic write failure")):
+            self.assertEqual(run_cli("project", "note", self.name)[0], 2)
+        self.assertEqual(list((self.root / "notes").iterdir()), [])
+
     def test_names_and_missing_projects(self):
         for name in ["../outside", ".", "NUL", "a:b", "x/y", r"x\y", "a.", ""]:
             with self.subTest(name=name):

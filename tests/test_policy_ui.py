@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from spsheet_core import access, permissions, review_style
+from spsheet_core import access, access_scopes, permissions, review_style
 from tk_support import tk_root
 
 
@@ -374,6 +374,13 @@ class PolicyEditorTest(unittest.TestCase):
         )
         self.assertEqual(permissions.permissions_dialog_unsaved_items(False), ())
         self.assertEqual(permissions.permissions_dialog_unsaved_items(True), ("選択の変更",))
+
+    def test_a1_header_range_column_names_are_bounded_like_cell_references(self):
+        self.assertEqual(access_scopes.parse_header_range(" zzz1 : ZZZ1 "), (1, 18_278, 18_278))
+        for invalid in ("AAAA1", "A1:AAAA1", "A" * 100_000 + "1", "A" + "1" * 100_000):
+            with self.subTest(length=len(invalid)), self.assertRaises(ValueError) as caught:
+                access_scopes.parse_header_range(invalid)
+            self.assertIn("A1形式", str(caught.exception))
 
     def test_duration_hints_and_numeric_header_scope_helpers(self):
         self.assertIn("30日", permissions.duration_short_hint("既存の期限を維持"))

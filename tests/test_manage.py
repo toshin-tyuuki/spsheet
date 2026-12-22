@@ -1146,6 +1146,9 @@ class ManageTest(unittest.TestCase):
     def test_history_partial_search_renders_worker_results(self):
         root = tk_root()
         self.addCleanup(root.destroy)
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.store = WriteStore(Path(folder) / "history.sqlite")
+        self.addCleanup(self.store.db.close)
         book = "synthetic-book"
         self.store.register_book(book, "合成台帳")
         self.store.create_attempt(book, "sheets_write", state="APPLIED")
@@ -1330,7 +1333,7 @@ class ManageTest(unittest.TestCase):
 
     def test_history_actions_follow_the_selected_attempt(self):
         tk_root().destroy()
-        book, request_ref, proposal_ref = "synthetic-id", "R-" + "a" * 32, "c" * 64
+        book, request_ref, proposal_ref = SID, "R-" + "a" * 32, "c" * 64
         unknown = self.store.create_attempt(
             book,
             "sheets_write",
@@ -1593,40 +1596,6 @@ class ManageTest(unittest.TestCase):
                 (dst / ".spsheet-project-id").write_text("bad-format", encoding="ascii")
                 self.assertEqual(dashboard_data.project_pseudonym_status("dst")["state"], "unknown")
 
-    def test_run_local_environment_checks_probes_active_root_without_nested_tk(self):
-        fake_root = Mock()
-        fake_root.winfo_exists.return_value = True
-        with (
-            patch("tkinter.Tk", side_effect=AssertionError("nested Tk root must not be created")),
-            patch.object(diagnostics.protection, "warning", return_value=None),
-        ):
-            rows = cli.run_local_environment_checks(
-                fake_root,
-                checks_fn=lambda *, tk: diagnostics.checks(
-                    python_version=(3, 14),
-                    find_spec=lambda _: object(),
-                    tk=tk,
-                ),
-            )
-        gui_row = next(row for row in rows if row[0] == "確認画面")
-        self.assertTrue(gui_row[1])
-        fake_root.winfo_exists.assert_called_once_with()
-        fake_root.update_idletasks.assert_called_once_with()
-        fake_root.destroy.assert_not_called()
-
-        closed_root = Mock()
-        closed_root.winfo_exists.return_value = False
-        with patch.object(diagnostics.protection, "warning", return_value=None):
-            closed_rows = cli.run_local_environment_checks(
-                closed_root,
-                checks_fn=lambda *, tk: diagnostics.checks(
-                    python_version=(3, 14),
-                    find_spec=lambda _: object(),
-                    tk=tk,
-                ),
-            )
-        self.assertFalse(next(row for row in closed_rows if row[0] == "確認画面")[1])
-
     def test_dashboard_runs_local_environment_check_on_demand_and_handles_failures(self):
         tk_root().destroy()
         with tempfile.TemporaryDirectory(prefix="spsheet-manage-env-") as tmp:
@@ -1655,15 +1624,14 @@ class ManageTest(unittest.TestCase):
                         expected_badge, expected_report, _ = dashboard_data.environment_check_summary(rows)
                         with patch("tkinter.messagebox.showinfo") as info:
                             trigger.invoke()
-                        window.update()
+                            wait_until(window, lambda: info.called, timeout=10)
                         info.assert_called_once()
                         self.assertIn(expected_report, info.call_args.args[1])
                         self.assertEqual(badge.cget("text"), expected_badge)
-                    self.assertIn("tk", checks_mock.call_args.kwargs)
 
                     with patch("tkinter.messagebox.showerror") as err:
                         trigger.invoke()
-                    window.update()
+                        wait_until(window, lambda: err.called, timeout=10)
                     err.assert_called_once()
                     self.assertNotIn("private-canary", err.call_args.args[1])
                     # A failed check must not leave the previous result on screen.

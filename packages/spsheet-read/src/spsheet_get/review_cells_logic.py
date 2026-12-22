@@ -14,6 +14,8 @@ from collections import Counter
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from spsheet_core import json_bytes, projects
+
 from .cell_args import SearchSuggestion, Suggestion
 from .cell_args import result_columns as parse_result_columns
 from .cell_search import match_candidates, value_matches
@@ -40,11 +42,48 @@ def stored_text(candidate: Candidate) -> str:
     return json.dumps(candidate.value, ensure_ascii=False, allow_nan=False)
 
 
+def filter_tails(candidates, groups) -> list[str]:
+    """The part of each confirmation row's search text that never changes; the tab label does."""
+    return [
+        f" {c.cell} {stored_text(c)} {groups.get((c.sheet, *split_cell(c.cell))) or ''}".casefold() for c in candidates
+    ]
+
+
+def filtered_rows(candidates, groups, tails, sheet_labels, query: str, mode: str) -> list[int]:
+    """Indices the confirmation screen lists. Display only: what is confirmed is always every candidate."""
+    query = query.strip().casefold()
+    kind = {"元の文字列（重複なし）": "string", "元の数値（重複なし）": "number"}.get(mode)
+    matches: list[int] = []
+    seen = set()
+    for index, candidate in enumerate(candidates):
+        group = groups.get((candidate.sheet, *split_cell(candidate.cell)))
+        if (mode == "元の値のみ" and group) or (mode == "仮名化のみ" and not group):
+            continue
+        if kind and (group or candidate.value_type != kind or candidate.value in seen):
+            continue
+        if query and query not in sheet_labels.get(candidate.sheet, candidate.sheet).casefold() + tails[index]:
+            continue
+        if kind:
+            seen.add(candidate.value)
+        matches.append(index)
+    return matches
+
+
+def rows_to_append(shown: list, added, limit: int) -> list | None:
+    """Rows to add below the listed first matches, or None when the listed rows themselves change.
+
+    ``shown`` is the sorted head (at most ``limit``) of the matches before ``added`` arrived.
+    """
+    if not added:
+        return []
+    if shown and min(added) <= shown[-1]:
+        return None
+    return sorted(added)[: limit - len(shown)]
+
+
 def write_payload(destination: str | Path, payload: dict) -> None:
-    """Write the approved JSON, refusing to overwrite an existing file."""
-    with open(destination, "x", encoding="utf-8", newline="\n") as output:
-        json.dump(payload, output, ensure_ascii=False, indent=2, allow_nan=False)
-        output.write("\n")
+    """Publish the approved JSON complete or not at all, refusing to overwrite an existing file."""
+    projects.write_new(Path(destination), json_bytes(payload, indent=2, allow_nan=False) + b"\n")
 
 
 def quoted(path: str | Path) -> str:
@@ -548,9 +587,16 @@ def search_editors_changed(views, editor_values, format_columns) -> bool:
 
 
 def outcome_report(suggestion: Suggestion, saves: list, unsaved: int) -> str:
-    """What became of the AI's suggestion, for the AI: counts only, no cell values or paths."""
-    mine = [keys for sid, keys in saves if suggestion.spreadsheet_id in (None, sid)]
-    union = set().union(*mine) if mine else set()
+    """What became of the AI's suggestion, for the AI: counts only, no cell values or paths.
+
+    Each save is (spreadsheet ID, {(tab title, row, column)}, {tab title: tab ID}) as the screen had them then.
+    """
+    mine = [save for save in saves if suggestion.spreadsheet_id in (None, save[0])]
+    # One identity per saved cell, by tab ID: a tab renamed between two saves stays one tab.
+    saved = [
+        (title, (sid, tab_ids.get(title, title), row, col)) for sid, keys, tab_ids in mine for title, row, col in keys
+    ]
+    union = {key for _title, key in saved}
     lines = ["review-cells の結果（セルの値とファイルの場所は含まない）:"]
     lines.append(
         f"- 保存: {len(mine)} 回，計 {len(union)} セル"
@@ -559,17 +605,16 @@ def outcome_report(suggestion: Suggestion, saves: list, unsaved: int) -> str:
     )
     inside: set = set()
     for requested in suggestion.ranges:
-        cells = {
+        # A proposal names its tab by ID or by the title it had when saved.
+        matched = {
             key
-            for key in union
-            if key[0] == requested.sheet
-            and requested.first_row <= key[1] <= requested.last_row
-            and requested.first_col <= key[2] <= requested.last_col
+            for title, key in saved
+            if (key[1] == requested.sheet_id if requested.sheet_id is not None else title == requested.sheet)
+            and requested.contains((requested.sheet, *key[2:]))
         }
-        inside |= cells
-        lines.append(
-            f"- 提案 {requested.a1}: " + (f"{len(cells)}/{requested.size} セルを保存" if cells else "保存なし")
-        )
+        inside |= matched
+        count = len({key[2:] for key in matched})
+        lines.append(f"- 提案 {requested.a1}: " + (f"{count}/{requested.size} セルを保存" if count else "保存なし"))
     if suggestion.ranges and union - inside:
         lines.append(f"- 提案範囲の外で保存: {len(union - inside)} セル")
     if unsaved:

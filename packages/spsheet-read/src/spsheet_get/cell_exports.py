@@ -30,8 +30,7 @@ def save_private(payload):
     folder = projects.direct(_home() / "private")
     folder.mkdir(mode=0o700, exist_ok=True)
     path = folder / f"cells-{projects.timestamp()}-{secrets.token_hex(6)}.json"
-    with path.open("xb") as output:
-        output.write(_encode(payload))
+    projects.write_new(path, _encode(payload))
     return path
 
 

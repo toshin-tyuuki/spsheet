@@ -917,16 +917,17 @@ class Store(access.Store):
         return True
 
     def undo_prior_for(self, attempt_id):
-        """The applied trial an undo attempt restores, or None."""
-        if not isinstance(attempt_id, str) or not attempt_id:
-            return None
-        from contextlib import nullcontext
-
-        with nullcontext() if self.db.in_transaction else self.db:
-            self._ensure_undo_links()
-            row = self.db.execute(
-                "SELECT prior_attempt_id FROM write_undo_links WHERE undo_attempt_id=?", (attempt_id,)
+        """The applied trial an undo attempt restores, or None. Read-only: a screen asks on every row selection."""
+        if (
+            not attempt_id
+            or not self.db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='write_undo_links'"
             ).fetchone()
+        ):
+            return None
+        row = self.db.execute(
+            "SELECT prior_attempt_id FROM write_undo_links WHERE undo_attempt_id=?", (attempt_id,)
+        ).fetchone()
         return row[0] if row else None
 
     def _settle_undo_snapshot(self, attempt_id, *, delete_prior, delete_own):
@@ -948,19 +949,6 @@ class Store(access.Store):
         elif delete_own:
             self.delete_undo_snapshot(attempt_id)
 
-    def _undo_link_prior(self, attempt_id):
-        if (
-            not attempt_id
-            or not self.db.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='write_undo_links'"
-            ).fetchone()
-        ):
-            return None
-        row = self.db.execute(
-            "SELECT prior_attempt_id FROM write_undo_links WHERE undo_attempt_id=?", (attempt_id,)
-        ).fetchone()
-        return row[0] if row else None
-
     def _already_sent_overlap(self, plan, prepared, attempt_id, authorized_prior):
         """True when an earlier sent trial already covers part of this selection.
 
@@ -976,12 +964,12 @@ class Store(access.Store):
         """
         if not isinstance(plan, ChangePlan) or not plan.changes:
             return False
-        current_undo = self._undo_link_prior(attempt_id)
+        current_undo = self.undo_prior_for(attempt_id)
 
         def other_prior(candidate):
             return (
                 current_undo is not None
-                and (linked := self._undo_link_prior(candidate)) is not None
+                and (linked := self.undo_prior_for(candidate)) is not None
                 and linked != current_undo
             )
 
@@ -1054,7 +1042,7 @@ class Store(access.Store):
         """
         if not retry_of or authorized_prior is not None or retry_of not in (proposal_ref, selected):
             return False
-        if self._undo_link_prior(attempt_id) is not None:
+        if self.undo_prior_for(attempt_id) is not None:
             return False
         if not self.db.execute(
             "SELECT 1 FROM retry_attempts WHERE digest=? AND proposal_digest IN (?,?,?)",

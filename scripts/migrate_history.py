@@ -743,10 +743,9 @@ def _apply_releases(db, plan):
     for path in plan["drop_gas"]:
         db.execute("DELETE FROM gas_originals WHERE path=?", (path,))
     for marker, identity in plan["markers"]:
-        with open(marker, "x", encoding="ascii", newline="\n") as out:
-            # Record before writing: a failed write can still leave the file.
-            plan.setdefault("created_markers", []).append((marker, identity))
-            projects.write_synced(out, identity + "\n")
+        # Published whole: a half-written marker would be refused by every re-run.
+        projects.write_new(marker, (identity + "\n").encode("ascii"))
+        plan.setdefault("created_markers", []).append((marker, identity))
     for legacy, identity in plan["key_moves"]:
         db.execute("UPDATE project_keys SET project=? WHERE project=?", (identity, legacy))
     for legacy in plan["drop_keys"]:

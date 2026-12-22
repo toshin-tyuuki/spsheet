@@ -562,6 +562,39 @@ class SearchSuggestionScreenTest(unittest.TestCase):
         self.drain()
         self.assertEqual(self.selected_keys(), set())
 
+    def test_matches_beyond_the_listed_ones_only_change_the_count_line(self):
+        total = MAX_DISPLAY_MATCHES + 12
+        self.sheets = [SheetInfo("名簿", total + 5, 26, id=7)]
+        self.make_app([item(CellRange("", 1, 1, total, 1, sheet_id=7), query="サンプル", mode="部分一致")])
+        self.load_book()
+        app = self.app
+        first = MAX_DISPLAY_MATCHES + 6  # 1003 matches: already past the listed rows
+        batches = (CellRange("名簿", 1, 1, first, 1), CellRange("名簿", first + 1, 1, total, 1))
+        with mock.patch.object(cell_search, "search_batches", lambda _area: batches):
+            app.start_search_suggestion(0)
+            self.worker.pump_one()
+            pump(self.root, 2)
+            listed = app._search_results.get(0, "end")
+            with mock.patch.object(app._search_results, "delete", wraps=app._search_results.delete) as delete:
+                self.worker.pump_one()
+                pump(self.root, 2)
+        self.assertEqual(len(app._search_runs[0].matches), total - 3)
+        self.assertEqual(app._search_results.get(0, "end")[:-1], listed[:-1])
+        self.assertEqual(app._search_results.get("end"), app._search_overflow_line(total - 3, MAX_DISPLAY_MATCHES))
+        self.assertNotIn(mock.call(0, "end"), delete.call_args_list)
+
+    def test_rows_to_append_rebuilds_only_when_the_listed_rows_change(self):
+        for shown, added, expected in (
+            ([1, 3], [], []),
+            ([], [5, 4], [4, 5]),
+            ([1, 3], [5, 4, 6], [4, 5]),  # limit 4
+            ([1, 3], [2], None),
+            ([1, 2, 3, 4], [9, 8], []),  # full: only the count line changes
+            ([1, 2, 3, 5], [4], None),
+        ):
+            with self.subTest(shown=shown, added=added):
+                self.assertEqual(rcl.rows_to_append(shown, added, 4), expected)
+
     def test_large_matches_append_incrementally_and_cap_listbox_without_truncating_add_all(self):
         total = MAX_DISPLAY_MATCHES + 50
         self.sheets = [SheetInfo("名簿", total + 5, 26, id=7)]

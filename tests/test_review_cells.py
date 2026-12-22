@@ -364,8 +364,8 @@ class PureHelperTest(unittest.TestCase):
         self.assertIn("保存: なし", report)
         self.assertIn("'名簿'!A1:B2: 保存なし", report)
         saves = [
-            (SID, frozenset({("名簿", 1, 1), ("名簿", 2, 2), ("名簿", 9, 9)})),
-            ("other" * 6, frozenset({("評価", 1, 1)})),
+            (SID, frozenset({("名簿", 1, 1), ("名簿", 2, 2), ("名簿", 9, 9)}), {"名簿": 7}),
+            ("other" * 6, frozenset({("評価", 1, 1)}), {"評価": 8}),
         ]
         report = rcl.outcome_report(suggestion, saves, 2)
         self.assertIn("保存: 1 回，計 3 セル", report)  # the other spreadsheet's save is not counted
@@ -374,6 +374,38 @@ class PureHelperTest(unittest.TestCase):
         self.assertIn("提案範囲の外で保存: 1 セル", report)
         self.assertIn("保存されないまま閉じた選択: 2 件", report)
         self.assertNotIn("json", report.lower())  # no file path, and no cell values
+
+    def test_the_report_matches_tab_id_proposals_across_renames_and_file_switches(self):
+        suggestion = Suggestion(SID, (parse_range("sheet_id:7!A1:B2"),), "確認")
+        saves = [
+            (SID, frozenset({("旧名", 1, 1)}), {"旧名": 7}),
+            (SID, frozenset({("新名", 1, 1), ("新名", 2, 1), ("旧名", 1, 2)}), {"新名": 7, "旧名": 9}),
+            ("other" * 6, frozenset({("別", 2, 2)}), {"別": 7}),  # same tab ID, other spreadsheet
+        ]
+        report = rcl.outcome_report(suggestion, saves, 0)
+        self.assertIn("保存: 2 回，計 3 セル", report)
+        self.assertIn("sheet_id:7!A1:B2: 2/4 セルを保存", report)
+        self.assertIn("提案範囲の外で保存: 1 セル", report)
+        for private in ("旧名", "新名"):
+            self.assertNotIn(private, report)
+
+    def test_confirmation_filter_uses_the_current_tab_labels(self):
+        candidates = [string("名簿", "A1", "Abc"), number("名簿", "A2", 20), string("名簿", "A3", "Abc")]
+        groups = {("名簿", 2, 1): "生徒"}
+        tails = rcl.filter_tails(candidates, groups)
+        for labels, query, mode, expected in (
+            ({"名簿": "Alias"}, "alias a1", "すべて", [0]),
+            ({"名簿": "Alias"}, "名簿", "すべて", []),
+            ({}, "名簿", "すべて", [0, 1, 2]),  # switched to real names: no stale label
+            ({}, "alias", "すべて", []),
+            ({}, "abc", "すべて", [0, 2]),
+            ({}, "生徒", "仮名化のみ", [1]),
+            ({}, "", "元の値のみ", [0, 2]),
+            ({}, "", "元の文字列（重複なし）", [0]),
+            ({}, "", "元の数値（重複なし）", []),
+        ):
+            with self.subTest(labels=labels, query=query, mode=mode):
+                self.assertEqual(rcl.filtered_rows(candidates, groups, tails, labels, query, mode), expected)
 
     def test_error_messages_are_actionable_and_do_not_echo_response_bodies(self):
         def api_error(status, body="秘密の本文 https://sheets.example/secret"):
@@ -401,6 +433,17 @@ class PureHelperTest(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 write_payload(destination, {"spreadsheet_id": SID, "cells": [1]})
             self.assertEqual(json.loads(destination.read_text(encoding="utf-8"))["cells"], [])
+            private = Path(directory) / "private"
+            with (
+                mock.patch.object(projects.os, "fsync", side_effect=OSError("synthetic write failure")),
+                mock.patch.object(cell_exports, "_home", return_value=Path(directory)),
+            ):
+                with self.assertRaises(OSError):
+                    write_payload(Path(directory) / "partial.json", {"spreadsheet_id": SID, "cells": []})
+                with self.assertRaises(OSError):
+                    cell_exports.save_private({"spreadsheet_id": SID, "cells": []})
+            self.assertEqual(sorted(Path(directory).iterdir()), [private, destination])
+            self.assertEqual(list(private.iterdir()), [])
             command = follow_up_command(SID, destination)
             self.assertIn("spsheet-read structure", command)
             self.assertIn(f"--reviewed-cells '{destination}'", command)
@@ -1704,7 +1747,7 @@ class CellInteractionTest(unittest.TestCase):
         self.assertEqual(json.loads(saved.read_bytes()), app.store.payload())
         self.assertIn("structure-new.json", dialog.call_args.args[-1])
         key, added = ("S", 1, 1), ("S", 2, 1)
-        self.assertEqual(app.saves, [(SID, frozenset({key}))])
+        self.assertEqual(app.saves, [(SID, frozenset({key}), app.store._sheet_ids)])
         app.store.set_selected([added], True)
         self.assertEqual(app.store.selected_keys() - app.saved_keys, {(added, None)})
         app.store.set_selected([key, added], False)
@@ -2409,8 +2452,12 @@ class ScreenTest(unittest.TestCase):
         self.assertEqual(len(dialog.table.get_children()), 1)
         self.assertEqual(tree_row(dialog.table, dialog.table.get_children()[0])["value"], "20")
         dialog.filter_mode.set("すべて")
-        dialog.filter_text.set("見出し1")
-        self.assertEqual(len(dialog.table.get_children()), 1)
+        dialog._populate()
+        for text in ("見", "見出し", "見出し1"):
+            dialog.filter_text.set(text)
+        self.assertEqual(len(dialog.table.get_children()), 3)  # debounced: not filtered per keystroke
+        wait_until(self.root, lambda: len(dialog.table.get_children()) == 1)
+        self.assertEqual(dialog.candidates, tuple(candidates))  # what is confirmed stays complete
         if os.environ.get("SPSHEET_CAPTURE_TK") == "1" and os.name == "nt":
             from tk_screenshot import capture_tk_window
 
