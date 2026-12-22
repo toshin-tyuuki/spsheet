@@ -51,7 +51,7 @@ unit: core
 ## 3. 永続化と復旧
 <!-- section: core-ledger -->
 
-`Store`（`access.Store` を基底とし，書き込み側はその派生クラスを使う）は接続時に `PRAGMA foreign_keys = ON` を有効化（`attempts(attempt_id)` への `REFERENCES` を宣言する `gas_candidate_intents`，`append_attempts`，`new_append_authorizations`，`publication_intents`，`attempt_reasons`，`attempt_stages`，`write_attempt_pre_values`，`attempt_proposals`，`write_attempt_undo_snapshots` の9テーブルに適用）し，空のDBを `BEGIN IMMEDIATE` で初期化して SQLite の `user_version` を8に設定する．補助表（`write_vetoes`・`write_veto_labels`・`write_veto_members`・`retry_attempts`・`write_attempt_pre_values`・`attempt_proposals`・`write_attempt_undo_snapshots`）の定義は `AUXILIARY_DDL` にあり，新規DBではスキーマの一部として作成する．既存のv8 DBを開く場合は `_ensure_auxiliary_tables()` が欠落した補助表だけを追加し，既存の行は保つ．版が8でなく空DBでもない場合は変更せずに拒否し，初期化に失敗した場合は接続を閉じて例外を返す．却下の記録・一覧・解除も基底クラスが持つ（`reject_read`・`read_vetoed`・`list_vetoes`・`veto_labels`・`restore_veto`．`restore_veto` はラベル・メンバー・本体の行を1トランザクションで削除し，削除できたかを返す）．`find_attempt` は同一秒の試行を安定して選ぶため `ORDER BY created DESC, attempt_id DESC` とする．移行は一度限りのスクリプト（`scripts/migrate_history.py`）で行う．v5・v6・v7・v8のどの版からでも現行形式へ一度の実行で移し，排他ロック下で両DB（履歴とGAS登録記録）のバックアップを取ってから変換する．v5は現行スキーマの雛形（`access.Store(":memory:")`）から再構築し，旧実効の開示値は明示値へ固定する．補助表がないv6 DBでは，次に `Store` で開いたときに欠落分が追加される．移行済みを示す標識（`settings` の `compat_migrated_v1`）のない旧形式のv7 DBは，開く前に移行を促して拒否する．移行スクリプトは旧絶対パス鍵のセル共有記録（`releases`・`pending_cells`）も案件IDと案件からの相対位置へ読み替える．送信直前に観測した書き込み対象セルの値は結果不明の照合専用に `write_attempt_pre_values` へ試行ごとに保存する（`record_pre_send_values`／`pre_send_values`／`delete_pre_send_values`）．結果が確定した試行では削除し，未解決の行も90日で期限切れにする．〔コード: core/access.py，scripts/migrate_history.py〕
+`Store`（`access.Store` を基底とし，書き込み側はその派生クラスを使う）は接続時に `PRAGMA foreign_keys = ON` を有効化（`attempts(attempt_id)` への `REFERENCES` を宣言する `gas_candidate_intents`，`append_attempts`，`new_append_authorizations`，`publication_intents`，`attempt_reasons`，`attempt_stages`，`write_attempt_pre_values`，`attempt_proposals`，`write_attempt_undo_snapshots` の9テーブルに適用）し，空のDBを `BEGIN IMMEDIATE` で初期化して SQLite の `user_version` を8に設定する．補助表（`write_vetoes`・`write_veto_labels`・`write_veto_members`・`retry_attempts`・`write_attempt_pre_values`・`attempt_proposals`・`write_attempt_undo_snapshots`・`write_undo_links`）の定義は `AUXILIARY_DDL` にあり，新規DBではスキーマの一部として作成する．既存のv8 DBを開く場合は `_ensure_auxiliary_tables()` が欠落した補助表だけを追加し，既存の行は保つ．版が8でなく空DBでもない場合は変更せずに拒否し，初期化に失敗した場合は接続を閉じて例外を返す．却下の記録・一覧・解除も基底クラスが持つ（`reject_read`・`read_vetoed`・`list_vetoes`・`veto_labels`・`restore_veto`．`restore_veto` はラベル・メンバー・本体の行を1トランザクションで削除し，削除できたかを返す）．`find_attempt` は同一秒の試行を安定して選ぶため `ORDER BY created DESC, attempt_id DESC` とする．移行は一度限りのスクリプト（`scripts/migrate_history.py`）で行う．v5・v6・v7・v8のどの版からでも現行形式へ一度の実行で移し，排他ロック下で両DB（履歴とGAS登録記録）のバックアップを取ってから変換する．v5は現行スキーマの雛形（`access.Store(":memory:")`）から再構築し，旧実効の開示値は明示値へ固定する．補助表がないv6 DBでは，次に `Store` で開いたときに欠落分が追加される．移行済みを示す標識（`settings` の `compat_migrated_v1`）のない旧形式のv7 DBは，開く前に移行を促して拒否する．移行スクリプトは旧絶対パス鍵のセル共有記録（`releases`・`pending_cells`）も案件IDと案件からの相対位置へ読み替える．送信直前に観測した書き込み対象セルの値は結果不明の照合専用に `write_attempt_pre_values` へ試行ごとに保存する（`record_pre_send_values`／`pre_send_values`／`delete_pre_send_values`）．結果が確定した試行では削除し，未解決の行も90日で期限切れにする．〔コード: core/access.py，scripts/migrate_history.py〕
 
 | 記録 | 対応関係 | 確認する記録 |
 |---|---|---|
@@ -60,8 +60,8 @@ unit: core
 | `write_vetoes`，`write_veto_members`，`write_veto_labels` | 却下したSheetsの変更と各変更に含まれる操作，GASの編集，読み取り却下（`read:structure`，`read:gas`），管理画面に出す却下内容の要約（補助表のDDLは版付きスキーマに含まれ，`access.Store._ensure_auxiliary_tables()` が接続時に欠落分を作成） | 管理画面から解除するまで再依頼を止める．要約は人の画面だけに表示．v6→v7移行でも保持 |
 | `retry_attempts` | 再試行の試行と元の提案指紋の対応 | v6→v7移行スクリプトでは作らず，次に `Store` で開いたときに欠落分として追加する |
 | `write_attempt_pre_values` | 試行ごとの送信前 `userEnteredValue`（結果不明の照合専用） | 確定時に削除し，未解決行は90日で期限切れにする．期限切れの行は，履歴DBを開いたときと読み取ったときに削除する．v7→v8移行では空で追加する |
-| `write_undo_links` | 元の試行ID，取り消しの試行ID，記録時刻 | 書き込み側で必要時に作成する．復元用のセル値は含まない．〔コード: write/engine.py の _ensure_undo_links・record_undo_link〕 |
-| `write_attempt_undo_snapshots` | 変更前の入力値・数式・メモ，セル位置と適用後の照合用要約（平文） | 試行IDとブックを照合し，適用済みの試行だけを参照できる．1試行5,000セル・1 MiB，全体20 MiBまで．超過時は古い順に削除する．7日で失効し，接続時と記録時に削除する．参照は読み取りだけで行い，期限切れの行を返さない．未適用確定，取り消し成功，個別削除でも消去する |
+| `write_undo_links` | 元の試行ID，取り消しの試行ID，記録時刻 | 復元用のセル値は含まない．結果が未確定の取り消しが使う復元用データを，自動の削除から除くためにも参照する．〔コード: core/access.py の UNRESOLVED_UNDO_PRIORS，write/engine.py の record_undo_link〕 |
+| `write_attempt_undo_snapshots` | 変更前の入力値・数式・メモ，セル位置と適用後の照合用要約（平文） | 試行IDとブックを照合し，適用済みの試行だけを参照できる．1試行5,000セル・1 MiB，全体20 MiBまで．超過時は古い順に削除する．7日で失効し，接続時と記録時に削除する．参照は読み取りだけで行い，期限切れの行を返さない．未適用確定，取り消し成功，個別削除でも消去する．結果が未確定の取り消しが使う間は，期限と上限では消去しない（個別削除はできる） |
 | `attempt_proposals` | 変更の試行と，送った提案ファイルの案件名・`changes/` 内のファイル名（案件の `changes/` にある提案を送ったときだけ．受信プロセス経由でも送信側から受け取る） | 管理画面の再確認と照合はこのファイルだけを読み，提案指紋が一致する場合に使う．記録がない・ファイルが動いた・書き換えられた場合は探索せず人がファイルを選ぶ．履歴DBの版は変えず，`Store` で開いたときに欠落分として追加する |
 | `publication_intents` | 案件識別子，種別，相対位置，ダイジェスト，判断根拠と状態 | 配置予定の記録と配置完了の記録を区別する |
 | `gas_candidate_intents` | 試行，候補識別子，候補ダイジェスト，元にした共有した版 | 配置処理が中断した場合の照合材料 |
@@ -105,7 +105,7 @@ unit: core
 
 〔コード: tests/test_access.py，tests/test_guard.py，tests/test_inventory.py，tests/test_inventory_diagram.py，tests/test_inventory_folder.py，tests/test_inventory_results.py，tests/test_migrate_history.py，tests/test_policy_snapshot.py，tests/test_policy_ui.py，tests/test_sheets_contract.py，tests/test_typed_results.py，tests/test_manage.py〕
 
-BR-029の復元用データは，記録時刻から7日を経過した時点で失効する．参照時は失効した行を無視するだけで，削除しない．履歴を表示する画面が，ほかの書き込みの終了を待たずに済む．合成DBで期限の直前・期限ちょうど・直後，UTF-8での容量上限，呼び出し側のロールバックを検証する．〔コード: core/access.py の undo_snapshot，tests/test_access.py〕
+BR-029の復元用データは，記録時刻から7日を経過した時点で失効する（結果が未確定の取り消しが使うものを除く）．参照時は失効した行を無視するだけで，削除しない．履歴を表示する画面が，ほかの書き込みの終了を待たずに済む．合成DBで期限の直前・期限ちょうど・直後，UTF-8での容量上限，呼び出し側のロールバックを検証する．〔コード: core/access.py の undo_snapshot，tests/test_access.py〕
 
 ## 5. AI操作の実行前保護
 <!-- section: core-guard -->
