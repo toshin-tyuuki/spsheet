@@ -19,6 +19,8 @@ git diff --check
 
 Pythonのコードは，コミット前にRuffで整形する．規則と版は `pyproject.toml` に固定する．検査するのは構文エラー，未使用の名前，importの順だけである．`check --fix` は未使用のimportを消すため，別のファイルがそこからimportしている名前まで消えることがある．名前は定義元からimportし，修正後に全テストを実行する．Ruffの版を上げるときは，全体の整形とこの手順の版の更新を同時に行う．
 
+全体の整形だけのコミットは `.git-blame-ignore-revs` に記す．`git blame --ignore-revs-file .git-blame-ignore-revs <ファイル>` で，整形を除いた変更元を調べられる．
+
 `scripts/run_tests.py` は `python -m unittest discover -s tests` と同じテストを複数のプロセスで並列に実行し，失敗の内容と，時間のかかったテストを表示する．並列数は `-j`，対象のファイルは `-p` で変えられる．
 
 テストファイルを個別に実行するときは `discover` を使い，`-p` でファイルを指定する．テストは `tk_support` などの補助を `tests/` 直下から読み込むため，`python -m unittest tests.test_write` の形では読み込みに失敗する．
