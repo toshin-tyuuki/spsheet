@@ -57,7 +57,7 @@ def required_scopes(executions=True, relation_scopes=()):
 FORMAT_VERSION = 1
 RETRIABLE = {429, 500, 502, 503, 504}
 # 関係の抽出規則と保存する本文の版．変えたら上げる．版の違う結果からは引き継がない．
-RELATION_VERSION = 5
+RELATION_VERSION = 6
 MAX_PAGES = 10000
 # 同時に送る要求の数．Sheets APIの1人あたり毎分60回の枠を，少数の並列で使い切れる．
 WORKERS = 4

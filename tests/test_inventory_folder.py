@@ -39,7 +39,7 @@ class Drive:
         self.calls = []
         self.children = {
             ROOT: [
-                drive(SUB, "下位/月次", inventory.FOLDER_MIME, ROOT),
+                drive(SUB, "下位/月次 Shift2026_Return_Forms", inventory.FOLDER_MIME, ROOT),
                 drive(EMPTY, "空", inventory.FOLDER_MIME, ROOT),
                 drive(BOOK, "売上台帳", inventory.SPREADSHEET_MIME, ROOT),
                 drive("shortcut1", "別の場所", inventory.SHORTCUT_MIME, ROOT, shortcutDetails={"targetId": EXTERNAL}),
@@ -136,10 +136,14 @@ class FolderTest(OfflineProject):
         folders = {entry["id"]: (entry["parentId"], entry["path"]) for entry in result["folder"]["folders"]}
         self.assertEqual(
             folders,
-            {ROOT: (None, "部門共有"), SUB: (ROOT, "部門共有/下位/月次"), EMPTY: (ROOT, "部門共有/空")},
+            {
+                ROOT: (None, "部門共有"),
+                SUB: (ROOT, "部門共有/下位/月次 Shift2026_Return_Forms"),
+                EMPTY: (ROOT, "部門共有/空"),
+            },
         )
         self.assertEqual(result["folder"]["otherFiles"], {"application/pdf": 1})
-        self.assertEqual(result["forms"][0]["path"], "部門共有/下位/月次")
+        self.assertEqual(result["forms"][0]["path"], "部門共有/下位/月次 Shift2026_Return_Forms")
         self.assertEqual({p["scriptId"] for p in result["scriptProjects"]}, {BOUND, BANNED_GAS})
         self.assertEqual(result["summary"]["script_ids_outside_folder"], 1)
         read = " ".join(url for url, _ in transport.calls if "/drive/" not in url and not url.endswith(OUTSIDE))
@@ -242,7 +246,9 @@ class FolderTest(OfflineProject):
         self.assertRegex(folder.name, r"^scan-\d{8}-")
         index = json.loads((folder / "index.json").read_text(encoding="utf-8"))
         self.assertEqual({item["id"] for item in index["items"]}, {BOOK, FORM, STANDALONE, BOUND})
-        self.assertIn("部門共有/下位/月次", {entry["path"] for entry in index["folder"]["folders"]})
+        path = "部門共有/下位/月次 Shift2026_Return_Forms"
+        self.assertIn(path, {entry["path"] for entry in index["folder"]["folders"]})
+        self.assertIn(path, {item["path"] for item in index["items"]})
         self.assertEqual(index["coverage"]["omittedByPolicy"], {"spreadsheets": 1, "forms": 0, "scripts": 1})
         text = "".join(path.read_text(encoding="utf-8") for path in folder.rglob("*") if path.is_file())
         for hidden in (TOKEN, BANNED, BANNED_GAS, "禁止された台帳"):
@@ -250,15 +256,47 @@ class FolderTest(OfflineProject):
         for kept in (EXTERNAL, "売上台帳", "担当者", "氏名", "担当メモ", "〈秘密〉"):
             self.assertIn(kept, text)
         self.assertIn("```mermaid", (folder / index["diagram"]).read_text(encoding="utf-8"))
+        listed = {index["diagram"], "index.json"}
         for item in index["items"]:
-            for name in [item["file"]] if "file" in item else [entry["file"] for entry in item["files"]]:
-                self.assertTrue((folder / name).is_file())
+            listed |= {
+                entry[key]
+                for entry in (item, *item.get("files", ()))
+                for key in ("file", "headersFile")
+                if key in entry
+            }
+        self.assertEqual(listed, {p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file()})
         with redirect_stdout(StringIO()):
             self.assertEqual(read_main(["show", str(folder / "sheets/0001.json")]), 0)
         self.assertEqual(store.mode(BOOK, "structure"), "許可")
         self.assertEqual(store.mode(BANNED, "structure"), "禁止")
         self.assertEqual({row[1] for row in store.history()}, {BOOK, "独立型スクリプト"})
         self.assertEqual(list((self.home / "inventory").glob("review-*")), [])
+
+    def test_tabs_without_a_heading_are_listed_and_headings_of_an_older_scan_are_left_out(self):
+        load = inventory_share._load_content
+
+        def shared(change):
+            def changed(name, kind, ident):
+                data = load(name, kind, ident)
+                if kind == "spreadsheet":
+                    change(data["spreadsheets"][0])
+                return data
+
+            with patch.object(inventory_share, "_load_content", changed):
+                self.assertEqual(self.share("y", "n"), 0)
+            folder = max(self.shared(), key=lambda path: path.stat().st_mtime_ns)
+            index = json.loads((folder / "index.json").read_text(encoding="utf-8"))
+            text = "".join(p.read_text(encoding="utf-8") for p in folder.rglob("*") if p.is_file())
+            return next(item for item in index["items"] if item["id"] == BOOK), text
+
+        self.scan()
+        item, _ = shared(lambda book: None)
+        self.assertIn("headersFile", item)
+        self.assertNotIn("sheetsWithoutHeaders", item)
+        item, text = shared(lambda book: book.pop("sheets_without_headers"))
+        self.assertNotIn("headersFile", item)
+        self.assertEqual(item["sheetsWithoutHeaders"], [0])
+        self.assertNotIn("担当者", text)
 
     def test_a_forbidden_book_outside_the_folder_takes_its_script_and_shortcut_with_it(self):
         class Bound(Drive):

@@ -40,10 +40,6 @@ _SPREADSHEET_FIELDS = (
 )
 
 
-# 見出しとみなす行数の上限．固定行がなければ1行目だけを読む．
-_HEADER_ROWS = 5
-
-
 class _BadResponse(Exception):
     pass
 
@@ -161,31 +157,48 @@ class _SheetsClient:
 
 
 def _headers(client, ident, sheets):
-    """各タブの固定行（なければ1行目）にある文字列を返す．"""
+    """(見出しの一覧, 見出しを特定できなかったタブのID) を返す．"""
     from spsheet_core import cell as a1_cell
     from spsheet_core import quote_sheet
     from spsheet_get.grid_read import grid_cells
-    from spsheet_get.structure import HEADER_FIELDS
 
-    rows = {}
+    from . import inventory_headings as headings
+
+    marked, ranges = {}, []
     for sheet in sheets:
         props = sheet["properties"]
         grid = props.get("gridProperties") or {}
-        if props.get("sheetType") == "GRID" and grid.get("rowCount"):
-            rows[props["title"]] = min(max(grid.get("frozenRowCount", 0), 1), _HEADER_ROWS)
-    titles, headers = list(rows), []
-    for start in range(0, len(titles), 10):  # URLが長くなりすぎないよう，タブ10件ずつ読む．
-        ranges = [f"{quote_sheet(title)}!1:{rows[title]}" for title in titles[start : start + 10]]
-        raw = client.fetch_sheet_metadata(ident, {"fields": HEADER_FIELDS, "ranges": ranges})
+        if props.get("sheetType") != "GRID" or not grid.get("rowCount") or not grid.get("columnCount"):
+            continue
+        rows = marked[props["sheetId"]] = headings.marked_rows(sheet)
+        # 手がかりがなければ先頭の数行を読んで比べる．値は保存しない．
+        areas = [f"{a1_cell(row, left)}:{a1_cell(row, right)}" for row, left, right in rows]
+        areas = areas or [f"1:{min(headings.COMPARED_ROWS, grid['rowCount'])}"]
+        ranges += [f"{quote_sheet(props['title'])}!{area}" for area in areas]
+    titles, cells = {}, {ident: {} for ident in marked}
+    for start in range(0, len(ranges), 10):  # URLが長くなりすぎないよう，10範囲ずつ読む．
+        raw = client.fetch_sheet_metadata(ident, {"fields": headings.FIELDS, "ranges": ranges[start : start + 10]})
         if raw["spreadsheetId"] != ident:
             raise _BadResponse
         for sheet in raw.get("sheets", []):
-            title = sheet["properties"]["title"]
-            for row, col, data in grid_cells(sheet):
-                value = (data.get("effectiveValue") or data.get("userEnteredValue") or {}).get("stringValue")
-                if value and row <= rows[title]:
-                    headers.append({"sheet": title, "cell": a1_cell(row, col), "value": value})
-    return headers
+            sheet_id = sheet["properties"]["sheetId"]
+            titles[sheet_id] = sheet["properties"]["title"]
+            cells[sheet_id].update({(row, col): data for row, col, data in grid_cells(sheet)})
+    headers, unknown = [], []
+    for sheet_id, rows in marked.items():
+        found = cells[sheet_id]
+        if not rows and headings.looks_like_heading(found):
+            rows = [(1, 1, max(col for _, col in found))]
+        texts = [
+            {"sheet": titles[sheet_id], "cell": a1_cell(row, col), "value": text}
+            for (row, col), data in sorted(found.items())
+            if any(row == at and left <= col <= right for at, left, right in rows)
+            and (text := headings.heading_text(data))
+        ]
+        headers += texts
+        if not texts:
+            unknown.append(sheet_id)
+    return headers, unknown
 
 
 def _saved_spreadsheet_links(transport, ident, save):
@@ -203,7 +216,7 @@ def _saved_spreadsheet_links(transport, ident, save):
         client = _SheetsClient(transport)
         data, imports = inspect_one(client, ident, args)
         data.pop("_decimal_comma", None)
-        data["headers"] = _headers(client, ident, data["sheets"])
+        data["headers"], data["sheets_without_headers"] = _headers(client, ident, data["sheets"])
         document = {
             "extracted_at_utc": datetime.now(timezone.utc).isoformat(),
             "spreadsheets": [data],
