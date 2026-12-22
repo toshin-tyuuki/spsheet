@@ -15,6 +15,7 @@
 | AIの変更案を確かめてシートに反映する，取り消す | [変更案の確認と適用](user/write.md) |
 | GASを調べてもらう，直してもらう | [GASソースの共有と変更](user/gas.md) |
 | フォルダを丸ごと調べてAIに分析させる | [フォルダを調べてAIに渡す](user/inventory.md) |
+| ファイルどうしの関係を図で見る | [相関図を作る](user/inventory-advanced.md#相関図を作る) |
 | 確認の回数を減らす，AIの操作を禁止する | [許可を管理する](user/auto.md#許可を管理する) |
 | AIに何が渡るかを知る | [AIに渡る情報](user/reference.md#disclosure) |
 | 画面や文書の言葉を調べる | [用語集](user/glossary.md) |

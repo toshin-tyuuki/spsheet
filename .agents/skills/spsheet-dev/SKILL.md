@@ -32,6 +32,6 @@ description: spsheet本体のCLI，確認画面，実行前フック，文書，
 
 ## スキルと案内を保守する
 
-- [共通手順](../spsheet/SKILL.md)は案件の開始・再開と手順の選択を扱う．[アクセス](../spsheet-access/SKILL.md)，[構造](../spsheet-structure/SKILL.md)，[分析](../spsheet-analysis/SKILL.md)，[設計と変更](../spsheet-create/SKILL.md)，[GAS](../spsheet-gas/SKILL.md)のうち，変更に関係する手順を確認する．本文は `.agents/skills/` に置き，`.claude/skills/` の同名スキルは説明と参照先を合わせる．
+- [共通手順](../spsheet/SKILL.md)は案件の開始・再開と手順の選択を扱う．[アクセス](../spsheet-access/SKILL.md)，[棚卸し](../spsheet-inventory/SKILL.md)，[構造](../spsheet-structure/SKILL.md)，[分析](../spsheet-analysis/SKILL.md)，[設計と変更](../spsheet-create/SKILL.md)，[GAS](../spsheet-gas/SKILL.md)のうち，変更に関係する手順を確認する．本文は `.agents/skills/` に置き，`.claude/skills/` の同名スキルは説明と参照先を合わせる．
 - GASでは[共有と候補出力](../../../docs/developer/gas.md)を確認する．同じ案件の構造との仮名の対応，共有した版の照合，原本が変わった場合の拒否，部分選択，非公開の候補と共有した版の分離を合成ソースで確かめる．
 - 利用者向けの手順は人が操作する順に書き，画面の表示名，完了の目印，失敗時の対処を実装と照合する．例には架空のデータを使う．スキルの説明文，リンク，コマンド例を確認し，保存・送信・適用・候補出力を取り違えないか点検する．
