@@ -1184,7 +1184,7 @@ class RelationsTest(unittest.TestCase):
                         now=NOW,
                     )
             self.assertEqual(code, 1)
-            self.assertIn("関連の詳査の一部", stderr.getvalue())
+            self.assertIn("一部の対象で関係を調べられませんでした", stderr.getvalue())
             saved = json.loads(output.read_text(encoding="utf-8"))
             self.assertEqual(saved["summary"]["relation_failed"], 1)
 
@@ -1212,7 +1212,7 @@ class RelationsTest(unittest.TestCase):
                         now=NOW,
                     )
             self.assertEqual(code, 1)
-            self.assertIn("関連の詳査の一部", stderr.getvalue())
+            self.assertIn("一部の対象で関係を調べられませんでした", stderr.getvalue())
             saved = json.loads(output.read_text(encoding="utf-8"))
             self.assertEqual(saved["relationChecks"][0]["status"], "not_processed")
             self.assertEqual(saved["summary"]["relation_not_processed"], 1)

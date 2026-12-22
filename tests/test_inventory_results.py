@@ -390,8 +390,8 @@ class InventoryResultsTest(unittest.TestCase):
         self.assertEqual([hop["depth"] for hop in result["hops"]], sorted(hop["depth"] for hop in result["hops"]))
         self.assertEqual(len(result["unresolved"]), 1)
         shown = inventory_results.format_trace(linked_data(), "sheet-a")
-        self.assertIn("上流（このIDを指す辺の元）:", shown)
-        self.assertIn("下流（このIDが指す辺の先）:", shown)
+        self.assertIn("上流（起点を参照する側）:", shown)
+        self.assertIn("下流（起点が参照する側）:", shown)
         self.assertEqual(shown.count("循環のため展開しません"), 1)
         self.assertNotIn("到達済みのため展開しません", shown)
         self.assertIn("起点の確認:", shown)
@@ -1195,7 +1195,7 @@ class InventoryResultsTest(unittest.TestCase):
             ]
         )
         shown = inventory_results.format_trace(data, "script-bound")
-        self.assertIn("静的な参照であり，入出力は確定しません", shown)
+        self.assertIn("データの向きは分かりません", shown)
         brief = inventory_results.build_ai_brief(data, "script-bound")
         by_relation = {edge["relation"]: edge for edge in brief["edges"]}
         self.assertEqual(by_relation["openById"]["dataFlow"], "unknown")
@@ -1237,8 +1237,8 @@ class InventoryResultsTest(unittest.TestCase):
         shown = inventory_results.format_trace(data, "script-cand")
         self.assertIn("--読み込み候補(readCandidate)-->", shown)
         self.assertIn("--書き込み候補(writeCandidate)-->", shown)
-        self.assertIn("対象からGASへ流れる読み込み候補であり，実績や転送は確定しません", shown)
-        self.assertIn("GASから対象へ流れる書き込み候補であり，実績や転送は確定しません", shown)
+        self.assertIn("GASが対象から読む候補です", shown)
+        self.assertIn("GASが対象へ書き込む候補です", shown)
 
         brief = inventory_results.build_ai_brief(data, "script-cand")
         by_relation = {edge["relation"]: edge for edge in brief["edges"]}

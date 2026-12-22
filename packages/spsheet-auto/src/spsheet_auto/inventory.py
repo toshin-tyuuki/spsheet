@@ -519,7 +519,7 @@ def _valid_max_targets(value):
     if value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        raise ValueError("詳査対象数の上限を確認できません．")
+        raise ValueError("関係を調べる件数の上限を確認できません．")
     return value
 
 
@@ -1006,7 +1006,7 @@ def collect_inventory(
             raw_edges = _fetch_links(recording, kind, ident, parent_id=parent_id, parent_kind=parent_kind, **options)
             fetch_returned = True
             if not isinstance(raw_edges, list):
-                raise ValueError("関連の応答を確認できません．")
+                raise ValueError("関係の調査結果を確認できません．")
         except (InventoryError, ValueError, OSError) as exc:
             # 通信エラーと，受信後の解析失敗を区別する．例外の本文は記録しない．
             received = bool(getattr(exc, "response_received", False) or recording.received or fetch_returned)
@@ -1121,15 +1121,12 @@ def collect_inventory(
     if detail_received or structure_ok:
         sentences = ["ID，名前，親，共有ドライブと更新時刻を記録します．"]
         if detail_parsed:
-            sentences.append(
-                "明示指定された対象の関連を解析するために内容を参照しましたが，セル値・数式・ソース本文は保存しません．"
-            )
+            sentences.append("指定した対象の内容を読んで関係を調べましたが，セル値・数式・ソースの本文は保存しません．")
             if relation_parse_failed:
                 sentences.append("受信後に解析できなかった対象があります．")
         elif detail_received:
             sentences.append(
-                "明示指定された対象の内容を受信しましたが，解析できなかったものがあります．"
-                "セル値・数式・ソース本文は保存しません．"
+                "指定した対象の内容を受信しましたが，解析できませんでした．セル値・数式・ソースの本文は保存しません．"
             )
         else:
             sentences.append("セル値とソースは取得しません．")
@@ -1452,30 +1449,32 @@ def add_arguments(parser):
         "--form-id",
         action="append",
         default=[],
-        help="関連を詳査するフォームIDを指定します（複数可）．--relationsを含みます．",
+        help="関係を調べるフォームIDを指定します（複数可）．--relationsを含みます．",
     )
     parser.add_argument(
         "--sheet-id",
         action="append",
         default=[],
-        help="関連を詳査するスプレッドシートIDを指定します（複数可）．--relationsを含みます．",
+        help="関係を調べるスプレッドシートIDを指定します（複数可）．--relationsを含みます．",
     )
     parser.add_argument(
         "--gas-id",
         action="append",
         default=[],
-        help="関連を詳査するGASのscriptIdを指定します（複数可）．--script-idとしても照合し，--relationsを含みます．",
+        help="関係を調べるGASのscriptIdを指定します（複数可）．--script-idとしても照合し，--relationsを含みます．",
     )
     parser.add_argument(
-        "--all-forms", action="store_true", help="列挙したフォームをすべて詳査します．--relationsを含みます．"
+        "--all-forms", action="store_true", help="一覧にあるフォームの関係をすべて調べます．--relationsを含みます．"
     )
     parser.add_argument(
-        "--all-sheets", action="store_true", help="列挙したスプレッドシートをすべて詳査します．--relationsを含みます．"
+        "--all-sheets",
+        action="store_true",
+        help="一覧にあるスプレッドシートの関係をすべて調べます．--relationsを含みます．",
     )
     parser.add_argument(
         "--all-gas",
         action="store_true",
-        help="既知scriptIdとDrive上の単独GASをすべて詳査します．--relationsを含みます．",
+        help="指定したscriptIdとDrive上の独立型GASの関係をすべて調べます．--relationsを含みます．",
     )
     parser.add_argument(
         "--structure-json",
@@ -1487,12 +1486,12 @@ def add_arguments(parser):
         "--max-targets",
         type=int,
         default=None,
-        help="関連の詳査対象数の上限を指定します（省略時は上限なし）．--relationsを含みます．",
+        help="関係を調べる件数の上限を指定します（省略時は上限なし）．--relationsを含みます．",
     )
     parser.add_argument(
         "--reuse",
         action="store_true",
-        help="最新の結果と比べ，更新されていないスプレッドシートとGASの関係を引き継ぎます．中断した詳査の再開にも使えます．",
+        help="最新の結果と比べ，更新されていないスプレッドシートとGASの関係を引き継ぎます．中断した調査の再開にも使えます．",
     )
     parser.add_argument(
         "--candidate-pages",
@@ -1652,7 +1651,7 @@ def _progress_printer(stream):
         if kind in labels:
             line = f"{labels[kind]}を列挙しています: {page}ページ，{count}件"
         else:
-            line = f"{'関連の詳査' if kind == 'relation' else 'scriptIdの照合'} {page}/{count}件目が終わりました．"
+            line = f"{'関係の調査' if kind == 'relation' else 'scriptIdの照合'} {page}/{count}件目が終わりました．"
         # printは改行を別に書くため，並列の表示が混ざる．
         stream.write(line + "\n")
 
@@ -1846,7 +1845,7 @@ def run(args, *, credentials_loader=None, transport_factory=None, now=None, inpu
     if relations_enabled:
         print(
             f"フォーム {summary.get('forms', 0)}件，関連 {summary.get('relations', 0)}件，"
-            f"詳査した対象 {summary.get('relation_fetched', 0)}件，引き継いだ対象 {summary.get('relation_reused', 0)}件"
+            f"関係を調べた対象 {summary.get('relation_fetched', 0)}件，引き継いだ対象 {summary.get('relation_reused', 0)}件"
             f"（失敗 {summary.get('relation_failed', 0)}件，"
             f"未処理 {summary.get('relation_not_processed', 0)}件）．"
         )
@@ -1867,12 +1866,12 @@ def run(args, *, credentials_loader=None, transport_factory=None, now=None, inpu
         summary.get("relation_failed") or summary.get("structure_failed") or summary.get("relation_not_processed")
     )
     if relation_partial:
-        print("警告：関連の詳査の一部を取得できませんでした．取得できた結果は保存しています．", file=sys.stderr)
+        print("警告：一部の対象で関係を調べられませんでした．取得できた結果は保存しています．", file=sys.stderr)
     candidates_partial = bool(summary.get("script_candidates_failed"))
     if candidates_partial:
         print("警告：スクリプト候補の取得が完了しませんでした．取得できた結果は保存しています．", file=sys.stderr)
     if summary.get("relation_interrupted"):
-        print("関連の詳査を中断しました．--reuseを付けて再実行すると，残りから続けられます．", file=sys.stderr)
+        print("関係の調査を中断しました．--reuse を付けて再実行すると，残りから続けられます．", file=sys.stderr)
         return 130
     return (
         1

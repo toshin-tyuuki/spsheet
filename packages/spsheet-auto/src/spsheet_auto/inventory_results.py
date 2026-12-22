@@ -202,22 +202,20 @@ def _candidate_summary_lines(data):
     return lines
 
 
-def _flow_note(relation, direction):
-    """辺の種類と辿った向きから，データ流に関する注記を返す．確定扱いはしない．"""
+def _flow_note(relation):
+    """関係の種類から，データ流に関する注記を返す．確定扱いはしない．"""
     if relation == "IMPORTRANGE":
-        if direction == "downstream":
-            return "参照先であり，データは逆向き（参照先から参照元へ）流れます"
-        return "参照元であり，データはこのIDから先方へ流れます"
+        return "データは参照先から参照元へ，矢印と逆向きに流れます"
     if relation == "boundTo":
-        return "結び付きであり，入出力ではありません"
+        return "GASと親ファイルの結び付きです．データの流れではありません"
     if relation == "responsesTo":
         return "回答の書き込み先です"
     if relation == "readCandidate":
-        return "実行されれば対象からGASへ流れる読み込み候補であり，実績や転送は確定しません"
+        return "GASが対象から読む候補です．実行されたかは分かりません"
     if relation == "writeCandidate":
-        return "実行されればGASから対象へ流れる書き込み候補であり，実績や転送は確定しません"
+        return "GASが対象へ書き込む候補です．実行されたかは分かりません"
     if relation in _STATIC_RELATIONS:
-        return "静的な参照であり，入出力は確定しません"
+        return "コードや数式にある参照です．データの向きは分かりません"
     return ""
 
 
@@ -389,8 +387,7 @@ def format_trace(data, target_id, *, max_depth=None):
         head = _node_text(result["known"].get(result["target"], (None, result["target"])), names)
     lines = [
         f"追跡「{target_id}」: {head}",
-        "注記　辺は参照・結び付きの方向です．IMPORTRANGEのデータは参照先から参照元へ流れ，"
-        "boundToは入出力ではありません．",
+        "注記　矢印は参照や結び付きの向きです．データの流れる向きは，各行の括弧内に示します．",
     ]
     root_set = set(result["roots"])
     root_checks, seen_checks = [], set()
@@ -410,13 +407,13 @@ def format_trace(data, target_id, *, max_depth=None):
         return "\n".join(lines)
 
     def hop_text(hop):
-        entry, direction = hop["edge"], hop["direction"]
+        entry = hop["edge"]
         relation = entry.get("relation") if isinstance(entry.get("relation"), str) else ""
         text = "  " * hop["depth"] + f"- {_relation_text(entry, names)}"
         repeat_note = ""
         if hop["repeated"]:
             repeat_note = "循環のため展開しません" if hop.get("cycle") else "到達済みのため展開しません"
-        flow_note = _flow_note(relation, direction)
+        flow_note = _flow_note(relation)
         plain = text + (f"（{flow_note}）" if flow_note else "")
         # 同じ関係の2件目以降は，到達済みでも別の行にせず1件目に数える．
         if not repeat_note or (plain in shown and not hop["cycle"]):
@@ -425,8 +422,8 @@ def format_trace(data, target_id, *, max_depth=None):
         return text + f"（{'，'.join(part for part in (flow_note, repeat_note) if part)}）"
 
     for direction, title in (
-        ("upstream", "上流（このIDを指す辺の元）:"),
-        ("downstream", "下流（このIDが指す辺の先）:"),
+        ("upstream", "上流（起点を参照する側）:"),
+        ("downstream", "下流（起点が参照する側）:"),
     ):
         selected = [hop for hop in result["hops"] if hop["direction"] == direction]
         lines.append(title)
