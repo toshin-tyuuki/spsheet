@@ -120,6 +120,16 @@ class OutputOptionTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("already exists", err)
 
+    def test_an_interrupted_save_leaves_the_name_free(self):
+        for step in ("write_synced", "publish_staged"):
+            with self.subTest(step), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "structure.json"
+                with mock.patch.object(s.projects, step, side_effect=OSError("disk full")):
+                    code, _, err = self.run_structure("-o", str(path))
+                self.assertEqual((code, list(Path(directory).iterdir())), (2, []))
+                self.assertIn("cannot save the output", err)
+                self.assertEqual(self.run_structure("-o", str(path))[0], 0)
+
     def test_unusable_output_folder_fails_before_any_api_call(self):
         with tempfile.TemporaryDirectory() as directory:
             blocker = Path(directory) / "output"

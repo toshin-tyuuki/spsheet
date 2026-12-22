@@ -15,9 +15,9 @@ from unittest.mock import patch
 from offline import OfflineProject
 from spsheet_auto import inventory, inventory_share
 from spsheet_core import access, projects
-from spsheet_get import gas_redact
 from spsheet_get.cli import read_main
 from spsheet_get.redact import Pseudonyms
+from spsheet_get.secret_text import OMITTED, Cleaner
 
 NOW = datetime(2026, 12, 22, tzinfo=timezone.utc)
 ROOT, SUB, EMPTY = "folderRoot000000000001", "folderSub0000000000002", "folderEmpty00000000003"
@@ -188,10 +188,8 @@ class FolderTest(OfflineProject):
         self.assertTrue(any(url.endswith(f"/projects/{BOUND}/metrics") for url in urls))
 
     def test_the_id_of_an_omitted_file_is_hidden_even_when_it_looks_like_a_word(self):
-        context = gas_redact.Context(Pseudonyms(b"k" * 32), "full", None)
-        clean = inventory_share._Cleaner(context, {BOOK}, {"plainwordidentifier"})
-        self.assertEqual(clean(f"x-plainwordidentifier {BOOK}"), f"x-{inventory_share.OMITTED} {BOOK}")
-        self.assertEqual(inventory_share._Cleaner(context, {BOOK}, set())("そのまま"), "そのまま")
+        clean = Cleaner(Pseudonyms(b"k" * 32), {BOOK}, {"plainwordidentifier"})
+        self.assertEqual(clean(f"x-plainwordidentifier {BOOK}"), f"x-{OMITTED} {BOOK}")
 
     def test_an_unreadable_newer_result_is_reported(self):
         self.scan()

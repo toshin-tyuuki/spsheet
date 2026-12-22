@@ -2255,6 +2255,13 @@ def plan_from_obj(obj):
             from .gas import GasPlan
 
             return GasPlan(**obj)
+        from spsheet_get.redact import HIDDEN_MARKS
+
+        written = json.dumps(obj.get("changes"), ensure_ascii=False)
+        check(
+            not any(mark in written for mark in HIDDEN_MARKS),
+            "伏せた値の目印（〈秘密〉，〈伏せ字〉など）は元の値に戻せません．その箇所を変更案から除き，人が直接編集してください．",
+        )
         return ChangePlan(**obj)
     except TypeError, RecursionError:
         raise ReviewError("提案ファイルの形式を確認してください．", reason="request_invalid") from None

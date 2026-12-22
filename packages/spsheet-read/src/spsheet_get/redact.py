@@ -170,6 +170,8 @@ class Pseudonyms:
 
 
 HIDDEN = "=〈数式を非開示〉"
+# What stands for a value that cannot be put back; a sheet proposal must not write these.
+HIDDEN_MARKS = ("〈秘密〉", "〈除いた対象のID〉", "〈伏せ字〉", HIDDEN)
 _PUNCTUATION = re.compile(r"[\s=():,;\\{}\[\].&^%]*")
 _PREFIX = {"table": "表", "column": "項目", "attribute": "属性", "function": "関数", "name": "識別子"}
 

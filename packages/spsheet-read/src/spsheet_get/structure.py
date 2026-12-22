@@ -11,6 +11,7 @@ import sys
 from collections import defaultdict, deque
 from datetime import datetime, timezone
 from pathlib import Path
+from secrets import token_bytes
 from uuid import uuid4
 
 from spsheet_core import (
@@ -544,8 +545,8 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
     return result, imports
 
 
-def mask_ids(result, label=None):
-    """Replace spreadsheet IDs. label(id) gives a stable label; by default they are numbered in this result."""
+def _book_ids(result):
+    """The spreadsheet IDs a result names."""
     # Collect IDs from string leaves only: serializing the whole document
     # just to find URL-shaped IDs would materialize a second copy of a
     # result that can exceed ten megabytes.
@@ -570,8 +571,14 @@ def mask_ids(result, label=None):
         for item in (result.get("failed_imports") or ())
         if isinstance(item, dict) and isinstance(item.get("spreadsheet_id"), str)
     )
+    return found
+
+
+def mask_ids(result, label=None):
+    """Replace spreadsheet IDs. label(id) gives a stable label; by default they are numbered in this result."""
     replacements = {
-        value: label(value) if label else redact.numbered_book_pseudonym(i) for i, value in enumerate(sorted(found), 1)
+        value: label(value) if label else redact.numbered_book_pseudonym(i)
+        for i, value in enumerate(sorted(_book_ids(result)), 1)
     }
     pattern = (
         re.compile("|".join(re.escape(value) for value in sorted(replacements, key=len, reverse=True)))
@@ -824,18 +831,17 @@ def main(argv=None, prog=None):
         sys.stdout.write(text)
         return
     try:
-        save(output_path, text)
+        projects.write_new(output_path, text.encode("utf-8"))
     except FileExistsError:
         parser.error(
             f"同名のファイルがあります．別のファイル名を指定してください．\noutput file already exists: {output_path}"
         )
+    except OSError as exc:
+        parser.error(
+            f"保存できませんでした．空き容量と書き込み権限を確認してください．\ncannot save the output ({type(exc).__name__}): {output_path}"
+        )
     print(f"保存しました　{output_path}", file=sys.stderr)
     warn_if_not_git_ignored(output_path)
-
-
-def save(path, text):
-    with path.open("x", encoding="utf-8", newline="\n") as handle:
-        handle.write(text)
 
 
 def extract(client, args, reviewed_cells=None, titles=None, *, reviewed_meta=None):
@@ -904,6 +910,12 @@ def extract(client, args, reviewed_cells=None, titles=None, *, reviewed_meta=Non
     document = compact.to_v2(mask_ids(result) if disclosure != "limited" and args.mask_ids else result)
     if disclosure == "limited":
         document = redact.limited(document, dialects, pseudonyms)
+    else:
+        from .secret_text import Cleaner
+
+        clean = Cleaner(pseudonyms or redact.Pseudonyms(token_bytes(32)), _book_ids(result))
+        # A person has approved the reviewed cells one by one.
+        document = {key: item if key == "reviewed_cells" else clean(item) for key, item in document.items()}
     if hasattr(args, "disclosure"):
         document["disclosure"] = disclosure
     return compact.dumps(document), len(result.get("failed_imports", []))
