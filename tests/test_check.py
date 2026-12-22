@@ -1,12 +1,14 @@
+import argparse
 import copy
 import io
 import json
+import re
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
-from spsheet_get import check, compact
+from spsheet_get import check, compact, redact, review_output, structure
 from test_review_output import real_structure_output
 
 
@@ -27,6 +29,170 @@ def compact_overview_with_extra(document):
     converted = compact.to_v2(copy.deepcopy(document))
     converted["spreadsheets"][0]["overview"][0]["note"] = "x"
     return converted
+
+
+def generated_documents():
+    """Both disclosure levels of one workbook that has every section, made by the real generators."""
+    area = {"sheetId": 1, "startRowIndex": 0, "endRowIndex": 2, "startColumnIndex": 0, "endColumnIndex": 2}
+    open_area = {"sheetId": 1, "startRowIndex": 1}
+    color = {"themeColor": "ACCENT1"}
+    rgb = {"red": 1, "green": 0.5}
+    fmt = {
+        "backgroundColor": rgb,
+        "backgroundColorStyle": {"rgbColor": rgb},
+        "borders": {"top": {"style": "SOLID", "width": 1, "color": rgb, "colorStyle": color}},
+        "horizontalAlignment": "LEFT",
+        "verticalAlignment": "TOP",
+        "wrapStrategy": "WRAP",
+        "textDirection": "LEFT_TO_RIGHT",
+        "textRotation": {"angle": 45},
+        "padding": {"top": 1, "left": 2},
+        "numberFormat": {"type": "NUMBER", "pattern": "0"},
+        "textFormat": {"fontFamily": "Arial", "fontSize": 10, "bold": True, "foregroundColorStyle": color},
+    }
+    values = [{"userEnteredValue": "=B1"}, {"relativeDate": "TODAY"}]
+    specs = {
+        "range": area,
+        "sortSpecs": [{"dimensionIndex": 0, "sortOrder": "ASCENDING"}],
+        "filterSpecs": [{"columnIndex": 0, "filterCriteria": {"condition": {"type": "NOT_BLANK"}}}],
+    }
+    properties = {
+        "sheetId": 1,
+        "title": "明細",
+        "sheetType": "GRID",
+        "hidden": True,
+        "rightToLeft": True,
+        "tabColorStyle": color,
+        "gridProperties": {
+            "rowCount": 3,
+            "columnCount": 3,
+            "frozenRowCount": 1,
+            "frozenColumnCount": 1,
+            "hideGridlines": True,
+        },
+    }
+    info = {
+        "properties": properties,
+        "merges": [area, open_area],
+        "protectedRanges": [
+            {
+                "protectedRangeId": 1,
+                "range": area,
+                "namedRangeId": "n1",
+                "warningOnly": True,
+                "requestingUserCanEdit": True,
+                "unprotectedRanges": [open_area],
+            }
+        ],
+        "basicFilter": specs,
+        "filterViews": [{"filterViewId": 2, "title": "表示", "namedRangeId": "n1", **specs}],
+        "tables": [
+            {
+                "tableId": "t1",
+                "name": "表",
+                "range": area,
+                "rowsProperties": {"headerColorStyle": color},
+                "columnProperties": [{"columnIndex": 0, "columnName": "列", "columnType": "TEXT"}],
+            }
+        ],
+        "rowGroups": [{"range": {"startIndex": 0, "endIndex": 1}, "depth": 1, "collapsed": True}],
+        "columnGroups": [{"range": {"startIndex": 0, "endIndex": 1}, "depth": 1}],
+        "charts": [
+            {
+                "chartId": 3,
+                "spec": {
+                    "title": "題",
+                    "subtitle": "副題",
+                    "basicChart": {
+                        "chartType": "COLUMN",
+                        "legendPosition": "BOTTOM_LEGEND",
+                        "domains": [{"axisTitle": "横", "domain": {"sourceRange": {"sources": [area]}}}],
+                        "series": [{"axisTitle": "縦", "series": {"sourceRange": {"sources": [open_area]}}}],
+                    },
+                },
+                "position": {"overlayPosition": {"anchorCell": {"sheetId": 1}}},
+            }
+        ],
+        "bandedRanges": [
+            {"bandedRangeId": 4, "range": area, "rowProperties": {"headerColor": rgb, "headerColorStyle": color}}
+        ],
+        "conditionalFormats": [
+            {
+                "ranges": [area, open_area],
+                "booleanRule": {"condition": {"type": "CUSTOM_FORMULA", "values": values}, "format": fmt},
+            },
+            {
+                "ranges": [area],
+                "gradientRule": {
+                    "minpoint": {"type": "MIN", "color": rgb, "colorStyle": color},
+                    "maxpoint": {"type": "NUMBER", "value": "='明細'!A1", "colorStyle": color},
+                },
+            },
+        ],
+    }
+    cell = {
+        "userEnteredValue": {"formulaValue": '=IMPORTRANGE(A1,"x")+INDIRECT(B1)+unknown_name'},
+        "effectiveValue": {"errorValue": {"type": "REF"}},
+        "userEnteredFormat": fmt,
+        "dataValidation": {
+            "condition": {"type": "ONE_OF_LIST", "values": [{"userEnteredValue": "=A1"}]},
+            "strict": True,
+            "showCustomUi": True,
+            "inputMessage": "説明",
+        },
+        "pivotTable": {"source": area},
+    }
+    dimension = {"pixelSize": 100, "hiddenByUser": True, "hiddenByFilter": True}
+    meta = {
+        "spreadsheetId": "abcdefghijklmnopqrstuvwxyz",
+        "properties": {
+            "title": "台帳",
+            "locale": "ja_JP",
+            "timeZone": "Asia/Tokyo",
+            "autoRecalc": "ON_CHANGE",
+            "defaultFormat": fmt,
+            "spreadsheetTheme": {"primaryFontFamily": "Arial", "themeColors": [{"colorType": "TEXT", "color": color}]},
+        },
+        "namedRanges": [{"namedRangeId": "n1", "name": "範囲名", "range": area}],
+        "sheets": [info],
+    }
+    grid = {
+        "spreadsheetId": meta["spreadsheetId"],
+        "sheets": [
+            {
+                "properties": {"sheetId": 1, "title": "明細", "sheetType": "GRID"},
+                "data": [{"rowData": [{"values": [cell]}], "rowMetadata": [dimension], "columnMetadata": [dimension]}],
+            }
+        ],
+    }
+
+    class HTTP:
+        def fetch_sheet_metadata(self, spreadsheet_id, params):
+            return copy.deepcopy(meta if params["fields"] == structure.META_FIELDS else grid)
+
+    client = type("Client", (), {"http_client": HTTP()})()
+    args = argparse.Namespace(chunk_rows=None, include_setting_values=False, header=[])
+    book, imports = structure.inspect_one(client, meta["spreadsheetId"], args)
+    book.pop("_decimal_comma", None)
+    full = compact.to_v2({"spreadsheets": [book], "unfollowed_import_ids": sorted(imports)})
+    # What only scoped or non-grid reads add, and what a range A1 cannot express looks like.
+    sheet = full["spreadsheets"][0]["sheets"][0]
+    sheet |= {"format_ranges": ["A1:B2"], "type": "OBJECT"}
+    sheet["errors"][0] |= {"ranges_omitted": 1, "by_column": {"A": 2}}
+    return {"full": full, "limited": redact.limited(full)}
+
+
+def _fields_tree(text):
+    """A Sheets fields selector as [(name, children)]."""
+    stack = [[]]
+    for name, mark in re.findall(r"(\w*)([(),]|$)", text):
+        if name:
+            stack[-1].append((name, []))
+        if mark == "(":
+            stack.append(stack[-1][-1][1])
+        elif mark == ")":
+            stack.pop()
+    return stack[0]
 
 
 class CheckTest(unittest.TestCase):
@@ -104,6 +270,69 @@ class CheckTest(unittest.TestCase):
                 self.assertEqual((code, err), (1, ""))
                 self.assertIn("知らない項目", out)
                 self.assertNotIn("山田", out)
+
+    def test_unknown_or_mistyped_content_at_any_depth_is_not_default(self):
+        extra = {"unexpected": "山田"}
+        cases = {
+            "data_validations": [extra],
+            "conditional_formats": [extra],
+            "cell_formats": [extra],
+            "protected_ranges": [extra],
+            "filter_views": [extra],
+            "tables": [{"column_properties": [extra]}],
+            "charts": [{"sources": [extra]}],
+            "banded_ranges": [{"row_properties": {"headerColorStyle": {"rgbColor": extra}}}],
+            "row_groups": [extra],
+            "column_metadata": {"pixel_sizes": [extra]},
+            "basic_filter": {"filter_specs": [extra]},
+            "setting_dependencies": [{"location": extra}],
+            "merges": [extra],
+            "dynamic_references": [extra],
+            "extra_properties": extra,
+        }
+        not_objects = ("data_validations", "conditional_formats", "cell_formats", "protected_ranges", "charts")
+        documents = {name: {name: value} for name, value in cases.items()}
+        documents |= {f"{name} item is text": {name: ["山田"]} for name in not_objects}
+        documents["rule format"] = {"cell_formats": [{"format": {"textFormat": {"link": {"uri": "山田"}}}}]}
+        documents["condition value"] = {"data_validations": [{"values": [extra]}]}
+        documents["formula is not text"] = {"formulas": [{"formula": ["山田"]}]}
+        for name, sections in documents.items():
+            with self.subTest(name=name):
+                document = copy.deepcopy(self.document)
+                document["spreadsheets"][0]["sheets"][0].update(sections)
+                code, out, err = run_check(document)
+                self.assertEqual((code, err), (1, ""))
+                self.assertIn("知らない項目", out)
+                self.assertNotIn("山田", out)
+        document = copy.deepcopy(self.document)
+        document["spreadsheets"][0]["theme"] = {"themeColors": [extra]}
+        self.assertEqual(run_check(document)[0], 1)
+
+    def test_everything_the_generators_emit_is_in_the_shape_table(self):
+        """A key added by structure.py, compact.py or redact.py must be added to the table, and the reverse."""
+        documents = generated_documents()
+        for level, document in documents.items():
+            with self.subTest(level=level):
+                self.assertEqual(review_output.collect(document).unknown, [])
+                self.assertEqual(check.reasons_not_default(document), [])
+        seen = set()
+        for document in documents.values():
+            for sheet in document["spreadsheets"][0]["sheets"]:
+                seen.update(sheet)
+        self.assertEqual(set(review_output.SHEET) - seen, set())
+
+    def test_every_requested_format_field_is_in_the_shape_table(self):
+        def names(spec):
+            return {key: names(value) for key, value in spec.items()} if isinstance(spec, dict) else {}
+
+        def covered(tree, spec, path):
+            for key, children in tree:
+                self.assertIn(key, spec, path)
+                covered(children, spec[key], f"{path}.{key}")
+
+        fields = _fields_tree(structure._FORMAT_FIELDS_PART)
+        self.assertEqual(fields[0][0], "userEnteredFormat")
+        covered(fields[0][1], names(review_output.CELL_FORMAT), "format")
 
     def test_output_never_contains_content_or_unknown_key_names(self):
         document = copy.deepcopy(self.document)

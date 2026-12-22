@@ -456,6 +456,14 @@ class FormulaBindingTest(unittest.TestCase):
                 formula.normalize_formula(text, 1, 1)
                 self.assertLess(time.perf_counter() - start, 3.0, text[:6])
 
+    def test_spaces_after_a_sheet_prefix_still_qualify_the_reference(self):
+        meta = {"sheets": [{"properties": {"sheetId": i, "title": f"Sheet{i}"}} for i in (1, 2)]}
+        catalog = formula.workbook_catalog(meta)
+        for text in ("=Sheet2!A1", "=Sheet2! A1", "=SUM('Sheet2'!  B:C)", "=SUM(Sheet2!\n2:3)"):
+            with self.subTest(text=text):
+                bound = formula.bind(text, sheet_id=1, catalog=catalog)
+                self.assertEqual({ref.identity for ref in bound.references if ref.kind != "sheet"}, {("sheet", 2)})
+
     def test_overlong_row_is_a_parse_failure(self):
         self.assertEqual(parse_cell("A10000000"), (10000000, 1))
         self.assertIsNone(parse_cell("A" + "9" * 5000))

@@ -264,6 +264,14 @@ class SpreadsheetLinksTest(unittest.TestCase):
         self.assertNotIn("reference", {row["relation"] for row in rows})
         self.assertNotIn(SECRET, json.dumps(rows))
 
+    def test_color_scale_formulas_link_to_the_other_tab(self):
+        response = multi_sheet_response([])
+        response["sheets"][0]["conditionalFormats"] = [
+            {"gradientRule": {"maxpoint": {"type": "NUMBER", "value": f"='{SECRET_TAB}'!A1"}}}
+        ]
+        rows = inventory_fetch.fetch_links(FilteringTransport(response), "spreadsheet", "sheet-self")
+        self.assertEqual([row["location"].get("targetSheetId") for row in rows], [9])
+
     def test_spreadsheet_fields_hierarchy(self):
         # 括弧の数ではなく階層そのものを固定する：
         # sheets直下の条件書式・フィルター類と data内のセル値欄の位置を取り違えない．
@@ -306,7 +314,14 @@ class SpreadsheetLinksTest(unittest.TestCase):
                         ),
                     ),
                 ),
-                _field("conditionalFormats", _field("booleanRule", condition)),
+                _field(
+                    "conditionalFormats",
+                    _field("booleanRule", condition),
+                    _field(
+                        "gradientRule",
+                        *(_field(point, _field("value")) for point in ("minpoint", "midpoint", "maxpoint")),
+                    ),
+                ),
                 _field("basicFilter", _field("filterSpecs", _field("filterCriteria", condition))),
                 _field(
                     "filterViews", _field("filterViewId"), _field("filterSpecs", _field("filterCriteria", condition))

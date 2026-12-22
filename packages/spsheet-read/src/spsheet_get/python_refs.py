@@ -105,6 +105,46 @@ def _inorder(node):
         stack.extend(reversed(list(ast.iter_child_nodes(current))))
 
 
+def _dependents(deps_of, indexes):
+    out = {}
+    for index in indexes:
+        for dep in deps_of[index]:
+            out.setdefault(dep, []).append(index)
+    return out
+
+
+def _fixpoint(deps_of, indexes, step):
+    """Run ``step(index)`` over the assignments until nothing changes.
+
+    ``step`` returns the name whose visible state it changed, or None. An
+    assignment runs again only when a name in its right-hand side changed. A
+    change from assignment i schedules later assignments in the same pass and
+    earlier ones in the next pass, matching repeated full passes in file order.
+    """
+    dependents = _dependents(deps_of, indexes)
+    versions = {}
+    seen = {}
+    pending = [(1, index) for index in indexes]
+    heapq.heapify(pending)
+    scheduled = set(pending)
+    while pending:
+        pass_no, index = heapq.heappop(pending)
+        scheduled.discard((pass_no, index))
+        current = tuple(versions.get(dep, 0) for dep in deps_of[index])
+        if seen.get(index) == current:
+            continue
+        seen[index] = current
+        name = step(index)
+        if name is None:
+            continue
+        versions[name] = versions.get(name, 0) + 1
+        for dependent in dependents.get(name, ()):
+            when = (pass_no, dependent) if dependent > index else (pass_no + 1, dependent)
+            if when not in scheduled:
+                scheduled.add(when)
+                heapq.heappush(pending, when)
+
+
 class _Analyzer:
     def __init__(self, tree):
         self.tree = tree
@@ -259,40 +299,20 @@ class _Analyzer:
                 names.add(node.func.value.id)
         return names
 
-    def _assign_constant(self, target, value_node):
+    def _constant_pairs(self, target, value_node, out):
+        """Append (name, value node) for every name *target* binds; None where no literal can be taken."""
         if isinstance(target, ast.Name):
-            if _SENSITIVE.search(target.id):
-                self._poison(target.id)
-                self._dict_dead.add(target.id)
-                self.dicts.pop(target.id, None)
-                return
-            if target.id not in self.poisoned:
-                text = self.literal(value_node)
-                if text is None:
-                    self._poison(target.id)
-                else:
-                    self.values.setdefault(target.id, set()).add(text)
-            table = self.literal_dict(value_node)
-            if table is None or target.id in self._dict_dead or target.id in self._dict_conflicts:
-                self.dicts.pop(target.id, None)
-                if table is None:
-                    self._dict_conflicts.add(target.id)
-            elif target.id in self.dicts and self.dicts[target.id] != table:
-                self.dicts.pop(target.id, None)
-                self._dict_conflicts.add(target.id)
-            else:
-                self.dicts[target.id] = table
-        elif isinstance(target, (ast.Tuple, ast.List)) and all(isinstance(item, ast.Name) for item in target.elts):
-            if isinstance(value_node, (ast.Tuple, ast.List)) and len(value_node.elts) == len(target.elts):
-                for name_node, item in zip(target.elts, value_node.elts):
-                    self._assign_constant(name_node, item)
-            else:
-                for name_node in target.elts:
-                    self._assign_constant(name_node, ast.Constant(value=None))
-        elif isinstance(target, ast.Starred):
-            self._assign_constant(target.value, ast.Constant(value=None))
-        elif isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name):
-            self.dicts.pop(target.value.id, None)
+            out.append((target.id, value_node))
+        elif (
+            isinstance(target, (ast.Tuple, ast.List))
+            and isinstance(value_node, (ast.Tuple, ast.List))
+            and len(value_node.elts) == len(target.elts)
+            and not any(isinstance(item, ast.Starred) for item in (*target.elts, *value_node.elts))
+        ):
+            for item, value in zip(target.elts, value_node.elts):
+                self._constant_pairs(item, value, out)
+        else:
+            out.extend((name, None) for name in self._target_names(target))
 
     @staticmethod
     def _target_names(target):
@@ -350,20 +370,74 @@ class _Analyzer:
 
     def _collect_constants(self):
         self.shadowed = self._shadowed_names()
-        for name in self.shadowed:
-            self._poison(name)
+        self._dict_dead |= self.shadowed
+        assignments = []  # (name, value node)
+        dead = set(self.shadowed)
         for node in self._nodes:
             if isinstance(node, ast.Assign):
                 for target in node.targets:
-                    self._assign_constant(target, node.value)
+                    self._constant_pairs(target, node.value, assignments)
             elif isinstance(node, ast.AnnAssign) and node.value is not None:
-                self._assign_constant(node.target, node.value)
+                self._constant_pairs(node.target, node.value, assignments)
             elif isinstance(node, ast.NamedExpr) and not self._scope_unknown(node):
-                self._assign_constant(node.target, node.value)
+                self._constant_pairs(node.target, node.value, assignments)
             elif isinstance(node, ast.Delete):
-                for target in node.targets:
-                    if isinstance(target, ast.Name):
-                        self._poison(target.id)
+                dead.update(t.id for t in node.targets if isinstance(t, ast.Name))
+        dead.update(name for name, _value in assignments if _SENSITIVE.search(name))
+        self._dict_dead |= dead
+        for name in dead:
+            self._poison(name)
+        deps_of = [self._names_in(value) for _name, value in assignments]
+        conflicts = set()  # dict names assigned two different tables
+
+        def grow(index):
+            name, value = assignments[index]
+            changed = False
+            text = None if name in self.poisoned else self.literal(value)
+            if text is not None:
+                seen = self.values.setdefault(name, set())
+                # Two values already mean "unresolved", so more would change nothing.
+                if text not in seen and len(seen) < 2:
+                    seen.add(text)
+                    changed = True
+            table = self.literal_dict(value)
+            if table is not None and name not in self._dict_dead and name not in conflicts:
+                known = self.dicts.setdefault(name, table)
+                if known is table:
+                    changed = True
+                elif known != table:
+                    del self.dicts[name]
+                    conflicts.add(name)
+                    changed = True
+            return name if changed else None
+
+        _fixpoint(deps_of, range(len(assignments)), grow)
+
+        # Any assignment that is not (or no longer) a literal unsettles its name,
+        # and then every name built from it. State only shrinks from here.
+        dependents = _dependents(deps_of, range(len(assignments)))
+        pending = deque(range(len(assignments)))
+        while pending:
+            name, value = assignments[pending.popleft()]
+            changed = False
+            if name not in self.poisoned and self.literal(value) is None:
+                self.poisoned.add(name)
+                self.values.pop(name, None)
+                changed = True
+            if name in self.dicts and self.literal_dict(value) is None:
+                del self.dicts[name]
+                changed = True
+            if changed:
+                pending.extend(dependents.get(name, ()))
+
+    @staticmethod
+    def _names_in(node):
+        """Names an expression reads: what its evaluation can depend on."""
+        if node is None:
+            return ()
+        if isinstance(node, ast.Name):
+            return (node.id,)
+        return tuple({child.id for child in _inorder(node) if isinstance(child, ast.Name)})
 
     # --- receiver chains --------------------------------------------------------
     def _method_of(self, node):
@@ -514,60 +588,25 @@ class _Analyzer:
                 poisoned.update(t.id for t in node.targets if isinstance(t, ast.Name))
         # Fixpoint: a chain may go through a name bound later in the file.
         # Any other assignment to a name poisons its earlier chain binding,
-        # so a reassignment never leaves a stale binding behind. Assignments
-        # are re-evaluated in passes in file order, but only when a name in
-        # the right-hand side gained a binding since the last evaluation:
-        # chain() reads bindings only through those names, so an unchanged
-        # right-hand side would give the same result as before. A gain from
-        # assignment i schedules later assignments in the same pass and
-        # earlier ones in the next pass, matching repeated full passes and
-        # the intermediate bindings they observe.
+        # so a reassignment never leaves a stale binding behind. chain() reads
+        # bindings only through the names in the right-hand side.
         eligible = [not _SENSITIVE.search(name) and name not in self.shadowed for name, _value in assignments]
-        deps_of = []
-        dependents = {}
-        for index, ((_name, value), ok) in enumerate(zip(assignments, eligible)):
-            if isinstance(value, ast.Name):
-                deps = (value.id,)
-            else:
-                deps = tuple({child.id for child in _inorder(value) if isinstance(child, ast.Name)})
-            deps_of.append(deps)
-            if ok:
-                for dep in deps:
-                    dependents.setdefault(dep, []).append(index)
+        deps_of = [self._names_in(value) for _name, value in assignments]
+        indexes = [index for index, ok in enumerate(eligible) if ok]
+        dependents = _dependents(deps_of, indexes)
         inherited_of = [self._inherited_names(value) for _name, value in assignments]
         known = {}
         self.bindings = known
-        versions = {}
-        seen = [None] * len(assignments)
 
-        def snapshot(index):
-            return tuple(versions.get(dep, 0) for dep in deps_of[index])
-
-        pending = [(1, index) for index, ok in enumerate(eligible) if ok]
-        heapq.heapify(pending)
-        scheduled = set(pending)
-        while pending:
-            pass_no, index = heapq.heappop(pending)
-            scheduled.discard((pass_no, index))
-            current = snapshot(index)
-            if seen[index] == current:
-                continue
-            seen[index] = current
+        def step(index):
             name, value = assignments[index]
-            book, tab, kind, created = self.chain(value)
-            if kind is None:
-                continue
-            entry = (book, tab, kind, created)
-            bound = known.setdefault(name, set())
-            if entry in bound:
-                continue
-            bound.add(entry)
-            versions[name] = versions.get(name, 0) + 1
-            for dependent in dependents.get(name, ()):
-                when = (pass_no, dependent) if dependent > index else (pass_no + 1, dependent)
-                if when not in scheduled:
-                    scheduled.add(when)
-                    heapq.heappush(pending, when)
+            entry = self.chain(value)
+            if entry[2] is None or entry in known.get(name, ()):
+                return None
+            known.setdefault(name, set()).add(entry)
+            return name
+
+        _fixpoint(deps_of, indexes, step)
         # Poisoning propagates: an alias of a poisoned name loses its chain
         # once the poisoned binding is filtered out. Bindings only shrink
         # here, so a chain that loses its kind stays lost; re-check only

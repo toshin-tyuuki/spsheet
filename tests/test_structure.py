@@ -757,6 +757,13 @@ class StructureTest(unittest.TestCase):
         }
         self.assertEqual(list(s.setting_formulas(rules)), ["=Sheet2!A1"])
 
+    def test_color_scale_point_formulas_are_settings_formulas(self):
+        points = {name: {"type": "NUMBER", "value": f"={name}!A1"} for name in compact.GRADIENT_POINTS}
+        raw = {"gradientRule": points, "other": {"value": "=Sheet9!A1"}}
+        expected = [f"={name}!A1" for name in compact.GRADIENT_POINTS]
+        self.assertEqual(list(s.setting_formulas(raw)), expected)
+        self.assertEqual(list(s.setting_formulas([compact._conditional_format(raw, {})])), expected)
+
 
 class AdaptiveGridReadTest(unittest.TestCase):
     def test_default_success_reads_each_sheet_in_one_grid_call_without_missing_cells(self):

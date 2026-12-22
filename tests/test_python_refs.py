@@ -765,6 +765,32 @@ ws.update('A2', [['x']])
         refs = by_method(analyze(source), "get_all_values")
         self.assertEqual([(r["book"], r["tab"]) for r in refs], [("syntheticbook1234567890", "Roster")])
 
+    def test_constants_resolve_through_names_defined_later(self):
+        book = "syntheticbook1234567890"
+        lines = ["def read():", "    gc.open_by_key(ALIAS).worksheet(TAB).get_all_values()"]
+        lines += ["ALIAS = c400", "TAB = TABS['main']"]
+        lines += [f"c{i} = c{i - 1}" for i in range(400, 0, -1)]
+        lines += [f"c0 = '{book}'", "TABS = {'main': NAME}", "NAME = 'Roster'"]
+        refs = by_method(analyze("\n".join(lines)), "get_all_values")
+        self.assertEqual([(r["book"], r["tab"], r["resolved"]) for r in refs], [(book, "Roster", True)])
+
+    def test_constants_without_one_value_stay_unresolved_through_aliases(self):
+        book = "syntheticbook1234567890"
+        cases = {
+            "two values later": f"ALIAS = BASE\nBASE = '{book}'\nBASE = 'syntheticbook1234567891'\n",
+            "replaced by a call": f"ALIAS = BASE\nBASE = '{book}'\nBASE = load()\n",
+            "unpacked over": f"ALIAS = '{book}'\nALIAS, *rest = load()\n",
+            "credential": f"ALIAS = TOKEN\nTOKEN = '{book}'\n",
+            "parameter": f"ALIAS = BASE\nBASE = '{book}'\ndef f(BASE): pass\n",
+            "deleted": f"ALIAS = BASE\nBASE = '{book}'\ndel BASE\n",
+            "cycle": "ALIAS = BASE\nBASE = ALIAS\n",
+            "grows": "ALIAS = BASE\nBASE = 'syntheticbook'\nBASE = BASE + '1234567890'\n",
+        }
+        for name, source in cases.items():
+            with self.subTest(name=name):
+                refs = by_method(analyze(source + "gc.open_by_key(ALIAS)\n"), "open_by_key")
+                self.assertEqual([(r["book"], r["resolved"]) for r in refs], [(None, False)])
+
     def test_deep_attribute_chain_does_not_recurse(self):
         source = "x" + ".a" * 3000 + ".get('A1')"
         self.assertIsInstance(analyze(source), list)

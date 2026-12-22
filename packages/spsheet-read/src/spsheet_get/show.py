@@ -262,9 +262,8 @@ def render_sheet(sheet: dict, page: dict | None = None, searched: bool = False) 
         ]
         if page.get("next_cursor"):
             lines.append(f"次のページ: --cursor {page['next_cursor']}")
-    known = review_output.KNOWN_SHEET
     for key, value in sheet.items():
-        if key not in known:
+        if key not in review_output.SHEET:
             lines += ["", f"## その他: {key}", compact.flat(value)]
     return "\n".join(lines)
 

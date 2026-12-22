@@ -277,6 +277,15 @@ class CollectTest(unittest.TestCase):
         )
         self.assertIn("知らない項目", ro.render(report))
 
+    def test_color_scale_formulas_are_listed_as_entered_values(self):
+        document = real_structure_output()
+        document["spreadsheets"][0]["sheets"][0]["conditional_formats"] = [
+            {"gradient": {"minpoint": {"type": "NUMBER", "value": '=IF(A1="点の山田",1,0)'}}}
+        ]
+        report = ro.collect(document)
+        self.assertIn("点の山田", report.entries["format"])
+        self.assertEqual(report.unknown, [])
+
     def test_unlisted_rule_text_lands_in_other(self):
         document = real_structure_output()
         document["spreadsheets"][0]["sheets"][0]["data_validations"].append(

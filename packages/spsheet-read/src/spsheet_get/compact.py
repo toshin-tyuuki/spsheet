@@ -131,6 +131,15 @@ def grid_range_a1(grid_range, titles: dict) -> str | None:
     return f"{name}!{text}"
 
 
+GRADIENT_POINTS = ("minpoint", "midpoint", "maxpoint")
+
+
+def holds_input(parent, key) -> bool:
+    """Whether *key* under *parent* in a setting holds what a person typed, which may be a formula:
+    a condition value, or the value of a color scale point (the API's InterpolationPoint)."""
+    return key == "userEnteredValue" or (key == "value" and parent in GRADIENT_POINTS)
+
+
 def _value(item):
     if isinstance(item, dict) and set(item) == {"userEnteredValue"} and isinstance(item["userEnteredValue"], str):
         return item["userEnteredValue"]

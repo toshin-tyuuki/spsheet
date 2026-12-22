@@ -130,16 +130,16 @@ def mask_settings(value, unmask: bool):
     return value
 
 
-def setting_formulas(value):
+def setting_formulas(value, key=None, parent=None):
+    """Formulas written in a validation, conditional format or filter (see compact.holds_input)."""
     if isinstance(value, dict):
-        for key, item in value.items():
-            if key == "userEnteredValue" and isinstance(item, str) and item.startswith("="):
-                yield item
-            else:
-                yield from setting_formulas(item)
+        for child_key, item in value.items():
+            yield from setting_formulas(item, child_key, key)
     elif isinstance(value, list):
         for item in value:
-            yield from setting_formulas(item)
+            yield from setting_formulas(item, key, parent)
+    elif isinstance(value, str) and value.startswith("=") and compact.holds_input(parent, key):
+        yield value
 
 
 def fetch(client, spreadsheet_id: str, fields: str, a1_range: str | None = None):

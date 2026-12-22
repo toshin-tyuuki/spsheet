@@ -33,7 +33,8 @@ _SPREADSHEET_FIELDS = (
     "sheets(properties(sheetId,title,sheetType),tables(name),"
     "data(startRow,startColumn,rowData(values(userEnteredValue(formulaValue),"
     "dataValidation(condition(type,values(userEnteredValue,relativeDate)))))),"
-    "conditionalFormats(booleanRule(condition(type,values(userEnteredValue,relativeDate)))),"
+    "conditionalFormats(booleanRule(condition(type,values(userEnteredValue,relativeDate))),"
+    "gradientRule(minpoint(value),midpoint(value),maxpoint(value))),"
     "basicFilter(filterSpecs(filterCriteria(condition(type,values(userEnteredValue,relativeDate))))),"
     "filterViews(filterViewId,filterSpecs(filterCriteria(condition(type,values(userEnteredValue,relativeDate))))))"
 )

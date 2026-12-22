@@ -46,121 +46,296 @@ CATEGORIES = (
     ("id", "スプレッドシートID"),
     ("other", "未分類の文字列（入力規則・書式の中）"),
 )
-KNOWN_TOP = {
-    "format_version",
-    "extracted_at_utc",
-    "spreadsheets",
-    "unfollowed_import_ids",
-    "failed_imports",
-    "reviewed_cells",
-    "reviewed_cells_meta",
-}
-KNOWN_SPREADSHEET = {
-    "spreadsheet_id",
-    "title",
-    "overview",
-    "named_ranges",
-    "sheets",
-    "headers",
-    "locale",
-    "time_zone",
-    "auto_recalc",
-    "default_format",
-    "theme",
-}
-KNOWN_SHEET = {
-    "charts",
-    "banded_ranges",
-    "name",
-    "sheet_id",
-    "type",
-    "hidden",
-    "rows",
-    "cols",
-    "frozen_rows",
-    "frozen_cols",
-    "extra_properties",
-    "right_to_left",
-    "tab_color",
-    "hide_gridlines",
-    "pivot_tables",
-    "cell_formats",
-    "conditional_formats",
-    "data_validations",
-    "dependencies",
-    "dynamic_references",
-    "formulas",
-    "formula_analysis_issues",
-    "errors",
-    "setting_dependencies",
-    "grid_extraction",
-    "format_ranges",
-    "merges",
-    "protected_ranges",
-    "basic_filter",
-    "filter_views",
-    "tables",
-    "row_groups",
-    "column_groups",
-    "row_metadata",
-    "column_metadata",
-}
-RULE_NON_TEXT = {"ranges", "type", "strict", "dropdown"}
-# Keys an item of each list may have. Validations and conditional formats are free-form, but their text is always listed.
-KNOWN_ITEM_KEYS = {
-    "charts": {
-        "chart_id",
-        "title",
-        "subtitle",
-        "kind",
-        "legend_position",
-        "domain_axis_titles",
-        "series_axis_titles",
-        "sources",
-        "anchor",
-    },
-    "banded_ranges": {"banded_range_id", "range", "row_properties", "column_properties"},
-    "formulas": {"formula", "count", "ranges"},
-    "errors": {"type", "count", "ranges", "ranges_omitted", "by_column"},
-    "dependencies": {"reference", "ranges"},
-    "formula_analysis_issues": {"cell", "unparsed", "warnings", "resolution", "classification"},
-    "setting_dependencies": {"location", "dependencies"},
-}
-KNOWN_BANDING_KEYS = {
-    part + suffix
-    for part in ("headerColor", "firstBandColor", "secondBandColor", "footerColor")
-    for suffix in ("", "Style")
-}
-KNOWN_NAMED_RANGE_KEYS = {"namedRangeId", "name", "range"}
-# Sections of a sheet that must be lists (the first group is checked item by item through KNOWN_ITEM_KEYS).
-LIST_SECTIONS = (
-    "cell_formats",
-    "data_validations",
-    "conditional_formats",
-    "dynamic_references",
-    "merges",
-    "protected_ranges",
-    "filter_views",
-    "tables",
-    "row_groups",
-    "column_groups",
-)
-KNOWN_OVERVIEW_KEYS = {
-    "sheet",
-    "sheet_id",
-    "rows",
-    "cols",
-    "formula_groups",
-    "formula_cells",
-    "error_cells",
-    "refers_to",
-    "imports",
-    "dynamic_cells",
-    "unparsed_cells",
-    "unresolved_cells",
-    "ambiguous_cells",
-}
 ENUM_LIKE = re.compile(r"^[A-Z][A-Z0-9_]*$")
+
+# --- The shape of a structure output ---------------------------------------
+# Everything compact.py / structure.py / redact.py can emit from a default
+# read, in either disclosure level. Anything else is reported as unknown.
+# A spec is: a type (``float`` also takes int), None, a compiled pattern (a
+# string that matches it), a tuple of alternatives, ``[spec]`` (a list), a dict
+# (an object whose keys are all optional; a pattern as a key allows any
+# matching key), or a function yielding what is wrong.
+
+
+def _pivot(value):
+    try:
+        if pivot.record(value) != value:
+            yield "ピボットテーブルの未知の項目"
+    except ValueError:
+        yield "ピボットテーブルの不正な設定"
+
+
+_TEXTS = [str]
+_A1_COLUMN = re.compile(r"[A-Z]{1,3}")
+_RESOLUTION = re.compile("Resolved|Ambiguous|Unresolved|Dynamic")
+_COLOR = dict.fromkeys(("red", "green", "blue", "alpha"), float)
+_COLOR_STYLE = {"rgbColor": _COLOR, "themeColor": ENUM_LIKE}
+_BORDER = {"style": ENUM_LIKE, "width": int, "color": _COLOR, "colorStyle": _COLOR_STYLE}
+CELL_FORMAT = {
+    "backgroundColor": _COLOR,
+    "backgroundColorStyle": _COLOR_STYLE,
+    "borders": dict.fromkeys(("top", "bottom", "left", "right"), _BORDER),
+    "horizontalAlignment": ENUM_LIKE,
+    "verticalAlignment": ENUM_LIKE,
+    "wrapStrategy": ENUM_LIKE,
+    "textDirection": ENUM_LIKE,
+    "textRotation": {"angle": int, "vertical": bool},
+    "padding": dict.fromkeys(("top", "bottom", "left", "right"), int),
+    "numberFormat": {"type": ENUM_LIKE, "pattern": str},
+    "textFormat": {
+        "fontFamily": str,
+        "fontSize": int,
+        "bold": bool,
+        "italic": bool,
+        "underline": bool,
+        "strikethrough": bool,
+        "foregroundColor": _COLOR,
+        "foregroundColorStyle": _COLOR_STYLE,
+    },
+}
+_GRID_RANGE = dict.fromkeys(("sheetId", "startRowIndex", "endRowIndex", "startColumnIndex", "endColumnIndex"), int)
+_RANGE = (str, _GRID_RANGE)  # A1 text, or the API's GridRange where A1 cannot express it
+_IMPORT = {"spreadsheet_id": (str, None), "resolved": bool}
+_GRADIENT_POINT = {"type": ENUM_LIKE, "value": str, "color": _COLOR, "colorStyle": _COLOR_STYLE}
+_CONDITION_VALUE = (str, {"relative_date": ENUM_LIKE})
+_BANDING = {
+    part + suffix: spec
+    for part in ("headerColor", "firstBandColor", "secondBandColor", "footerColor")
+    for suffix, spec in (("", _COLOR), ("Style", _COLOR_STYLE))
+}
+_FILTER = {
+    "range": _RANGE,
+    "sort_specs": [{"dimension_index": int, "sort_order": ENUM_LIKE}],
+    "filter_specs": [{"column_index": int, "condition_type": ENUM_LIKE}],
+}
+_DIMENSIONS = {
+    "hidden_by_user": _TEXTS,
+    "hidden_by_filter": _TEXTS,
+    "pixel_sizes": [{"size": int, "ranges": _TEXTS}],
+}
+_GROUP = {"start_index": int, "end_index": int, "depth": int, "collapsed": bool}
+SHEET = {
+    "name": str,
+    "sheet_id": int,
+    "type": ENUM_LIKE,
+    "hidden": bool,
+    "right_to_left": bool,
+    "tab_color": _COLOR_STYLE,
+    "rows": int,
+    "cols": int,
+    "frozen_rows": int,
+    "frozen_cols": int,
+    "hide_gridlines": bool,
+    "grid_extraction": str,
+    "format_ranges": _TEXTS,
+    "formulas": [{"formula": str, "count": int, "ranges": _TEXTS}],
+    "errors": [
+        {"type": ENUM_LIKE, "count": int, "ranges": _TEXTS, "ranges_omitted": int, "by_column": {_A1_COLUMN: int}}
+    ],
+    "dependencies": [{"reference": (str, _IMPORT), "ranges": _TEXTS}],
+    "dynamic_references": _TEXTS,
+    "formula_analysis_issues": [
+        {"cell": str, "unparsed": bool, "warnings": _TEXTS, "resolution": _RESOLUTION, "classification": str}
+    ],
+    "setting_dependencies": [
+        {
+            "location": {"conditional_format_index": int, "validation_ranges": _TEXTS},
+            "dependencies": {
+                "sheets": _TEXTS,
+                "imports": [_IMPORT],
+                "dynamic": bool,
+                "dynamic_references": _TEXTS,
+                "unresolved_importrange_count": int,
+                "unparsed": bool,
+                "parse_warnings": _TEXTS,
+                "resolution": _RESOLUTION,
+                "parse_status": str,
+            },
+        }
+    ],
+    "data_validations": [
+        {
+            "type": ENUM_LIKE,
+            "values": [_CONDITION_VALUE],
+            "strict": bool,
+            "dropdown": bool,
+            "input_message": str,
+            "ranges": _TEXTS,
+        }
+    ],
+    "conditional_formats": [
+        {
+            "ranges": [_RANGE],
+            "type": ENUM_LIKE,
+            "values": [_CONDITION_VALUE],
+            "format": CELL_FORMAT,
+            "gradient": dict.fromkeys(compact.GRADIENT_POINTS, _GRADIENT_POINT),
+        }
+    ],
+    "cell_formats": [{"format": CELL_FORMAT, "ranges": _TEXTS}],
+    "merges": [_RANGE],
+    "protected_ranges": [
+        {
+            "protectedRangeId": int,
+            "range": _RANGE,
+            "namedRangeId": str,
+            "warning_only": bool,
+            "requesting_user_can_edit": bool,
+            "unprotected_ranges": [_RANGE],
+            "description": str,
+        }
+    ],
+    "basic_filter": _FILTER,
+    "filter_views": [{"filter_view_id": int, "title": str, "namedRangeId": str, **_FILTER}],
+    "tables": [
+        {
+            "table_id": str,
+            "name": str,
+            "range": _RANGE,
+            "rows_properties": dict.fromkeys(
+                ("headerColorStyle", "firstBandColorStyle", "secondBandColorStyle", "footerColorStyle"), _COLOR_STYLE
+            ),
+            "column_properties": [{"column_index": int, "column_name": str, "column_type": ENUM_LIKE}],
+        }
+    ],
+    "pivot_tables": [_pivot],
+    "charts": [
+        {
+            "chart_id": int,
+            "title": str,
+            "subtitle": str,
+            "kind": ENUM_LIKE,
+            "legend_position": ENUM_LIKE,
+            "domain_axis_titles": _TEXTS,
+            "series_axis_titles": _TEXTS,
+            "sources": [_RANGE],
+            "anchor": str,
+        }
+    ],
+    "banded_ranges": [
+        {"banded_range_id": int, "range": _RANGE, "row_properties": _BANDING, "column_properties": _BANDING}
+    ],
+    "row_groups": [_GROUP],
+    "column_groups": [_GROUP],
+    "row_metadata": _DIMENSIONS,
+    "column_metadata": _DIMENSIONS,
+}
+SPREADSHEET = {
+    "spreadsheet_id": str,
+    "title": (str, None),
+    "locale": str,
+    "time_zone": str,
+    "auto_recalc": ENUM_LIKE,
+    "default_format": CELL_FORMAT,
+    "theme": {"primaryFontFamily": str, "themeColors": [{"colorType": ENUM_LIKE, "color": _COLOR_STYLE}]},
+    "overview": [
+        {
+            "sheet": (str, None),
+            **dict.fromkeys(
+                (
+                    "sheet_id",
+                    "rows",
+                    "cols",
+                    "formula_groups",
+                    "formula_cells",
+                    "error_cells",
+                    "imports",
+                    "dynamic_cells",
+                    "unparsed_cells",
+                    "unresolved_cells",
+                    "ambiguous_cells",
+                ),
+                int,
+            ),
+            "refers_to": _TEXTS,
+        }
+    ],
+    "named_ranges": [{"namedRangeId": str, "name": str, "range": _RANGE}],
+    "sheets": [SHEET],
+    "headers": [{"sheet": str, "cell": str, "value": str}],
+}
+DOCUMENT = {
+    "format_version": int,
+    "disclosure": re.compile("limited|full"),
+    "extracted_at_utc": str,
+    "spreadsheets": [SPREADSHEET],
+    "unfollowed_import_ids": _TEXTS,
+    "failed_imports": [{"spreadsheet_id": str, "error": str}],
+    "reviewed_cells": [
+        {
+            "sheet": str,
+            "cell": str,
+            "source": str,
+            "value_type": str,
+            "value": (str, float, bool, None),
+            "display_value": str,
+            "sheet_id": int,
+            "masked": bool,
+            "mask_group": str,
+            "original_value_type": str,
+        }
+    ],
+    "reviewed_cells_meta": (
+        {
+            "format_version": int,
+            "historical": bool,
+            "observed_period": {"start_utc": str, "end_utc": str},
+            "pseudonymized": bool,
+        },
+        None,
+    ),
+}
+LIST_SECTIONS = tuple(key for key, spec in SHEET.items() if isinstance(spec, list))
+# Keys of a validation or conditional format that hold no text to list.
+RULE_NON_TEXT = {"ranges", "type", "strict", "dropdown"}
+_UNKNOWN = object()
+
+
+def _findings(value, spec, label):
+    """Labels for whatever in *value* the shape *spec* does not allow, however deep."""
+    if isinstance(spec, tuple):
+        tried = [list(_findings(value, option, label)) for option in spec]
+        if all(tried):
+            # The alternative of the same container kind says what is wrong inside it.
+            yield from next(
+                (found for option, found in zip(spec, tried) if isinstance(option, dict) and isinstance(value, dict)),
+                tried[0],
+            )
+    elif isinstance(spec, dict):
+        if not isinstance(value, dict):
+            yield f"{label} が辞書ではない"
+            return
+        for key, item in value.items():
+            child = spec.get(key, _UNKNOWN)
+            if child is _UNKNOWN:
+                child = next(
+                    (s for p, s in spec.items() if isinstance(p, re.Pattern) and p.fullmatch(key)),
+                    _UNKNOWN,
+                )
+            if child is _UNKNOWN:
+                yield f"{label}の項目 {key}"
+            else:
+                yield from _findings(item, child, f"{label}の {key}")
+    elif isinstance(spec, list):
+        if not isinstance(value, list):
+            yield f"{label} がリストではない"
+            return
+        each = "シート内" if spec[0] is SHEET else "スプレッドシート内" if spec[0] is SPREADSHEET else f"{label} の要素"
+        for item in value:
+            yield from _findings(item, spec[0], each)
+    elif spec is None:
+        if value is not None:
+            yield f"{label} の形式が違う"
+    elif isinstance(spec, re.Pattern):
+        if not (isinstance(value, str) and spec.fullmatch(value)):
+            yield f"{label} の形式が違う"
+    elif isinstance(spec, type):
+        if type(value) not in ((int, float) if spec is float else (spec,)):
+            yield f"{label} の形式が違う"
+    else:
+        yield from spec(value)
+
+
 FLAGS = (
     ("メール", re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")),
     ("電話番号らしい", re.compile(r"(?<!\d)0\d{1,4}-\d{1,4}-\d{3,4}(?!\d)|(?<!\d)0\d{9,10}(?!\d)")),
@@ -210,39 +385,30 @@ class Report:
             self.unknown.append(label)
 
 
-def _list(report: Report, container: dict, key: str) -> list:
-    """container[key] as a list; a value of any other type is reported, not skipped."""
+def _list(container: dict, key: str) -> list:
+    """container[key] if it is a list. A wrong type was already reported against the shape table."""
     value = container.get(key)
-    if value is None:
-        return []
-    if not isinstance(value, list):
-        report.note_unknown(f"{key} がリストではない")
-        return []
-    return value
+    return value if isinstance(value, list) else []
 
 
-def _add_text(report: Report, category: str, container: dict, key: str, where: str = "") -> None:
-    """container[key] as a listed text; a value that is neither absent nor a string is reported, not skipped."""
-    value = container.get(key)
-    if value is not None and not isinstance(value, str):
-        report.note_unknown(f"{key} が文字列ではない")
-    report.add(category, value, where)
+def _dicts(container: dict, key: str) -> list[dict]:
+    return [item for item in _list(container, key) if isinstance(item, dict)]
 
 
 def flags_for(text: str) -> list[str]:
     return [name for name, pattern in FLAGS if pattern.search(text)]
 
 
-def _text_values(node, key=None):
+def _text_values(node, key=None, parent=None):
     """Strings in a rule that can carry content: user-entered values, and anything not enum-like."""
     if isinstance(node, dict):
         for child_key, child in node.items():
-            yield from _text_values(child, child_key)
+            yield from _text_values(child, child_key, key)
     elif isinstance(node, list):
         for child in node:
-            yield from _text_values(child, key)
+            yield from _text_values(child, key, parent)
     elif isinstance(node, str):
-        if key == "userEnteredValue":
+        if compact.holds_input(parent, key):
             yield node, True
         elif not ENUM_LIKE.match(node):
             yield node, False
@@ -280,10 +446,10 @@ def _add_entered(report: Report, category: str, text: str, where: str) -> None:
         report.add(category, text, where)
 
 
-def _add_rule_text(report: Report, category: str, rule, where: str) -> None:
+def _add_rule_text(report: Report, category: str, rule, where: str, key=None) -> None:
     if report.unknown_only:
         return
-    for text, entered in _text_values(rule):
+    for text, entered in _text_values(rule, key):
         if entered:
             _add_entered(report, category, text, where)
         else:
@@ -307,7 +473,7 @@ def _add_setting_text(report: Report, category: str, item, where: str) -> None:
                 else:
                     _add_rule_text(report, category, entry, where)
         else:
-            _add_rule_text(report, category, value, where)
+            _add_rule_text(report, category, value, where, key)
 
 
 def _where(sheet_title: str, ranges) -> str:
@@ -334,86 +500,41 @@ def collect(document, *, unknown_only: bool = False) -> Report:
         extracted_at=document.get("extracted_at_utc") if isinstance(document.get("extracted_at_utc"), str) else None,
         unknown_only=unknown_only,
     )
-    for key in document:
-        if key == "disclosure" and document[key] in ("limited", "full"):
-            continue
-        if key not in KNOWN_TOP:
-            report.note_unknown(f"最上位の項目 {key}")
+    # Unknown items and wrong types are found here only; the listing below is best effort.
+    for label in _findings(document, DOCUMENT, "最上位"):
+        report.note_unknown(label)
 
-    for spreadsheet in document["spreadsheets"]:
-        if not isinstance(spreadsheet, dict):
-            report.note_unknown("スプレッドシートの要素が辞書ではない")
-            continue
+    for spreadsheet in _dicts(document, "spreadsheets"):
         report.spreadsheets += 1
-        for key in spreadsheet:
-            if key not in KNOWN_SPREADSHEET:
-                report.note_unknown(f"スプレッドシート内の項目 {key}")
-        _add_text(report, "id", spreadsheet, "spreadsheet_id", "対象")
-        _add_text(report, "title", spreadsheet, "title")
+        report.add("id", spreadsheet.get("spreadsheet_id"), "対象")
+        report.add("title", spreadsheet.get("title"))
         if "default_format" in spreadsheet:
             _add_setting_text(report, "format", {"format": spreadsheet["default_format"]}, "既定書式")
         if "theme" in spreadsheet:
             _add_setting_text(report, "format", {"format": spreadsheet["theme"]}, "テーマ")
-        for named in _list(report, spreadsheet, "named_ranges"):
-            if isinstance(named, dict):
-                for key in named.keys() - KNOWN_NAMED_RANGE_KEYS:
-                    report.note_unknown(f"名前付き範囲の項目 {key}")
-                report.add("named_range", named.get("name"))
-            else:
-                report.note_unknown("named_ranges の要素が辞書ではない")
-        for item in _list(report, spreadsheet, "overview"):
-            if isinstance(item, dict):
-                for key in item.keys() - KNOWN_OVERVIEW_KEYS:
-                    report.note_unknown(f"overview の項目 {key}")
-                report.add("sheet", item.get("sheet"), "概要")
-                for name in _list(report, item, "refers_to"):
-                    report.add("sheet", name, "概要")
-            else:
-                report.note_unknown("overview の要素が辞書ではない")
-        for header in _list(report, spreadsheet, "headers"):
-            if isinstance(header, dict):
-                report.add("header", header.get("value"), f"{header.get('sheet')}!{header.get('cell')}")
+        for named in _dicts(spreadsheet, "named_ranges"):
+            report.add("named_range", named.get("name"))
+        for item in _dicts(spreadsheet, "overview"):
+            report.add("sheet", item.get("sheet"), "概要")
+            for name in _list(item, "refers_to"):
+                report.add("sheet", name, "概要")
+        for header in _dicts(spreadsheet, "headers"):
+            report.add("header", header.get("value"), f"{header.get('sheet')}!{header.get('cell')}")
 
-        for sheet in _list(report, spreadsheet, "sheets"):
-            if not isinstance(sheet, dict):
-                report.note_unknown("sheets の要素が辞書ではない")
-                continue
+        for sheet in _dicts(spreadsheet, "sheets"):
             report.sheets += 1
-            for key in sheet:
-                if key not in KNOWN_SHEET:
-                    report.note_unknown(f"シート内の項目 {key}")
-            for item in _list(report, sheet, "pivot_tables"):
-                try:
-                    if pivot.record(item) != item:
-                        report.note_unknown("ピボットテーブルの未知の項目")
-                except ValueError:
-                    report.note_unknown("ピボットテーブルの不正な設定")
-            for section in LIST_SECTIONS:
-                _list(report, sheet, section)
-            for section, allowed in KNOWN_ITEM_KEYS.items():
-                for item in _list(report, sheet, section):
-                    if not isinstance(item, dict):
-                        report.note_unknown(f"シートの {section} の要素が辞書ではない")
-                    for key in item.keys() - allowed if isinstance(item, dict) else ():
-                        report.note_unknown(f"シートの {section} の項目 {key}")
-            _add_text(report, "sheet", sheet, "name")
+            report.add("sheet", sheet.get("name"))
             title = sheet.get("name") if isinstance(sheet.get("name"), str) else ""
-            for chart in _list(report, sheet, "charts"):
-                if isinstance(chart, dict):
-                    for key in ("title", "subtitle"):
-                        _add_text(report, "chart", chart, key, title)
-                    for key in ("domain_axis_titles", "series_axis_titles"):
-                        for axis in _list(report, chart, key):
-                            _add_text(report, "chart", {key: axis}, key, title)
-            for item in _list(report, sheet, "banded_ranges"):
-                for key in ("row_properties", "column_properties"):
-                    colors = item.get(key) if isinstance(item, dict) else None
-                    if colors is not None and not (isinstance(colors, dict) and colors.keys() <= KNOWN_BANDING_KEYS):
-                        report.note_unknown(f"シートの banded_ranges の {key} の中の項目")
+            for chart in _dicts(sheet, "charts"):
+                for key in ("title", "subtitle"):
+                    report.add("chart", chart.get(key), title)
+                for key in ("domain_axis_titles", "series_axis_titles"):
+                    for axis in _list(chart, key):
+                        report.add("chart", axis, title)
             _add_rule_text(report, "other", sheet.get("extra_properties"), f"{title} のシート設定")
 
-            for item in _list(report, sheet, "formulas"):
-                if not isinstance(item, dict) or not isinstance(item.get("formula"), str):
+            for item in _dicts(sheet, "formulas"):
+                if not isinstance(item.get("formula"), str):
                     continue
                 report.formulas += 1
                 if unknown_only:
@@ -422,52 +543,44 @@ def collect(document, *, unknown_only: bool = False) -> Report:
                 count = item.get("count") if isinstance(item.get("count"), int) else 1
                 _add_formula(report, item["formula"], where, count, "literal", "unparsed")
 
-            for item in _list(report, sheet, "dependencies"):
-                reference = item.get("reference") if isinstance(item, dict) else None
+            for item in _dicts(sheet, "dependencies"):
+                reference = item.get("reference")
                 if isinstance(reference, str):
                     report.add("sheet", reference, f"{title} の参照")
                 elif isinstance(reference, dict):
                     report.add("id", reference.get("spreadsheet_id"), f"{title} の参照")
-            for item in _list(report, sheet, "setting_dependencies"):
-                dependencies = item.get("dependencies") if isinstance(item, dict) else None
+            for item in _dicts(sheet, "setting_dependencies"):
+                dependencies = item.get("dependencies")
                 if isinstance(dependencies, dict):
-                    for name in _list(report, dependencies, "sheets"):
+                    for name in _list(dependencies, "sheets"):
                         report.add("sheet", name, f"{title} の入力規則・書式")
-                    for imported in _list(report, dependencies, "imports"):
-                        if isinstance(imported, dict):
-                            report.add("id", imported.get("spreadsheet_id"), f"{title} の入力規則・書式")
+                    for imported in _dicts(dependencies, "imports"):
+                        report.add("id", imported.get("spreadsheet_id"), f"{title} の入力規則・書式")
 
-            for item in _list(report, sheet, "data_validations"):
-                if isinstance(item, dict):
-                    _add_setting_text(report, "validation", item, _where(title, item.get("ranges")))
-            for index, rule in enumerate(_list(report, sheet, "cell_formats"), 1):
+            for item in _dicts(sheet, "data_validations"):
+                _add_setting_text(report, "validation", item, _where(title, item.get("ranges")))
+            for index, rule in enumerate(_list(sheet, "cell_formats"), 1):
                 _add_setting_text(report, "format", rule, f"{title} の直接書式 #{index}")
-            for index, rule in enumerate(_list(report, sheet, "conditional_formats"), 1):
+            for index, rule in enumerate(_list(sheet, "conditional_formats"), 1):
                 _add_setting_text(report, "format", rule, f"{title} の条件付き書式 #{index}")
-            for index, prot in enumerate(_list(report, sheet, "protected_ranges"), 1):
-                if isinstance(prot, dict) and isinstance(prot.get("description"), str) and prot["description"]:
-                    report.add("other", prot["description"], f"{title} の保護範囲 #{index}")
-            for index, fv in enumerate(_list(report, sheet, "filter_views"), 1):
-                if isinstance(fv, dict) and isinstance(fv.get("title"), str) and fv["title"]:
-                    report.add("other", fv["title"], f"{title} のフィルタ表示 #{index}")
-            for index, tbl in enumerate(_list(report, sheet, "tables"), 1):
+            for index, prot in enumerate(_list(sheet, "protected_ranges"), 1):
+                if isinstance(prot, dict):
+                    report.add("other", prot.get("description"), f"{title} の保護範囲 #{index}")
+            for index, fv in enumerate(_list(sheet, "filter_views"), 1):
+                if isinstance(fv, dict):
+                    report.add("other", fv.get("title"), f"{title} のフィルタ表示 #{index}")
+            for index, tbl in enumerate(_list(sheet, "tables"), 1):
                 if isinstance(tbl, dict):
-                    if isinstance(tbl.get("name"), str) and tbl["name"]:
-                        report.add("formula_name", tbl["name"], f"{title} の表 #{index}")
-                    for col in (
-                        tbl.get("column_properties", []) if isinstance(tbl.get("column_properties"), list) else []
-                    ):
-                        if isinstance(col, dict) and isinstance(col.get("column_name"), str) and col["column_name"]:
-                            report.add("formula_label", col["column_name"], f"{title} の表 #{index}")
+                    report.add("formula_name", tbl.get("name"), f"{title} の表 #{index}")
+                    for col in _dicts(tbl, "column_properties"):
+                        report.add("formula_label", col.get("column_name"), f"{title} の表 #{index}")
 
-    for value in _list(report, document, "unfollowed_import_ids"):
+    for value in _list(document, "unfollowed_import_ids"):
         report.add("id", value, "たどっていない参照先")
-    for item in _list(report, document, "failed_imports"):
-        if isinstance(item, dict):
-            report.add("id", item.get("spreadsheet_id"), "取得に失敗した参照先")
-    for item in _list(report, document, "reviewed_cells"):
-        if isinstance(item, dict) and not unknown_only:
-            report.reviewed.append(item)
+    for item in _dicts(document, "failed_imports"):
+        report.add("id", item.get("spreadsheet_id"), "取得に失敗した参照先")
+    if not unknown_only:
+        report.reviewed.extend(_dicts(document, "reviewed_cells"))
     return report
 
 

@@ -539,8 +539,8 @@ def _in_column_intervals(indexed, cell) -> bool:
     return coord is not None and _coord_in_column_intervals(indexed, coord[0], coord[1])
 
 
-def _named_range_target(raw, sheet_ids):
-    """(sheet, coordinate text, range usable) for a recorded named-range range.
+def _range_target(raw, sheet_ids):
+    """(sheet, coordinate text, range usable) for a recorded range (A1 text or a GridRange dict).
 
     The tab and the coordinates stay in separate fields: a whole-sheet range
     yields coordinate text ``None`` with ``usable`` true, while an empty,
@@ -854,15 +854,11 @@ def _structure_sheet_entries(source_id, book_id, sheet, sheet_ids):
                 )
             )
             continue
-        sid = source.get("sheetId", 0)
-        target_sheet = sheet_ids.get(sid) if isinstance(sid, int) and not isinstance(sid, bool) else None
-        coords = compact.grid_range_coords(source)
-        range_text = compact.grid_range_coordinates(source)
-        whole_sheet = coords == (0, None, 0, None)
-        usable = coords is not None and (range_text is not None or whole_sheet)
+        target_sheet, range_text, usable = _range_target(source, sheet_ids)
+        whole_sheet = usable and not range_text
         if range_text:
             pivot_detail["ranges"] = [range_text]
-        if target_sheet is None or (not range_text and not whole_sheet):
+        if target_sheet is None or not usable:
             # Empty, invalid or A1-open source range, or a range whose tab
             # could not be resolved: keep the raw GridRange as evidence
             # instead of letting the range look like a point cell, and so
@@ -887,6 +883,33 @@ def _structure_sheet_entries(source_id, book_id, sheet, sheet_ids):
                 source_id=source_id,
             )
         )
+    for chart in sheet.get("charts", []) if isinstance(sheet.get("charts"), list) else []:
+        if not isinstance(chart, dict):
+            continue
+        for source in chart.get("sources", []) if isinstance(chart.get("sources"), list) else []:
+            target_sheet, range_text, usable = _range_target(source, sheet_ids)
+            chart_detail = {"category": "chart", "chart_id": chart.get("chart_id"), **origin}
+            if range_text:
+                chart_detail["ranges"] = [range_text]
+            if isinstance(source, dict) and (target_sheet is None or not usable):
+                chart_detail["grid_range"] = dict(source)
+            label = f"{target_sheet or '?'}!{range_text}" if range_text else target_sheet or "?"
+            entries.append(
+                _entry(
+                    "structure",
+                    source_id,
+                    None,
+                    "chart",
+                    "reference",
+                    book_id,
+                    target_sheet,
+                    range_text,
+                    target_sheet is not None and usable and not _is_unconfirmed_sheet(target_sheet),
+                    f"構造 {name} のグラフの参照範囲 {label}",
+                    detail=chart_detail,
+                    source_id=source_id,
+                )
+            )
     return entries
 
 
@@ -941,7 +964,7 @@ def load_structure(given, source_id=None):
             if named_name:
                 named_names.add(named_name)
             raw_range = named.get("range")
-            target_sheet, range_text, range_usable = _named_range_target(raw_range, sheet_ids)
+            target_sheet, range_text, range_usable = _range_target(raw_range, sheet_ids)
             named_detail = {
                 "category": "named-range",
                 "name": named_name,

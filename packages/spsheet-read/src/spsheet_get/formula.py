@@ -381,6 +381,11 @@ def _relative_anchor(token, row, col, *, _match=None):
     return None
 
 
+def _qualifies(source, sheet_end, start):
+    """Whether the sheet prefix ending at *sheet_end* qualifies the token at *start* (spaces may follow "!")."""
+    return sheet_end is not None and not source[sheet_end:start].strip()
+
+
 def bind(
     source,
     row=1,
@@ -488,18 +493,18 @@ def bind(
             pending_sheet = None
             pending_sheet_end = None
             continue
-        qualified_col = pending_sheet_end is not None and pending_sheet_end == start
+        qualified = _qualifies(source, pending_sheet_end, start)
         named_column = (
             role != "variable"
             and token.type in {"COL", "COL_START"}
             and not token.startswith("$")
-            and not qualified_col
+            and not qualified
             and any(normalized_name(token) in lookup for lookup in named_indexes)
         )
         if token.type == "CELL" or (
             token.type in {"COL", "COL_START", "ROW", "ROW_START"} and role != "variable" and not named_column
         ):
-            if pending_sheet_end is not None and pending_sheet_end == start:
+            if qualified:
                 identity, resolution = pending_sheet, (Resolution.RESOLVED if pending_sheet else Resolution.UNRESOLVED)
             elif prior_reference_end is not None and source[prior_reference_end:start].strip() == ":":
                 identity = prior_reference_identity

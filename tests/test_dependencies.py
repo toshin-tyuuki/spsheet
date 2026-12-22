@@ -851,6 +851,33 @@ class DependenciesTests(unittest.TestCase):
         )
         self.assertTrue(any(p["command"] and OTHER_BOOK in p["command"] for p in proposals))
 
+    def test_chart_source_ranges_are_recorded_like_pivot_sources(self):
+        doc = {
+            "format_version": 2,
+            "spreadsheets": [
+                {
+                    "spreadsheet_id": "syntheticbook1234567890",
+                    "sheets": [
+                        {"name": "明細", "sheet_id": 0},
+                        {
+                            "name": "図",
+                            "sheet_id": 1,
+                            "charts": [{"chart_id": 5, "sources": ["'明細'!A1:B9", {"sheetId": 9}, "range_ref"]}],
+                        },
+                    ],
+                }
+            ],
+        }
+        code, ledger, _out = self.run_custom(structures=[self.write_json("chart.json", doc)])
+        self.assertEqual(code, 0)
+        charts = [e for e in ledger["dependencies"] if e.get("detail", {}).get("category") == "chart"]
+        self.assertEqual(
+            [(e["sheet"], e["range"], e["resolved"]) for e in charts],
+            [("明細", "A1:B9", True), (None, None, False), ("range_ref", None, False)],
+        )
+        self.assertEqual(charts[0]["detail"]["origin_sheet"], "図")
+        self.assertEqual(charts[1]["detail"]["grid_range"], {"sheetId": 9})
+
     def test_pivot_and_named_range_dependencies_are_recorded(self):
         doc = {
             "format_version": 2,
