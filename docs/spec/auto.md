@@ -30,7 +30,7 @@ spsheet の `spsheet-auto` は人が用途別に起動する．管理画面と�
 | `inventory-results` | 保存した棚卸し結果の一覧・要約・検索を表示する | 関係をたどり，人の指定で匿名化した分析用要約を表示する．外部へ送信しない．非公開フォルダ内の結果だけを対象とする |
 | `inventory-share` | フォルダの走査結果を人が一括で確認し，案件の `data/scan-<日時>/` に共有する | 認証情報を伏せ，禁止・却下されたブックを除く．人が承認しなければ何も共有しない |
 
-[棚卸し](../user/inventory.md)では，フォームの回答先（`forms.body.readonly`）とスプレッドシートの数式（`spreadsheets.readonly`）を対象指定時だけ読み取る（`--max-targets 0` ではどちらの権限も要求しない）．GASの親は `parentId` で照合する．実行履歴の候補名から親やIDを推定しない．`--script-id` だけではソースを取得しない．
+[棚卸し](../user/inventory-advanced.md)では，フォームの回答先（`forms.body.readonly`）とスプレッドシートの数式（`spreadsheets.readonly`）を対象指定時だけ読み取る（`--max-targets 0` ではどちらの権限も要求しない）．GASの親は `parentId` で照合する．実行履歴の候補名から親やIDを推定しない．`--script-id` だけではソースを取得しない．
 
 `--folder` は，フォルダを幅優先で列挙し，階層（`folder.folders` の `id`・`name`・`parentId`・`path`）と，各ファイルの `path` を記録する．検索条件に入れるIDは英数字と `_`・`-` だけに限る．ショートカットの先は調べない．scriptIdは，自身か親が配下にあるものと `--gas-id` で指定したものを残し，配下にないと確認できたものを除く．照合に失敗したものは一覧に残すが，配下にあるとは限らないため，ソースを取得しない．スプレッドシートの本文は `spsheet_get.structure.inspect_one` の結果に見出しを加えた構造JSON（v2），フォームとGASはAPIの応答である．見出しは，各タブの固定行（最大5行．なければ1行目）にある文字列で，1行目からデータがあるタブではその値を含む．関係は同じ本文から求め，二重に取得しない．本文は `contents/<SHA-256>.json` に保存し，`relationChecks[].content` で参照する．〔コード: auto/inventory.py の enumerate_folder・save_content，auto/inventory_fetch.py の _saved_spreadsheet_links・_headers〕
 
